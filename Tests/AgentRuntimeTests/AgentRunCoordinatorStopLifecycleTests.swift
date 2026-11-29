@@ -915,6 +915,47 @@ final class AgentRunCoordinatorStopLifecycleTests: XCTestCase {
         XCTAssertFalse(recorder.finished.contains { $0.0 == liveRunId },
                        "live run must not receive a terminal fan-out from reconcile")
     }
+
+    /// WHY: a released ghost run is over, so its file leases must free up with it.
+    /// Otherwise another run editing the same file is told (or, in block mode,
+    /// refused) that the dead run still edits it until the 10-minute lease expires.
+    func test_reconcileStaleActiveOwnership_freesTheGhostRunsFileLeases() async throws {
+        let (threadRepo, messageRepo, runRepo, sessionRepo, tmp) = try makeRepos("reconcile-ghost-leases")
+        final class HangRunner: AgentProviderRunner, @unchecked Sendable {
+            let provider: AgentProvider = .codex
+            func listModels() async -> [AgentModelDescriptor] { [] }
+            func startRun(
+                _ request: AgentRunRequest,
+                onEvent: @escaping @Sendable (AgentRunEvent) -> Void
+            ) async throws -> AgentRunHandle {
+                onEvent(.status(.running))
+                return AgentRunHandle(runId: request.runId, process: nil) {}
+            }
+        }
+        let thread = AgentThread(title: "ghost", provider: .codex, model: "fake-model")
+        try threadRepo.upsert(thread)
+        let coordinator = AgentRunCoordinator(
+            runRepo: runRepo,
+            messageRepo: messageRepo,
+            threadRepo: threadRepo,
+            providerSessionRepo: sessionRepo,
+            providers: [.codex: HangRunner()]
+        )
+        let identity = RunRepoIdentity(repoRoot: tmp, gitCommonDir: tmp + "/.git", branch: "main")
+        let leases = FileLeaseService(mode: { .block }, resolveIdentity: { _ in identity })
+        coordinator.fileLeaseService = leases
+
+        let ghostRunId = try await coordinator.startRun(AgentRunRequest(
+            threadId: thread.id, provider: .codex, model: "fake-model", cwd: tmp, prompt: "ghost"
+        ))
+        _ = await leases.checkEdit(runId: ghostRunId, paths: [tmp + "/a.swift"], cwd: nil, enforce: true)
+        XCTAssertEqual(leases.store.activeLeases().map(\.holder.runID), [ghostRunId], "precondition: ghost holds a.swift")
+
+        try runRepo.markStopped(id: ghostRunId, status: .completed)
+        XCTAssertEqual(coordinator.reconcileStaleActiveOwnershipWithDurableState(), 1)
+
+        XCTAssertTrue(leases.store.activeLeases().isEmpty, "a released ghost run must not keep holding files")
+    }
 }
 
 private final class PendingStopStressRunner: AgentProviderRunner, @unchecked Sendable {
