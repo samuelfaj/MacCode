@@ -1401,8 +1401,8 @@ public struct AgentChatWorkingStatusStrip: View {
                 }
                 .accessibilityIdentifier("agent.workingStatus.tools")
             }
-            if let distill, distill.goal != nil || !distill.scheduledTasks.isEmpty {
-                goalLoopLine(distill)
+            if let distill, !distill.scheduledTasks.isEmpty {
+                loopsLine(distill)
             }
             Rectangle().fill(DS.Palette.line).frame(height: DS.Border.hairline)
         }
@@ -1433,22 +1433,16 @@ public struct AgentChatWorkingStatusStrip: View {
         var line = Text(distill.operationHeadline(now: now, waitingOnBackground: waitingOnBackground, activeSubagents: activeSubagents.count) ?? distill.headline.map { h in
             let secs = distill.headlineSince.map { max(0, Int(now.timeIntervalSince($0))) }
             return secs.map { "\(h) \($0)s" } ?? h
-        } ?? distill.goalHeadline ?? base)
+        } ?? base)
         if let meta = distill.modelEffortText {
             line = line + Text(L(" · %1$@", meta)).foregroundColor(DS.Palette.success)
         }
         return line
     }
 
-    private func goalLoopLine(_ distill: DistillLiveStatus) -> some View {
-        var parts: [String] = []
-        if let goal = distill.goal {
-            parts.append(L("Goal %1$@ · %2$@ tokens", goal.status.replacingOccurrences(of: "_", with: " "), goal.tokensText))
-        }
-        if !distill.scheduledTasks.isEmpty {
-            parts.append(L("Loops %1$@", distill.scheduledTasks.count))
-        }
-        return Text(parts.joined(separator: " · "))
+    /// The goal has its own strip above the composer; this line keeps the loops.
+    private func loopsLine(_ distill: DistillLiveStatus) -> some View {
+        Text(L("Loops %1$@", distill.scheduledTasks.count))
             .font(DS.Font.caption)
             .foregroundColor(DS.Palette.textTertiary)
             .lineLimit(1)

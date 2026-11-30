@@ -67,18 +67,16 @@ public struct DistillLiveStatus: Equatable, Sendable {
         public var tokenBudget: Int?
         public var elapsedMs: Int
         public var rounds: Int
+        /// Why Distill paused the goal (`pause_message`), shown under a paused goal.
+        public var pauseMessage: String? = nil
+        /// The planner is still writing the goal's plan.
+        public var planning: Bool = false
+        /// When Distill retries an infrastructure pause on its own.
+        public var autoRetryAt: Date? = nil
+        /// When `elapsedMs` was reported; an active goal keeps counting from here.
+        public var updatedAt: Date = .distantPast
 
         public var isActive: Bool { status == "active" }
-
-        /// "Goal: <objective> — <phase>"
-        public var headline: String { L("Goal: %1$@ — %2$@", objective, phase) }
-
-        /// "12k / 100k" or "12k" without a budget.
-        public var tokensText: String {
-            let used = DistillLiveStatus.formatTokens(tokensUsed)
-            guard let tokenBudget, tokenBudget > 0 else { return used }
-            return "\(used) / \(DistillLiveStatus.formatTokens(tokenBudget))"
-        }
     }
 
     /// `/loop` task folded from `scheduled_task_*`.
@@ -156,12 +154,6 @@ public struct DistillLiveStatus: Equatable, Sendable {
         return nil
     }
 
-    /// Goal headline while a goal is actively running (compaction headline wins).
-    public var goalHeadline: String? {
-        guard headline == nil, let goal, goal.isActive else { return nil }
-        return goal.headline
-    }
-
     /// Start of the compaction the headline describes.
     public var headlineSince: Date? {
         if guestRecoveryText != nil { return guestStageSince }
@@ -236,6 +228,20 @@ public struct DistillLiveStatus: Equatable, Sendable {
 
     public static func isCarrierMethod(_ method: String) -> Bool {
         ProviderRuntimeEvent.isLiveStatusCarrier(method: method)
+    }
+
+    /// The goal as the newest persisted `goal_updated` left it, so a reopened
+    /// thread shows its goal before Distill reports again.
+    public static func latestGoal(in events: [ProviderRuntimeEvent]) -> Goal? {
+        var status = DistillLiveStatus()
+        for event in events where event.provider == .distill && event.payloadJSON.contains("goal_updated") {
+            status.apply(
+                method: event.method,
+                payloadJSON: event.payloadJSON,
+                receivedAt: Date(timeIntervalSince1970: TimeInterval(event.receivedAtMs) / 1000)
+            )
+        }
+        return status.goal
     }
 
     /// Fold one Distill runtime event. Unrelated methods/kinds are ignored.
@@ -346,6 +352,8 @@ public struct DistillLiveStatus: Equatable, Sendable {
             let status = Self.string(update["status"]) ?? "active"
             guard status != "cleared" else { goal = nil; return }
             guard let objective = Self.string(update["objective"]) ?? goal?.objective else { return }
+            // Every update carries the whole goal state, so an absent pause
+            // message or retry time means there is none now.
             goal = Goal(
                 id: Self.string(update["goal_id"]) ?? goal?.id ?? "goal",
                 objective: objective,
@@ -354,7 +362,11 @@ public struct DistillLiveStatus: Equatable, Sendable {
                 tokensUsed: Self.int(update["tokens_used"]) ?? goal?.tokensUsed ?? 0,
                 tokenBudget: Self.int(update["token_budget"]) ?? goal?.tokenBudget,
                 elapsedMs: Self.int(update["elapsed_ms"]) ?? goal?.elapsedMs ?? 0,
-                rounds: Self.int(update["total_worker_rounds"]) ?? goal?.rounds ?? 0
+                rounds: Self.int(update["total_worker_rounds"]) ?? goal?.rounds ?? 0,
+                pauseMessage: Self.string(update["pause_message"]),
+                planning: update["planning"] as? Bool ?? false,
+                autoRetryAt: Self.int(update["auto_retry_at_ms"]).map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) },
+                updatedAt: receivedAt
             )
         case "scheduled_task_created", "scheduled_task_fired":
             guard let id = Self.string(update["task_id"]) else { return }

@@ -175,17 +175,53 @@ final class DistillLiveStatusTests: XCTestCase {
 
     func test_goalActiveThenCleared_stripShowsGoalOnlyWhileItExists() {
         var s = DistillLiveStatus()
+        let at = Date(timeIntervalSince1970: 1_000)
         send(&s, "main", ["sessionUpdate": "goal_updated", "goal_id": "g1", "objective": "ship it",
                           "status": "active", "phase": "executing", "token_budget": 100_000,
-                          "tokens_used": 12_000, "elapsed_ms": 5_000, "total_worker_rounds": 2])
-        XCTAssertEqual(s.goalHeadline, "Goal: ship it — executing")
-        XCTAssertEqual(s.goal?.tokensText, "12k / 100k")
+                          "tokens_used": 12_000, "elapsed_ms": 5_000, "total_worker_rounds": 2], at: at)
+        XCTAssertEqual(s.goal?.objective, "ship it")
+        XCTAssertEqual(s.goal?.elapsedMs, 5_000)
+        XCTAssertEqual(s.goal?.updatedAt, at, "the strip's clock counts from the update")
         XCTAssertEqual(s.goal?.rounds, 2)
-        send(&s, "main", ["sessionUpdate": "auto_compact_started"])
-        XCTAssertNil(s.goalHeadline, "compaction headline wins over the goal headline")
         send(&s, "main", ["sessionUpdate": "goal_updated", "goal_id": "g1", "status": "cleared"])
         XCTAssertNil(s.goal)
         XCTAssertTrue(s.scheduledTasks.isEmpty)
+    }
+
+    /// Field shape of a real Distill planner pause (2026-11-30, Developer Bot).
+    func test_pausedGoal_keepsReasonAndRetryTime_andAResumeClearsThem() {
+        var s = DistillLiveStatus()
+        send(&s, "main", ["sessionUpdate": "goal_updated", "goal_id": "g1", "objective": "ship it",
+                          "status": "infra_paused", "phase": "idle", "elapsed_ms": 1_451,
+                          "pause_message": "No plan was produced. Retry with /goal resume.",
+                          "auto_retry_at_ms": 2_000_000])
+        XCTAssertEqual(s.goal?.pauseMessage, "No plan was produced. Retry with /goal resume.")
+        XCTAssertEqual(s.goal?.autoRetryAt, Date(timeIntervalSince1970: 2_000))
+        send(&s, "main", ["sessionUpdate": "goal_updated", "goal_id": "g1", "objective": "ship it",
+                          "status": "active", "phase": "executing", "planning": true])
+        XCTAssertNil(s.goal?.pauseMessage, "every update carries the full state; no message means none")
+        XCTAssertNil(s.goal?.autoRetryAt)
+        XCTAssertEqual(s.goal?.planning, true)
+    }
+
+    func test_latestGoal_readsTheNewestPersistedGoalAndIgnoresOtherEvents() {
+        func event(_ update: [String: Any], ms: Int64) -> ProviderRuntimeEvent {
+            let payload: [String: Any] = ["sessionId": "main", "update": update]
+            let json = String(data: try! JSONSerialization.data(withJSONObject: payload), encoding: .utf8)!
+            return ProviderRuntimeEvent(provider: .distill, source: "grok.acp", method: "_x.ai/session_notification",
+                                        payloadJSON: json, receivedAtMs: ms)
+        }
+        let events = [
+            event(["sessionUpdate": "goal_updated", "goal_id": "g1", "objective": "old", "status": "active"], ms: 1_000),
+            event(["sessionUpdate": "goal_updated", "goal_id": "g1", "objective": "ship it", "status": "user_paused",
+                   "elapsed_ms": 60_000], ms: 2_000),
+            event(["sessionUpdate": "auto_compact_started"], ms: 3_000),
+        ]
+        let goal = DistillLiveStatus.latestGoal(in: events)
+        XCTAssertEqual(goal?.objective, "ship it")
+        XCTAssertEqual(goal?.status, "user_paused")
+        XCTAssertEqual(goal?.updatedAt, Date(timeIntervalSince1970: 2))
+        XCTAssertNil(DistillLiveStatus.latestGoal(in: [events[2]]))
     }
 
     func test_scheduledTaskCreatedFiredDeleted_loopsLineTracksLiveTasks() {

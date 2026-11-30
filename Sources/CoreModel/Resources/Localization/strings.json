@@ -3226,7 +3226,13 @@
     "⌘V pastes text. Drop or paste Mac files to copy them to ~/Downloads.": "⌘V cola texto. Solte ou cole arquivos do Mac para copiá-los para ~/Downloads.",
     "⌥Space": "⌥Espaço",
     "✓ Current": "✓ Atual",
-    "✓ Current · %1$@": "✓ Atual · %1$@"
+    "✓ Current · %1$@": "✓ Atual · %1$@",
+    "Pursuing goal": "Perseguindo o goal",
+    "Planning goal": "Planejando o goal",
+    "Goal paused": "Goal pausado",
+    "Goal blocked": "Goal bloqueado",
+    "Goal reached its token budget": "Goal atingiu o limite de tokens",
+    "Retrying in %1$@": "Tentando de novo em %1$@"
   },
   "es": {
     "\n\n---\n\n_Preview truncated after %1$@ bytes._": "\n\n---\n\n_Vista previa truncada después de %1$@ bytes._",
@@ -6455,7 +6461,13 @@
     "⌘V pastes text. Drop or paste Mac files to copy them to ~/Downloads.": "⌘V pega texto. Arrastra o pega archivos de Mac para copiarlos en ~/Downloads.",
     "⌥Space": "⌥Espacio",
     "✓ Current": "✓ Actual",
-    "✓ Current · %1$@": "✓ Actual · %1$@"
+    "✓ Current · %1$@": "✓ Actual · %1$@",
+    "Pursuing goal": "Persiguiendo el objetivo",
+    "Planning goal": "Planificando el objetivo",
+    "Goal paused": "Objetivo en pausa",
+    "Goal blocked": "Objetivo bloqueado",
+    "Goal reached its token budget": "El objetivo alcanzó su límite de tokens",
+    "Retrying in %1$@": "Reintentando en %1$@"
   },
   "fr": {
     "\n\n---\n\n_Preview truncated after %1$@ bytes._": "\n\n---\n\n_Aperçu tronqué après %1$@ octets._",
@@ -9684,7 +9696,13 @@
     "⌘V pastes text. Drop or paste Mac files to copy them to ~/Downloads.": "⌘V colle du texte. Déposez ou collez des fichiers Mac pour les copier dans ~/Downloads.",
     "⌥Space": "⌥Espace",
     "✓ Current": "✓ Actuel",
-    "✓ Current · %1$@": "✓ Actuel · %1$@"
+    "✓ Current · %1$@": "✓ Actuel · %1$@",
+    "Pursuing goal": "Objectif en cours",
+    "Planning goal": "Planification de l'objectif",
+    "Goal paused": "Objectif en pause",
+    "Goal blocked": "Objectif bloqué",
+    "Goal reached its token budget": "L'objectif a atteint son budget de tokens",
+    "Retrying in %1$@": "Nouvel essai dans %1$@"
   },
   "ar": {
     "\n\n---\n\n_Preview truncated after %1$@ bytes._": "\n\n---\n\n_تم اقتطاع المعاينة بعد %1$@ بايت._",
@@ -12913,7 +12931,13 @@
     "⌘V pastes text. Drop or paste Mac files to copy them to ~/Downloads.": "⌘V يلصق النص. أفلِت ملفات Mac أو الصقها لنسخها إلى ~/Downloads.",
     "⌥Space": "⌥مسافة",
     "✓ Current": "✓ الحالي",
-    "✓ Current · %1$@": "✓ الحالي · %1$@"
+    "✓ Current · %1$@": "✓ الحالي · %1$@",
+    "Pursuing goal": "جارٍ العمل على الهدف",
+    "Planning goal": "جارٍ التخطيط للهدف",
+    "Goal paused": "الهدف متوقف مؤقتًا",
+    "Goal blocked": "الهدف محظور",
+    "Goal reached its token budget": "بلغ الهدف حد الرموز المخصص له",
+    "Retrying in %1$@": "إعادة المحاولة خلال %1$@"
   },
   "zh-Hans": {
     "\n\n---\n\n_Preview truncated after %1$@ bytes._": "\n\n---\n\n_预览已在 %1$@ 字节后截断。_",
@@ -16142,7 +16166,13 @@
     "⌘V pastes text. Drop or paste Mac files to copy them to ~/Downloads.": "⌘V 粘贴文本。拖放或粘贴 Mac 文件可将其复制到 ~/Downloads。",
     "⌥Space": "⌥空格",
     "✓ Current": "✓ 当前",
-    "✓ Current · %1$@": "✓ 当前 · %1$@"
+    "✓ Current · %1$@": "✓ 当前 · %1$@",
+    "Pursuing goal": "正在推进目标",
+    "Planning goal": "正在规划目标",
+    "Goal paused": "目标已暂停",
+    "Goal blocked": "目标受阻",
+    "Goal reached its token budget": "目标已用完 token 预算",
+    "Retrying in %1$@": "%1$@ 后重试"
   },
   "zh-Hant": {
     "\n\n---\n\n_Preview truncated after %1$@ bytes._": "\n\n---\n\n_預覽已在 %1$@ 位元組後截斷。_",
@@ -19371,6 +19401,12 @@
     "⌘V pastes text. Drop or paste Mac files to copy them to ~/Downloads.": "⌘V 貼上文字。拖放或貼上 Mac 檔案，即可複製到 ~/Downloads。",
     "⌥Space": "⌥空白鍵",
     "✓ Current": "✓ 目前",
-    "✓ Current · %1$@": "✓ 目前 · %1$@"
+    "✓ Current · %1$@": "✓ 目前 · %1$@",
+    "Pursuing goal": "正在推進目標",
+    "Planning goal": "正在規劃目標",
+    "Goal paused": "目標已暫停",
+    "Goal blocked": "目標受阻",
+    "Goal reached its token budget": "目標已用完 token 預算",
+    "Retrying in %1$@": "%1$@ 後重試"
   }
 }

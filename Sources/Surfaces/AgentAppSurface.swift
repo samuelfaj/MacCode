@@ -3061,6 +3061,11 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         var opened = bundle.replayedTimeline
         opened.retainMissingTurns(from: timeline, protectedTurnIDs: paintedDuringOpen)
         timeline = opened
+        if distillLive?.goal == nil, let goal = DistillLiveStatus.latestGoal(in: opened.providerRuntimeEvents) {
+            var next = distillLive ?? DistillLiveStatus()
+            next.goal = goal
+            distillLive = next
+        }
         // The replay read predates anything painted while it was in flight, so a
         // live error that landed during the open is strictly newer than the
         // bundle's error field (nil here when the replay window carries none).
@@ -8717,6 +8722,18 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     /// Similar earlier work the host found when the selected thread's first run started; nil once dismissed.
     public var selectedSimilarWorkNotice: String? {
         selectedThreadId.flatMap { similarWorkNotices[$0] }
+    }
+
+    /// Sends `/goal resume` to the selected thread without touching the draft.
+    public func resumeDistillGoal() async {
+        guard selectedThreadId != nil, !selectedThreadRunIsStartingOrRunning else { return }
+        clearVisibleErrorForNewUserMessage()
+        _ = await startProviderRun(
+            text: DistillGoalPresentation.resumeCommand,
+            attached: [],
+            recordHistory: false,
+            interactionMode: interactionMode
+        )
     }
 
     public func dismissSimilarWorkNotice() {
@@ -16073,6 +16090,13 @@ public struct AgentAppView: View {
             }
             // Unified system strip: severity-ordered, capped (replaces stacked banners).
             systemStatusStrip
+            if let goal = vm.distillLive?.goal {
+                DistillGoalStrip(
+                    goal: goal,
+                    running: vm.selectedThreadRunIsStartingOrRunning,
+                    onResume: vm.selectedThreadRunIsStartingOrRunning ? nil : { await vm.resumeDistillGoal() }
+                )
+            }
             if let stop = vm.stopDistillLoop, !vm.distillLoops.isEmpty {
                 DistillLoopStrip(
                     loops: vm.distillLoops,
