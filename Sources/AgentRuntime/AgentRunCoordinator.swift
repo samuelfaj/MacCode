@@ -3855,6 +3855,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         lock.unlock()
 
         handle?.cancel()
+        discardFileTouches(runId: runId)
         let status = preferredStatus
             ?? (try? runRepo.status(of: runId))
             ?? .cancelled
