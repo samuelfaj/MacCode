@@ -338,6 +338,11 @@ public final class EventBus: @unchecked Sendable {
     }
 
     public func publish(kind: RemoteCodeEventKind, payload: JSONValue) {
+        _ = publishReturningSequence(kind: kind, payload: payload)
+    }
+
+    /// Returns the exact sequence only when this call published synchronously.
+    public func publishReturningSequence(kind: RemoteCodeEventKind, payload: JSONValue) -> Int64? {
         // Every catalogued event payload is an object. Keep the legacy call
         // spelling for the existing producers, but make the productive carrier
         // object-typed immediately at the narrow publication boundary.
@@ -350,11 +355,11 @@ public final class EventBus: @unchecked Sendable {
                     publishRawSerialized(kind: kind.rawValue, payload: payload)
                 }
             } else {
-                deliveryQueue.sync {
+                _ = deliveryQueue.sync {
                     publishRawSerialized(kind: kind.rawValue, payload: payload)
                 }
             }
-            return
+            return nil
 #else
             preconditionFailure("Known event payload must be a JSON object: \(kind.rawValue)")
 #endif
@@ -368,7 +373,7 @@ public final class EventBus: @unchecked Sendable {
                 captureEnabled: !Self.suppressMutationEventCapture
             ) {
             case .captured, .suppressed:
-                return
+                return nil
             case .sealed:
                 NSLog(
                     "[RC2.EventBus] late mutation event escaped sealed receipt sink: %@",
@@ -380,9 +385,9 @@ public final class EventBus: @unchecked Sendable {
             deliveryQueue.async { [self] in
                 publishSerialized(kind: kind, payload: objectPayload)
             }
-        } else {
-            deliveryQueue.sync { publishSerialized(kind: kind, payload: objectPayload) }
+            return nil
         }
+        return deliveryQueue.sync { publishSerialized(kind: kind, payload: objectPayload) }
     }
 
 #if DEBUG
@@ -392,7 +397,7 @@ public final class EventBus: @unchecked Sendable {
         if DispatchQueue.getSpecific(key: deliveryQueueKey) != nil {
             deliveryQueue.async { [self] in publishRawSerialized(kind: kind, payload: payload) }
         } else {
-            deliveryQueue.sync { publishRawSerialized(kind: kind, payload: payload) }
+            _ = deliveryQueue.sync { publishRawSerialized(kind: kind, payload: payload) }
         }
     }
 #endif
@@ -536,14 +541,16 @@ public final class EventBus: @unchecked Sendable {
         }
     }
 
+    @discardableResult
     private func publishSerialized(
         kind: RemoteCodeEventKind,
         payload: [String: JSONValue]
-    ) {
+    ) -> Int64 {
         publishRawSerialized(kind: kind.rawValue, payload: .object(payload))
     }
 
-    private func publishRawSerialized(kind: String, payload: JSONValue) {
+    @discardableResult
+    private func publishRawSerialized(kind: String, payload: JSONValue) -> Int64 {
         snapshotBarrierLock.lock()
         lock.lock()
         lastSeq += 1
@@ -569,6 +576,7 @@ public final class EventBus: @unchecked Sendable {
             s.handler(mapped)
         }
         p?(ev)
+        return ev.seq
     }
 
     public func reloadFromPersistence(lastSeq: Int64, recent: [Event]) {

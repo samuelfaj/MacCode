@@ -55,6 +55,7 @@ public struct PrivatePushDeliveryResult: Codable, Equatable, Sendable {
         // A provider answer with no code is not proof of a permanent failure;
         // keep the wake instead of discarding it on an unknown shape.
         guard let errorCode else { return true }
+        if errorCode.hasPrefix("push/provider-unavailable-") { return true }
         let reason = Self.normalizedReason(errorCode)
         if let status = Self.statusCode(in: reason) { return isRetryableHTTPStatus(status) }
         return Self.transientReasons.contains(reason)
@@ -88,7 +89,7 @@ public struct PrivatePushDeliveryResult: Codable, Equatable, Sendable {
         "throttled", "toomanyrequests", "toomanyprovidertokenupdates",
         "internalservererror", "internalerror", "internalserviceerror",
         "serviceunavailable", "serverunavailable", "unavailable", "shutdown", "idletimeout",
-        "quotaexceeded", "resourceexhausted", "429", "500", "502", "503", "504",
+        "quotaexceeded", "resourceexhausted", "nosenderconfigured", "429", "500", "502", "503", "504",
     ]
 }
 

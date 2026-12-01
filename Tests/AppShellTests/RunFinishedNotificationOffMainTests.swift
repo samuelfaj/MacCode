@@ -2,6 +2,7 @@ import XCTest
 import CoreModel
 import Persistence
 import AgentRuntime
+import SocketServer
 @testable import AppShell
 
 /// WHY: every run completion used to resolve its notification inputs on the
@@ -112,6 +113,7 @@ final class RunFinishedNotificationOffMainTests: XCTestCase {
         notifier.onDeniedPost = { content in
             if let threadId = content.userInfo["threadId"], watched.contains(threadId) {
                 posted.threadIds.append(threadId)
+                posted.eventSequences.append(content.userInfo["eventSeq"])
             }
         }
         defer { notifier.onDeniedPost = previousHandler }
@@ -120,6 +122,13 @@ final class RunFinishedNotificationOffMainTests: XCTestCase {
         ctx.coordinator.onRunFinished?(second.id, secondRun.id, .failed)
         await wait(seconds: 2) { secondGathered.isSet }
         XCTAssertTrue(secondGathered.isSet, "the second run gathers while the first is still reading")
+        let publishedByRun = try [firstRun, secondRun].map { run in
+            let event = try XCTUnwrap(EventBus.shared.snapshot().recent.last {
+                $0.kind == "agent.run.finished" && $0.payload.objectValue?["run_id"]?.stringValue == run.id.value.uuidString.lowercased()
+            })
+            return String(event.seq)
+        }
+        XCTAssertNotEqual(publishedByRun[0], publishedByRun[1])
         // Room for the second banner to (wrongly) post ahead of the first.
         await wait(seconds: 0.5) { !posted.threadIds.isEmpty }
         XCTAssertEqual(posted.threadIds, [], "the second run's banner must wait for the first run's")
@@ -127,6 +136,8 @@ final class RunFinishedNotificationOffMainTests: XCTestCase {
         releaseFirst.signal()
         await wait(seconds: 2) { posted.threadIds.count == 2 }
         XCTAssertEqual(posted.threadIds, watched, "banners post once each, in callback order")
+        XCTAssertEqual(posted.eventSequences, publishedByRun.map(Optional.some),
+                       "a delayed outcome uses its own terminal event, not the latest sequence")
     }
 
     private func wait(seconds: TimeInterval, until condition: () -> Bool) async {
@@ -176,4 +187,5 @@ private final class GatherFlag: @unchecked Sendable {
 /// Thread ids of posted banners, appended on the main queue.
 private final class PostLog {
     var threadIds: [String] = []
+    var eventSequences: [String?] = []
 }

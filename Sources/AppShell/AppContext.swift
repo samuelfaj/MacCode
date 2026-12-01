@@ -1342,7 +1342,9 @@ public final class AppContext {
                     MaterialWakeCoordinator.shared.muteTerminalWake(runId: rid.value.uuidString.lowercased())
                 }
                 EventBus.shared.publish(kind: kind, payload: kind == .agentRunFailed ? failedPayload : agentRunPayload(threadId: tid, runId: rid, status: status))
-                EventBus.shared.publish(kind: .agentRunFinished, payload: agentRunPayload(threadId: tid, runId: rid, status: status))
+                let finishedEventSequence = EventBus.shared.publishReturningSequence(
+                    kind: .agentRunFinished, payload: agentRunPayload(threadId: tid, runId: rid, status: status)
+                )
                 // Flush any debounced usage for this run now that the run is done so
                 // the final token batch is never stranded in the accumulator.
                 self.finishPendingProviderUsage(runId: rid)
@@ -1383,7 +1385,8 @@ public final class AppContext {
                         title: chrome?.title,
                         phase: status,
                         isNestedWorker: inputs.isNestedWorker,
-                        finalMessageId: inputs.finalMessageId
+                        finalMessageId: inputs.finalMessageId,
+                        eventSeq: finishedEventSequence
                     ) {
                         let isFailureOrInterrupted = status == .failed || status == .interrupted
                         let isUserStop = status == .cancelled

@@ -1,6 +1,7 @@
 import XCTest
 import CoreModel
 import Persistence
+import SocketServer
 @testable import AppShell
 
 /// F5: the push bridge's hourly silent-wake budget and its two Live Activity rules.
@@ -431,7 +432,8 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
         for code in ["apns/timeout", "apns/request-error", "apns/TooManyRequests", "apns/ServiceUnavailable",
                      "apns/TooManyProviderTokenUpdates", "apns/status-429", "apns/status-503", "status-500",
                      "fcm/messaging/server-unavailable", "fcm/messaging/internal-error",
-                     "fcm/messaging/quota-exceeded"] {
+                     "fcm/messaging/quota-exceeded", "push/provider-unavailable-apns", "push/provider-unavailable-fcm",
+                     "apns/no-sender-configured", "messaging/no-sender-configured"] {
             XCTAssertTrue(PrivatePushDeliveryResult(delivered: false, errorCode: code, shouldDropSubscription: false).retryable, code)
         }
         for code: String? in ["apns/BadDeviceToken", "apns/Unregistered", "apns/BadPayload", "apns/status-400",
@@ -547,25 +549,38 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
         XCTAssertEqual(alert.data["state"], "completed")
     }
 
-    func testAlertDeltaUsesProvenOriginatingEventSeq() async throws {
+    func testDelayedCompletionUsesItsPublishedSequenceAndGroupedCompletionOmitsIt() async throws {
         let fixture = try makeFixture()
         try fixture.bindAlert()
         let bridge = fixture.makeBridge()
-        let content = RemoteCodeNotificationContent(
-            identifier: "thread.thread-1.completed",
-            title: "Thread finished",
-            body: "Run response is ready.",
-            categoryIdentifier: RemoteCodeNotificationContent.threadUpdateCategoryIdentifier,
-            threadIdentifier: "thread-1",
-            userInfo: ["threadId": "thread-1", "outcome": "completed", "eventSeq": "41"],
-            soundEnabled: false
-        )
+        let bus = EventBus()
+        let firstSequence = try XCTUnwrap(bus.publishReturningSequence(kind: .agentRunFinished, payload: .object([
+            "thread_id": .string("thread-1"), "run_id": .string("run-1")
+        ])))
+        let secondSequence = try XCTUnwrap(bus.publishReturningSequence(kind: .agentRunFinished, payload: .object([
+            "thread_id": .string("thread-2"), "run_id": .string("run-2")
+        ])))
+        let first = try XCTUnwrap(RemoteCodeNotificationContent.threadOutcome(
+            threadId: "thread-1", runId: "run-1", workspaceId: "ws-1", title: nil,
+            phase: .completed, eventSeq: firstSequence
+        ))
+        let second = try XCTUnwrap(RemoteCodeNotificationContent.threadOutcome(
+            threadId: "thread-2", runId: "run-2", workspaceId: "ws-1", title: nil,
+            phase: .completed, eventSeq: secondSequence
+        ))
 
-        await bridge.deliver(content)
+        await bridge.deliverThreadOutcomeRemote(first, phase: .completed)
+        let grouped = try XCTUnwrap(RemoteCodeNotificationContent.groupedOutcomes([first, second]))
+        await bridge.deliverThreadOutcomeRemote(grouped, phase: .completed)
 
-        let alert = try XCTUnwrap(fixture.api.requests.first { !$0.silent })
-        XCTAssertEqual(alert.data["seq"], "41")
-        XCTAssertEqual(alert.data["rc2_wm"], "42", "the current watermark stays a sync hint only")
+        let alerts = fixture.api.requests.filter { !$0.silent }
+        XCTAssertEqual(alerts.count, 2)
+        let firstAlert = try XCTUnwrap(alerts.first)
+        let originalEvent = try XCTUnwrap(bus.snapshot().recent.first { $0.payload.objectValue?["run_id"]?.stringValue == "run-1" })
+        XCTAssertEqual(firstAlert.data["seq"], String(originalEvent.seq))
+        XCTAssertNotEqual(firstAlert.data["seq"], String(bus.currentSeq))
+        XCTAssertEqual(firstAlert.data["rc2_wm"], "42", "the current watermark stays a sync hint only")
+        XCTAssertNil(alerts.last?.data["seq"], "a grouped alert cannot claim one run's revision")
     }
 
     func testTransientResultReplaysOriginalKeyButPermanentResultDoesNot() async throws {
