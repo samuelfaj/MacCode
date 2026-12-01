@@ -21,6 +21,24 @@ final class DistillACPColdCatalogTests: XCTestCase {
         XCTAssertEqual((worker["params"] as? [String: Any])?["modelId"] as? String, "chatgpt/gpt-6-luna")
     }
 
+    func testAutoUsesItsRoutedWorkerInsteadOfValidatingTheSavedManualWorkerOnOpenAndResume() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (binary, log) = try writeHarness(root: root, models: ["auto"], initialModels: ["auto"])
+        let client = try DistillACPClient(binary: binary.path, cwd: root.path, tagProcess: false)
+        defer { client.stop() }
+        _ = try await client.initialize()
+        let manualWorker = "chatgpt/gpt-6-luna"
+        _ = try await client.newSession(cwd: root.path, modelId: "auto", reasoningModel: manualWorker)
+        _ = try await client.loadSession(sessionId: "existing-session", cwd: root.path, modelId: "auto", reasoningModel: manualWorker)
+        let calls = try recorded(log)
+        XCTAssertEqual(calls.compactMap { $0["method"] as? String }, ["initialize", "session/new", "session/load"])
+        for call in calls.dropFirst() {
+            let params = try XCTUnwrap(call["params"] as? [String: Any])
+            XCTAssertEqual((params["_meta"] as? [String: Any])?["modelId"] as? String, "auto")
+        }
+    }
+
     func test_missingAutoExplainsSetupWithoutSelectingAConcreteModel() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

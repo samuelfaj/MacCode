@@ -885,6 +885,14 @@ public final class DistillACPClient: @unchecked Sendable {
         return try await resolveSelectedModels([value], catalog: catalog)[value]
     }
 
+    private func resolveSessionModels(main: String?, worker: String?) async throws -> (String?, String?) {
+        let main = main?.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Auto chooses its worker from the account route, not the saved manual selection.
+        let worker = main == "auto" ? nil : worker?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = try await resolveSelectedModels([main, worker].compactMap { $0 }.filter { !$0.isEmpty })
+        return (main.flatMap { resolved[$0] }, worker.flatMap { resolved[$0] })
+    }
+
     private func takeGuestCatalogRecovery() -> (@Sendable () async throws -> Bool)? {
         lock.withLock {
             defer { guestCatalogRecovery = nil }
@@ -1111,12 +1119,9 @@ public final class DistillACPClient: @unchecked Sendable {
         reasoningModelSelectionSupported: Bool = true,
         rules: String? = nil
     ) async throws -> DistillACPSessionOpenResult {
-        let requestedMain = modelId?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let requestedWorker = reasoningModel?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let selections = [requestedMain, reasoningModelSelectionSupported ? requestedWorker : nil].compactMap { $0 }.filter { !$0.isEmpty }
-        let resolved = try await resolveSelectedModels(selections)
-        let modelId = requestedMain.flatMap { resolved[$0] ?? ($0.isEmpty ? nil : $0) }
-        let reasoningModel = requestedWorker.map { resolved[$0] ?? $0 }
+        let (modelId, reasoningModel) = try await resolveSessionModels(
+            main: modelId, worker: reasoningModelSelectionSupported ? reasoningModel : nil
+        )
         let result = try await requestJSONObject(
             method: "session/new",
             params: Self.sessionOpenParams(
@@ -1188,12 +1193,9 @@ public final class DistillACPClient: @unchecked Sendable {
         reasoningModelEffortSelection: AgentEffortSelection? = nil,
         reasoningModelSelectionSupported: Bool = true
     ) async throws -> DistillACPSessionOpenResult {
-        let requestedMain = modelId?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let requestedWorker = reasoningModel?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let selections = [requestedMain, reasoningModelSelectionSupported ? requestedWorker : nil].compactMap { $0 }.filter { !$0.isEmpty }
-        let resolved = try await resolveSelectedModels(selections)
-        let modelId = requestedMain.flatMap { resolved[$0] ?? ($0.isEmpty ? nil : $0) }
-        let reasoningModel = requestedWorker.map { resolved[$0] ?? $0 }
+        let (modelId, reasoningModel) = try await resolveSessionModels(
+            main: modelId, worker: reasoningModelSelectionSupported ? reasoningModel : nil
+        )
         let params = Self.sessionOpenParams(
             cwd: sessionCwd(cwd),
             mcpServers: sessionMCPServers(),
