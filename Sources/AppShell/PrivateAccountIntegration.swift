@@ -49,9 +49,22 @@ public struct PrivatePushDeliveryResult: Codable, Equatable, Sendable {
     public let delivered: Bool
     public let errorCode: String?
     public let shouldDropSubscription: Bool
+    public let providerHTTPStatus: Int?
+    public let providerRetryable: Bool?
+
+    init(delivered: Bool, errorCode: String?, shouldDropSubscription: Bool,
+         providerHTTPStatus: Int? = nil, providerRetryable: Bool? = nil) {
+        self.delivered = delivered
+        self.errorCode = errorCode
+        self.shouldDropSubscription = shouldDropSubscription
+        self.providerHTTPStatus = providerHTTPStatus
+        self.providerRetryable = providerRetryable
+    }
 
     var retryable: Bool {
         guard !delivered, !shouldDropSubscription else { return false }
+        if let providerRetryable { return providerRetryable }
+        if let providerHTTPStatus { return isRetryableHTTPStatus(providerHTTPStatus) }
         // A provider answer with no code is not proof of a permanent failure;
         // keep the wake instead of discarding it on an unknown shape.
         guard let errorCode else { return true }

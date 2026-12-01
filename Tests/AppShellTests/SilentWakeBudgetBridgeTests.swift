@@ -451,7 +451,11 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
         let fixture = try makeFixture()
         try fixture.bindAlert()
         let bridge = fixture.makeBridge()
-        fixture.api.script([.notDelivered, .delivered])
+        let unavailable = try JSONDecoder().decode(PrivatePushDeliveryResult.self, from: Data(
+            #"{"delivered":false,"errorCode":"apns/NewProviderReason","providerHTTPStatus":503,"providerRetryable":true,"shouldDropSubscription":false}"#.utf8
+        ))
+        XCTAssertEqual(unavailable.providerHTTPStatus, 503)
+        fixture.api.script([.result(unavailable), .delivered])
 
         let delivered = await bridge.deliver(try visibleContent())
 
@@ -736,6 +740,7 @@ final class SilentWakeRecordingAPI: PrivateAccountAPI, @unchecked Sendable {
         case delivered
         /// The backend answered without delivering (`delivered: false`, no throw).
         case notDelivered
+        case result(PrivatePushDeliveryResult)
         case permanent
         /// The call throws.
         case fail
@@ -834,6 +839,8 @@ final class SilentWakeRecordingAPI: PrivateAccountAPI, @unchecked Sendable {
         switch answer {
         case .delivered:
             break
+        case .result(let result):
+            return result
         case .permanent:
             return PrivatePushDeliveryResult(delivered: false, errorCode: "apns/BadPayload", shouldDropSubscription: false)
         case .notDelivered:
