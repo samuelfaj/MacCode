@@ -7937,6 +7937,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         messagePageLoadState = .idle
         timeline = AssistantTimelineState()
         resetTimelineUpdateTick()
+        if distillLive != nil { distillLive = nil }
         }
         reloadThreads()
         onThreadLifecycle?(.deleted(orderedIDs))
@@ -8007,6 +8008,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         transcriptReadingStartID = nil
         planNotes = ""
         subagentActivity = .empty
+        if distillLive != nil { distillLive = nil }
         reloadQueuedMessages()
         reloadCheckpoints()
     }
