@@ -891,6 +891,12 @@ class FakeRouter: CommandRouting, TerminalCommandRouting {
         stopAgentRunCallCount += 1
         stoppedAgentThreads.append(thread)
     }
+    var stoppedIfCurrent: [(AgentThreadID, AgentRunID)] = []
+    var stopIfCurrentResult = true
+    func stopAgentRunIfCurrent(thread: AgentThreadID, expectedRunID: AgentRunID) throws -> Bool {
+        stoppedIfCurrent.append((thread, expectedRunID))
+        return stopIfCurrentResult
+    }
     var activeAgentRuns: [AgentThreadID: AgentActiveRunSnapshot] = [:]
     var activeAgentDelegations: [AgentThreadID: AgentActiveDelegationSnapshot] = [:]
     func activeAgentRun(thread: AgentThreadID) throws -> AgentActiveRunSnapshot? {
@@ -2895,6 +2901,34 @@ final class DispatcherTests: XCTestCase {
 
         XCTAssertEqual(router.stoppedAgentThreads, router.threadStore.map(\.id),
                        "agent.run.stop must be thread-scoped so macOS and iOS Stop Chat can stop Codex or Claude runs regardless of where the run started")
+    }
+
+    @MainActor
+    func test_agentRunStopIfCurrentFencesExpectedRunAndReportsNoMatch() async throws {
+        let router = FakeRouter()
+        let thread = AgentThread(workspaceId: nil, title: "fenced", provider: .codex, model: "test-model")
+        router.threadStore = [thread]
+        let expected = AgentRunID()
+        let params: [String: JSONValue] = [
+            "thread_id": .string(thread.id.value.uuidString),
+            "expected_run_id": .string(expected.value.uuidString),
+        ]
+
+        let matched = await JSONRPCDispatcher(router: router).dispatch(JSONRPCRequest(
+            jsonrpc: "2.0", id: .number(1), method: "agent.run.stop_if_current", params: params
+        ))
+        XCTAssertEqual(matched.result?.objectValue?["stopped"], .bool(true))
+        XCTAssertEqual(router.stoppedIfCurrent.map { $0.0 }, [thread.id],
+                       "the fenced stop must carry the thread that owns the expected run")
+        XCTAssertEqual(router.stoppedIfCurrent.map { $0.1 }, [expected],
+                       "the fenced stop must carry the exact expected run id")
+
+        router.stopIfCurrentResult = false
+        let stale = await JSONRPCDispatcher(router: router).dispatch(JSONRPCRequest(
+            jsonrpc: "2.0", id: .number(2), method: "agent.run.stop_if_current", params: params
+        ))
+        XCTAssertEqual(stale.result?.objectValue?["stopped"], .bool(false),
+                       "a stale expected run must report failure instead of stopping the current run")
     }
 
     @MainActor

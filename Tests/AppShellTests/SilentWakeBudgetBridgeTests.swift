@@ -428,13 +428,144 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
     }
 
     func testRetryPolicyDistinguishesAPNsTransportFromRegistrationFailures() {
-        for code in ["apns/timeout", "apns/request-error", "apns/TooManyRequests", "apns/ServiceUnavailable"] {
+        for code in ["apns/timeout", "apns/request-error", "apns/TooManyRequests", "apns/ServiceUnavailable",
+                     "apns/TooManyProviderTokenUpdates", "apns/status-429", "apns/status-503", "status-500",
+                     "fcm/messaging/server-unavailable", "fcm/messaging/internal-error",
+                     "fcm/messaging/quota-exceeded"] {
             XCTAssertTrue(PrivatePushDeliveryResult(delivered: false, errorCode: code, shouldDropSubscription: false).retryable, code)
         }
-        for code: String? in ["apns/BadDeviceToken", "apns/Unregistered", "apns/BadPayload", nil] {
+        for code: String? in ["apns/BadDeviceToken", "apns/Unregistered", "apns/BadPayload", "apns/status-400",
+                              "fcm/messaging/registration-token-not-registered"] {
             XCTAssertFalse(PrivatePushDeliveryResult(delivered: false, errorCode: code, shouldDropSubscription: false).retryable)
         }
+        XCTAssertTrue(PrivatePushDeliveryResult(delivered: false, errorCode: nil, shouldDropSubscription: false).retryable,
+                      "an unknown provider shape is not proof of a permanent failure")
         XCTAssertFalse(PrivatePushDeliveryResult(delivered: false, errorCode: "apns/timeout", shouldDropSubscription: true).retryable)
+    }
+
+    func testVisibleAlertRetriesTransientProviderResultWithOneKey() async throws {
+        // WHY: the backend answers HTTP 200 with `delivered: false` when APNs
+        // throttles; that must not drop the visible completion banner.
+        let fixture = try makeFixture()
+        try fixture.bindAlert()
+        let bridge = fixture.makeBridge()
+        fixture.api.script([.notDelivered, .delivered])
+
+        let delivered = await bridge.deliver(try visibleContent())
+
+        XCTAssertTrue(delivered)
+        let visible = fixture.api.requests.filter { !$0.silent }
+        XCTAssertEqual(visible.count, 2)
+        XCTAssertEqual(Set(visible.map(\.idempotencyKey)).count, 1)
+    }
+
+    func testVisibleAlertDoesNotRetryPermanentProviderResult() async throws {
+        // WHY: a permanent rejection is the provider's final answer; replaying
+        // it only hammers the backend.
+        let fixture = try makeFixture()
+        try fixture.bindAlert()
+        let bridge = fixture.makeBridge()
+        fixture.api.script([.permanent, .delivered])
+
+        let delivered = await bridge.deliver(try visibleContent())
+
+        XCTAssertFalse(delivered)
+        XCTAssertEqual(fixture.api.requests.filter { !$0.silent }.count, 1)
+    }
+
+    func testVisibleAlertRetriesMalformedProviderResponse() async throws {
+        // WHY: an undecodable answer is not proof of permanent rejection; a
+        // retry must still get the banner through.
+        let fixture = try makeFixture()
+        try fixture.bindAlert()
+        let bridge = fixture.makeBridge()
+        fixture.api.script([.malformed, .delivered])
+
+        let delivered = await bridge.deliver(try visibleContent())
+
+        XCTAssertTrue(delivered)
+        XCTAssertEqual(fixture.api.requests.filter { !$0.silent }.count, 2)
+    }
+
+    func testVisibleAlertRetryStopsAfterRecipientRevocation() async throws {
+        // WHY: retries must revalidate the pairing; a revoked phone must not
+        // receive the second POST.
+        let fixture = try makeFixture()
+        try fixture.bindAlert(token: "v2-alert-token")
+        let bridge = fixture.makeBridge()
+        fixture.api.holdNextVisibleTransientCall()
+        let content = try visibleContent()
+
+        let delivery = Task { await bridge.deliver(content) }
+        await fixture.api.waitUntilHeld()
+        try fixture.targetStore.invalidate(
+            deviceId: "device-1", serverId: "server-1", purpose: .alert, environment: .sandbox
+        )
+        fixture.api.releaseHeld()
+
+        let delivered = await delivery.value
+        XCTAssertFalse(delivered)
+        XCTAssertEqual(fixture.api.requests.filter { !$0.silent }.count, 1,
+                       "the second attempt must not post to the revoked target")
+    }
+
+    func testVisibleFanoutIsNotBlockedByTheFirstWakeDrain() async throws {
+        // WHY: an iPhone wake is independent of the iPad banner. A slow drain
+        // for the first target must not delay the second target's alert.
+        ConnectionFeatureFlags.wakeOutboxEnabled = true
+        let fixture = try makeFixture()
+        try fixture.bindAlert()
+        try fixture.bindAlert("device-2", token: "apns-token-2")
+        let bridge = fixture.makeBridge()
+        fixture.api.holdNextSilentCall()
+        let content = try visibleContent()
+
+        let delivery = Task { await bridge.deliver(content) }
+        await fixture.api.waitUntilHeld()
+
+        let visibleTokens = Set(fixture.api.requests.filter { !$0.silent }.map(\.token))
+        XCTAssertEqual(visibleTokens, ["apns-token", "apns-token-2"],
+                       "both visible alerts must start while the first wake is still held")
+
+        fixture.api.releaseHeld()
+        _ = await delivery.value
+        await bridge.silentWakeOutboxForTests.flush()
+    }
+
+    func testAlertDeltaOmitsUnknownEventSeqAndKeepsWatermarkHint() async throws {
+        // WHY: the delivery-time watermark can belong to a newer event; a
+        // delayed completion must not claim it as its own revision.
+        let fixture = try makeFixture()
+        try fixture.bindAlert()
+        let bridge = fixture.makeBridge()
+
+        await bridge.deliver(try visibleContent())
+
+        let alert = try XCTUnwrap(fixture.api.requests.first { !$0.silent })
+        XCTAssertNil(alert.data["seq"])
+        XCTAssertEqual(alert.data["rc2_wm"], "42")
+        XCTAssertEqual(alert.data["state"], "completed")
+    }
+
+    func testAlertDeltaUsesProvenOriginatingEventSeq() async throws {
+        let fixture = try makeFixture()
+        try fixture.bindAlert()
+        let bridge = fixture.makeBridge()
+        let content = RemoteCodeNotificationContent(
+            identifier: "thread.thread-1.completed",
+            title: "Thread finished",
+            body: "Run response is ready.",
+            categoryIdentifier: RemoteCodeNotificationContent.threadUpdateCategoryIdentifier,
+            threadIdentifier: "thread-1",
+            userInfo: ["threadId": "thread-1", "outcome": "completed", "eventSeq": "41"],
+            soundEnabled: false
+        )
+
+        await bridge.deliver(content)
+
+        let alert = try XCTUnwrap(fixture.api.requests.first { !$0.silent })
+        XCTAssertEqual(alert.data["seq"], "41")
+        XCTAssertEqual(alert.data["rc2_wm"], "42", "the current watermark stays a sync hint only")
     }
 
     func testTransientResultReplaysOriginalKeyButPermanentResultDoesNot() async throws {
@@ -527,6 +658,12 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
         )
     }
 
+    private func visibleContent() throws -> RemoteCodeNotificationContent {
+        try XCTUnwrap(RemoteCodeNotificationContent.threadOutcome(
+            threadId: "thread-1", runId: "run-1", workspaceId: "ws-1", title: "Build fix", phase: .completed
+        ))
+    }
+
     /// Forced, so the 30 s bucket is not what is measured; the reason names the class.
     private func send(_ coalesceClass: MaterialWakeCoalesceClass, on bridge: PrivateNotificationBridge) async {
         await bridge.deliverSilentCatchUp(
@@ -587,6 +724,8 @@ final class SilentWakeRecordingAPI: PrivateAccountAPI, @unchecked Sendable {
         case permanent
         /// The call throws.
         case fail
+        /// The call answers a body the client cannot decode.
+        case malformed
         /// The call is recorded, then parked until `releaseHeld()`, then delivered.
         case hold
     }
@@ -609,9 +748,18 @@ final class SilentWakeRecordingAPI: PrivateAccountAPI, @unchecked Sendable {
     private var heldCall: CheckedContinuation<Void, Never>?
     private var heldWaiters: [CheckedContinuation<Void, Never>] = []
     private var released = false
+    private var holdNextSilent = false
+    private var holdNextVisibleTransient = false
 
     /// Every `deliverAlert` call so far, alert and silent, in call order.
     var requests: [Request] { lock.withLock { recorded } }
+
+    /// Parks the next silent send until `releaseHeld()` answers delivered.
+    func holdNextSilentCall() { lock.withLock { holdNextSilent = true } }
+
+    /// Parks the next visible send until `releaseHeld()`, then returns
+    /// `delivered: false` so the caller may retry it.
+    func holdNextVisibleTransientCall() { lock.withLock { holdNextVisibleTransient = true } }
 
     /// Answers for the next calls, one per call, in order.
     func script(_ answers: [Answer]) {
@@ -653,9 +801,20 @@ final class SilentWakeRecordingAPI: PrivateAccountAPI, @unchecked Sendable {
         idempotencyKey: String,
         silent: Bool
     ) async throws -> PrivatePushDeliveryResult {
-        let answer = lock.withLock { () -> Answer in
+        let (answer, parkSilent, parkVisibleTransient) = lock.withLock { () -> (Answer, Bool, Bool) in
             recorded.append(Request(title: title, token: pushToken, data: data, idempotencyKey: idempotencyKey, silent: silent))
-            return scripted.isEmpty ? .delivered : scripted.removeFirst()
+            let parkSilent = silent && holdNextSilent
+            if parkSilent { holdNextSilent = false }
+            let parkVisible = !silent && holdNextVisibleTransient
+            if parkVisible { holdNextVisibleTransient = false }
+            return (scripted.isEmpty ? .delivered : scripted.removeFirst(), parkSilent, parkVisible)
+        }
+        if parkSilent || parkVisibleTransient {
+            await parkUntilReleased()
+            if parkVisibleTransient {
+                return PrivatePushDeliveryResult(delivered: false, errorCode: "apns/throttled", shouldDropSubscription: false)
+            }
+            return PrivatePushDeliveryResult(delivered: true, errorCode: nil, shouldDropSubscription: false)
         }
         switch answer {
         case .delivered:
@@ -666,22 +825,28 @@ final class SilentWakeRecordingAPI: PrivateAccountAPI, @unchecked Sendable {
             return PrivatePushDeliveryResult(delivered: false, errorCode: "apns/throttled", shouldDropSubscription: false)
         case .fail:
             throw PrivateAccountAPIError.http(500)
+        case .malformed:
+            throw PrivateAccountAPIError.invalidResponse
         case .hold:
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                lock.lock()
-                if released {
-                    lock.unlock()
-                    continuation.resume()
-                } else {
-                    heldCall = continuation
-                    let waiters = heldWaiters
-                    heldWaiters.removeAll()
-                    lock.unlock()
-                    waiters.forEach { $0.resume() }
-                }
-            }
+            await parkUntilReleased()
         }
         return PrivatePushDeliveryResult(delivered: true, errorCode: nil, shouldDropSubscription: false)
+    }
+
+    private func parkUntilReleased() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if released {
+                lock.unlock()
+                continuation.resume()
+            } else {
+                heldCall = continuation
+                let waiters = heldWaiters
+                heldWaiters.removeAll()
+                lock.unlock()
+                waiters.forEach { $0.resume() }
+            }
+        }
     }
 
     func login(email: String, password: String) async throws -> PrivateAccountSession { session }

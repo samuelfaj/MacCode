@@ -89,6 +89,27 @@ final class ActiveRunProjectionLifecycleTests: XCTestCase {
         XCTAssertEqual(recorder.snapshots.last?.primaryRunId, runId)
     }
 
+    func testProjectionSequenceIncreasesWithEveryCapturedChange() async throws {
+        let runner = ControlledRunner()
+        let (coordinator, threadRepo, tmp) = try makeCoordinator(runner: runner, label: "projection-sequence")
+        let recorder = ProjectionRecorder()
+        coordinator.onActiveRunProjectionChanged = { projection, _ in recorder.append(projection) }
+        let first = AgentThread(title: "first-seq", provider: .codex, model: "fake-model")
+        let second = AgentThread(title: "second-seq", provider: .codex, model: "fake-model")
+        try threadRepo.upsert(first)
+        try threadRepo.upsert(second)
+        _ = try await coordinator.startRun(AgentRunRequest(
+            threadId: first.id, provider: .codex, model: "fake-model", cwd: tmp, prompt: "one"
+        ))
+        _ = try await coordinator.startRun(AgentRunRequest(
+            threadId: second.id, provider: .codex, model: "fake-model", cwd: tmp, prompt: "two"
+        ))
+        let sequences = recorder.snapshots.map(\.sequence)
+        XCTAssertGreaterThan(sequences.count, 1)
+        XCTAssertTrue(zip(sequences, sequences.dropFirst()).allSatisfy { $0.0 < $0.1 },
+                      "each captured projection needs a newer sequence so a delayed finish cannot be applied last")
+    }
+
     func testFailedPreRegistrationStartDoesNotPublishFalseActiveProjection() async throws {
         let (coordinator, threadRepo, tmp) = try makeCoordinator(runner: FailingRunner(), label: "failed-start")
         let thread = AgentThread(title: "fails", provider: .codex, model: "fake-model")

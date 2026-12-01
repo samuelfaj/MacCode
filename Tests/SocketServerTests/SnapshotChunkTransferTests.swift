@@ -39,6 +39,16 @@ private final class ChunkSnapshotFakeRouter: FakeRouter, ConnectionSnapshotRouti
     }
 }
 
+private final class LockedChunkChecks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var mismatchCount = 0
+    private var successCount = 0
+    var mismatches: Int { lock.lock(); defer { lock.unlock() }; return mismatchCount }
+    var successes: Int { lock.lock(); defer { lock.unlock() }; return successCount }
+    func noteMismatch() { lock.lock(); mismatchCount += 1; lock.unlock() }
+    func noteSuccess() { lock.lock(); successCount += 1; lock.unlock() }
+}
+
 private final class ChunkSnapshotAuth: DirectAuthProvider {
     private let acceptedTokens: Set<String>
     init(acceptedTokens: Set<String>) { self.acceptedTokens = acceptedTokens }
@@ -363,18 +373,157 @@ final class SnapshotChunkTransferTests: XCTestCase {
             digest: record.digest,
             ownerFingerprint: "owner"
         )
-        XCTAssertEqual(taken.sequence, 42)
+        guard case .committed(let committed) = taken else {
+            return XCTFail("first commit must be accepted")
+        }
+        XCTAssertEqual(committed.sequence, 42)
         XCTAssertEqual(cache.countForTests, 0)
 
-        // Second commit is fail-closed: transfer gone, no second adopt source.
-        XCTAssertThrowsError(try cache.takeForCommit(
+        // An identical retry replays the accepted receipt: the response may
+        // have been lost, so the client must not fetch a new baseline.
+        let replay = try cache.takeForCommit(
             transferId: record.transferId,
             snapshotId: "snap-commit",
             digest: record.digest,
             ownerFingerprint: "owner"
-        )) { error in
-            XCTAssertEqual(error as? SnapshotChunkTransferFailure, .transferUnknown)
+        )
+        guard case .replayed(let replayId, let replaySnapshot, let replaySequence) = replay else {
+            return XCTFail("identical retry must replay the accepted commit")
         }
+        XCTAssertEqual(replayId, record.transferId)
+        XCTAssertEqual(replaySnapshot, "snap-commit")
+        XCTAssertEqual(replaySequence, 42)
+        XCTAssertEqual(cache.countForTests, 0, "a replay must not restore or re-adopt the transfer")
+
+        // Diverging identity is still refused and does not consume the receipt.
+        XCTAssertThrowsError(try cache.takeForCommit(
+            transferId: record.transferId,
+            snapshotId: "snap-commit",
+            digest: String(repeating: "ab", count: 32),
+            ownerFingerprint: "owner"
+        )) { error in
+            XCTAssertEqual(error as? SnapshotChunkTransferFailure, .commitMismatch)
+        }
+        XCTAssertThrowsError(try cache.takeForCommit(
+            transferId: record.transferId,
+            snapshotId: "snap-commit",
+            digest: record.digest,
+            ownerFingerprint: "other-owner"
+        )) { error in
+            XCTAssertEqual(error as? SnapshotChunkTransferFailure, .identityMismatch)
+        }
+    }
+
+    func test_cache_commitReceipt_expiresAndStaysBounded() throws {
+        // WHY: the replay receipt must be short-lived and bounded; it may never
+        // become a long-term second adopt path for an old transfer.
+        var now: UInt64 = 1_000
+        let cache = SnapshotChunkTransferCache(
+            clock: { now },
+            ttlNanoseconds: 10_000,
+            commitReceiptTTLNanoseconds: 100,
+            maxTransfers: 2,
+            maxCachedBytes: 1024 * 1024
+        )
+        let record = try cache.insert(
+            frameBytes: Data("receipt-ttl".utf8),
+            ownerFingerprint: "owner",
+            connectionId: "c",
+            hostId: "h",
+            bootEpoch: 1,
+            snapshotId: "s",
+            sequence: 5,
+            generatedAtEpochMs: 1,
+            stateVersion: 3,
+            preferredChunkBytes: 8_192
+        ).record
+        _ = try cache.takeForCommit(
+            transferId: record.transferId,
+            snapshotId: record.snapshotId,
+            digest: record.digest,
+            ownerFingerprint: "owner"
+        )
+
+        now = 1_050
+        guard case .replayed(_, _, let sequence) = try cache.takeForCommit(
+            transferId: record.transferId,
+            snapshotId: record.snapshotId,
+            digest: record.digest,
+            ownerFingerprint: "owner"
+        ) else {
+            return XCTFail("the receipt must still replay inside its TTL")
+        }
+        XCTAssertEqual(sequence, 5)
+
+        now = 1_101
+        XCTAssertThrowsError(try cache.takeForCommit(
+            transferId: record.transferId,
+            snapshotId: record.snapshotId,
+            digest: record.digest,
+            ownerFingerprint: "owner"
+        )) { error in
+            XCTAssertEqual(error as? SnapshotChunkTransferFailure, .transferUnknown,
+                           "an expired receipt must fall back to fail-closed unknown")
+        }
+    }
+
+    func test_cache_concurrentFetchesKeepExactPayloadsAcrossCommit() throws {
+        // WHY: validating under the lock but encoding outside must return exact
+        // chunk bytes even while a commit removes the same transfer.
+        let cache = SnapshotChunkTransferCache()
+        let frame = Data((0..<1_000_000).map { UInt8($0 % 251) })
+        let record = try cache.insert(
+            frameBytes: frame,
+            ownerFingerprint: "owner",
+            connectionId: "c",
+            hostId: "h",
+            bootEpoch: 1,
+            snapshotId: "s",
+            sequence: 1,
+            generatedAtEpochMs: 1,
+            stateVersion: 3,
+            preferredChunkBytes: 64 * 1024
+        ).record
+        let expected = record.chunks
+        let checks = LockedChunkChecks()
+        let group = DispatchGroup()
+        let queue = DispatchQueue(label: "chunk.fetch.commit", attributes: .concurrent)
+        for index in 0..<min(expected.count, 8) {
+            group.enter()
+            queue.async {
+                defer { group.leave() }
+                guard let response = try? cache.fetchChunk(
+                    transferId: record.transferId,
+                    chunkIndex: index,
+                    ownerFingerprint: "owner"
+                ) else { return }
+                checks.noteSuccess()
+                if Data(base64Encoded: response.payloadBase64) != expected[index] {
+                    checks.noteMismatch()
+                }
+                if response.byteOffset != SnapshotChunkTransferRecord.byteOffset(
+                    forChunkIndex: index,
+                    chunkBytes: record.chunkBytes
+                ) {
+                    checks.noteMismatch()
+                }
+            }
+        }
+        group.enter()
+        queue.async {
+            defer { group.leave() }
+            // Let the concurrent readers reach the cache before removal.
+            Thread.sleep(forTimeInterval: 0.2)
+            _ = try? cache.takeForCommit(
+                transferId: record.transferId,
+                snapshotId: record.snapshotId,
+                digest: record.digest,
+                ownerFingerprint: "owner"
+            )
+        }
+        XCTAssertEqual(group.wait(timeout: .now() + 10), .success)
+        XCTAssertGreaterThan(checks.successes, 0, "fetch/commit must actually overlap")
+        XCTAssertEqual(checks.mismatches, 0)
     }
 
     func test_cache_commitExpiry_releasesTransferWithoutSequenceSource() throws {
@@ -728,7 +877,8 @@ final class SnapshotChunkTransferTests: XCTestCase {
         XCTAssertNil(commit["error"], "\(commit)")
         XCTAssertEqual((commit["result"] as? [String: Any])?["committed"] as? Bool, true)
 
-        // Single-flight: second commit cannot re-take the transfer.
+        // A lost commit response may be retried with the same identity: the
+        // receipt replays the accepted result without re-adopting or re-reading.
         let doubleCommit = try await rpc(
             port: port,
             id: "double-commit",
@@ -739,7 +889,13 @@ final class SnapshotChunkTransferTests: XCTestCase {
                 "digest": digest,
             ]
         )
-        XCTAssertEqual((doubleCommit["error"] as? [String: Any])?["code"] as? Int, -32041)
+        XCTAssertNil(doubleCommit["error"], "\(doubleCommit)")
+        let replayed = try XCTUnwrap(doubleCommit["result"] as? [String: Any])
+        XCTAssertEqual(replayed["committed"] as? Bool, true)
+        XCTAssertEqual(replayed["transferId"] as? String, transferId)
+        XCTAssertEqual(replayed["snapshotId"] as? String, snapshotId)
+        XCTAssertEqual((replayed["sequence"] as? NSNumber)?.int64Value, sequence)
+        XCTAssertEqual(router.snapshotReadCount, 2, "a commit replay must not read host state again")
     }
 
     @MainActor

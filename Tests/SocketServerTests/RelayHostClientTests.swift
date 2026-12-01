@@ -833,4 +833,47 @@ final class RelayHostClientTests: XCTestCase {
         for _ in 0..<300 where socket.closedCode == nil { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(socket.closedCode, 4401)
     }
+
+    func testInnerMuxOutboundQueue_shortStreamProgressesWhileBulkStreamHoldsItsShare() {
+        // WHY: a bulk download at its fair share must not pause a stream with a
+        // short response; the single writer takes one frame per stream per turn.
+        let queue = RelayInnerOutboundQueue()
+        let activeStreams = 2
+        var bulkFrames = 0
+        while !queue.isSaturated(stream: 1, activeStreams: activeStreams), bulkFrames < 10_000 {
+            queue.enqueue(
+                Data(repeating: UInt8(bulkFrames % 251), count: 32 * 1_024),
+                stream: 1
+            )
+            bulkFrames += 1
+        }
+        XCTAssertTrue(queue.isSaturated(stream: 1, activeStreams: activeStreams),
+                      "the bulk stream must stop reading at its fair share")
+        XCTAssertFalse(queue.isSaturated(stream: 2, activeStreams: activeStreams),
+                       "a stream without queued bytes must keep reading")
+        queue.enqueue(Data("short-response".utf8), stream: 2)
+        XCTAssertFalse(queue.isSaturated(stream: 2, activeStreams: activeStreams))
+        XCTAssertEqual(queue.dequeue(), Data(repeating: 0, count: 32 * 1_024))
+        XCTAssertEqual(queue.dequeue(), Data("short-response".utf8),
+                       "the short response follows one bulk frame, not the whole backlog")
+    }
+
+    func testInnerMuxOutboundQueue_preservesPerStreamOrderAndControlPriority() {
+        // WHY: fair scheduling must not reorder one stream's bytes, and a
+        // rejected OPEN's CLOSE may pass unrelated stream queues.
+        let queue = RelayInnerOutboundQueue()
+        XCTAssertTrue(queue.enqueue(Data([0x01]), stream: 7))
+        XCTAssertFalse(
+            queue.enqueue(Data([0x02]), stream: 7),
+            "a burst must share one writer wakeup instead of queuing a token per frame"
+        )
+        queue.beginDrain()
+        XCTAssertTrue(queue.enqueue(Data([0x03]), stream: 8))
+        XCTAssertTrue(queue.enqueueControl(Data([0x09])))
+        XCTAssertEqual(queue.dequeue(), Data([0x09]))
+        XCTAssertEqual(queue.dequeue(), Data([0x01]))
+        XCTAssertEqual(queue.dequeue(), Data([0x03]))
+        XCTAssertEqual(queue.dequeue(), Data([0x02]))
+        XCTAssertNil(queue.dequeue())
+    }
 }

@@ -766,7 +766,8 @@ final class AppIdentityNotificationTests: XCTestCase {
             XCTAssertEqual(data["thread_id"], "thread-1")
             XCTAssertEqual(data["workspace_id"], "ws-1")
             XCTAssertEqual(data["state"], "completed")
-            XCTAssertEqual(data["seq"], "42", "one wake carries the newest seq (connection watermark)")
+            XCTAssertNil(data["seq"], "delivery-time watermark is not the outcome's event seq")
+            XCTAssertEqual(data["rc2_wm"], "42", "the watermark remains a catch-up hint")
             XCTAssertLessThanOrEqual(data["preview"]?.utf16.count ?? 0, 160)
         }
     }
@@ -1216,6 +1217,100 @@ final class AppIdentityNotificationTests: XCTestCase {
         XCTAssertEqual(api.liveActivityRequests.count, 1,
                        "v2 capability on a different host must not disable this host's legacy fallback")
         XCTAssertTrue(api.liveActivityV2Deliveries.isEmpty)
+    }
+
+    func testAcceptanceTargetsKeepLegacyDeviceBesideV2Device() throws {
+        // WHY: protocol choice is per phone; one v2 device must not silence
+        // another phone that still uses the legacy Live Activity route.
+        let dir = NSTemporaryDirectory() + "RC2LiveActivityPerDevice-" + UUID().uuidString
+        let ctx = try AppContext(channel: .debug, appSupportOverride: dir)
+        let targetStore = PrivatePushTargetStore(repo: ctx.settingsRepo)
+        try targetStore.save(
+            pushToken: "legacy-push", pushTokenType: "apns",
+            liveActivityToken: "legacy-activity", deviceId: "legacy-device"
+        )
+        let v2 = PrivatePushTargetRecord(
+            deviceId: "v2-device", serverId: "server-1", purpose: .pushToStart,
+            environment: .sandbox, token: "start-token", contractVersion: 2,
+            capabilities: ["live_activity_v2"]
+        )
+        try targetStore.upsert(v2)
+        let bridge = PrivateNotificationBridge(
+            accountStore: PrivateAccountSessionStore(repo: ctx.settingsRepo),
+            pushTargetStore: targetStore
+        )
+
+        let targets = try bridge.acceptanceTargets(for: liveActivityStartDelivery())
+
+        XCTAssertEqual(targets.count, 2)
+        XCTAssertTrue(targets.contains(.v2(v2)))
+        XCTAssertTrue(targets.contains {
+            guard case .legacy(let target) = $0 else { return false }
+            return target.deviceId == "legacy-device" && target.liveActivityToken == "legacy-activity"
+        })
+    }
+
+    func testAcceptanceTargetsKeepTwoLegacyDevices() throws {
+        // WHY: two legacy phones each registered their own token; neither may
+        // take over the other's single storage slot.
+        let dir = NSTemporaryDirectory() + "RC2LiveActivityTwoLegacy-" + UUID().uuidString
+        let ctx = try AppContext(channel: .debug, appSupportOverride: dir)
+        let targetStore = PrivatePushTargetStore(repo: ctx.settingsRepo)
+        try targetStore.save(
+            pushToken: "legacy-push-1", pushTokenType: "apns",
+            liveActivityToken: "legacy-activity-1", deviceId: "legacy-1"
+        )
+        try targetStore.save(
+            pushToken: "legacy-push-2", pushTokenType: "apns",
+            liveActivityToken: "legacy-activity-2", deviceId: "legacy-2"
+        )
+        let bridge = PrivateNotificationBridge(
+            accountStore: PrivateAccountSessionStore(repo: ctx.settingsRepo),
+            pushTargetStore: targetStore
+        )
+
+        let targets = try bridge.acceptanceTargets(for: liveActivityStartDelivery())
+
+        let devices = Set(targets.compactMap { target -> String? in
+            guard case .legacy(let legacy) = target else { return nil }
+            return legacy.deviceId
+        })
+        XCTAssertEqual(devices, ["legacy-1", "legacy-2"])
+    }
+
+    func testAcceptanceTargetsDoNotDuplicateDeviceMigratedToV2() throws {
+        let dir = NSTemporaryDirectory() + "RC2LiveActivityMigrated-" + UUID().uuidString
+        let ctx = try AppContext(channel: .debug, appSupportOverride: dir)
+        let targetStore = PrivatePushTargetStore(repo: ctx.settingsRepo)
+        try targetStore.save(
+            pushToken: "legacy-push", pushTokenType: "apns",
+            liveActivityToken: "legacy-activity", deviceId: "device-1"
+        )
+        let v2 = PrivatePushTargetRecord(
+            deviceId: "device-1", serverId: "server-1", purpose: .pushToStart,
+            environment: .sandbox, token: "start-token", contractVersion: 2,
+            capabilities: ["live_activity_v2"]
+        )
+        try targetStore.upsert(v2)
+        let bridge = PrivateNotificationBridge(
+            accountStore: PrivateAccountSessionStore(repo: ctx.settingsRepo),
+            pushTargetStore: targetStore
+        )
+
+        XCTAssertEqual(try bridge.acceptanceTargets(for: liveActivityStartDelivery()), [.v2(v2)])
+    }
+
+    private func liveActivityStartDelivery() -> LiveActivitySyncDelivery {
+        LiveActivitySyncDelivery(
+            event: .start,
+            projection: PrivateLiveActivityProjectionV2(
+                statusLine: "1 active run", phase: .running, activeThreadCount: 1,
+                updatedAt: 900, sessionId: "server-1:8:3", hostId: "server-1",
+                epoch: "8", revision: 1
+            ),
+            activityGeneration: 3,
+            idempotencyKey: "activity.server-1.8.3.1.start"
+        )
     }
 
     func testConcurrentPush401ResponsesShareOneSessionRefreshAndRetryOnce() async throws {

@@ -183,11 +183,18 @@ public struct RemoteCodeNotificationContent: Equatable, Sendable {
                 identifierSuffix: "completed",
                 threadIdentifier: threadId
             )
-        case .failed, .interrupted:
+        case .failed:
             return (
                 title: L("Thread failed"),
                 body: L("Run ended with an error."),
                 identifierSuffix: "failed",
+                threadIdentifier: threadId
+            )
+        case .interrupted:
+            return (
+                title: L("Run interrupted"),
+                body: L("Run was stopped before finishing."),
+                identifierSuffix: "interrupted",
                 threadIdentifier: threadId
             )
         case .cancelled:
@@ -209,7 +216,8 @@ public struct RemoteCodeNotificationContent: Equatable, Sendable {
         title: String?,
         phase: AgentRunStatus,
         isNestedWorker: Bool = false,
-        finalMessageId: String? = nil
+        finalMessageId: String? = nil,
+        eventSeq: Int64? = nil
     ) -> RemoteCodeNotificationContent? {
         guard AgentAppPushPolicy.shouldNotifyThreadOutcome(
             phase: phase,
@@ -238,6 +246,10 @@ public struct RemoteCodeNotificationContent: Equatable, Sendable {
         if let finalMessageId, !finalMessageId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             userInfo["finalMessageId"] = finalMessageId
         }
+        // Only a caller holding the originating EventBus event passes this. The
+        // delivery path must never substitute the current watermark: grouping
+        // and retries can deliver an older outcome after a newer event.
+        if let eventSeq { userInfo["eventSeq"] = String(eventSeq) }
         if let workspaceId, !workspaceId.trimmingCharacters(in: .whitespaces).isEmpty {
             userInfo["workspaceId"] = workspaceId
         }
@@ -260,6 +272,10 @@ public struct RemoteCodeNotificationContent: Equatable, Sendable {
         threadTitle: String?,
         actionTitle: String,
         requestId: String,
+        runId: String? = nil,
+        profileID: String? = nil,
+        hostID: String? = nil,
+        bootEpoch: UInt64? = nil,
         isNestedWorker: Bool = false
     ) -> RemoteCodeNotificationContent? {
         guard AgentAppPushPolicy.shouldNotifyUserAction(isNestedWorker: isNestedWorker) else {
@@ -268,17 +284,29 @@ public struct RemoteCodeNotificationContent: Equatable, Sendable {
         _ = threadTitle
         _ = actionTitle
         let action = L("Action needed")
+        let trimmedRunId = runId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         var userInfo: [String: String] = [
             "threadId": threadId,
             "outcome": "attention",
             "requestId": requestId,
             "category": Self.threadUpdateCategoryIdentifier,
         ]
+        if !trimmedRunId.isEmpty { userInfo["runId"] = trimmedRunId }
+        if let profileID, !profileID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            userInfo["profileId"] = profileID
+        }
+        if let hostID, !hostID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            userInfo["hostId"] = hostID
+        }
+        if let bootEpoch { userInfo["bootEpoch"] = String(bootEpoch) }
         if let workspaceId, !workspaceId.trimmingCharacters(in: .whitespaces).isEmpty {
             userInfo["workspaceId"] = workspaceId
         }
+        let identifier = trimmedRunId.isEmpty
+            ? "thread.\(threadId).attention.\(requestId)"
+            : "run.\(trimmedRunId).attention.\(requestId)"
         return RemoteCodeNotificationContent(
-            identifier: "thread.\(threadId).attention.\(requestId)",
+            identifier: identifier,
             title: action,
             body: L("A run needs your attention."),
             categoryIdentifier: Self.threadUpdateCategoryIdentifier,
@@ -295,6 +323,9 @@ public struct RemoteCodeNotificationContent: Equatable, Sendable {
         userInfo.removeValue(forKey: "threadId")
         userInfo.removeValue(forKey: "runId")
         userInfo.removeValue(forKey: "finalMessageId")
+        // A grouped outcome has no single originating event, so it carries no
+        // per-thread delta sequence either.
+        userInfo.removeValue(forKey: "eventSeq")
         userInfo["activityDestination"] = "true"
         userInfo["outcome"] = "completed"
         userInfo["runIds"] = boundedRunIds(contents.compactMap { $0.userInfo["runId"] })

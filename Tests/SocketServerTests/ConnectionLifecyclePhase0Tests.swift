@@ -45,6 +45,31 @@ final class ConnectionLifecyclePhase0Tests: XCTestCase {
                        "the awakened handler must perform its final close and leave no accepted descriptor behind")
     }
 
+    @MainActor
+    func test_admissionActivationIsIdempotentSoRelayStreamsSurviveAListenerRetry() {
+        // WHY: relay traffic arrives on socketpair descriptors, not the TCP
+        // port, so admission opens before the bind. When another process holds
+        // the port, the supervisor retries the listener on this same instance;
+        // a second activation would bump the generation and drop every relay
+        // stream already admitted.
+        let server = DirectHTTPServer(
+            port: 1,
+            loopbackOnly: true,
+            dispatcher: JSONRPCDispatcher(router: FakeRouter()),
+            bootEpoch: 1
+        )
+        let first = server.activateAdmission()
+        var pair: [Int32] = [-1, -1]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair), 0)
+        defer { for fd in pair where fd >= 0 { Darwin.close(fd) } }
+        XCTAssertTrue(server.registerRelayConnection(fd: pair[0]))
+
+        XCTAssertEqual(server.activateAdmission(), first,
+                       "a listener retry must keep the generation its relay streams registered under")
+        XCTAssertEqual(server.acceptedSocketCountForTests, 1,
+                       "the admitted relay descriptor must survive the retry")
+    }
+
     func test_stopDuringInFlightHandler_gatesSendAndOwnerClosesOnceWithoutDescriptorReuse() throws {
         var descriptors: [Int32] = [0, 0]
         XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors), 0)

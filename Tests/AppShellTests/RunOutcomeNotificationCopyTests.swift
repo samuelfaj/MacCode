@@ -232,16 +232,50 @@ final class RunOutcomeNotificationCopyTests: XCTestCase {
                        "external notification copy must stay generic and avoid thread titles")
     }
 
-    func testInterruptedMapsToFailedCopy() {
-        // interrupted = provider crash/OOM; semantically an error, not a user stop.
+    func testInterruptedHasOwnCopyAndOutcome() {
+        // interrupted is recoverable (relaunch/provider abort); mapping it to
+        // failed made the banner and remote delta lose that distinction.
         let content = RemoteCodeNotificationContent.threadOutcome(
             threadId: "t6",
             title: "T",
             phase: .interrupted
         )
-        XCTAssertEqual(content?.title, "Thread failed",
-                       "interrupted (provider crash) maps to failed copy, not cancelled, because the user did not stop it")
-        XCTAssertEqual(content?.userInfo["outcome"], "failed")
+        XCTAssertEqual(content?.title, "Run interrupted",
+                       "interrupted must not claim a hard error the user cannot tell apart from a failure")
+        XCTAssertEqual(content?.userInfo["outcome"], "interrupted")
+        XCTAssertEqual(content?.identifier, "thread.t6.interrupted")
+    }
+
+    func testAttentionOccurrenceKeyIncludesRunAndAuthorityFields() {
+        let content = RemoteCodeNotificationContent.userActionNeeded(
+            threadId: "thread-1",
+            workspaceId: "ws-1",
+            threadTitle: nil,
+            actionTitle: "Approve",
+            requestId: "req-1",
+            runId: "run-1",
+            profileID: "profile-1",
+            hostID: "host-1",
+            bootEpoch: 7
+        )
+        XCTAssertEqual(content?.identifier, "run.run-1.attention.req-1",
+                       "a recycled provider request id in another run must not reuse the occurrence")
+        XCTAssertEqual(content?.userInfo["runId"], "run-1")
+        XCTAssertEqual(content?.userInfo["profileId"], "profile-1")
+        XCTAssertEqual(content?.userInfo["hostId"], "host-1")
+        XCTAssertEqual(content?.userInfo["bootEpoch"], "7")
+    }
+
+    func testAttentionWithoutAuthorityKeepsOpenOnlyPayload() {
+        let content = RemoteCodeNotificationContent.userActionNeeded(
+            threadId: "thread-2",
+            threadTitle: nil,
+            actionTitle: "Approve",
+            requestId: "req-2"
+        )
+        XCTAssertEqual(content?.identifier, "thread.thread-2.attention.req-2")
+        XCTAssertNil(content?.userInfo["profileId"])
+        XCTAssertNil(content?.userInfo["bootEpoch"])
     }
 
     func testPreferencesFilterByKindAndMutedWorkspace() {

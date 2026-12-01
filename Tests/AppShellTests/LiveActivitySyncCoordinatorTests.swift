@@ -600,6 +600,102 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         XCTAssertTrue(try store.pending().isEmpty)
     }
 
+    func testStartBeforeDeviceRegistrationWaitsThenDeliversTheSameStartOnce() async throws {
+        // WHY: the route answers 404 `push_device_not_found` when a start
+        // reaches it before the phone's own registration created the device
+        // row. That answer is a temporary dependency: dropping the only start
+        // loses the card, because later heartbeats cannot create it.
+        let tmp = NSTemporaryDirectory() + "rc2-live-activity-outbox-registration-" + UUID().uuidString
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: tmp).run()
+        let store = LiveActivityAcceptanceOutboxStore(settings: SettingsRepository(db: db))
+        let clock = ManualOutboxClock(now: Date(timeIntervalSince1970: 6_000))
+        let scheduler = ManualOutboxScheduler()
+        let start = makeDelivery(event: .start, generation: 6, revision: 1)
+        let sender = ScriptedOutboxSender(
+            failures: [
+                start.idempotencyKey: (
+                    PrivateAccountAPIError.httpCoded(404, code: "push_device_not_found"), 1
+                )
+            ]
+        )
+        let outbox = LiveActivityAcceptanceOutbox(
+            store: store,
+            now: { clock.read() },
+            retryDelay: { _ in 10 },
+            schedule: { delay, callback in scheduler.schedule(delay, callback) },
+            send: { record in try await sender.send(record) }
+        )
+
+        try outbox.accept(start, targets: [makeTarget(for: start)])
+        await outbox.flush()
+        XCTAssertEqual(try store.pending().map(\.delivery.idempotencyKey), [start.idempotencyKey],
+                       "a start refused before the device registers must stay queued")
+
+        clock.advance(by: 10)
+        await outbox.flush()
+        XCTAssertEqual(sender.attempts, [start.idempotencyKey, start.idempotencyKey],
+                       "the same durable start must be retried once the device row exists")
+        XCTAssertTrue(try store.pending().isEmpty)
+    }
+
+    func testRevokedPairingStopsNewTargetsAndQueuedReplayForThatDevice() async throws {
+        // WHY: revoking an iPhone on the Mac must stop new cards and any unit
+        // already queued for it, while the other phone of the same account keeps
+        // receiving. A queued unit must never replay under another account.
+        let tmp = NSTemporaryDirectory() + "rc2-live-activity-revoked-owner-" + UUID().uuidString
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: tmp).run()
+        let settings = SettingsRepository(db: db)
+        let targetStore = PrivatePushTargetStore(repo: settings)
+        let trust = DeviceTrustRepository(db: db)
+        let codeA = try trust.createPairingCode()
+        let (deviceA, _) = try XCTUnwrap(try trust.redeemPairingCode(codeA.code, deviceName: "A"))
+        let codeB = try trust.createPairingCode()
+        let (deviceB, _) = try XCTUnwrap(try trust.redeemPairingCode(codeB.code, deviceName: "B"))
+        let ownerA = LocalAuthAdapter.opaqueAuthorizedOwnerFingerprint(stableIdentity: "token:\(deviceA.tokenHash)")
+        let ownerB = LocalAuthAdapter.opaqueAuthorizedOwnerFingerprint(stableIdentity: "token:\(deviceB.tokenHash)")
+        func record(deviceId: String, owner: String) -> PrivatePushTargetRecord {
+            PrivatePushTargetRecord(
+                deviceId: deviceId, serverId: "server-1", purpose: .pushToStart,
+                environment: .sandbox, token: "token-\(deviceId)",
+                contractVersion: 2, capabilities: ["live_activity_v2"],
+                accountID: "user-1", pairingOwner: owner
+            )
+        }
+        let targetA = record(deviceId: "device-a", owner: ownerA)
+        let targetB = record(deviceId: "device-b", owner: ownerB)
+        try targetStore.upsert(targetA)
+        try targetStore.upsert(targetB)
+        let accountStore = PrivateAccountSessionStore(repo: settings)
+        accountStore.save(PrivateAccountSession(
+            accessToken: "access", refreshToken: "refresh",
+            user: PrivateAccountUser(
+                daysRemaing: 30, daysRemaining: 30, email: "owner@example.com",
+                id: "user-1", subscribed: true
+            )
+        ))
+        let bridge = PrivateNotificationBridge(accountStore: accountStore, pushTargetStore: targetStore)
+        let delivery = makeDelivery(event: .start, generation: 1, revision: 1)
+        let devices = { (targets: [LiveActivityAcceptanceTarget]) -> Set<String> in
+            Set(targets.compactMap { target in
+                guard case .v2(let record) = target else { return nil }
+                return record.deviceId
+            })
+        }
+        XCTAssertEqual(devices(try bridge.acceptanceTargets(for: delivery)), ["device-a", "device-b"])
+
+        try trust.revoke(id: deviceA.id)
+
+        XCTAssertEqual(devices(try bridge.acceptanceTargets(for: delivery)), ["device-b"],
+                       "a revoked pairing must receive no new card while the other phone keeps its target")
+        let queuedForA = LiveActivityAcceptanceRecord(delivery: delivery, target: .v2(targetA))
+        do {
+            _ = try await bridge.sendLiveActivityAcceptance(queuedForA)
+            XCTFail("a unit queued before the revoke must not be delivered")
+        } catch {
+            XCTAssertEqual(error as? LiveActivityAcceptanceOutboxError, .targetNotOwned)
+        }
+    }
+
     func testTerminalProjectionBypassesBlackHoledStartAndRetiresItAfterAck() async throws {
         let tmp = NSTemporaryDirectory() + "rc2-live-activity-outbox-terminal-" + UUID().uuidString
         let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: tmp).run()
@@ -2137,9 +2233,16 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
                 activityGeneration: UInt64(generation),
                 idempotencyKey: "activity.server-1.7.\(generation).1.update.\(huge.prefix(16))"
             )
-            try outbox.accept(delivery, targets: [
+            // One row already exceeds the whole byte budget, so this transition
+            // cannot become durable: accept must say so instead of confirming it.
+            XCTAssertThrowsError(try outbox.accept(delivery, targets: [
                 makeTarget(for: delivery, token: "tok-\(generation)-\(huge.prefix(8))")
-            ])
+            ])) { error in
+                guard let outboxError = error as? LiveActivityAcceptanceOutboxError,
+                      case .transitionNotDurable = outboxError else {
+                    return XCTFail("unexpected error \(error)")
+                }
+            }
         }
         let pending = try store.pending()
         let encoded = try JSONEncoder().encode(pending).count
@@ -2266,6 +2369,352 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
             [delivery.idempotencyKey],
             "the accepted delivery must be durable in a readable snapshot"
         )
+    }
+
+    func testExpiredPendingRecordIsNotResentAfterRetention() async throws {
+        // WHY: retention is a product promise. A record that outlived it must not
+        // still reach the backend when a late retry tick or network recovery runs.
+        let tmp = NSTemporaryDirectory() + "rc2-la-retention-retry-" + UUID().uuidString
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: tmp).run()
+        let clock = ManualOutboxClock(now: Date(timeIntervalSince1970: 10_000))
+        let store = LiveActivityAcceptanceOutboxStore(
+            settings: SettingsRepository(db: db),
+            now: { clock.read() },
+            limits: LiveActivityAcceptanceOutboxLimits(
+                recordRetention: 60,
+                recordCap: 8,
+                encodedByteCap: 64 * 1024
+            )
+        )
+        let scheduler = ManualOutboxScheduler()
+        let end = makeDelivery(event: .end, generation: 3, revision: 1)
+        let sender = ScriptedOutboxSender(
+            failures: [end.idempotencyKey: (PrivateAccountAPIError.http(503), .max)]
+        )
+        let outbox = LiveActivityAcceptanceOutbox(
+            store: store,
+            now: { clock.read() },
+            retryDelay: { _ in 10 },
+            schedule: { delay, callback in scheduler.schedule(delay, callback) },
+            send: { record in try await sender.send(record) }
+        )
+
+        try outbox.accept(end, targets: [makeTarget(for: end)])
+        await outbox.flush()
+        XCTAssertEqual(sender.attempts, [end.idempotencyKey])
+
+        clock.advance(by: 3_600)
+        scheduler.fireAll()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        await outbox.flush()
+
+        XCTAssertEqual(sender.attempts, [end.idempotencyKey],
+                       "an expired record must not be delivered by a retry tick")
+    }
+
+    func testCompactionDoesNotConfirmATransitionItCouldNotKeep() async throws {
+        // WHY: under a hard cap the coordinator used to advance presence even when
+        // compaction dropped one device's row; that device then never got the
+        // start it was counted for. Superseding historical work stays routine.
+        let tmp = NSTemporaryDirectory() + "rc2-la-compaction-loss-" + UUID().uuidString
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: tmp).run()
+        let clock = ManualOutboxClock(now: Date(timeIntervalSince1970: 11_000))
+        let store = LiveActivityAcceptanceOutboxStore(
+            settings: SettingsRepository(db: db),
+            now: { clock.read() },
+            limits: LiveActivityAcceptanceOutboxLimits(
+                recordRetention: 10_000,
+                recordCap: 1,
+                encodedByteCap: 64 * 1024
+            )
+        )
+        let scheduler = ManualOutboxScheduler()
+        let outbox = LiveActivityAcceptanceOutbox(
+            store: store,
+            now: { clock.read() },
+            retryDelay: { _ in 10 },
+            schedule: { delay, callback in scheduler.schedule(delay, callback) },
+            send: { _ in throw OutboxTestError.responseLost }
+        )
+
+        let oldUpdate = makeDelivery(event: .update, generation: 4, revision: 1)
+        let latestUpdate = makeDelivery(event: .update, generation: 4, revision: 2)
+        XCTAssertNoThrow(try outbox.accept(oldUpdate, targets: [makeTarget(for: oldUpdate)]))
+        XCTAssertNoThrow(
+            try outbox.accept(latestUpdate, targets: [makeTarget(for: latestUpdate)]),
+            "coalescing a superseded update is last-write-wins, not a lost transition"
+        )
+
+        let start = makeDelivery(event: .start, generation: 5, revision: 1)
+        XCTAssertThrowsError(try outbox.accept(start, targets: [
+            makeTarget(for: start, deviceId: "device-a"),
+            makeTarget(for: start, deviceId: "device-b"),
+        ])) { error in
+            guard let outboxError = error as? LiveActivityAcceptanceOutboxError,
+                  case .transitionNotDurable = outboxError else {
+                return XCTFail("unexpected error \(error)")
+            }
+        }
+    }
+
+    func testKeepaliveHeartbeatKeepsPendingMaterialUrgency() throws {
+        // WHY: a question waiting out an outage must still be first delivered with
+        // APNs priority 10. A heartbeat may replace its content, never its urgency.
+        let tmp = NSTemporaryDirectory() + "rc2-la-keepalive-urgency-" + UUID().uuidString
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: tmp).run()
+        let clock = ManualOutboxClock(now: Date(timeIntervalSince1970: 12_000))
+        let store = LiveActivityAcceptanceOutboxStore(
+            settings: SettingsRepository(db: db),
+            now: { clock.read() }
+        )
+        let question = makeDelivery(event: .update, generation: 5, revision: 2)
+        var heartbeat = makeDelivery(event: .update, generation: 5, revision: 3)
+        heartbeat.urgency = "keepalive"
+        try store.enqueue(question, targets: [makeTarget(for: question)])
+        try store.enqueue(heartbeat, targets: [makeTarget(for: heartbeat)])
+
+        let pending = try store.pending()
+        XCTAssertEqual(pending.count, 1)
+        XCTAssertEqual(pending.first?.delivery.projection.revision, 3,
+                       "the newest content still wins")
+        XCTAssertNotEqual(pending.first?.delivery.urgency, "keepalive",
+                          "a material change not yet delivered keeps priority 10")
+    }
+
+    func testSecondDeviceLearnedMidRunGetsTheSameGenerationStart() async throws {
+        // WHY: a device learned after the start only had update work, so it could
+        // spend the whole run without a card. The re-assert repeats the same
+        // backend start slot per device: B opens one, A never gets a second card.
+        let recorder = DeliveryRecorder()
+        let sync = LiveActivitySyncCoordinator(
+            serverId: "server-1",
+            bootEpoch: 2,
+            registerToken: { _ in },
+            deliver: { delivery in await recorder.append(delivery) },
+            heartbeatIntervalNanoseconds: 60_000_000_000_000
+        )
+        let run = ("10000000-0000-0000-0000-000000000001", "20000000-0000-0000-0000-000000000001")
+        let deviceA = PrivatePushTargetRecord(
+            deviceId: "device-a", serverId: "server-1", purpose: .pushToStart,
+            environment: .sandbox, token: "start-a", contractVersion: 2,
+            capabilities: ["live_activity_v2"]
+        )
+        let deviceB = PrivatePushTargetRecord(
+            deviceId: "device-b", serverId: "server-1", purpose: .pushToStart,
+            environment: .sandbox, token: "start-b", contractVersion: 2,
+            capabilities: ["live_activity_v2"]
+        )
+
+        try sync.submitTokenRegistration(deviceA)
+        sync.submit(active([run]), cause: .started, now: Date(timeIntervalSince1970: 100))
+        await sync.flush()
+
+        try sync.submitTokenRegistration(deviceB)
+        // First barrier finishes the registration, the second one processes the
+        // completion command it queues.
+        await sync.flush()
+        await sync.flush()
+
+        let deliveries = recorder.deliveries
+        XCTAssertEqual(deliveries.map(\.event), [.start, .start])
+        XCTAssertEqual(deliveries.map(\.activityGeneration), [1, 1],
+                       "a late device joins the running generation instead of opening a new one")
+        XCTAssertEqual(deliveries[1].idempotencyKey, deliveries[0].idempotencyKey,
+                       "the repeated start is the same backend slot per device, not a second card")
+
+        sync.submitHeartbeat(now: Date(timeIntervalSince1970: 130))
+        await sync.flush()
+        XCTAssertEqual(recorder.deliveries.last?.event, .update)
+        XCTAssertEqual(Set(recorder.deliveries.map(\.activityGeneration)), [1])
+    }
+
+    func testFailedEndForOneRunIsNotFoldedIntoTheNextRunsStart() async throws {
+        // WHY: when A's end never reached the outbox, B used to be sent as an
+        // update of A's generation: A's result vanished and B never started.
+        let recorder = DeliveryRecorder()
+        let endAttempts = DeliveryAttemptCounter()
+        let sync = LiveActivitySyncCoordinator(
+            serverId: "server-1",
+            bootEpoch: 3,
+            deliver: { delivery in
+                if delivery.event == .end, endAttempts.count < 3 {
+                    _ = endAttempts.increment()
+                    throw OutboxTestError.responseLost
+                }
+                await recorder.append(delivery)
+            },
+            heartbeatIntervalNanoseconds: 60_000_000_000_000,
+            deliveryMaxAttempts: 3,
+            deliveryRetryDelayNanoseconds: { _ in 0 }
+        )
+        let first = ("10000000-0000-0000-0000-000000000001", "20000000-0000-0000-0000-000000000001")
+        let second = ("10000000-0000-0000-0000-000000000002", "20000000-0000-0000-0000-000000000002")
+
+        sync.submit(active([first]), cause: .started, now: Date(timeIntervalSince1970: 10))
+        await sync.flush()
+        sync.submit(active([]), cause: .finished(.completed), now: Date(timeIntervalSince1970: 11))
+        await sync.flush()
+        XCTAssertEqual(recorder.deliveries.map(\.event), [.start],
+                       "the first end did not cross")
+
+        sync.submit(active([second]), cause: .started, now: Date(timeIntervalSince1970: 12))
+        await sync.flush()
+
+        XCTAssertEqual(recorder.deliveries.map(\.event), [.start, .end, .start],
+                       "the stranded end must cross before the next generation opens")
+        XCTAssertEqual(recorder.deliveries.map(\.activityGeneration), [1, 1, 2],
+                       "the new run gets its own generation instead of updating A")
+        XCTAssertEqual(recorder.deliveries[1].projection.statusLine, "Finished",
+                       "the retried end still reports how the first run ended")
+        XCTAssertNotEqual(recorder.deliveries[1].idempotencyKey,
+                          recorder.deliveries[2].idempotencyKey)
+    }
+
+    func testLongRemoteRunRollsGenerationBeforeActivityLifetime() async {
+        // WHY: a remotely owned card has no iOS-side rollover, so the host has to
+        // close the generation near the ActivityKit limit and open a successor.
+        let recorder = DeliveryRecorder()
+        let sync = LiveActivitySyncCoordinator(
+            serverId: "server-1",
+            bootEpoch: 4,
+            deliver: { delivery in await recorder.append(delivery) },
+            heartbeatIntervalNanoseconds: 60_000_000_000_000
+        )
+        let run = ("10000000-0000-0000-0000-000000000001", "20000000-0000-0000-0000-000000000001")
+        let started = Date(timeIntervalSince1970: 1_000)
+
+        sync.submit(active([run]), cause: .started, now: started)
+        await sync.flush()
+        let nearLifetime = started.addingTimeInterval(
+            LiveActivitySyncCoordinator.maximumActivityLifetimeSeconds + 1
+        )
+        sync.submitHeartbeat(now: nearLifetime)
+        await sync.flush()
+
+        XCTAssertEqual(recorder.deliveries.map(\.event), [.start, .end, .start])
+        XCTAssertEqual(recorder.deliveries.map(\.activityGeneration), [1, 1, 2])
+        XCTAssertEqual(recorder.deliveries.last?.projection.activeThreadCount, 1,
+                       "the successor opens with the still-active work")
+
+        sync.submitHeartbeat(now: nearLifetime.addingTimeInterval(30))
+        await sync.flush()
+        XCTAssertEqual(recorder.deliveries.last?.event, .update)
+        XCTAssertEqual(recorder.deliveries.last?.activityGeneration, 2)
+    }
+
+    func testLaunchCorrectionRetriesUntilTheOutboxAcceptsIt() async {
+        // WHY: the boot correction used to be attempted once and forgotten, so a
+        // storage or targeting failure left the prior card open until the next boot.
+        let recorder = DeliveryRecorder()
+        let attempts = DeliveryAttemptCounter()
+        let sync = LiveActivitySyncCoordinator(
+            serverId: "server-1",
+            bootEpoch: 5,
+            initialActivityGeneration: 5,
+            deliver: { delivery in
+                if delivery.event == .end, attempts.count < 3 {
+                    _ = attempts.increment()
+                    throw OutboxTestError.persistence
+                }
+                await recorder.append(delivery)
+            },
+            heartbeatIntervalNanoseconds: 60_000_000_000_000,
+            deliveryMaxAttempts: 3,
+            deliveryRetryDelayNanoseconds: { _ in 0 }
+        )
+
+        sync.submit(active([]), cause: .launchReconciliation, now: Date(timeIntervalSince1970: 300))
+        await sync.flush()
+        XCTAssertTrue(recorder.deliveries.isEmpty, "the correction did not reach the outbox")
+
+        sync.submitHeartbeat(now: Date(timeIntervalSince1970: 400))
+        await sync.flush()
+
+        XCTAssertEqual(recorder.deliveries.map(\.event), [.end])
+        XCTAssertEqual(recorder.deliveries.first?.reconcilesPriorSessions, true,
+                       "the retried correction still closes the prior session")
+        XCTAssertEqual(recorder.deliveries.first?.activityGeneration, 6)
+    }
+
+    func testRegistrationIsRetriedWithoutANewPhonePublication() async throws {
+        // WHY: the phone's local ACK is not the backend's. A transient HTTPS
+        // failure used to leave the backend without the token until the phone
+        // published it again.
+        let attempts = DeliveryAttemptCounter()
+        let registrations = TargetRegistrationRecorder()
+        let sync = LiveActivitySyncCoordinator(
+            serverId: "server-1",
+            bootEpoch: 6,
+            registerToken: { target in
+                if attempts.count < 2 {
+                    _ = attempts.increment()
+                    throw OutboxTestError.responseLost
+                }
+                _ = attempts.increment()
+                registrations.append(target)
+            },
+            deliver: { _ in },
+            heartbeatIntervalNanoseconds: 60_000_000_000_000,
+            registrationRetryDelayNanoseconds: { _ in 0 }
+        )
+        let target = PrivatePushTargetRecord(
+            deviceId: "device-1", serverId: "server-1", purpose: .pushToStart,
+            environment: .sandbox, token: "start-1", contractVersion: 2,
+            capabilities: ["live_activity_v2"]
+        )
+
+        _ = try sync.submitTokenRegistration(target)
+        await sync.flush()
+
+        XCTAssertEqual(attempts.count, 3)
+        XCTAssertEqual(registrations.targets.map(\.token), ["start-1"])
+    }
+
+    func testSlowRegistrationForOneDeviceDoesNotDelayAnotherDevicesEnd() async throws {
+        // WHY: a registration is per device. Awaiting device A's HTTPS call inside
+        // the single mailbox used to delay every other device's lifecycle event.
+        let recorder = DeliveryRecorder()
+        let gate = TokenRegistrationGate()
+        let deviceARegistrations = DeliveryAttemptCounter()
+        let sync = LiveActivitySyncCoordinator(
+            serverId: "server-1",
+            bootEpoch: 7,
+            registerToken: { target in
+                if target.deviceId == "device-a", deviceARegistrations.increment() > 1 {
+                    await gate.waitForRelease()
+                }
+            },
+            deliver: { delivery in await recorder.append(delivery) },
+            heartbeatIntervalNanoseconds: 60_000_000_000_000
+        )
+        let run = ("10000000-0000-0000-0000-000000000001", "20000000-0000-0000-0000-000000000001")
+        let deviceA = PrivatePushTargetRecord(
+            deviceId: "device-a", serverId: "server-1", purpose: .pushToStart,
+            environment: .sandbox, token: "start-a", contractVersion: 2,
+            capabilities: ["live_activity_v2"]
+        )
+        let deviceB = PrivatePushTargetRecord(
+            deviceId: "device-b", serverId: "server-1", purpose: .pushToStart,
+            environment: .sandbox, token: "start-b", contractVersion: 2,
+            capabilities: ["live_activity_v2"]
+        )
+
+        try sync.submitTokenRegistration(deviceA)
+        try sync.submitTokenRegistration(deviceB)
+        sync.submit(active([run]), cause: .started, now: Date(timeIntervalSince1970: 10))
+        await sync.flush()
+        XCTAssertEqual(recorder.deliveries.map(\.event), [.start])
+
+        try sync.submitTokenRegistration(deviceA)
+        sync.submit(active([]), cause: .finished(.completed), now: Date(timeIntervalSince1970: 11))
+        let deliveredEnd = await Self.waitUntil(timeout: 1.0) {
+            recorder.deliveries.contains { $0.event == .end }
+        }
+        XCTAssertTrue(deliveredEnd,
+                      "device A's parked registration must not hold device B's end")
+
+        gate.release()
+        await sync.flush()
     }
 
     private static func waitUntil(

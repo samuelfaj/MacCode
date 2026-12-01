@@ -51,13 +51,45 @@ public struct PrivatePushDeliveryResult: Codable, Equatable, Sendable {
     public let shouldDropSubscription: Bool
 
     var retryable: Bool {
-        guard !delivered, !shouldDropSubscription, let errorCode else { return false }
-        let reason = (errorCode.lowercased().split(separator: "/").last.map(String.init) ?? "")
-            .filter { $0 != "_" && $0 != "-" }
-        return ["timeout", "requesttimeout", "requesttimedout", "requesterror", "requestfailed",
-                "throttled", "toomanyrequests", "internalservererror", "serviceunavailable",
-                "shutdown", "idletimeout", "429", "500", "502", "503", "504"].contains(reason)
+        guard !delivered, !shouldDropSubscription else { return false }
+        // A provider answer with no code is not proof of a permanent failure;
+        // keep the wake instead of discarding it on an unknown shape.
+        guard let errorCode else { return true }
+        let reason = Self.normalizedReason(errorCode)
+        if let status = Self.statusCode(in: reason) { return isRetryableHTTPStatus(status) }
+        return Self.transientReasons.contains(reason)
     }
+
+    /// Backend reasons arrive as `apns/TooManyRequests`, `apns/status-503`, or
+    /// `fcm/messaging/server-unavailable`; compare the provider-qualified tail.
+    private static func normalizedReason(_ errorCode: String) -> String {
+        (errorCode.lowercased().split(separator: "/").last.map(String.init) ?? "")
+            .replacingOccurrences(of: "_", with: "")
+            .replacingOccurrences(of: "-", with: "")
+    }
+
+    /// The backend substitutes `status-NNN` when APNs returns no JSON `reason`.
+    /// Those numbers must use the same HTTP retry rule as thrown responses.
+    private static func statusCode(in reason: String) -> Int? {
+        let digits: Substring
+        if reason.hasPrefix("status"), reason.count > "status".count {
+            digits = reason.dropFirst("status".count)
+        } else if !reason.isEmpty, reason.allSatisfy(\.isNumber) {
+            digits = reason[...]
+        } else {
+            return nil
+        }
+        guard !digits.isEmpty, digits.allSatisfy(\.isNumber) else { return nil }
+        return Int(digits)
+    }
+
+    private static let transientReasons: Set<String> = [
+        "timeout", "requesttimeout", "requesttimedout", "requesterror", "requestfailed",
+        "throttled", "toomanyrequests", "toomanyprovidertokenupdates",
+        "internalservererror", "internalerror", "internalserviceerror",
+        "serviceunavailable", "serverunavailable", "unavailable", "shutdown", "idletimeout",
+        "quotaexceeded", "resourceexhausted", "429", "500", "502", "503", "504",
+    ]
 }
 
 // MARK: - Live Activity push content-state contract (host <-> iOS)
@@ -485,6 +517,10 @@ public extension PrivateAccountAPI {
 public enum PrivateAccountAPIError: Error, Equatable {
     case invalidResponse
     case http(Int)
+    /// A 404 whose body names the backend's machine-readable `code`. The status
+    /// alone cannot tell a device row that is not created yet
+    /// (`push_device_not_found`) from a token the route will never accept again.
+    case httpCoded(Int, code: String?)
     /// 409 with the backend's machine-readable `code`, so callers never guess why it conflicted.
     case conflict(code: String?)
 }
@@ -550,32 +586,23 @@ public final class URLSessionPrivateAccountAPI: PrivateAccountAPI, @unchecked Se
             let silent: Bool?
             let title: String
         }
-        // Same Idempotency-Key on every attempt, so a retry cannot double-send.
-        return try await retryingTransientFailures(
-            delays: [1, 3],
-            retryError: { error in
-                if let apiError = error as? PrivateAccountAPIError, case .http(let code) = apiError {
-                    return isRetryableHTTPStatus(code)
-                }
-                return isTransientNetworkError(error)
-            }
-        ) {
-            try await request(
-                path: "/v1/private/push-notification/alert",
-                method: "POST",
-                accessToken: accessToken,
-                body: Body(
-                    body: body,
-                    data: data.isEmpty ? nil : data,
-                    pushToken: pushToken,
-                    pushTokenType: pushTokenType,
-                    silent: silent ? true : nil,
-                    title: title
-                ),
-                idempotencyKey: idempotencyKey,
-                timeout: silent ? SilentWakeDeliveryPolicy.requestTimeoutSeconds : nil
-            )
-        }
+        // One HTTP attempt here. Callers own retries so they can revalidate the
+        // account, pairing and push token before replaying the same key.
+        return try await request(
+            path: "/v1/private/push-notification/alert",
+            method: "POST",
+            accessToken: accessToken,
+            body: Body(
+                body: body,
+                data: data.isEmpty ? nil : data,
+                pushToken: pushToken,
+                pushTokenType: pushTokenType,
+                silent: silent ? true : nil,
+                title: title
+            ),
+            idempotencyKey: idempotencyKey,
+            timeout: silent ? SilentWakeDeliveryPolicy.requestTimeoutSeconds : nil
+        )
     }
 
     public func deliverLiveActivity(
@@ -691,9 +718,16 @@ public final class URLSessionPrivateAccountAPI: PrivateAccountAPI, @unchecked Se
     }
 
     static func failure(status: Int, body: Data) -> PrivateAccountAPIError {
-        guard status == 409 else { return .http(status) }
+        // A 409 always carries its code. A 404 keeps the code too, because the
+        // backend answers `push_device_not_found` before it creates the device
+        // row; any other status stays a bare code so existing callers keep
+        // matching `.http`.
+        guard status == 409 || status == 404 else { return .http(status) }
         struct ErrorBody: Decodable { let code: String? }
-        return .conflict(code: (try? JSONDecoder().decode(ErrorBody.self, from: body))?.code)
+        let code = (try? JSONDecoder().decode(ErrorBody.self, from: body))?.code
+        guard status != 409 else { return .conflict(code: code) }
+        guard let code, !code.isEmpty else { return .http(status) }
+        return .httpCoded(status, code: code)
     }
 }
 
@@ -925,6 +959,9 @@ public struct PrivatePushTargetRecord: Codable, Equatable, Sendable {
 public final class PrivatePushTargetStore: @unchecked Sendable {
     private let repo: SettingsRepository
     private let key = "private.push.target"
+    /// Per-device legacy targets. `key` stays the most recently registered one
+    /// for older readers; this list lets two legacy devices keep receiving.
+    private let legacyTargetsKey = "private.push.targets.legacy.v2"
     private let recordsKey = "private.push.targets.v2"
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
@@ -939,6 +976,67 @@ public final class PrivatePushTargetStore: @unchecked Sendable {
     private func loadLegacy() throws -> PrivatePushTarget? {
         guard let json = try repo.get(key), !json.isEmpty else { return nil }
         return try decoder.decode(PrivatePushTarget.self, from: Data(json.utf8))
+    }
+
+    /// Current pairing-owner fingerprints; an explicit owner absent here is revoked.
+    func eligiblePairingOwners() throws -> Set<String> {
+        try Self.lock.withLock { try eligiblePairingOwnersUnlocked() }
+    }
+
+    /// Legacy Live Activity targets that can receive this host's acceptance
+    /// push. A revoked pairing owner fails closed, as it already does for alerts.
+    func liveActivityLegacyTargets(hostID: String?) throws -> [PrivatePushTarget] {
+        try Self.lock.withLock {
+            let owners = try eligiblePairingOwnersUnlocked()
+            return try legacyTargetsUnlocked().filter { target in
+                guard let token = target.liveActivityToken,
+                      !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+                guard target.serverID == nil || target.serverID == hostID else { return false }
+                guard let owner = target.pairingOwner else { return true }
+                return owners.contains(owner)
+            }
+        }
+    }
+
+    private func legacyTargetsUnlocked() throws -> [PrivatePushTarget] {
+        var merged = try loadLegacyTargetsUnlocked()
+        if let current = try loadLegacy(), !merged.contains(where: { $0 == current }) {
+            merged.append(current)
+        }
+        var byDevice: [String: PrivatePushTarget] = [:]
+        for target in merged {
+            byDevice[target.deviceId ?? "token:\(target.pushToken)"] = target
+        }
+        return byDevice.values.sorted {
+            if $0.updatedAt != $1.updatedAt { return $0.updatedAt < $1.updatedAt }
+            return ($0.deviceId ?? "") < ($1.deviceId ?? "")
+        }
+    }
+
+    private func eligiblePairingOwnersUnlocked() throws -> Set<String> {
+        Set(try repo.pairedDevices().filter {
+            $0.revokedAt == nil && JSONRPCDispatcher.isAuthorized(method: "private.push_token.update", grantedCapabilities: $0.capabilities)
+                && JSONRPCDispatcher.isAuthorized(method: "agent.thread.list", grantedCapabilities: $0.capabilities)
+        }.map { LocalAuthAdapter.opaqueAuthorizedOwnerFingerprint(stableIdentity: "token:\($0.tokenHash)") })
+    }
+
+    private func loadLegacyTargetsUnlocked() throws -> [PrivatePushTarget] {
+        guard let json = try repo.get(legacyTargetsKey), !json.isEmpty else { return [] }
+        return try decoder.decode([PrivatePushTarget].self, from: Data(json.utf8))
+    }
+
+    private func saveLegacyTargetsUnlocked(_ targets: [PrivatePushTarget]) throws {
+        let data = try encoder.encode(targets)
+        try repo.set(legacyTargetsKey, String(decoding: data, as: UTF8.self))
+    }
+
+    /// The same phone re-registering replaces its own legacy row; a second
+    /// device keeps its row instead of taking over the single slot.
+    private static func sameLegacyTarget(_ lhs: PrivatePushTarget, _ rhs: PrivatePushTarget) -> Bool {
+        if let left = lhs.deviceId, !left.isEmpty, let right = rhs.deviceId, !right.isEmpty {
+            return left == right
+        }
+        return lhs.pushToken == rhs.pushToken
     }
 
     /// Persists the legacy single-device push target used by alert + Live Activity
@@ -982,14 +1080,25 @@ public final class PrivatePushTargetStore: @unchecked Sendable {
         )
         let data = try encoder.encode(target)
         try repo.set(key, String(decoding: data, as: UTF8.self))
+        var legacyTargets = try loadLegacyTargetsUnlocked()
+        legacyTargets.removeAll { Self.sameLegacyTarget($0, target) }
+        legacyTargets.append(target)
+        try saveLegacyTargetsUnlocked(legacyTargets)
     }
 
     public func clear() {
-        Self.lock.withLock { try? repo.set(key, "") }
+        Self.lock.withLock {
+            try? repo.set(key, "")
+            try? repo.set(legacyTargetsKey, "")
+        }
     }
 
     func clearLegacy(ifCurrent target: PrivatePushTarget) throws {
         try Self.lock.withLock {
+            var legacyTargets = try loadLegacyTargetsUnlocked()
+            let removed = legacyTargets.contains(target)
+            legacyTargets.removeAll { $0 == target }
+            if removed { try saveLegacyTargetsUnlocked(legacyTargets) }
             if try loadLegacy() == target { try repo.set(key, "") }
         }
     }
@@ -1083,10 +1192,7 @@ public final class PrivatePushTargetStore: @unchecked Sendable {
             func eligible(_ owner: String?) throws -> Bool {
                 guard let owner else { return true }
                 if currentOwners == nil {
-                    currentOwners = Set(try repo.pairedDevices().filter {
-                        $0.revokedAt == nil && JSONRPCDispatcher.isAuthorized(method: "private.push_token.update", grantedCapabilities: $0.capabilities)
-                            && JSONRPCDispatcher.isAuthorized(method: "agent.thread.list", grantedCapabilities: $0.capabilities)
-                    }.map { LocalAuthAdapter.opaqueAuthorizedOwnerFingerprint(stableIdentity: "token:\($0.tokenHash)") })
+                    currentOwners = try eligiblePairingOwnersUnlocked()
                 }
                 return currentOwners?.contains(owner) == true
             }
@@ -1396,6 +1502,12 @@ private actor PrivatePushSessionRefresher {
 
 public final class PrivateNotificationBridge: @unchecked Sendable {
     private static let log = Logger(subsystem: "io.remotecode.app", category: "private-push")
+    /// `userInfo` key set by a builder that can prove the originating EventBus
+    /// sequence. Delivery never substitutes the current watermark: grouping and
+    /// retries can deliver an older outcome after a newer event.
+    static let eventSeqUserInfoKey = "eventSeq"
+    /// The visible retry budget. The same idempotency key is reused per target.
+    private static let alertRetryDelays: [TimeInterval] = [1, 3]
     private let accountStore: PrivateAccountSessionStore
     private let pushTargetStore: PrivatePushTargetStore
     private let api: PrivateAccountAPI
@@ -1565,7 +1677,12 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         do {
             guard let session = try accountStore.loadForDelivery(), session.user.subscribed else { return false }
             return try !alertTargets(session).isEmpty
-        } catch { return true } // Let delivery surface the failure instead of acknowledging the notice.
+        } catch {
+            // A failed target read cannot deliver a push either. Suppressing the
+            // phone's own local alert on an unproven target would leave the
+            // user with no alert at all.
+            return false
+        }
     }
 
     private func alertTargets(_ session: PrivateAccountSession) throws -> [PrivatePushTarget] {
@@ -1593,16 +1710,19 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         alertData["threadIdentifier"] = content.threadIdentifier
         alertData["soundEnabled"] = content.soundEnabled ? "true" : "false"
         alertData["idempotencyKey"] = content.identifier
-        let watermark = connectionHintLock.withLock { connectionHintSources }.watermark?()
         let delta = PushConnectionHints.delta(
             threadId: content.userInfo["threadId"],
             workspaceId: content.userInfo["workspaceId"],
             state: content.userInfo["outcome"],
             kind: "thread_update",
             preview: content.body,
-            seq: watermark
+            seq: content.userInfo[Self.eventSeqUserInfoKey]
         )
         let deliveryData = await withConnectionHints(alertData.merging(delta) { current, _ in current })
+        // A single target has no fan-out to protect; awaiting its drain keeps
+        // delivery deterministic. With several targets, each wake is persisted
+        // before the next alert and the drain is awaited once after the fan-out.
+        let waitForWakeDrain = targets.count == 1
         var deliveredToAll = true
         for target in targets {
             var data = deliveryData
@@ -1619,23 +1739,63 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
             let key = target.recipient.map { "alert." + AgentMessageTransport.bodySHA256Hex($0.lanePrefix + "|" + content.identifier) } ?? content.identifier
             var delivered = false
             do {
-                let result = try await sessionRefresher.perform(session: session) { accessToken in
-                    guard try self.alertTargets(session).contains(target) else { throw SilentWakeOutboxError.discarded }
-                    return try await self.api.deliverAlert(accessToken: accessToken, title: content.title, body: content.body,
-                        data: targetData, pushToken: target.pushToken, pushTokenType: target.pushTokenType,
-                        idempotencyKey: key, silent: false)
-                }
+                let result = try await deliverAlertRevalidating(
+                    session: session, target: target, title: content.title, body: content.body,
+                    data: targetData, idempotencyKey: key
+                )
                 delivered = result.delivered
-                if result.shouldDropSubscription { try pushTargetStore.retireAlert(target) }
             } catch {
                 Self.log.error("Private push delivery failed: \(String(describing: error), privacy: .public)")
             }
             deliveredToAll = deliveredToAll && delivered
             await deliverSilentCatchUp(session: session, target: target,
                 hostHint: content.userInfo["workspaceId"] ?? content.identifier, force: !delivered,
-                payload: SilentCatchUpV1(reason: "catch_up"), coalesceClass: .other, delta: delta)
+                payload: SilentCatchUpV1(reason: "catch_up"), coalesceClass: .other, delta: delta,
+                waitForDrain: waitForWakeDrain)
         }
+        if !waitForWakeDrain { await silentWakeOutbox.flush() }
         return deliveredToAll
+    }
+
+    /// Replays a visible alert only while the account, pairing and push token
+    /// still resolve to `target` and the provider answer is transient. Every
+    /// attempt reuses `idempotencyKey`, so one banner can be produced.
+    private func deliverAlertRevalidating(
+        session: PrivateAccountSession,
+        target: PrivatePushTarget,
+        title: String,
+        body: String,
+        data: [String: String],
+        idempotencyKey: String
+    ) async throws -> PrivatePushDeliveryResult {
+        for attempt in 0...Self.alertRetryDelays.count {
+            if Task.isCancelled { throw CancellationError() }
+            if attempt > 0 {
+                let delay = Self.alertRetryDelays[attempt - 1]
+                try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            }
+            do {
+                let result = try await sessionRefresher.perform(session: session) { accessToken in
+                    guard try self.alertTargets(session).contains(target) else { throw SilentWakeOutboxError.discarded }
+                    return try await self.api.deliverAlert(accessToken: accessToken, title: title, body: body,
+                        data: data, pushToken: target.pushToken, pushTokenType: target.pushTokenType,
+                        idempotencyKey: idempotencyKey, silent: false)
+                }
+                if result.shouldDropSubscription { try pushTargetStore.retireAlert(target) }
+                guard !result.delivered, result.retryable, attempt < Self.alertRetryDelays.count else { return result }
+            } catch {
+                guard isRetryableAlertDeliveryError(error), attempt < Self.alertRetryDelays.count else { throw error }
+            }
+        }
+        throw CancellationError()
+    }
+
+    private func isRetryableAlertDeliveryError(_ error: Error) -> Bool {
+        if case PrivateAccountAPIError.http(let code) = error {
+            return isRetryableHTTPStatus(code) || code == 408
+        }
+        if let apiError = error as? PrivateAccountAPIError, apiError == .invalidResponse { return true }
+        return isTransientNetworkError(error)
     }
 
     /// Last admitted 30-second bucket per recipient and class.
@@ -1820,7 +1980,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
 
     private func deliverSilentCatchUp(session: PrivateAccountSession, target: PrivatePushTarget, hostHint: String,
                                       force: Bool, payload: SilentCatchUpV1, coalesceClass: MaterialWakeCoalesceClass,
-                                      delta: [String: String]) async {
+                                      delta: [String: String], waitForDrain: Bool = true) async {
         let now = Date()
         let recipient = target.recipient
         let sources = connectionHintLock.withLock { connectionHintSources }
@@ -1848,7 +2008,9 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         if recipient != nil, ConnectionFeatureFlags.wakeOutboxEnabled {
             do {
                 try silentWakeOutbox.accept(record)
-                if deferred == nil { await silentWakeOutbox.flush() }
+                // The record is durable before this returns. Flushing waits on
+                // every in-flight lane, so an alert fan-out must not await it.
+                if deferred == nil, waitForDrain { await silentWakeOutbox.flush() }
             } catch { Self.log.error("Silent wake persistence failed: \(String(describing: error), privacy: .public)") }
             return
         }
@@ -1894,8 +2056,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
             }
         } catch {
             HostWakeMetrics.shared.increment(.silentFailed)
-            if case PrivateAccountAPIError.http(let code) = error, isRetryableHTTPStatus(code) || code == 408 { throw error }
-            if isTransientNetworkError(error) || error as? SilentWakeOutboxError == .missingSessionOrTarget { throw error }
+            if isRetryableAlertDeliveryError(error) || error as? SilentWakeOutboxError == .missingSessionOrTarget { throw error }
             throw SilentWakeOutboxError.discarded
         }
         delivered = result.delivered
@@ -1950,6 +2111,17 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         guard target.supportsLiveActivityV2,
               let session = accountStore.load(),
               session.user.subscribed else { throw PrivateAccountAPIError.invalidResponse }
+        // Never bind a token for another account or for a pairing the user
+        // revoked. A nil account/owner predates those fields on disk; the phone
+        // republishes such a record with both on its next registration.
+        if let accountID = target.accountID, accountID != session.user.id {
+            throw PrivateAccountAPIError.http(403)
+        }
+        if let owner = target.pairingOwner {
+            guard try pushTargetStore.eligiblePairingOwners().contains(owner) else {
+                throw LiveActivityAcceptanceOutboxError.targetNotOwned
+            }
+        }
 
         let tokenKind: PrivateLiveActivityV2TokenKind
         switch target.purpose {
@@ -1983,7 +2155,6 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         }
     }
 
-
     /// Compatibility wrapper for callers outside the durable acceptance outbox.
     public func deliverLiveActivity(_ delivery: LiveActivitySyncDelivery) async {
         do {
@@ -2001,11 +2172,21 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
     public func acceptanceTargets(
         for delivery: LiveActivitySyncDelivery
     ) throws -> [LiveActivityAcceptanceTarget] {
+        // A record carries the account and pairing owner that registered it.
+        // Selecting or replaying it under another account (A -> B on the same
+        // deviceId) or after its pairing was revoked would deliver a card the
+        // signed-in user does not own. A record written before the account was
+        // persisted carries nil and stays deliverable until the phone
+        // republishes it with one.
+        let sessionAccountID = try accountStore.loadForDelivery()?.user.id
+        let owners = try pushTargetStore.eligiblePairingOwners()
         let eligible = try pushTargetStore.records().filter {
-            $0.supportsLiveActivityV2 && $0.serverId == delivery.projection.hostId && $0.purpose != .alert
+            ($0.accountID == nil || $0.accountID == sessionAccountID)
+                && $0.supportsLiveActivityV2 && $0.serverId == delivery.projection.hostId && $0.purpose != .alert
+                && ($0.pairingOwner.map { owners.contains($0) } ?? true)
         }
         let lanes = Dictionary(grouping: eligible) { LiveActivityAcceptanceTarget.v2($0).laneIdentity }
-        let targets: [LiveActivityAcceptanceTarget] = lanes.keys.sorted().compactMap { key in
+        var targets: [LiveActivityAcceptanceTarget] = lanes.keys.sorted().compactMap { key in
             guard let records = lanes[key] else { return nil }
             let exact = records.last { token in
                 guard let scope = token.ownership else { return false }
@@ -2017,14 +2198,20 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
             let target = (delivery.event == .start ? start : exact) ?? start ?? records.last
             return target.map(LiveActivityAcceptanceTarget.v2)
         }
-        if !targets.isEmpty { return targets }
-
-        if let legacy = pushTargetStore.load(),
-           let token = legacy.liveActivityToken,
-           !token.isEmpty {
-            return [.legacy(legacy)]
+        // Protocol choice is per device: a v2 courier on one phone must not
+        // suppress the legacy route of another. A device already served by v2
+        // is skipped, so migrating a phone never emits two notices.
+        let v2Devices = Set(targets.compactMap { target -> String? in
+            guard case .v2(let record) = target else { return nil }
+            return record.deviceId
+        })
+        for legacy in try pushTargetStore.liveActivityLegacyTargets(hostID: delivery.projection.hostId) {
+            guard legacy.accountID == nil || legacy.accountID == sessionAccountID else { continue }
+            if let deviceId = legacy.deviceId, v2Devices.contains(deviceId) { continue }
+            targets.append(.legacy(legacy))
         }
-        throw PrivateAccountAPIError.invalidResponse
+        guard !targets.isEmpty else { throw PrivateAccountAPIError.invalidResponse }
+        return targets
     }
 
     public func sendLiveActivityAcceptance(
@@ -2034,6 +2221,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         guard let session = accountStore.load(), session.user.subscribed else {
             throw PrivateAccountAPIError.http(401)
         }
+        try requireOwnership(of: record.target, by: session)
         switch record.target {
         case .legacy(let target):
             let legacyState = delivery.projection.legacyContentState
@@ -2088,6 +2276,30 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
                 try pushTargetStore.invalidateActivityUpdateTarget(target)
             }
             return ack
+        }
+    }
+
+    /// Every dispatch (enqueue selection and outbox replay) re-checks that the
+    /// unit still belongs to the signed-in account and to a paired, unrevoked
+    /// owner. A mismatch is a permanent rejection, never a retried delivery.
+    private func requireOwnership(
+        of target: LiveActivityAcceptanceTarget,
+        by session: PrivateAccountSession
+    ) throws {
+        let accountID: String?
+        let owner: String?
+        switch target {
+        case .v2(let record):
+            accountID = record.accountID
+            owner = record.pairingOwner
+        case .legacy(let legacy):
+            accountID = legacy.accountID
+            owner = legacy.pairingOwner
+        }
+        let owners = try pushTargetStore.eligiblePairingOwners()
+        guard accountID == nil || accountID == session.user.id,
+              owner.map({ owners.contains($0) }) ?? true else {
+            throw LiveActivityAcceptanceOutboxError.targetNotOwned
         }
     }
 }

@@ -293,6 +293,8 @@ public protocol CommandRouting: AnyObject {
     func agentCheckpointDiff(thread: AgentThreadID, checkpointTurnCount: Int, expectedRunID: UUID?, path: String?) throws -> String
     func revertAgentThreadToCheckpoint(thread: AgentThreadID, checkpointTurnCount: Int) async throws -> AgentTurnCheckpointSummary
     func stopAgentRun(thread: AgentThreadID) throws
+    /// Fenced stop: acts only while `expectedRunID` is still the thread's run.
+    func stopAgentRunIfCurrent(thread: AgentThreadID, expectedRunID: AgentRunID) throws -> Bool
     func activeAgentRun(thread: AgentThreadID) throws -> AgentActiveRunSnapshot?
     /// `activeAgentRun` for each thread, read off the main actor (agent.thread.list).
     func activeAgentRunsOffMain(threads: [AgentThreadID]) async throws -> [AgentThreadID: AgentActiveRunSnapshot]
@@ -434,6 +436,14 @@ public protocol CommandRouting: AnyObject {
     /// `agent.account.usage.get`: stored provider account usage
     /// (`AgentAccountUsageWire.load`), read off the main actor, no provider probe.
     func getAgentAccountUsage() async throws -> JSONValue
+}
+
+public extension CommandRouting {
+    /// A host that has not implemented the fenced stop rejects it, never
+    /// silently falling back to stopping whatever run is current.
+    func stopAgentRunIfCurrent(thread: AgentThreadID, expectedRunID: AgentRunID) throws -> Bool {
+        throw JSONRPCError.notSupported("agent.run.stop_if_current")
+    }
 }
 
 /// One remote file change requested from iOS for an SSH surface.
@@ -968,6 +978,12 @@ private final class ConnectionSnapshotReadOutcome: @unchecked Sendable {
 private final class ConnectionSnapshotSharedRead {
     let outcome = ConnectionSnapshotReadOutcome()
     var waiters = 0
+    /// Retained so the last departing caller can interrupt the SQLite/JSON work.
+    var physicalTask: Task<Void, Never>?
+
+    func cancelPhysicalRead() {
+        physicalTask?.cancel()
+    }
 }
 
 @MainActor
@@ -1204,6 +1220,7 @@ public final class JSONRPCDispatcher {
         "agent.message.queue.update",
         "agent.run.continue",
         "agent.run.stop",
+        "agent.run.stop_if_current",
         "agent.request.respond",
         "agent.user_input.respond",
         // Not canonical-immediate: the router publishes agent.manual_action.updated
@@ -1237,6 +1254,7 @@ public final class JSONRPCDispatcher {
         "agent.message.queue.update",
         "agent.run.continue",
         "agent.run.stop",
+        "agent.run.stop_if_current",
         "agent.request.respond",
         "agent.user_input.respond",
         "agent.plan.implement",
@@ -1334,7 +1352,7 @@ public final class JSONRPCDispatcher {
             } else {
                 read = ConnectionSnapshotSharedRead()
                 activeConnectionSnapshotRead = read
-                Task { @MainActor [weak self] in
+                let physicalTask = Task { @MainActor [weak self] in
                     guard let self else {
                         read.outcome.resolve(.failure(Self.snapshotCancelled))
                         return
@@ -1345,9 +1363,15 @@ public final class JSONRPCDispatcher {
                         phaseMetrics: phaseMetrics
                     )
                 }
+                read.physicalTask = physicalTask
             }
             read.waiters += 1
-            defer { read.waiters -= 1 }
+            defer {
+                read.waiters -= 1
+                // A deadline expiry leaves the shared read for a late joiner;
+                // only an actual cancellation/disconnect stops the physical work.
+                if read.waiters == 0, Task.isCancelled { read.cancelPhysicalRead() }
+            }
 
             let outcome = ConnectionSnapshotReadOutcome()
             read.outcome.observe { outcome.resolve($0) }
@@ -1414,7 +1438,7 @@ public final class JSONRPCDispatcher {
     ) async {
         do {
             for attempt in 0..<3 {
-                guard read.waiters > 0 else { throw Self.snapshotCancelled }
+                guard read.waiters > 0, !Task.isCancelled else { throw Self.snapshotCancelled }
                 let before = EventBus.shared.snapshotMetadata()
                 let state = try await snapshotRouter.readConnectionSnapshotState()
                 let after = EventBus.shared.snapshotMetadata()
@@ -1655,6 +1679,10 @@ public final class JSONRPCDispatcher {
         case "agent.run.stop":
             kind = .agentRunStopRequested
             payload["thread_id"] = string("thread_id")
+        case "agent.run.stop_if_current":
+            kind = .agentRunStopRequested
+            payload["thread_id"] = string("thread_id")
+            payload["expected_run_id"] = string("expected_run_id")
         case "agent.request.respond":
             kind = .agentRequestResolved
             payload["thread_id"] = string("thread_id")
@@ -4629,6 +4657,23 @@ public final class JSONRPCDispatcher {
                 }
                 try router.stopAgentRun(thread: tid)
                 let result: JSONValue = .bool(true)
+                recordCommandReceipt(method: req.method, clientRequestId: receiptKey, result: result)
+                return .init(id: id, result: result)
+            case "agent.run.stop_if_current":
+                guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init),
+                      let expected = params["expected_run_id"]?.stringValue.flatMap(UUID.init).map(AgentRunID.init) else {
+                    throw JSONRPCError.invalidParams
+                }
+                let receiptKey = params["client_request_id"]?.stringValue
+                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                    return .init(id: id, result: cached)
+                }
+                let stopped = try router.stopAgentRunIfCurrent(thread: tid, expectedRunID: expected)
+                let result: JSONValue = .object([
+                    "stopped": .bool(stopped),
+                    "thread_id": .string(tid.value.uuidString),
+                    "run_id": .string(expected.value.uuidString),
+                ])
                 recordCommandReceipt(method: req.method, clientRequestId: receiptKey, result: result)
                 return .init(id: id, result: result)
             case "agent.run.continue":

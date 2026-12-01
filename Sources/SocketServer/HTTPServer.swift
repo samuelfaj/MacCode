@@ -1689,6 +1689,13 @@ public final class DirectHTTPServer: @unchecked Sendable {
     private var accept: Thread?
     private var accept6: Thread?
     private let acceptedSockets = AcceptedSocketRegistry()
+    /// Admission may be activated before the TCP listener exists (relay traffic
+    /// arrives on `socketpair` descriptors). It is activated once per published
+    /// generation: a second activation would invalidate the descriptors already
+    /// admitted, so a failed bind must not close its own relay streams.
+    private let admissionLock = NSLock()
+    private var admissionActive = false
+    private var admissionGeneration: UInt64 = 0
     private let listenerStateLock = NSLock()
     private var _listenerPublicationState: ListenerPublicationState = .idle
     private var _listenerPublishAttempt: Int = 0
@@ -1749,6 +1756,20 @@ public final class DirectHTTPServer: @unchecked Sendable {
         self.bootEpoch = bootEpoch
         self.receiveTimeoutSeconds = max(1, clientReceiveTimeoutSeconds)
         self.webSocketOutboundMaxQueuedBytes = max(1, webSocketOutboundMaxQueuedBytes)
+    }
+
+    /// Opens accepted-socket admission for this listener generation. Idempotent:
+    /// relay streams can be admitted before the TCP listener binds, and the
+    /// listener retry must keep the generation those streams registered under.
+    @discardableResult
+    public func activateAdmission() -> UInt64 {
+        admissionLock.lock()
+        defer { admissionLock.unlock() }
+        if !admissionActive {
+            admissionGeneration = acceptedSockets.activate()
+            admissionActive = true
+        }
+        return admissionGeneration
     }
 
     public func start() throws {
@@ -1812,7 +1833,7 @@ public final class DirectHTTPServer: @unchecked Sendable {
 
         // Publish health/discovery as soon as IPv4 is accepting. Dual-stack
         // IPv6 is best-effort and must not delay loopback/LAN readiness.
-        let acceptanceGeneration = acceptedSockets.activate()
+        let acceptanceGeneration = activateAdmission()
         let listenerDescriptor = listenFD
         let t = Thread { [weak self] in
             self?.acceptLoop(
@@ -1863,6 +1884,10 @@ public final class DirectHTTPServer: @unchecked Sendable {
         // accept may still return, but its generation-aware registration will
         // reject and close the descriptor instead of reviving it on restart.
         acceptedSockets.shutdownAll()
+        admissionLock.lock()
+        admissionActive = false
+        admissionGeneration = 0
+        admissionLock.unlock()
         if listenFD >= 0 {
             shutdown(listenFD, SHUT_RDWR)
             close(listenFD)
@@ -5074,19 +5099,28 @@ public final class DirectHTTPServer: @unchecked Sendable {
         }
 
         do {
-            let record = try snapshotChunkTransfers.takeForCommit(
+            let outcome = try snapshotChunkTransfers.takeForCommit(
                 transferId: transferId,
                 snapshotId: snapshotId,
                 digest: digest,
                 ownerFingerprint: ownerFingerprint
             )
+            // A replay repeats the exact accepted identity after only the
+            // response was lost: same result, no second adoption.
+            let result: (transferId: String, snapshotId: String, sequence: Int64)
+            switch outcome {
+            case .committed(let record):
+                result = (record.transferId, record.snapshotId, record.sequence)
+            case .replayed(let replayedId, let replayedSnapshot, let sequence):
+                result = (replayedId, replayedSnapshot, sequence)
+            }
             return rpcJSONData([
                 "jsonrpc": "2.0",
                 "id": wireID,
                 "result": [
-                    "transferId": record.transferId,
-                    "snapshotId": record.snapshotId,
-                    "sequence": NSNumber(value: record.sequence),
+                    "transferId": result.transferId,
+                    "snapshotId": result.snapshotId,
+                    "sequence": NSNumber(value: result.sequence),
                     "committed": true,
                 ] as [String: Any],
             ])
@@ -5099,8 +5133,9 @@ public final class DirectHTTPServer: @unchecked Sendable {
                     data: .object(["reason": .string("transfer_expired")])
                 ), id: wireID))
             case .transferUnknown:
-                // Already committed (single-flight) or never existed.
-                // Double-commit is fail-closed and non-advancing.
+                // Never existed, or its commit receipt already expired. An
+                // identical retry inside the receipt TTL is replayed above;
+                // everything else stays fail-closed and non-advancing.
                 return rpcJSONData(rpcErrorObject(JSONRPCError(
                     code: -32041,
                     message: "Snapshot chunk transfer expired or unknown; request a new baseline.",

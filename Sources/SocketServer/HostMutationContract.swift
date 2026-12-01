@@ -64,6 +64,7 @@ public enum HostMutationContract {
     agent.message.queue.update
     agent.run.continue
     agent.run.stop
+    agent.run.stop_if_current
     agent.request.respond
     agent.user_input.respond
     agent.manual_action.resolve
@@ -577,6 +578,7 @@ public enum HostMutationContract {
         case "surface.send_text": return [.uuid("id"), .string("text")]
         case "agent.open": return [.uuid("workspace_id")]
         case "agent.thread.delete", "agent.thread.reorder", "agent.thread.configure", "agent.thread.mark_read", "agent.thread.select", "agent.run.continue", "agent.run.stop": return [.uuid("thread_id")]
+    case "agent.run.stop_if_current": return [.uuid("thread_id"), .uuid("expected_run_id")]
         case "agent.thread.delete_many": return [.uuidArrayWithAtLeastOne("thread_ids")]
         case "agent.thread.rename": return [.uuid("thread_id"), .string("title")]
         case "agent.thread.loop.stop": return [.uuid("thread_id"), .string("task_id")]

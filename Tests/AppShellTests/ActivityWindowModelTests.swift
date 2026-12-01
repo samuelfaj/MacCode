@@ -1127,6 +1127,41 @@ final class ActivityWindowModelTests: XCTestCase {
         XCTAssertNil(model.error)
     }
 
+    func testRoutedItemOutsideInheritedFiltersReadsOnePageThenUnfiltered() async {
+        // WHY: search, outcome and period left from another workspace make the
+        // routed row invisible, so the model used to walk every filtered page
+        // before retrying unfiltered: the delay grew with the history. One
+        // filtered read must be the most before the unfiltered resolution.
+        let defaults = UserDefaults(suiteName: "activity-test-\(UUID())")!
+        var requests: [[String: JSONValue]] = []
+        let target = item("run:elsewhere")
+        let model = ActivityViewModel(service: ActivityClient(
+            list: { params in
+                requests.append(params)
+                let filtered = params["search"]?.stringValue?.isEmpty == false
+                    || params["workspace_id"]?.stringValue?.isEmpty == false
+                // A filtered listing stays deep: the unfiltered read finds the row at once.
+                return self.page(filtered ? [self.item("other")] : [target], cursor: filtered ? "deeper" : nil)
+            },
+            setViewed: { _ in self.updated([]) }, acknowledge: { _ in .object([:]) }
+        ), defaults: defaults)
+        model.search = "old search"
+        model.workspaceID = "other-workspace"
+        model.period = .week
+        await waitUntil("old filters loaded") { !model.loading }
+        let before = requests.count
+
+        model.applyRoute(intent: NotificationRouteIntent(threadId: nil, workspaceId: nil, opensActivity: true, activityItemId: "run:elsewhere"))
+
+        await waitUntil("routed item opened") { model.detail?.id == "run:elsewhere" && !model.loading }
+        XCTAssertEqual(requests.count, before + 2, "one filtered page, then the unfiltered read")
+        XCTAssertEqual(requests[before]["search"]?.stringValue, "old search")
+        XCTAssertEqual(requests.last?["search"]?.stringValue, "")
+        XCTAssertNil(requests.last?["workspace_id"])
+        XCTAssertNil(requests.last?["since"])
+        XCTAssertEqual(model.search, "", "resolving the row clears the inherited filters")
+    }
+
     func testMissedRouteTargetErrorClearsWhenTheTargetAppears() async {
         // WHY: "Requested activity result was not found." stayed on screen after the row existed.
         let defaults = UserDefaults(suiteName: "activity-test-\(UUID())")!

@@ -55,13 +55,19 @@ public struct LiveNotificationCenterClient: NotificationCenterClient {
 public final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
     public static let shared = SystemNotifier()
 
-    // `authorized` is written from UNUserNotificationCenter's authorization
-    // callback (arbitrary queue) and read from `post(...)` on arbitrary
-    // callers. Guard both with a lock so the access is a proper barrier
-    // (previously a plain Bool, which TSan flagged and could drop the first
-    // post after launch).
+    /// Unknown until the OS answers the first authorization request.
+    enum Authorization: Equatable { case unknown, authorized, denied }
+
+    // `authorization` and the held posts are written from
+    // UNUserNotificationCenter's authorization callback (arbitrary queue) and
+    // read from `post(...)` on arbitrary callers. Guard both with a lock so the
+    // access is a proper barrier.
     private let authLock = NSLock()
-    private var _authorized = false
+    private var _authorization: Authorization = .unknown
+    /// Posts made while the first permission answer is outstanding. Bounded so
+    /// a storm before the answer cannot grow memory.
+    private var heldPosts: [RemoteCodeNotificationContent] = []
+    static let maxHeldPosts = 8
     private let postedIdentifiersLock = NSLock()
     private var postedIdentifiers = Set<String>()
     private let outcomeQueue = DispatchQueue(label: "io.remotecode.notifications.outcomes")
@@ -72,9 +78,10 @@ public final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
     private var seenOutcomeIdentifiers = Set<String>()
     private let scheduleOutcome: (TimeInterval, @escaping () -> Void) -> Void
     private let canUseNotificationCenterForInstance: Bool
-    private var authorized: Bool {
-        get { authLock.lock(); defer { authLock.unlock() }; return _authorized }
-        set { authLock.lock(); _authorized = newValue; authLock.unlock() }
+    private var authorization: Authorization {
+        authLock.lock()
+        defer { authLock.unlock() }
+        return _authorization
     }
 
     /// Called on the main thread whenever the user taps a delivered
@@ -131,10 +138,44 @@ public final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// Sets the authorization state for tests. Not callable in production because
-    /// `authorized` is always set via the `requestAuthorization` callback.
+    /// `authorization` is always set via the `requestAuthorization` callback.
     /// Internal so `@testable import AppShell` can reach it without reflection.
     func setAuthorizedForTesting(_ value: Bool) {
-        authorized = value
+        resolveAuthorization(granted: value)
+    }
+
+    /// The OS answered the permission request: state is no longer unknown, so
+    /// held posts are either delivered or reported as denied, once.
+    private func resolveAuthorization(granted: Bool) {
+        authLock.lock()
+        _authorization = granted ? .authorized : .denied
+        let held = heldPosts
+        heldPosts.removeAll()
+        authLock.unlock()
+        if granted {
+            for content in held { deliver(content) }
+        } else {
+            for content in held { notifyDenied(content) }
+        }
+    }
+
+    /// Keeps a post made before the permission answer, deduplicated by
+    /// identifier and bounded, so the first finished run is not lost.
+    private func hold(_ content: RemoteCodeNotificationContent) {
+        authLock.lock()
+        if !heldPosts.contains(where: { $0.identifier == content.identifier }) {
+            heldPosts.append(content)
+            if heldPosts.count > Self.maxHeldPosts { heldPosts.removeFirst() }
+        }
+        authLock.unlock()
+    }
+
+    private func notifyDenied(_ content: RemoteCodeNotificationContent) {
+        // Notify the caller so an in-app fallback can surface the result
+        // when OS-level delivery is blocked (permission denied).
+        DispatchQueue.main.async { [weak self] in
+            self?.onDeniedPost?(content)
+        }
     }
 
     public func bootstrap() {
@@ -145,7 +186,7 @@ public final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
         notificationCenterClient.setDelegate(self)
         notificationCenterClient.setNotificationCategories(Self.notificationCategories)
         notificationCenterClient.requestAuthorization(options: Self.authorizationOptions) { [notificationCenterClient] granted, _ in
-            self.authorized = granted
+            self.resolveAuthorization(granted: granted)
             // The Dock badge only shows while macOS allows badges for the app.
             Task {
                 let badge = await notificationCenterClient.notificationSettings().badgeSetting
@@ -248,14 +289,26 @@ public final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func post(_ content: RemoteCodeNotificationContent) {
-        guard authorized, canUseNotificationCenterForInstance else {
-            // Notify the caller so an in-app fallback can surface the result
-            // when OS-level delivery is blocked (permission denied).
-            DispatchQueue.main.async { [weak self] in
-                self?.onDeniedPost?(content)
-            }
+        guard canUseNotificationCenterForInstance else {
+            notifyDenied(content)
             return
         }
+        switch authorization {
+        case .unknown:
+            // The first permission answer is still outstanding: hold the post
+            // instead of treating it as a denial the OS never gave.
+            hold(content)
+            return
+        case .denied:
+            notifyDenied(content)
+            return
+        case .authorized:
+            break
+        }
+        deliver(content)
+    }
+
+    private func deliver(_ content: RemoteCodeNotificationContent) {
         postedIdentifiersLock.lock()
         let inserted = postedIdentifiers.insert(content.identifier).inserted
         postedIdentifiersLock.unlock()
@@ -276,7 +329,11 @@ public final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
     public func authorizationStatus() async -> UNAuthorizationStatus {
         guard Self.canUseNotificationCenter else { return .notDetermined }
         let status = await notificationCenterClient.notificationSettings().authorizationStatus
-        authorized = status == .authorized || status == .provisional
+        switch status {
+        case .authorized, .provisional: resolveAuthorization(granted: true)
+        case .denied: resolveAuthorization(granted: false)
+        default: break
+        }
         return status
     }
 
@@ -294,11 +351,11 @@ public final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
                 soundEnabled: settings.notificationSoundEnabled
             ))
         }
-        if authorized {
+        if authorization == .authorized {
             deliver()
         } else {
             notificationCenterClient.requestAuthorization(options: Self.authorizationOptions) { granted, _ in
-                self.authorized = granted
+                self.resolveAuthorization(granted: granted)
                 if granted { deliver() }
             }
         }

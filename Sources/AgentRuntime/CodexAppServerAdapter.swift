@@ -544,6 +544,15 @@ public final class CodexAppServerAdapter: AgentProviderAdapter, @unchecked Senda
         }
     }
 
+    public func interruptTurn(threadId: AgentThreadID, ifCurrent runId: AgentRunID) -> Bool {
+        guard let snapshot = sessionSnapshot(threadId: threadId), snapshot.runId == runId,
+              let turnId = snapshot.activeTurnId else { return false }
+        Task {
+            try? await snapshot.client.interruptTurn(providerThreadId: snapshot.providerThreadId, turnId: turnId)
+        }
+        return true
+    }
+
     public func respondToRequest(threadId: AgentThreadID, requestId: String, response: AgentProviderRequestResponse) async throws {
         guard let pending = removePendingApproval(threadId: threadId, requestId: requestId) else {
             throw AgentProviderAdapterError.sessionNotFound(threadId)

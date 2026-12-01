@@ -1556,7 +1556,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         let manualActionsByThread = pendingManualActions(for: threads, open: openManualActions)
         // Grouping and the per-row JSON round trip are pure work on the
         // captured values: run them detached so MainActor stays free.
-        return await Task.detached(priority: .userInitiated) {
+        let encodeTask = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
             let encodeInterval = signposter.beginInterval(
                 "connection_snapshot_encode",
                 id: signposter.makeSignpostID()
@@ -1572,7 +1573,14 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 guestRuntimes: guestRuntimes,
                 pendingMacExecutions: pendingMacExecutions
             )
-        }.value
+        }
+        // A detached task does not inherit the caller's cancellation; bridge it
+        // so losing the last snapshot waiter stops the encode too.
+        return try await withTaskCancellationHandler {
+            try await encodeTask.value
+        } onCancel: {
+            encodeTask.cancel()
+        }
     }
 
     nonisolated private static func connectionSnapshotState(
@@ -8078,6 +8086,11 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         ctx.coordinator.stopRun(threadId: thread)
     }
 
+    public func stopAgentRunIfCurrent(thread: AgentThreadID, expectedRunID: AgentRunID) throws -> Bool {
+        guard let ctx = context else { throw LayoutError.workspaceNotFound }
+        return ctx.coordinator.stopRun(threadId: thread, ifCurrent: expectedRunID)
+    }
+
     /// Host-owned active run for mirror / Live Activity.
     ///
     /// WHY: iOS `authoritativeActiveThreads` is fail-closed on non-empty
@@ -10601,15 +10614,36 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             ))
         } else {
             titioNoticeKey = nil
+            var routeInfo: [String: String] = [
+                "notificationId": n.id,
+                "activityItemId": "notification:\(n.id)",
+                "activityDestination": "true",
+            ]
+            if let category, !category.isEmpty { routeInfo["category"] = category }
+            if let workspaceId { routeInfo["workspaceId"] = workspaceId.value.uuidString }
+            if let surfaceId { routeInfo["surfaceId"] = surfaceId.value.uuidString }
             SystemNotifier.shared.post(
-                SystemNotifier.legacyContent(title: title, body: body, category: category),
+                RemoteCodeNotificationContent(
+                    identifier: "notification.\(n.id)",
+                    title: title,
+                    body: body ?? "",
+                    categoryIdentifier: category ?? "",
+                    threadIdentifier: "",
+                    userInfo: routeInfo,
+                    soundEnabled: true
+                ),
                 settings: SettingsStore(db: ctx.db).load()
             )
         }
         var eventPayload: [String: JSONValue] = [
             "id": .string(n.id),
+            "notificationId": .string(n.id),
+            "title": .string(title),
+            "activityItemId": .string("notification:\(n.id)"),
+            "activityDestination": .string("true"),
             "soundEnabled": .bool(SettingsStore(db: ctx.db).load().notificationSoundEnabled)
         ]
+        if let body { eventPayload["body"] = .string(body) }
         // Titio owns the phone alert and retries relay failures from its ledger.
         // This key selects that path; it is not proof of OS presentation.
         // Without a push target the phone schedules its own local notification.
@@ -10680,7 +10714,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         let store = PrivatePushTargetStore(repo: ctx.settingsRepo)
         let carriesActivityTokenOnly = tokenPurpose == PrivatePushTokenPurpose.pushToStart.rawValue
             || tokenPurpose == PrivatePushTokenPurpose.activityUpdate.rawValue
-        let accountID = carriesActivityTokenOnly ? nil : try PrivateAccountSessionStore(repo: ctx.settingsRepo).loadForDelivery()?.user.id
+        // Every purpose carries the account and authenticated pairing owner so
+        // Live Activity replay can apply the same revoke fence as alert pushes.
+        let accountID = try PrivateAccountSessionStore(repo: ctx.settingsRepo).loadForDelivery()?.user.id
         var ownership: LiveActivityTokenOwnership?
         if let tokenPurpose,
            let purpose = PrivatePushTokenPurpose(rawValue: tokenPurpose),
@@ -10701,9 +10737,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 activitySessionId: activitySessionID,
                 contractVersion: contractVersion ?? 1,
                 capabilities: capabilities,
-                accountID: purpose == .alert ? accountID : nil,
+                accountID: accountID,
                 pushTokenType: purpose == .alert ? pushTokenType : nil,
-                pairingOwner: purpose == .alert ? JSONRPCDispatcher.pushRegistrationOwner : nil
+                pairingOwner: JSONRPCDispatcher.pushRegistrationOwner
             )
             if target.supportsLiveActivityV2 {
                 let bound = try ctx.liveActivitySyncCoordinator.submitTokenRegistration(target)

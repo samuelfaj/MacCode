@@ -200,6 +200,14 @@ public final class LiveActivityAcceptanceOutboxStore: @unchecked Sendable {
     /// backend success (no invented acknowledgements).
     public struct CompactionReport: Equatable, Sendable {
         public let droppedRecords: Int
+        /// Rows enqueued by this pass that the bounds could not keep. Their
+        /// transition is not durable, so the caller must not count it as accepted.
+        public let lostRecordIDs: Set<String>
+
+        public init(droppedRecords: Int, lostRecordIDs: Set<String> = []) {
+            self.droppedRecords = droppedRecords
+            self.lostRecordIDs = lostRecordIDs
+        }
 
         public var didDrop: Bool { droppedRecords > 0 }
     }
@@ -229,13 +237,29 @@ public final class LiveActivityAcceptanceOutboxStore: @unchecked Sendable {
         try lock.withLock {
             var records = try loadUnlocked()
             let stamp = now()
+            var enqueuedIDs = Set<String>()
             for target in targets {
+                var effective = delivery
+                if delivery.event == .update, delivery.urgency == "keepalive" {
+                    // Coalescing keeps the newest content, but a heartbeat must not
+                    // downgrade a material change that has not been submitted yet.
+                    let pendingMaterial = records.contains {
+                        $0.target.laneIdentity == target.laneIdentity &&
+                        $0.delivery.event == .update &&
+                        Self.isSameSession($0.delivery, delivery) &&
+                        ($0.delivery.urgency ?? "material") != "keepalive"
+                    }
+                    if pendingMaterial { effective.urgency = nil }
+                }
                 let incoming = LiveActivityAcceptanceRecord(
-                    delivery: delivery,
+                    delivery: effective,
                     target: target,
                     enqueuedAt: stamp
                 )
-                guard !records.contains(where: { $0.recordID == incoming.recordID }) else { continue }
+                guard !records.contains(where: { $0.recordID == incoming.recordID }) else {
+                    enqueuedIDs.insert(incoming.recordID)
+                    continue
+                }
                 if delivery.event == .update {
                     records.removeAll {
                         $0.target.laneIdentity == target.laneIdentity &&
@@ -244,6 +268,7 @@ public final class LiveActivityAcceptanceOutboxStore: @unchecked Sendable {
                     }
                 }
                 records.append(incoming)
+                enqueuedIDs.insert(incoming.recordID)
             }
             let report = Self.compactBacklog(
                 &records,
@@ -252,7 +277,11 @@ public final class LiveActivityAcceptanceOutboxStore: @unchecked Sendable {
                 limits: limits
             )
             try saveUnlocked(records)
-            return report
+            let survivors = Set(records.map(\.recordID))
+            return CompactionReport(
+                droppedRecords: report.droppedRecords,
+                lostRecordIDs: enqueuedIDs.subtracting(survivors)
+            )
         }
     }
 
@@ -279,7 +308,11 @@ public final class LiveActivityAcceptanceOutboxStore: @unchecked Sendable {
     func candidates() throws -> [LiveActivityAcceptanceRecord] {
         try lock.withLock {
             let records = try loadUnlocked()
-            let groups = Dictionary(grouping: records, by: { $0.target.laneIdentity })
+            // Retention binds every attempt, not only compaction: a record that
+            // outlived the declared window must not be delivered on a timer tick.
+            let cutoff = now().addingTimeInterval(-limits.recordRetention)
+            let live = records.filter { $0.enqueuedAt >= cutoff }
+            let groups = Dictionary(grouping: live, by: { $0.target.laneIdentity })
             return groups.values.compactMap { lane -> LiveActivityAcceptanceRecord? in
                 guard let oldestSession = lane.min(by: {
                     Self.isOrderedBefore($0.delivery, $1.delivery)
@@ -661,6 +694,14 @@ public enum LiveActivityAcceptanceOutboxError: Error, Equatable {
     /// Offline backlog exceeded age/count/byte bounds. Dropped work is never
     /// treated as backend success — records are removed without inventing acks.
     case backlogCompacted(droppedRecords: Int)
+    /// The backlog could not keep this transition's own durable row. No
+    /// acknowledgement exists for it, so the caller must retry instead of
+    /// advancing presence or reporting success.
+    case transitionNotDurable(recordIDs: [String])
+    /// The record's account or pairing owner is no longer the one signed in.
+    /// Replaying it under whoever is signed in now would deliver another
+    /// account's card, so the unit is dropped instead of retried.
+    case targetNotOwned
 }
 
 public final class LiveActivityAcceptanceOutbox: @unchecked Sendable {
@@ -743,6 +784,14 @@ public final class LiveActivityAcceptanceOutbox: @unchecked Sendable {
         let report = try store.enqueue(delivery, targets: targets)
         surfaceCompaction(report, delivery: delivery)
         continuation.yield(.wake)
+        guard report.lostRecordIDs.isEmpty else {
+            // Superseding historical work is routine; losing this transition's own
+            // row is not. A device that has no row never gets the change, so
+            // reporting success here would let the caller advance without it.
+            throw LiveActivityAcceptanceOutboxError.transitionNotDurable(
+                recordIDs: report.lostRecordIDs.sorted()
+            )
+        }
     }
 
     public func resumePending() {
@@ -858,12 +907,37 @@ private actor LiveActivityAcceptanceLaneScheduler {
         category: "live-activity-acceptance"
     )
 
+    /// A start can reach the backend before the phone's own registration
+    /// created its device row; the route answers 404 `push_device_not_found`
+    /// before it creates the job. That answer is a temporary dependency for a
+    /// bounded number of attempts, not a refusal.
+    static let maximumRegistrationWaitAttempts = 6
+
     /// HTTP answers that refuse this exact request for good: 400 (the backend
     /// rejects the body) and 404 (it no longer knows the token the record
     /// carries). Every other failure can change on a retry and stays retryable.
+    /// `push_device_not_found` is the one 404 that can still succeed once the
+    /// device registers, so it waits instead of being dropped.
     private static func isDefinitiveRejection(_ error: Error) -> Bool {
-        guard case .http(let status)? = error as? PrivateAccountAPIError else { return false }
-        return status == 400 || status == 404
+        if let outboxError = error as? LiveActivityAcceptanceOutboxError, outboxError == .targetNotOwned {
+            return true
+        }
+        guard let apiError = error as? PrivateAccountAPIError else { return false }
+        switch apiError {
+        case .http(let status):
+            return status == 400 || status == 404
+        case .httpCoded(let status, let code):
+            if status == 404, code == "push_device_not_found" { return false }
+            return status == 400 || status == 404
+        case .invalidResponse, .conflict:
+            return false
+        }
+    }
+
+    private static func isAwaitingDeviceRegistration(_ error: Error) -> Bool {
+        guard let apiError = error as? PrivateAccountAPIError,
+              case .httpCoded(404, let code) = apiError else { return false }
+        return code == "push_device_not_found"
     }
 
     private let store: LiveActivityAcceptanceOutboxStore
@@ -877,6 +951,11 @@ private actor LiveActivityAcceptanceLaneScheduler {
 
     private var inFlight: [String: (recordID: String, task: Task<Void, Never>)] = [:]
     private var scheduled = Set<String>()
+    /// Records whose durable write (acknowledge or failure stamp) failed; they stay
+    /// readable and due, so they are held back instead of re-POSTing immediately.
+    private var deferredUntil: [String: Date] = [:]
+    private var storageRecoveryScheduled = false
+    private var storageRecoveryAttempt = 0
     private var flushWaiters: [CheckedContinuation<Void, Never>] = []
     private var stopped = false
 
@@ -935,8 +1014,10 @@ private actor LiveActivityAcceptanceLaneScheduler {
         let candidates: [LiveActivityAcceptanceRecord]
         do {
             candidates = try store.candidates()
+            storageRecoveryAttempt = 0
         } catch {
             onError(error, nil)
+            scheduleStorageRecovery()
             resumeFlushWaitersIfIdle()
             return
         }
@@ -954,6 +1035,7 @@ private actor LiveActivityAcceptanceLaneScheduler {
 
         let ready = candidates
             .filter { ($0.nextAttemptAt ?? .distantPast) <= stamp }
+            .filter { (deferredUntil[$0.recordID] ?? .distantPast) <= stamp }
             .sorted(by: LiveActivityAcceptanceOutbox.isPreferred)
         for record in ready {
             guard inFlight.count < maximumConcurrentLanes else { break }
@@ -962,6 +1044,38 @@ private actor LiveActivityAcceptanceLaneScheduler {
             start(record, lane: lane)
         }
         resumeFlushWaitersIfIdle()
+    }
+
+    /// A transient read failure must not strand the only wake. Progressive
+    /// backoff that never depends on writing to the queue itself.
+    private func scheduleStorageRecovery() {
+        guard !stopped, !storageRecoveryScheduled else { return }
+        storageRecoveryScheduled = true
+        storageRecoveryAttempt += 1
+        let delay = min(60, pow(2, Double(max(0, storageRecoveryAttempt - 1))))
+        schedule(delay) { [weak self] in
+            Task { await self?.storageRecoveryReady() }
+        }
+    }
+
+    func storageRecoveryReady() {
+        storageRecoveryScheduled = false
+        pump()
+    }
+
+    /// A failed acknowledge/recordFailure write leaves the row due and readable.
+    /// Pumping again would re-POST it at once and forever, so wait one backoff.
+    private func deferRecord(_ recordID: String) {
+        let delay = retryDelay(1)
+        deferredUntil[recordID] = now().addingTimeInterval(delay)
+        schedule(delay) { [weak self] in
+            Task { await self?.deferredReady(recordID) }
+        }
+    }
+
+    func deferredReady(_ recordID: String) {
+        deferredUntil.removeValue(forKey: recordID)
+        pump()
     }
 
     private func start(_ record: LiveActivityAcceptanceRecord, lane: String) {
@@ -990,12 +1104,19 @@ private actor LiveActivityAcceptanceLaneScheduler {
         case .settled:
             do {
                 try store.acknowledge(record)
+                deferredUntil.removeValue(forKey: record.recordID)
             } catch {
                 onError(error, record.delivery)
+                deferRecord(record.recordID)
+                resumeFlushWaitersIfIdle()
+                return
             }
         case .failed(let error):
             onError(error, record.delivery)
-            if Self.isDefinitiveRejection(error) {
+            let waitingForDevice = Self.isAwaitingDeviceRegistration(error)
+            let deviceWaitExhausted = waitingForDevice
+                && record.attempts + 1 >= Self.maximumRegistrationWaitAttempts
+            if Self.isDefinitiveRejection(error) || deviceWaitExhausted {
                 // A retry cannot succeed, and a lane sends its oldest session
                 // first: keeping this record would hold every newer start,
                 // update and end of the device behind it.
@@ -1004,8 +1125,12 @@ private actor LiveActivityAcceptanceLaneScheduler {
                 )
                 do {
                     try store.acknowledge(record)
+                    deferredUntil.removeValue(forKey: record.recordID)
                 } catch {
                     onError(error, record.delivery)
+                    deferRecord(record.recordID)
+                    resumeFlushWaitersIfIdle()
+                    return
                 }
                 break
             }
@@ -1026,6 +1151,9 @@ private actor LiveActivityAcceptanceLaneScheduler {
                 }
             } catch {
                 onError(error, record.delivery)
+                deferRecord(record.recordID)
+                resumeFlushWaitersIfIdle()
+                return
             }
         }
         pump()

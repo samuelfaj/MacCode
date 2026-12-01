@@ -70,6 +70,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     public var windowController: MainWindowController!
     public var socketServer: UnixSocketServer?
     public var httpServer: DirectHTTPServer?
+    /// The settings `httpServer` was built for. A listener retry after a failed
+    /// bind reuses that instance so the relay host client (and its admission
+    /// registry) is not torn down and re-created on every retry.
+    private var httpServerConfiguration: HTTPServerConfiguration?
     /// Snapshot domain revisions that survive restarts (nil if not persistable).
     private var durableDomainRevisions: ConnectionDurableDomainRevisions?
     /// GAP-5: `DirectHTTPServer.auth` is a weak ref. Without an owner the
@@ -103,6 +107,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     private var directAccessSupervisor: DirectAccessLifecycleSupervisor?
     private var relayHostClient: RelayHostClient?
     private var relayPathMonitor: NWPathMonitor?
+    private var relayHostKeyRetryWorkItem: DispatchWorkItem?
+    private var relayHostKeyRetryAttempt = 0
     private let relayHostKeyStore: RelayHostKeyStoring =
         LocalAuthAdapter.isE2EPairingAutoApproveEnabled
         ? InMemoryRelayHostKeyStore()
@@ -722,6 +728,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         context?.botGuestMCPGateway.stop()
         directAccessSupervisor?.shutdown()
         directAccessSupervisor = nil
+        cancelRelayHostKeyRetry()
         relayHostClient?.stop()
         relayHostClient = nil
         relayPathMonitor?.cancel()
@@ -1218,6 +1225,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     /// Starts the relay host client with the HTTP server. It idles until the Private account has a session token.
     private func configureRelay() {
         guard let context else { return }
+        cancelRelayHostKeyRetry()
         relayHostClient?.stop()
         relayHostClient = nil
         httpServer?.relayAvailable = { false }
@@ -1229,9 +1237,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         guard let http = httpServer else { return }
         let hostKey: Curve25519.KeyAgreement.PrivateKey
         do { hostKey = try keyStore.loadOrCreate() } catch {
-            NSLog("Relay host key unavailable")
+            // A locked or first-unlock Keychain read is transient; a corrupt
+            // stored key is not replaced here.
+            NSLog("Relay host key unavailable retry=\(Self.shouldRetryRelayHostKey(after: error))")
+            if Self.shouldRetryRelayHostKey(after: error) { scheduleRelayHostKeyRetry() }
             return
         }
+        relayHostKeyRetryAttempt = 0
         let base = ProcessInfo.processInfo.environment["RC_RELAY_URL"].flatMap(URL.init(string:))
             ?? URL(string: "wss://relay.remotecode.io")!
         http.relayURLString = base.absoluteString
@@ -1252,6 +1264,36 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         relayHostClient = client
         client.start()
         startRelayPathMonitor(client)
+    }
+
+    /// A failed Keychain read is transient (locked, first unlock, denied for a
+    /// moment); a corrupt stored key is not retried because replacing it would
+    /// invalidate every paired device's pin.
+    nonisolated static func shouldRetryRelayHostKey(after error: Error) -> Bool {
+        if case RelayHostKeyStoreError.corrupt = error { return false }
+        return true
+    }
+
+    /// Re-runs the relay setup after a recoverable key read failure, without
+    /// touching the HTTP server that is already serving the LAN.
+    private func scheduleRelayHostKeyRetry() {
+        guard httpServer != nil else { return }
+        relayHostKeyRetryWorkItem?.cancel()
+        let base = Self.retryBackoffBase(attempt: relayHostKeyRetryAttempt)
+        relayHostKeyRetryAttempt += 1
+        let delay = base + Double.random(in: 0...(base * 0.25))
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.httpServer != nil else { return }
+            self.configureRelay()
+        }
+        relayHostKeyRetryWorkItem = work
+        NSLog("Relay host key retry scheduled attempt=\(relayHostKeyRetryAttempt) delay=\(delay)s")
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func cancelRelayHostKeyRetry() {
+        relayHostKeyRetryWorkItem?.cancel()
+        relayHostKeyRetryWorkItem = nil
     }
 
     /// Reconnects the relay host when the network changes (interface, Wi-Fi network or
@@ -1392,6 +1434,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         guard let context, router != nil, localAuth != nil else {
             directAccessSupervisor?.shutdown()
             directAccessSupervisor = nil
+            cancelRelayHostKeyRetry()
             return
         }
         let remoteEnabled = (try? context.settingsRepo.get("remote_access_enabled")) ?? "0"
@@ -1403,10 +1446,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
                     try self?.startDirectHTTPServer(remoteEnabled: enabled, serverId: serverId, port: port)
                 },
                 stopServer: { [weak self] in
+                    self?.cancelRelayHostKeyRetry()
                     self?.relayHostClient?.stop()
                     self?.relayHostClient = nil
                     self?.httpServer?.stop()
                     self?.httpServer = nil
+                    self?.httpServerConfiguration = nil
                 },
                 publishBonjour: { [weak self] in
                     self?.publishBonjour(serverId: serverId, port: port)
@@ -1430,43 +1475,69 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         }
     }
 
+    private struct HTTPServerConfiguration: Equatable {
+        let remoteEnabled: Bool
+        let serverId: String
+        let port: UInt16
+    }
+
     private func startDirectHTTPServer(remoteEnabled: Bool, serverId: String, port: UInt16) throws {
         guard let context, let router, let auth = localAuth else { return }
         let loopbackOnly = !remoteEnabled
         let keepAliveSeconds = DirectHTTPServer.resolvedHttpKeepAliveIdleTimeoutSeconds(
             experimentEnabled: ConnectionFeatureFlags.transportKeepaliveExperimentEnabled
         )
-        let attachmentStore = AgentAttachmentStore(
-            root: context.appSupportDirectory
-                .appendingPathComponent("agent-attachments", isDirectory: true)
+        let configuration = HTTPServerConfiguration(
+            remoteEnabled: remoteEnabled, serverId: serverId, port: port
         )
-        let attachmentUploadV2Store = AttachmentUploadV2Store(
-            root: context.appSupportDirectory
-                .appendingPathComponent("agent-attachment-uploads-v2", isDirectory: true),
-            attachmentStore: attachmentStore
-        )
-        let attachmentUploadV3Store = AttachmentUploadV3Store(
-            plaintextStore: attachmentUploadV2Store
-        )
-        let dispatcher = JSONRPCDispatcher(
-            router: router,
-            agentAttachmentUploadCapability: .protectedV3
-        )
-        let http = DirectHTTPServer(
-            port: port,
-            loopbackOnly: loopbackOnly,
-            dispatcher: dispatcher,
-            auth: auth,
-            serverId: serverId,
-            bootEpoch: context.liveActivityHostIdentity.bootEpoch,
-            clientReceiveTimeoutSeconds: keepAliveSeconds,
-            attachmentUploadV2Store: attachmentUploadV2Store,
-            attachmentUploadV3Store: attachmentUploadV3Store
-        )
-        http.durableDomainRevisions = durableDomainRevisions
+        let http: DirectHTTPServer
+        if let existing = httpServer, httpServerConfiguration == configuration {
+            // A failed TCP bind leaves the relaunch retry to the supervisor.
+            // Reuse the instance so relay admission (and every device stream
+            // already served over the tunnel) survives the retry.
+            http = existing
+        } else {
+            httpServer?.stop()
+            let attachmentStore = AgentAttachmentStore(
+                root: context.appSupportDirectory
+                    .appendingPathComponent("agent-attachments", isDirectory: true)
+            )
+            let attachmentUploadV2Store = AttachmentUploadV2Store(
+                root: context.appSupportDirectory
+                    .appendingPathComponent("agent-attachment-uploads-v2", isDirectory: true),
+                attachmentStore: attachmentStore
+            )
+            let attachmentUploadV3Store = AttachmentUploadV3Store(
+                plaintextStore: attachmentUploadV2Store
+            )
+            let dispatcher = JSONRPCDispatcher(
+                router: router,
+                agentAttachmentUploadCapability: .protectedV3
+            )
+            let created = DirectHTTPServer(
+                port: port,
+                loopbackOnly: loopbackOnly,
+                dispatcher: dispatcher,
+                auth: auth,
+                serverId: serverId,
+                bootEpoch: context.liveActivityHostIdentity.bootEpoch,
+                clientReceiveTimeoutSeconds: keepAliveSeconds,
+                attachmentUploadV2Store: attachmentUploadV2Store,
+                attachmentUploadV3Store: attachmentUploadV3Store
+            )
+            created.durableDomainRevisions = durableDomainRevisions
+            // Admission is independent of the TCP bind: relay traffic arrives on
+            // `socketpair` descriptors and must keep working while another
+            // process holds the configured LAN port.
+            created.activateAdmission()
+            http = created
+            httpServer = created
+            httpServerConfiguration = configuration
+            // Start the host client before the bind so a busy port costs LAN
+            // access, not the only out-of-LAN path.
+            configureRelay()
+        }
         try http.start()
-        httpServer = http
-        configureRelay()
         try? Self.resolvePetServerFailure(
             server: "HTTP server",
             repository: NotificationRepository(db: context.db)
@@ -2294,9 +2365,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
                                   agent.viewModel.selectedThreadId == threadId else { return }
                             continue
                         }
+                        guard self.notificationRouteGeneration == generation,
+                              agent.viewModel.selectedThreadId == threadId else { return }
+                        guard let message = Self.notificationRevealFailureMessage(for: error) else { return }
                         NSLog("RemoteCode notification target missing thread=%@ message=%@ error=%@",
                               threadId.value.uuidString, messageID.description, error.localizedDescription)
-                        self.reportNotificationRouteFailure(L("The message from this notification could not be found."))
+                        self.reportNotificationRouteFailure(message)
                         return
                     }
                 }
@@ -2317,8 +2391,30 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         return notificationRevealRetryDelays[attempt]
     }
 
+    /// The explanation a failed reveal earns. A superseded reveal (the user
+    /// opened another chat or tapped another banner) stays silent, and a
+    /// history read failure is not reported as a deleted message.
+    static func notificationRevealFailureMessage(for error: Error) -> String? {
+        guard let reveal = error as? AgentAppSurfaceMessageRevealError else {
+            return L("The message from this notification could not be found.")
+        }
+        switch reveal {
+        case .messageNotFound:
+            return L("The message from this notification could not be found.")
+        case .historyLoadFailed:
+            return L("Could not load messages: %1$@", reveal.localizedDescription)
+        case .selectionChanged:
+            return nil
+        }
+    }
+
+    /// Copy of the last refused notification destination, recorded before the
+    /// unit-test modal gate so tests can assert the explanation.
+    private(set) var lastNotificationRouteFailureMessage: String?
+
     private func reportNotificationRouteFailure(_ message: String) {
-        // A modal would block the unit-test runner; tests read the NSLog line instead.
+        lastNotificationRouteFailureMessage = message
+        // A modal would block the unit-test runner; tests read the recorded copy instead.
         guard !AppContext.isRunningUnitTests else { return }
         // Deferred so the notification delegate callback returns before the modal runs.
         Task { @MainActor in
@@ -2336,7 +2432,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     private func openBotNotificationRoute(_ bot: NotificationRouteIntent.BotRoute, generation: UUID) {
         guard let router else { return }
         do {
-            guard try router.openBotsDesk(botID: bot.botId, conversationID: bot.conversationId) else { return }
+            guard try router.openBotsDesk(botID: bot.botId, conversationID: bot.conversationId) else {
+                // Deleted Bot, missing conversation or revoked pin: refused
+                // without throwing, so say why instead of only focusing the app.
+                NSLog("RemoteCode notification bot route unavailable bot=%@ conversation=%@",
+                      bot.botId.value.uuidString, bot.conversationId.value.uuidString)
+                reportNotificationRouteFailure(L("This notification's conversation is no longer available."))
+                return
+            }
         } catch {
             NSLog("RemoteCode notification bot route failed bot=%@ conversation=%@ error=%@",
                   bot.botId.value.uuidString, bot.conversationId.value.uuidString, error.localizedDescription)
@@ -2358,7 +2461,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
                     do {
                         try await vm.revealMessage(id: messageID, expectedThreadID: threadID)
                     } catch {
-                        self.reportNotificationRouteFailure(L("The message from this notification could not be found."))
+                        guard self.notificationRouteGeneration == generation,
+                              router.botsViewModel?.selectedConversation?.id == bot.conversationId else { return }
+                        guard let message = Self.notificationRevealFailureMessage(for: error) else { return }
+                        NSLog("RemoteCode notification bot target missing conversation=%@ message=%@ error=%@",
+                              bot.conversationId.value.uuidString, messageID.description, error.localizedDescription)
+                        self.reportNotificationRouteFailure(message)
                     }
                     return
                 }
@@ -2424,12 +2532,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     /// GAP-4: publish `_remotecode._tcp` so the iOS app can find this
     /// Mac on the LAN. TXT carries the stable identity + version so the
     /// client can show it before connecting.
-    private func publishBonjour(serverId: String, port: UInt16) {
+    private func publishBonjour(serverId: String, port: UInt16, isRetry: Bool = false) {
         let generation = UUID()
         bonjourPublicationGeneration = generation
         bonjourPublishRetryWorkItem?.cancel()
         bonjourPublishRetryWorkItem = nil
-        bonjourPublishRetryAttempt = 0
+        // Only a new episode resets the backoff: resetting it here pinned every
+        // persistent failure at 1–1.25 s instead of growing to the 30 s cap.
+        if !isRetry { bonjourPublishRetryAttempt = 0 }
         bonjour?.stop()
         let name = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
         let svc = NetService(domain: "", type: "_remotecode._tcp.", name: name, port: Int32(port))
@@ -2467,6 +2577,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         bonjourPublicationState = .stopped
     }
 
+    /// Exponential base for the Bonjour and relay-key retries: 1, 2, 4 … capped at 30 s.
+    nonisolated static func retryBackoffBase(attempt: Int) -> TimeInterval {
+        min(pow(2, Double(attempt)), 30)
+    }
+
     private func scheduleBonjourPublicationRetry(
         serverId: String,
         port: UInt16,
@@ -2474,7 +2589,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         error: Error
     ) {
         guard bonjourPublicationState == .failed else { return }
-        let base = min(pow(2, Double(bonjourPublishRetryAttempt)), 30)
+        let base = Self.retryBackoffBase(attempt: bonjourPublishRetryAttempt)
         bonjourPublishRetryAttempt += 1
         let delay = base + Double.random(in: 0...(base * 0.25))
         let nsError = error as NSError
@@ -2483,7 +2598,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             guard let self,
                   self.bonjourPublicationGeneration == generation,
                   self.bonjourPublicationState == .failed else { return }
-            self.publishBonjour(serverId: serverId, port: port)
+            self.publishBonjour(serverId: serverId, port: port, isRetry: true)
         }
         bonjourPublishRetryWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)

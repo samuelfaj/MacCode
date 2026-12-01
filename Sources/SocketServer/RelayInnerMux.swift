@@ -76,6 +76,92 @@ final class RelayVirtualSocket: RelayWebSocket, @unchecked Sendable {
     }
 }
 
+/// Per-stream outbound queues for one mux session. One writer still sends every
+/// frame, so the Noise nonce order is the send order; picking one frame per
+/// stream instead of one FIFO keeps a bulk response from delaying a short
+/// response or heartbeat on another stream.
+final class RelayInnerOutboundQueue: @unchecked Sendable {
+    static let totalBudgetBytes = 4 * 1_048_576
+    static let minimumStreamBudgetBytes = 32 * 1_024
+
+    private let lock = NSLock()
+    private var control: [Data] = []
+    private var frames: [UInt32: [Data]] = [:]
+    private var bytes: [UInt32: Int] = [:]
+    private var order: [UInt32] = []
+    private var wakeupPending = false
+
+    /// True once this stream holds its fair share of the session budget. Only
+    /// that stream's reader waits; every other stream keeps reading.
+    func isSaturated(stream: UInt32, activeStreams: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let share = max(
+            Self.minimumStreamBudgetBytes,
+            Self.totalBudgetBytes / max(1, activeStreams)
+        )
+        return (bytes[stream] ?? 0) >= share
+    }
+
+    /// True when the writer must be woken; a burst shares one wakeup.
+    @discardableResult
+    func enqueue(_ frame: Data, stream: UInt32) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if frames[stream] == nil {
+            frames[stream] = []
+            order.append(stream)
+        }
+        frames[stream]!.append(frame)
+        bytes[stream, default: 0] += frame.count
+        return markWakeupLocked()
+    }
+
+    /// Rejected OPEN has no DATA; its CLOSE may overtake unrelated stream queues.
+    @discardableResult
+    func enqueueControl(_ frame: Data) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        control.append(frame)
+        return markWakeupLocked()
+    }
+
+    /// The writer consumes a wakeup before draining; anything enqueued after
+    /// this point requests another wakeup, so no frame is left without one.
+    func beginDrain() {
+        lock.lock(); wakeupPending = false; lock.unlock()
+    }
+
+    private func markWakeupLocked() -> Bool {
+        guard !wakeupPending else { return false }
+        wakeupPending = true
+        return true
+    }
+
+    /// One frame per round-robin turn, control first. A stream's DATA/CLOSE keep
+    /// their relative order because they share that stream's queue.
+    func dequeue() -> Data? {
+        lock.lock(); defer { lock.unlock() }
+        if !control.isEmpty { return control.removeFirst() }
+        while !order.isEmpty {
+            let stream = order.removeFirst()
+            guard var queued = frames[stream], !queued.isEmpty else {
+                frames[stream] = nil
+                bytes[stream] = nil
+                continue
+            }
+            let frame = queued.removeFirst()
+            bytes[stream] = max(0, (bytes[stream] ?? 0) - frame.count)
+            if queued.isEmpty {
+                frames[stream] = nil
+                bytes[stream] = nil
+            } else {
+                frames[stream] = queued
+                order.append(stream)
+            }
+            return frame
+        }
+        return nil
+    }
+}
+
 /// Splits one Noise session into many HTTP connections to the local server.
 /// Every inner stream gets its own socketpair, exactly like a legacy relay stream.
 final class RelayInnerMuxBridge: @unchecked Sendable {
@@ -102,24 +188,28 @@ final class RelayInnerMuxBridge: @unchecked Sendable {
     private let lock = NSLock()
     private var inners: [UInt32: Inner] = [:]
     private var usedIds = Set<UInt32>()
-    private var pendingOutbound = 0
-    private let outbound: AsyncStream<Data>
-    private let outboundSink: AsyncStream<Data>.Continuation
+    private let outbound = RelayInnerOutboundQueue()
+    private let wakeups: AsyncStream<Void>
+    private let wakeupSink: AsyncStream<Void>.Continuation
 
     init(channel: RelaySecureChannel, server: DirectHTTPServer, peer: String) {
         self.channel = channel
         self.server = server
         self.peer = peer
-        (outbound, outboundSink) = AsyncStream.makeStream(of: Data.self)
+        (wakeups, wakeupSink) = AsyncStream.makeStream(of: Void.self)
     }
 
     /// Returns when the session ends; every inner connection is closed by then.
     func run() async {
         // One writer keeps the Noise nonce order equal to the send order.
-        let writer = Task { [channel, outbound] in
-            for await frame in outbound {
-                do { try await channel.send(frame) } catch { break }
-                self.lock.withLock { self.pendingOutbound -= frame.count }
+        let writer = Task { [channel, outbound, wakeups] in
+            var failed = false
+            for await _ in wakeups {
+                if failed { break }
+                outbound.beginDrain()
+                while let frame = outbound.dequeue() {
+                    do { try await channel.send(frame) } catch { failed = true; break }
+                }
             }
             channel.close(code: 1000)
         }
@@ -139,16 +229,22 @@ final class RelayInnerMuxBridge: @unchecked Sendable {
         }
         let open = lock.withLock { Array(inners.values) }
         for inner in open { end(inner, notify: false) }
-        outboundSink.finish()
+        wakeupSink.finish()
         writer.cancel()
         await writer.value
     }
 
-    private var backlog: Int { lock.withLock { pendingOutbound } }
+    private func isStreamSaturated(_ id: UInt32) -> Bool {
+        let active = lock.withLock { inners.count }
+        return outbound.isSaturated(stream: id, activeStreams: active)
+    }
 
-    private func enqueue(_ frame: Data) {
-        lock.withLock { pendingOutbound += frame.count }
-        outboundSink.yield(frame)
+    private func enqueue(_ frame: Data, stream: UInt32) {
+        if outbound.enqueue(frame, stream: stream) { _ = wakeupSink.yield(()) }
+    }
+
+    private func enqueueControl(_ frame: Data) {
+        if outbound.enqueueControl(frame) { _ = wakeupSink.yield(()) }
     }
 
     /// False for a reused id, which is a protocol violation.
@@ -159,12 +255,12 @@ final class RelayInnerMuxBridge: @unchecked Sendable {
         }
         guard let accepted else { return false }
         guard accepted else {
-            enqueue(RelayMux.encode(.close(stream: id)))
+            enqueueControl(RelayMux.encode(.close(stream: id)))
             return true
         }
         var pair: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else {
-            enqueue(RelayMux.encode(.close(stream: id)))
+            enqueueControl(RelayMux.encode(.close(stream: id)))
             return true
         }
         let (a, b) = (pair[0], pair[1])
@@ -174,9 +270,10 @@ final class RelayInnerMuxBridge: @unchecked Sendable {
             DirectHTTPServer.enableCloseOnExec(fd)
         }
         guard server.registerRelayConnection(fd: a) else {
-            Darwin.close(a)
+            // The registry already shut down and closed `a` on rejection; closing
+            // it again could close an unrelated descriptor that reused the number.
             Darwin.close(b)
-            enqueue(RelayMux.encode(.close(stream: id)))
+            enqueueControl(RelayMux.encode(.close(stream: id)))
             return true
         }
         _ = fcntl(b, F_SETFL, fcntl(b, F_GETFL) | O_NONBLOCK)
@@ -200,7 +297,7 @@ final class RelayInnerMuxBridge: @unchecked Sendable {
         Thread.detachNewThread { [weak self] in
             var buffer = [UInt8](repeating: 0, count: RelayMux.maxInnerPayload)
             while !inner.ended {
-                if (self?.backlog ?? 0) > 4 * 1_048_576 {
+                if self?.isStreamSaturated(id) == true {
                     usleep(5_000)
                     continue
                 }
@@ -212,7 +309,10 @@ final class RelayInnerMuxBridge: @unchecked Sendable {
                 let n = read(b, &buffer, buffer.count)
                 if n < 0, errno == EINTR || errno == EAGAIN { continue }
                 if n <= 0 { break }
-                self?.enqueue(RelayMux.encode(.data(stream: id, payload: Data(buffer[0..<n]))))
+                self?.enqueue(
+                    RelayMux.encode(.data(stream: id, payload: Data(buffer[0..<n]))),
+                    stream: id
+                )
             }
             self?.end(inner, id: id, notify: true)
             if inner.release() { Darwin.close(b) }
@@ -224,7 +324,8 @@ final class RelayInnerMuxBridge: @unchecked Sendable {
         guard inner.markEnded() else { return }
         if let id {
             lock.withLock { if inners[id] === inner { inners[id] = nil } }
-            if notify { enqueue(RelayMux.encode(.close(stream: id))) }
+            // Same stream queue as DATA: a CLOSE must never overtake response bytes.
+            if notify { enqueue(RelayMux.encode(.close(stream: id)), stream: id) }
         }
         shutdown(inner.fd, SHUT_RDWR)
         inner.inbound.finish()
