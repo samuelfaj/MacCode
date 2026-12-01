@@ -46,9 +46,9 @@ final class RouterThreadDeletionLifecycleTests: XCTestCase {
         return (ctx, router, workspace.id, tab)
     }
 
-    /// The tab's own list reload fails, as a busy store can, so only the deletion
-    /// event can take the row off the tab; production reloads are coalesced and off
-    /// the interaction turn anyway.
+    /// The tab's own list reload fails, as a busy store can, so only the router's
+    /// deletion notice can take the row off the tab; production reloads are coalesced
+    /// and off the interaction turn anyway.
     private func failListReloads(_ tab: AgentAppSurface) {
         tab.viewModel.setReloadThreadListForTesting {
             throw NSError(domain: "RouterThreadDeletionLifecycleTests.listReload", code: 1)

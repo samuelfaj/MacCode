@@ -964,15 +964,15 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 "order": .array(order.map { .string($0.value.uuidString) })
             ]))
         case .deleted(let ids):
-            publishAgentThreadDeletions(ids, asBatch: ids.count > 1)
+            publishAgentThreadDeletions(ids)
         }
     }
 
     /// `asBatch` keeps the `agent.thread.delete_many` wire kind (`deleted_many`
     /// with `thread_ids`) even when the batch holds one thread.
-    func publishAgentThreadDeletions(_ ids: [AgentThreadID], asBatch: Bool? = nil) {
+    func publishAgentThreadDeletions(_ ids: [AgentThreadID], asBatch: Bool = false) {
         guard !ids.isEmpty else { return }
-        let batch = asBatch ?? (ids.count > 1)
+        let batch = asBatch || ids.count > 1
         let rawIDs = ids.map { $0.value.uuidString }
         let kind = batch ? "agent.thread.deleted_many" : "agent.thread.deleted"
         for surface in SurfaceRegistry.shared.all() {
