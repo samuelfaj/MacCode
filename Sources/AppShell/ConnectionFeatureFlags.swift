@@ -7,7 +7,8 @@ import Foundation
 /// - `wake_phase_a` **on** — material silent wakes for Phase A kinds
 /// - `wake_published_kinds` **on** — real host-published attention kinds (request/question/error/notification)
 /// - `transport_keepalive_exp` **on** — longer HTTP keep-alive for 3G RRC
-/// - `wake_phase_b_git`, `wake_outbox`, `selective_catchup` **off** until canary
+/// - `wake_outbox` **on** — recipient-bound silent wake replay
+/// - `wake_phase_b_git`, `selective_catchup` **off** until canary
 /// Explicit UserDefaults writes still override (kill switch = set false).
 public enum ConnectionFeatureFlags {
     public static let wakePhaseAKey = "connection.flag.wake_phase_a"
@@ -42,7 +43,7 @@ public enum ConnectionFeatureFlags {
     }
 
     public static var wakeOutboxEnabled: Bool {
-        get { flagValue(key: wakeOutboxKey, defaultOn: false) }
+        get { flagValue(key: wakeOutboxKey, defaultOn: true) }
         set { UserDefaults.standard.set(newValue, forKey: wakeOutboxKey) }
     }
 

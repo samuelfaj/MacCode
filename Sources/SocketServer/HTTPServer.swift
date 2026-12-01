@@ -4326,6 +4326,7 @@ public final class DirectHTTPServer: @unchecked Sendable {
             // sibling. Top-level arrays are read-only: arbitrary mutations span
             // unrelated stores/external effects and cannot be made transactional.
             var seenIDs = Set<String>()
+            var methods: [String] = []
             for item in batch {
                 guard let object = item as? [String: Any] else {
                     return rpcErrorData(.invalidRequest, id: NSNull())
@@ -4383,20 +4384,22 @@ public final class DirectHTTPServer: @unchecked Sendable {
                         data: .string(method)
                     ), id: NSNull())
                 }
+                methods.append(method)
                 guard seenIDs.insert(key).inserted else {
                     return rpcErrorData(.invalidRequest, id: NSNull())
                 }
             }
-            var responses: [[String: Any]] = []
-            responses.reserveCapacity(batch.count)
-            for item in batch {
-                responses.append(await dispatchStrictRPCItem(
-                    item,
-                    principal: principal,
-                    wireTransport: wireTransport
-                ))
+            let responses = await JSONRPCDispatcher.orderedBatch(methods) { [self] index in
+                let object = await self.dispatchStrictRPCItem(batch[index], principal: principal, wireTransport: wireTransport)
+                return self.rpcJSONData(object)
             }
-            return rpcJSONData(responses)
+            var data = Data([0x5b])
+            for (index, response) in responses.enumerated() {
+                if index > 0 { data.append(0x2c) }
+                data.append(response)
+            }
+            data.append(0x5d)
+            return data
         }
 
         // C-24: `sync.snapshot` is the largest payload. Encode the full JSON-RPC
@@ -5307,8 +5310,8 @@ public final class DirectHTTPServer: @unchecked Sendable {
                   let nestedMethod = call["method"] as? String else {
                 continue
             }
-            guard JSONRPCDispatcher.isAuthorized(
-                method: nestedMethod,
+            guard isAuthorizedRPCEnvelope(
+                method: nestedMethod, params: call["params"] as? [String: Any],
                 grantedCapabilities: grantedCapabilities
             ) else {
                 return false

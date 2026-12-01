@@ -4064,6 +4064,31 @@ final class DispatcherTests: XCTestCase {
         )
     }
 
+    func testOrderedReadBatchBoundsConcurrencyAndKeepsStatefulReadsSerial() async {
+        actor Meter {
+            var active = 0
+            var peak = 0
+            func process(_ index: Int) async -> Int {
+                active += 1
+                peak = max(peak, active)
+                try? await Task.sleep(nanoseconds: index == 0 ? 40_000_000 : 15_000_000)
+                active -= 1
+                return index
+            }
+        }
+        let concurrent = Meter()
+        let values = await JSONRPCDispatcher.orderedBatch(Array(repeating: "agent.thread.list", count: 9)) { await concurrent.process($0) }
+        let peak = await concurrent.peak
+        XCTAssertEqual(values, Array(0..<9))
+        XCTAssertGreaterThan(peak, 1)
+        XCTAssertLessThanOrEqual(peak, 4)
+        let serial = Meter()
+        let sequence = await JSONRPCDispatcher.orderedBatch(["sync.snapshot.begin", "sync.snapshot.commit"]) { await serial.process($0) }
+        let serialPeak = await serial.peak
+        XCTAssertEqual(sequence, [0, 1])
+        XCTAssertEqual(serialPeak, 1)
+    }
+
     @MainActor
     func test_rpcBatch_unrelatedReadOnlyMethodsUnchangedWithoutGlobalCaps() async throws {
         // WHY: checkpoint v1 must not introduce global 32-item / 256 KiB request /

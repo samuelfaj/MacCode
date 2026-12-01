@@ -562,6 +562,21 @@ final class TitioNoticeCenterTests: XCTestCase {
                        "a reply without a unique profile must still open its exact thread")
     }
 
+    func testRemoteQuestionRequiresBoundInboxWhileMacKeepsLocalReply() async throws {
+        XCTAssertNil(TitioNoticePushBinding(profileID: "paired-profile", hostID: " ").routedProfileID)
+        for profile: String? in [nil, "  ", "paired-profile"] {
+            let f = try makeFixture(profileID: profile)
+            f.center.ingest(TitioNoticeFact(key: "thread.T.question.Q", kind: .userInput, source: TitioNoticeSource(threadId: "T", requestId: "Q"),
+                facts: TitioNoticeFacts(title: "Question"), actions: [.replyHere, .openThread], occurredAt: f.scheduler.now))
+            await f.center.idle()
+            await waitForPushes(f.recorder, count: 1)
+            let expected = profile == "paired-profile" ? RemoteCodeNotificationContent.titioQuestionCategoryIdentifier : RemoteCodeNotificationContent.titioNoticeCategoryIdentifier
+            XCTAssertEqual(f.recorder.pushes.first?.categoryIdentifier, expected)
+            XCTAssertEqual(f.recorder.pushes.first?.userInfo["category"], expected)
+            XCTAssertEqual(f.recorder.banners.first?.categoryIdentifier, RemoteCodeNotificationContent.titioQuestionCategoryIdentifier)
+        }
+    }
+
     func testDirectReplyRespectsCompletionPreferenceAndBotMute() async throws {
         let f = try makeFixture()
         let settings = SettingsStore(db: f.db)

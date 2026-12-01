@@ -255,9 +255,9 @@ public final class AgentAppReadGateway: @unchecked Sendable {
         self.queue = DispatchQueue(label: Self.queueLabel, qos: .userInitiated)
     }
 
-    public func listThreads(workspaceId: WorkspaceID?) async throws -> [AgentThread] {
+    public func listThreads(workspaceId: WorkspaceID?, ids: Set<AgentThreadID>? = nil) async throws -> [AgentThread] {
         try await execute {
-            try AgentThreadRepository(db: self.readDB).list(workspaceId: workspaceId)
+            try AgentThreadRepository(db: self.readDB).list(workspaceId: workspaceId, ids: ids)
         }
     }
 
@@ -275,15 +275,15 @@ public final class AgentAppReadGateway: @unchecked Sendable {
         }
     }
 
-    public func threadIdsWithMessages() async throws -> Set<AgentThreadID> {
+    public func threadIdsWithMessages(ids: Set<AgentThreadID>? = nil) async throws -> Set<AgentThreadID> {
         try await execute {
-            try AgentMessageRepository(db: self.readDB).threadIdsWithMessages()
+            try AgentMessageRepository(db: self.readDB).threadIdsWithMessages(ids: ids)
         }
     }
 
-    public func guestRuntimesByThread() async throws -> [AgentThreadID: String] {
+    public func guestRuntimesByThread(ids: Set<AgentThreadID>? = nil) async throws -> [AgentThreadID: String] {
         try await execute {
-            try AgentThreadRepository(db: self.readDB).guestRuntimesByThread()
+            try AgentThreadRepository(db: self.readDB).guestRuntimesByThread(ids: ids)
         }
     }
 
@@ -3424,6 +3424,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         try await agentAppReadGateway.listThreads(workspaceId: workspace)
     }
 
+    public func listAgentThreadsOffMain(workspace: WorkspaceID?, ids: Set<AgentThreadID>?) async throws -> [AgentThread] {
+        try await agentAppReadGateway.listThreads(workspaceId: workspace, ids: ids)
+    }
+
     /// Legacy Path B hooks (LaunchAgent foreign ownership). Schedules now run
     /// in-process through the normal Agent App coordinator, so stop/stream use
     /// the local session — leave these unset.
@@ -3618,10 +3622,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         if let cache = mentionableBotsCache[workspace], cache.revision == revision {
             scoped = cache.bots
         } else {
-            scoped = roster.filter { bot in
-                let bindings = (try? store.listContextBindings(hostID: hostID, botID: bot.id)) ?? []
-                return SidebarViewModel.isAvailable(bot, bindings: bindings, inWorkspace: workspace)
-            }
+            guard let rows = try? store.navigationRoster(hostID: hostID, workspace: workspace) else { return [] }
+            scoped = rows.map { $0.bot }
             mentionableBotsCache[workspace] = (revision, scoped)
         }
         guard let actor, !scoped.contains(where: { $0.id == actor }),
@@ -4460,7 +4462,11 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             return try await mutatePairedBotConversation(method: method, params: params)
         }
         let authority = try pairedBotAuthority()
-        let foundation = Self.foundationObject(params)
+        var foundation = Self.foundationObject(params)
+        if method == "bot.list", params["projection"] == .string("roster") {
+            guard let host = context?.liveActivityHostIdentity.serverId, params["host_id"].map({ $0 == .string(host) }) ?? true else { throw JSONRPCError.invalidParams }
+            foundation["host_id"] = host
+        }
         if botRuntimeEvidenceProjectorExists, Self.pairedBotRunStateReadMethods.contains(method) {
             // Suspends, never blocks: the MainActor stays free while a queued
             // settle waits for SQLite.
@@ -6198,6 +6204,11 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
 
     public func threadIdsWithMessagesOffMain() async throws -> Set<AgentThreadID> {
         try await agentAppReadGateway.threadIdsWithMessages()
+    }
+
+    public func threadListMetadata(ids: Set<AgentThreadID>?) async throws -> (Set<AgentThreadID>, [AgentThreadID: String]) {
+        let locked = try await agentAppReadGateway.threadIdsWithMessages(ids: ids)
+        return (locked, try await agentAppReadGateway.guestRuntimesByThread(ids: ids))
     }
 
     /// Off the main actor; an unreadable table reads as no markers.
@@ -8077,14 +8088,20 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     }
 
     /// Off the main actor: for an idle thread the lookup is a SQLite query.
-    public func activeAgentRunsOffMain(threads: [AgentThreadID]) async -> [AgentThreadID: AgentActiveRunSnapshot] {
-        guard let coordinator = context?.coordinator else { return [:] }
-        return await Task.detached(priority: .userInitiated) {
+    public func activeAgentRunsOffMain(threads: [AgentThreadID]) async throws -> [AgentThreadID: AgentActiveRunSnapshot] {
+        guard !threads.isEmpty, let ctx = context else { return [:] }
+        let coordinator = ctx.coordinator
+        let db = ctx.readDB
+        return try await Task.detached(priority: .userInitiated) {
+            let wanted = Set(threads)
             var runs: [AgentThreadID: AgentActiveRunSnapshot] = [:]
+            // listActive returns newest first, including LaunchAgent-owned runs.
+            for row in try AgentRunRepository(db: db).listActive() where wanted.contains(row.threadId) && runs[row.threadId] == nil {
+                runs[row.threadId] = AgentActiveRunSnapshot(runId: row.id, startedAt: row.startedAt)
+            }
             for thread in threads {
-                if let active = try? Self.activeAgentRun(thread: thread, coordinator: coordinator) {
-                    runs[thread] = active
-                }
+                guard let id = coordinator.activeRunId(threadId: thread), runs[thread]?.runId != id else { continue }
+                runs[thread] = AgentActiveRunSnapshot(runId: id, startedAt: (try? coordinator.runStartedAt(runId: id)) ?? Date())
             }
             return runs
         }.value
@@ -8561,18 +8578,12 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                     provider: instance.provider,
                     runAsUser: runAsUser
                 )
-                let capabilities = await providerProbeCapabilities(
+                async let pendingCapabilities = providerProbeCapabilities(
                     provider: instance.provider,
                     binaryPath: binaryPath,
                     environment: env,
                     runAsUser: runAsUser
                 )
-                let claudeRuntime = instance.provider == .claude
-                    ? ClaudeProviderRuntimePresentation.resolve(
-                        agentSDKEnabled: ProcessInfo.processInfo.environment["RC_CLAUDE_AGENT_SDK_ENABLED"] != "0",
-                        probeAdvisory: capabilities.advisory
-                    )
-                    : nil
                 let grokDiscovery = instance.provider == .grok
                     ? await GrokACPAdapter(
                         binaryNameOverride: binaryPath.isEmpty ? binary : binaryPath,
@@ -8588,6 +8599,13 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                         discoveryEnvironment: env,
                         discoveryRunAsUser: runAsUser
                     ).discoveryResult(forceRefresh: forceCatalogRefresh)
+                    : nil
+                let capabilities = await pendingCapabilities
+                let claudeRuntime = instance.provider == .claude
+                    ? ClaudeProviderRuntimePresentation.resolve(
+                        agentSDKEnabled: ProcessInfo.processInfo.environment["RC_CLAUDE_AGENT_SDK_ENABLED"] != "0",
+                        probeAdvisory: capabilities.advisory
+                    )
                     : nil
                 let models: [AgentModelDescriptor]
                 let liveCatalogVerified: Bool
@@ -8693,18 +8711,12 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             let binary = configuredProviderBinary(provider) ?? provider.rawValue
             let binaryPath = Self.resolveProviderBinaryPath(binary: binary, runAsUser: runAsUser)
             let env = Self.probeEnvironment(base: [:], provider: provider, runAsUser: runAsUser)
-            let capabilities = await providerProbeCapabilities(
+            async let pendingCapabilities = providerProbeCapabilities(
                 provider: provider,
                 binaryPath: binaryPath,
                 environment: env,
                 runAsUser: runAsUser
             )
-            let claudeRuntime = provider == .claude
-                ? ClaudeProviderRuntimePresentation.resolve(
-                    agentSDKEnabled: ProcessInfo.processInfo.environment["RC_CLAUDE_AGENT_SDK_ENABLED"] != "0",
-                    probeAdvisory: capabilities.advisory
-                )
-                : nil
             let grokDiscovery = provider == .grok
                 ? await GrokACPAdapter(
                     binaryNameOverride: binaryPath.isEmpty ? binary : binaryPath,
@@ -8720,6 +8732,13 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                     discoveryEnvironment: env,
                     discoveryRunAsUser: runAsUser
                 ).discoveryResult(forceRefresh: forceCatalogRefresh)
+                : nil
+            let capabilities = await pendingCapabilities
+            let claudeRuntime = provider == .claude
+                ? ClaudeProviderRuntimePresentation.resolve(
+                    agentSDKEnabled: ProcessInfo.processInfo.environment["RC_CLAUDE_AGENT_SDK_ENABLED"] != "0",
+                    probeAdvisory: capabilities.advisory
+                )
                 : nil
             let models: [AgentModelDescriptor]
             let liveCatalogVerified: Bool
@@ -8932,30 +8951,18 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             environment: environment,
             defaultHome: FileManager.default.homeDirectoryForCurrentUser.path
         )
-        let capabilities = await ProviderCLIProbe.runOffCooperativePool {
-            let auth = ProviderCLIProbe.authStatus(
-                provider: provider,
-                binaryPath: binaryPath,
-                environment: environment,
-                runAsUser: runAsUser
-            )
-            let version = ProviderCLIProbe.versionStatus(binaryPath: binaryPath, environment: environment)
-            return ProviderProbeCapabilities(
-                version: version.version,
-                authenticated: auth.authenticated,
-                accountLabel: auth.accountLabel,
-                accountAuthMethod: auth.accountAuthMethod,
-                updateState: version.updateState,
-                advisory: version.advisory,
-                slashCommands: ProviderCLIProbe.slashCommands(
-                    provider: provider,
-                    binaryPath: binaryPath,
-                    environment: environment
-                ),
-                skills: Self.discoverSkillNames(in: skillsRoot),
-                capturedAt: now
-            )
+        async let authRead = ProviderCLIProbe.runOffCooperativePool {
+            ProviderCLIProbe.authStatus(provider: provider, binaryPath: binaryPath, environment: environment, runAsUser: runAsUser)
         }
+        let (version, commands, skills) = await ProviderCLIProbe.runOffCooperativePool {
+            (ProviderCLIProbe.versionStatus(binaryPath: binaryPath, environment: environment),
+             ProviderCLIProbe.slashCommands(provider: provider, binaryPath: binaryPath, environment: environment),
+             Self.discoverSkillNames(in: skillsRoot))
+        }
+        let auth = await authRead
+        let capabilities = ProviderProbeCapabilities(version: version.version, authenticated: auth.authenticated,
+            accountLabel: auth.accountLabel, accountAuthMethod: auth.accountAuthMethod, updateState: version.updateState,
+            advisory: version.advisory, slashCommands: commands, skills: skills, capturedAt: now)
         Self.noteProviderProbeCacheEntry(
             &providerProbeCache,
             key: key,
@@ -10664,6 +10671,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     ) throws -> JSONValue {
         guard let ctx = context else { throw LayoutError.workspaceNotFound }
         let store = PrivatePushTargetStore(repo: ctx.settingsRepo)
+        let carriesActivityTokenOnly = tokenPurpose == PrivatePushTokenPurpose.pushToStart.rawValue
+            || tokenPurpose == PrivatePushTokenPurpose.activityUpdate.rawValue
+        let accountID = carriesActivityTokenOnly ? nil : try PrivateAccountSessionStore(repo: ctx.settingsRepo).loadForDelivery()?.user.id
         var ownership: LiveActivityTokenOwnership?
         if let tokenPurpose,
            let purpose = PrivatePushTokenPurpose(rawValue: tokenPurpose),
@@ -10683,7 +10693,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 bootEpoch: bootEpoch.flatMap { $0 >= 0 ? UInt64($0) : nil },
                 activitySessionId: activitySessionID,
                 contractVersion: contractVersion ?? 1,
-                capabilities: capabilities
+                capabilities: capabilities,
+                accountID: purpose == .alert ? accountID : nil,
+                pushTokenType: purpose == .alert ? pushTokenType : nil,
+                pairingOwner: purpose == .alert ? JSONRPCDispatcher.pushRegistrationOwner : nil
             )
             if target.supportsLiveActivityV2 {
                 let bound = try ctx.liveActivitySyncCoordinator.submitTokenRegistration(target)
@@ -10699,8 +10712,6 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         // A typed Live Activity registration sends the activity token as
         // `push_token` too. The legacy target's push token is the one alerts and
         // silent wakes are sent to, so that registration must not replace it.
-        let carriesActivityTokenOnly = tokenPurpose == PrivatePushTokenPurpose.pushToStart.rawValue
-            || tokenPurpose == PrivatePushTokenPurpose.activityUpdate.rawValue
         if !carriesActivityTokenOnly {
             // Persist the legacy target before answering ok: iOS must not believe a
             // push registration landed when the settings write failed.
@@ -10708,7 +10719,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 pushToken: pushToken,
                 pushTokenType: pushTokenType,
                 liveActivityToken: liveActivityToken,
-                deviceId: deviceID
+                deviceId: deviceID,
+                serverID: serverID ?? ctx.liveActivityHostIdentity.serverId, pairingOwner: JSONRPCDispatcher.pushRegistrationOwner, accountID: accountID
             )
         }
         var result: [String: JSONValue] = [
@@ -10749,7 +10761,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             pushToken: probe.pushToken,
             pushTokenType: probe.pushTokenType,
             liveActivityToken: probe.liveActivityToken,
-            deviceId: probe.deviceID
+            deviceId: probe.deviceID, serverID: probe.alert?.serverID ?? ctx.liveActivityHostIdentity.serverId,
+            pairingOwner: JSONRPCDispatcher.pushRegistrationOwner
         ) else { return false }
         if let alert = probe.alert {
             guard let deviceID = probe.deviceID,
@@ -10761,7 +10774,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                       environment: environment,
                       token: probe.pushToken,
                       contractVersion: alert.contractVersion,
-                      capabilities: alert.capabilities
+                      capabilities: alert.capabilities,
+                      accountID: PrivateAccountSessionStore(repo: SettingsRepository(db: ctx.readDB)).load()?.user.id,
+                      pushTokenType: probe.pushTokenType, pairingOwner: JSONRPCDispatcher.pushRegistrationOwner
                   )) else { return false }
         }
         if let binding = probe.profileBinding {

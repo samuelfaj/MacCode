@@ -25,8 +25,12 @@ public final class BotAttentionPushBindingStore: @unchecked Sendable {
     private static let encoder = JSONEncoder()
     private let repo: SettingsRepository
 
-    public init(db: SQLiteDB) {
-        repo = SettingsRepository(db: db)
+    public convenience init(db: SQLiteDB) {
+        self.init(repo: SettingsRepository(db: db))
+    }
+
+    public init(repo: SettingsRepository) {
+        self.repo = repo
     }
 
     public func bind(profileID: String, hostID: String, deviceID: String) throws {

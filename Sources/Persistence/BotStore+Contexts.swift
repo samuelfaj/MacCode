@@ -63,16 +63,43 @@ public extension BotStore {
     }
 
     func listContextBindings(hostID: String, botID: BotID) throws -> [BotContextBinding] {
-        let statement = try db.prepare("SELECT context_key, typeof(contract_version), contract_version, state, typeof(policy_revision), policy_revision, actions FROM bot_context_bindings WHERE host_id=? AND bot_id=? ORDER BY context_key;")
+        try rosterBindings(hostID: hostID, botID: botID)[botID] ?? []
+    }
+
+    private func rosterBindings(hostID: String, botID: BotID? = nil) throws -> [BotID: [BotContextBinding]] {
+        let filter = botID == nil ? "" : " AND bot_id=?"
+        let statement = try db.prepare("SELECT context_key, typeof(contract_version), contract_version, state, typeof(policy_revision), policy_revision, actions, bot_id FROM bot_context_bindings WHERE host_id=?\(filter) ORDER BY bot_id, context_key;")
         try statement.bind(1, hostID)
-        try statement.bind(2, botID.value.uuidString.lowercased())
+        if let botID { try statement.bind(2, botID.value.uuidString.lowercased()) }
         defer { statement.reset() }
-        var result: [BotContextBinding] = []
+        var result: [BotID: [BotContextBinding]] = [:]
         while try statement.step() {
-            guard statement.columnText(1) == "integer", statement.columnInt64(2) == Int64(BotContext.contractVersion), statement.columnText(4) == "integer", let key = statement.columnText(0), let context = decodeContextKey(key), let state = statement.columnText(3).flatMap(BotContextBindingState.init(rawValue:)), let actions = decodeActions(statement.columnText(6)), statement.columnInt64(5) > 0 else { continue }
-            result.append(BotContextBinding(hostID: hostID, botID: botID, context: context, state: state, policyRevision: statement.columnInt64(5), actions: actions))
+            guard let uuid = statement.columnText(7).flatMap(UUID.init(uuidString:)), statement.columnText(1) == "integer", statement.columnInt64(2) == Int64(BotContext.contractVersion), statement.columnText(4) == "integer", let key = statement.columnText(0), let context = decodeContextKey(key), let state = statement.columnText(3).flatMap(BotContextBindingState.init(rawValue:)), let actions = decodeActions(statement.columnText(6)), statement.columnInt64(5) > 0 else {
+                if botID != nil { continue }
+                throw BotStoreError.invalidInput("Invalid Bot context binding")
+            }
+            let id = BotID(uuid)
+            result[id, default: []].append(BotContextBinding(hostID: hostID, botID: id, context: context, state: state, policyRevision: statement.columnInt64(5), actions: actions))
         }
         return result
+    }
+
+    /// Navigation metadata only. A revoked binding is not a never-bound catalog Bot.
+    func navigationRoster(hostID: String, workspace: WorkspaceID?) throws -> [(bot: BotDefinition, bindings: [BotContextBinding])] {
+        let bindingsByBot = try rosterBindings(hostID: hostID)
+        return try listCached().compactMap { bot in
+            let bindings = bindingsByBot[bot.id] ?? []
+            if let workspace, !bindings.isEmpty, bot.handle != TitioIdentity.handle {
+                let readable = bindings.filter { $0.state == .active && $0.actions.contains(.read) }
+                let workspaces = readable.compactMap { binding -> WorkspaceID? in
+                    if case .workspace(let id) = binding.context { return id }; return nil
+                }
+                let primary = bot.workspaceID.flatMap { workspaces.contains($0) ? $0 : nil }
+                    ?? workspaces.min { $0.value.uuidString < $1.value.uuidString }
+                guard readable.contains(where: { $0.context == .general }) || primary == workspace else { return nil }
+            }
+            return (bot, bindings)
+        }
     }
 
     func authorizes(hostID: String, botID: BotID, context: BotContext, action: BotContextAction, policyRevision: Int64) throws -> Bool {

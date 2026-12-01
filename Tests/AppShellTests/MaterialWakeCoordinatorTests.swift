@@ -129,7 +129,7 @@ final class MaterialWakeCoordinatorTests: XCTestCase {
             "transport keepalive defaults on (25s HTTP idle) for 3G RRC"
         )
         XCTAssertFalse(ConnectionFeatureFlags.wakePhaseBGitEnabled)
-        XCTAssertFalse(ConnectionFeatureFlags.wakeOutboxEnabled)
+        XCTAssertTrue(ConnectionFeatureFlags.wakeOutboxEnabled)
         XCTAssertFalse(ConnectionFeatureFlags.selectiveCatchUpEnabled)
         XCTAssertEqual(ConnectionFeatureFlags.inventory().count, 6)
 

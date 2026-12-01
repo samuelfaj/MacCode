@@ -80,6 +80,8 @@ final class SilentWakeOutboxDeltaTests: XCTestCase {
         let api = SilentWakeRecordingAPI()
         accountStore.save(api.session)
         try targetStore.save(pushToken: "apns-token", pushTokenType: "apns", liveActivityToken: nil, deviceId: "device-1")
+        try targetStore.upsert(PrivatePushTargetRecord(deviceId: "device-1", serverId: "host-a", purpose: .alert,
+            environment: .sandbox, token: "apns-token", accountID: api.session.user.id, pushTokenType: "apns"))
         let sent = SentRecords()
         let outbox = SilentWakeOutbox(
             store: SilentWakeOutboxStore(settings: repo),
@@ -89,7 +91,7 @@ final class SilentWakeOutboxDeltaTests: XCTestCase {
         let bridge = PrivateNotificationBridge(
             accountStore: accountStore, pushTargetStore: targetStore, api: api, settings: repo, silentWakeOutbox: outbox
         )
-        api.script([.fail])
+        bridge.setConnectionHintSources(hostId: { "host-a" })
 
         await bridge.deliverSilentCatchUp(
             hostHint: "agent.run.failed",
@@ -104,8 +106,12 @@ final class SilentWakeOutboxDeltaTests: XCTestCase {
         let record = try XCTUnwrap(sent.records.first, "the failed send was queued and handed back for replay")
         XCTAssertEqual(record.delta, delta)
 
+        api.script([.fail])
+        do { try await bridge.performSilentCatchUpDelivery(record); XCTFail("Failed send must not acknowledge the delta") }
+        catch { XCTAssertEqual(error as? PrivateAccountAPIError, .http(500)) }
         try await bridge.performSilentCatchUpDelivery(record)
         let replay = try XCTUnwrap(api.requests.last)
+        XCTAssertEqual(api.requests.map(\.idempotencyKey), [record.idempotencyKey, record.idempotencyKey])
         XCTAssertTrue(replay.silent)
         for (key, value) in delta {
             XCTAssertEqual(replay.data[key], value, key)

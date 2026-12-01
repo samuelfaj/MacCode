@@ -2,12 +2,25 @@ import Foundation
 import Persistence
 import os
 
+public struct SilentWakeRecipient: Codable, Hashable, Sendable {
+    public let accountID: String
+    public let hostID: String
+    public let deviceID: String
+    public let environment: PrivatePushEnvironment
+    public var pairingOwner: String? = nil
+
+    var lanePrefix: String {
+        [accountID, hostID, deviceID, environment.rawValue, pairingOwner ?? ""].map { "\($0.utf8.count):\($0)" }.joined(separator: "|")
+    }
+}
+
 /// Durable record for a failed silent catch-up APNs send.
 ///
 /// Retries must reuse the original `idempotencyKey`: the backend only caches a
 /// result when `delivered` or `shouldDropSubscription` is true, so replaying a
 /// failed attempt with the same key is always safe.
 public struct SilentWakeOutboxRecord: Codable, Equatable, Sendable {
+    public let recipient: SilentWakeRecipient?
     public let coalesceClass: String
     public let hostHint: String
     public let force: Bool
@@ -34,8 +47,10 @@ public struct SilentWakeOutboxRecord: Codable, Equatable, Sendable {
         attempts: Int = 0,
         nextAttemptAt: Date? = nil,
         enqueuedAt: Date = Date(),
-        delta: [String: String] = [:]
+        delta: [String: String] = [:],
+        recipient: SilentWakeRecipient? = nil
     ) {
+        self.recipient = recipient
         self.coalesceClass = coalesceClass.rawValue
         self.hostHint = hostHint
         self.force = force
@@ -62,8 +77,10 @@ public struct SilentWakeOutboxRecord: Codable, Equatable, Sendable {
         attempts: Int = 0,
         nextAttemptAt: Date? = nil,
         enqueuedAt: Date = Date(),
-        delta: [String: String] = [:]
+        delta: [String: String] = [:],
+        recipient: SilentWakeRecipient? = nil
     ) {
+        self.recipient = recipient
         self.coalesceClass = coalesceClass
         self.hostHint = hostHint
         self.force = force
@@ -80,15 +97,15 @@ public struct SilentWakeOutboxRecord: Codable, Equatable, Sendable {
 
     /// Unique per enqueued unit. Incorporates `idempotencyKey` so the identity
     /// changes on every supersession (keys already rotate per attempt/bucket).
-    /// `acknowledge` / `recordFailure` must target this exact unit — never the
+    /// Removal and retry must target this exact unit — never the
     /// coarser coalesce class, or a successful mid-flight send would delete a
     /// newer same-class row that replaced this one while it was in flight.
-    public var recordID: String { idempotencyKey + "|" + coalesceClass }
+    public var recordID: String { idempotencyKey + "|" + laneIdentity }
 
     /// Concurrent-progress key only: at most one in-flight send per class.
     /// Same-class supersession also groups on this value; it is intentionally
     /// coarser than `recordID`.
-    public var laneIdentity: String { coalesceClass }
+    public var laneIdentity: String { (recipient.map { $0.lanePrefix + "|" } ?? "") + coalesceClass }
 
     public var payload: SilentCatchUpV1 {
         SilentCatchUpV1(
@@ -183,6 +200,13 @@ public final class SilentWakeOutboxStore: @unchecked Sendable {
         try lock.withLock {
             var records = try loadUnlocked()
             let stamp = now()
+            let prior = records.first { $0.laneIdentity == record.laneIdentity }
+            if let prior, prior.bootEpoch == record.bootEpoch,
+               let previous = (prior.delta?["seq"] ?? prior.watermark ?? prior.sinceSeq).flatMap(UInt64.init),
+               let incoming = (record.delta?["seq"] ?? record.watermark ?? record.sinceSeq).flatMap(UInt64.init),
+               incoming < previous { return CompactionReport(droppedRecords: 0) }
+            var deadline = record.nextAttemptAt
+            if let prior, prior.attempts > 0, let retry = prior.nextAttemptAt, retry > (deadline ?? stamp) { deadline = retry }
             let incoming = SilentWakeOutboxRecord(
                 coalesceClass: record.coalesceClass,
                 hostHint: record.hostHint,
@@ -192,10 +216,11 @@ public final class SilentWakeOutboxStore: @unchecked Sendable {
                 sinceSeq: record.sinceSeq,
                 bootEpoch: record.bootEpoch,
                 idempotencyKey: record.idempotencyKey,
-                attempts: 0,
-                nextAttemptAt: nil,
+                attempts: deadline == prior?.nextAttemptAt ? prior?.attempts ?? 0 : 0,
+                nextAttemptAt: deadline,
                 enqueuedAt: stamp,
-                delta: record.delta ?? [:]
+                delta: record.delta ?? [:],
+                recipient: record.recipient
             )
             // Coalesce by class (lane), not unique recordID: only the newest
             // pending item per class needs to survive. recordID is per-unit so
@@ -259,14 +284,15 @@ public final class SilentWakeOutboxStore: @unchecked Sendable {
                 attempts: existing.attempts + 1,
                 nextAttemptAt: nextAttemptAt,
                 enqueuedAt: existing.enqueuedAt,
-                delta: existing.delta ?? [:]
+                delta: existing.delta ?? [:],
+                recipient: existing.recipient
             )
             try saveUnlocked(records)
             return records[index]
         }
     }
 
-    func acknowledge(_ record: SilentWakeOutboxRecord) throws {
+    func remove(_ record: SilentWakeOutboxRecord) throws {
         try lock.withLock {
             var records = try loadUnlocked()
             records.removeAll { $0.recordID == record.recordID }
@@ -344,6 +370,8 @@ public final class SilentWakeOutboxStore: @unchecked Sendable {
 
 public enum SilentWakeOutboxError: Error, Equatable {
     case notDelivered(String?)
+    case discarded
+    case budgetDeferred(Date)
     case missingSessionOrTarget
     case bridgeUnavailable
     /// Offline backlog exceeded age/count/byte bounds. Dropped work is never
@@ -540,7 +568,8 @@ private actor SilentWakeLaneScheduler {
     private let onError: SilentWakeOutbox.ErrorHandler
 
     private var inFlight: [String: (recordID: String, task: Task<Void, Never>)] = [:]
-    private var scheduled = Set<String>()
+    private var scheduledAt: Date?
+    private var storageReadyAt: Date?
     private var flushWaiters: [CheckedContinuation<Void, Never>] = []
     private var stopped = false
 
@@ -570,8 +599,9 @@ private actor SilentWakeLaneScheduler {
         pump()
     }
 
-    func retryReady(_ key: String) {
-        scheduled.remove(key)
+    func retryReady(_ date: Date) {
+        guard scheduledAt == date else { return }
+        scheduledAt = nil
         pump()
     }
 
@@ -604,23 +634,22 @@ private actor SilentWakeLaneScheduler {
             return
         }
 
+        if let storageReadyAt, storageReadyAt > now() { resumeFlushWaitersIfIdle(); return }
         let candidates: [SilentWakeOutboxRecord]
         do {
             candidates = try store.candidates()
         } catch {
-            onError(error, nil)
+            deferStorageFailure(error, record: nil)
             resumeFlushWaitersIfIdle()
             return
         }
 
         let stamp = now()
-        for candidate in candidates {
-            guard let retryAt = candidate.nextAttemptAt, retryAt > stamp else { continue }
-            let key = candidate.recordID
-            if scheduled.insert(key).inserted {
-                schedule(max(0, retryAt.timeIntervalSince(stamp))) { [weak self] in
-                    Task { await self?.retryReady(key) }
-                }
+        if let date = candidates.compactMap(\.nextAttemptAt).filter({ $0 > stamp }).min(),
+           scheduledAt.map({ date < $0 }) ?? true {
+            scheduledAt = date
+            schedule(date.timeIntervalSince(stamp)) { [weak self] in
+                Task { await self?.retryReady(date) }
             }
         }
 
@@ -663,34 +692,43 @@ private actor SilentWakeLaneScheduler {
             return
         }
         inFlight.removeValue(forKey: lane)
-        scheduled.remove(record.recordID)
 
         switch outcome {
         case .settled:
             do {
-                try store.acknowledge(record)
+                try store.remove(record)
             } catch {
-                onError(error, record)
+                deferStorageFailure(error, record: record)
             }
         case .failed(let error):
             onError(error, record)
-            let delay = retryDelay(record.attempts + 1)
+            if error as? SilentWakeOutboxError == .discarded
+                || now().timeIntervalSince(record.enqueuedAt) >= SilentWakeDeliveryPolicy.pendingRecordRetention {
+                do { try store.remove(record) } catch { deferStorageFailure(error, record: record) }
+                pump()
+                return
+            }
+            let retryAt: Date
+            if let wakeError = error as? SilentWakeOutboxError, case .budgetDeferred(let date) = wakeError {
+                retryAt = date
+            } else {
+                retryAt = now().addingTimeInterval(retryDelay(record.attempts + 1))
+            }
             do {
-                let failed = try store.recordFailure(
-                    recordID: record.recordID,
-                    nextAttemptAt: now().addingTimeInterval(delay)
-                )
-                if failed != nil, scheduled.insert(record.recordID).inserted {
-                    let key = record.recordID
-                    schedule(delay) { [weak self] in
-                        Task { await self?.retryReady(key) }
-                    }
-                }
+                _ = try store.recordFailure(recordID: record.recordID, nextAttemptAt: retryAt)
             } catch {
-                onError(error, record)
+                deferStorageFailure(error, record: record)
             }
         }
         pump()
+    }
+
+    private func deferStorageFailure(_ error: Error, record: SilentWakeOutboxRecord?) {
+        onError(error, record)
+        let delay = max(1, retryDelay((record?.attempts ?? 0) + 1))
+        let date = now().addingTimeInterval(delay)
+        storageReadyAt = date
+        schedule(delay) { [weak self] in Task { await self?.wake() } }
     }
 
     private static func performSend(

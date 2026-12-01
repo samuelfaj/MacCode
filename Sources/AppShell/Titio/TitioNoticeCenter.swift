@@ -96,6 +96,12 @@ public struct TitioNoticePushBinding: Sendable, Equatable {
     public var profileID: String?
     public var hostID: String?
 
+    var routedProfileID: String? {
+        guard hostID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+              let profile = profileID?.trimmingCharacters(in: .whitespacesAndNewlines), !profile.isEmpty else { return nil }
+        return profile
+    }
+
     public init(profileID: String?, hostID: String?) {
         self.profileID = profileID
         self.hostID = hostID
@@ -1220,6 +1226,7 @@ public actor TitioNoticeCenter {
         }
         let canReply = records.count == 1 && records[0].actions?.contains(where: { $0.action == .replyHere }) == true
         let binding = hooks.pushBinding()
+        let remoteReply = canReply && binding.routedProfileID != nil
         let legacyKeys = Self.legacyRouteKeys(records)
         let conversation = target.conversationID.value.uuidString.lowercased()
         let messageID = message.id.value.uuidString.lowercased()
@@ -1231,11 +1238,11 @@ public actor TitioNoticeCenter {
         )
         let pushInfo = RemoteCodeNotificationContent.titioNoticeUserInfo(
             botID: bot, conversationID: conversation, messageID: messageID, noticeKey: noticeKey,
-            identifier: identifier, profileID: binding.profileID, hostID: binding.hostID,
-            legacy: legacyKeys, canReply: canReply
+            identifier: identifier, profileID: binding.routedProfileID, hostID: binding.hostID,
+            legacy: legacyKeys, canReply: remoteReply
         )
         hooks.postBanner(RemoteCodeNotificationContent.titioNotice(identifier: identifier, body: text, userInfo: bannerInfo, canReply: canReply))
-        let push = RemoteCodeNotificationContent.titioNotice(identifier: identifier, body: text, userInfo: pushInfo, canReply: canReply)
+        let push = RemoteCodeNotificationContent.titioNotice(identifier: identifier, body: text, userInfo: pushInfo, canReply: remoteReply)
         deliverPush(push, keys: records.map(\.key))
     }
 
@@ -1821,7 +1828,7 @@ public actor TitioNoticeCenter {
                 botID: reply.botID.value.uuidString.lowercased(),
                 conversationID: reply.conversationID.value.uuidString.lowercased(),
                 messageID: messageID, noticeKey: nil, identifier: identifier,
-                profileID: binding.profileID, hostID: binding.hostID,
+                profileID: includeBot ? binding.profileID : binding.routedProfileID, hostID: binding.hostID,
                 legacy: conversation?.linkedAgentThreadID.map { ["threadId": $0.value.uuidString] } ?? [:],
                 includeBotIdWithoutProfile: includeBot
             )

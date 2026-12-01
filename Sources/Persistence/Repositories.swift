@@ -1018,7 +1018,8 @@ public final class AgentThreadRepository {
         }
     }
 
-    public func list(workspaceId: WorkspaceID? = nil) throws -> [AgentThread] {
+    public func list(workspaceId: WorkspaceID? = nil, ids: Set<AgentThreadID>? = nil) throws -> [AgentThread] {
+        if ids?.isEmpty == true { return [] }
         durableListCountForTesting += 1
         // Rail order is pure last activity: most recently updated/completed
         // threads float to the top. Pin is a visual/retention marker only —
@@ -1032,12 +1033,16 @@ public final class AgentThreadRepository {
         // Ephemeral side threads are hidden from the rail/`agent.thread.list`.
         let from = "FROM agent_threads t LEFT JOIN agent_thread_routing r ON r.thread_id = t.id WHERE t.is_ephemeral = 0 AND t.id COLLATE NOCASE NOT IN (\(BotStore.hiddenTaskThreadsSQL))"
         let order = "ORDER BY t.updated_at DESC, t.id DESC"
-        let sql = workspaceId == nil
-            ? "SELECT \(columns) \(from) \(order);"
-            : "SELECT \(columns) \(from) AND t.workspace_id = ? \(order);"
+        var arguments = workspaceId.map { [$0.value.uuidString] } ?? []
+        var predicate = workspaceId == nil ? "" : " AND t.workspace_id = ?"
+        if let ids {
+            predicate += " AND t.id IN (" + Array(repeating: "?", count: ids.count).joined(separator: ",") + ")"
+            arguments += ids.map { $0.value.uuidString }
+        }
+        let sql = "SELECT \(columns) \(from)\(predicate) \(order);"
         return try readDB.performSync { database in
             let st = try database.prepare(sql)
-            if let wid = workspaceId { try st.bind(1, wid.value.uuidString) }
+            for (index, value) in arguments.enumerated() { try st.bind(Int32(index + 1), value) }
             var out: [AgentThread] = []
             while try st.step() {
                 let id = AgentThreadID(UUID(uuidString: st.columnText(0) ?? "") ?? UUID())
@@ -2586,10 +2591,11 @@ public final class AgentThreadRepository {
 
     /// Every thread that carries a guest runtime marker, for batch thread
     /// payloads (`guest_runtime`). Threads without one are absent.
-    public func guestRuntimesByThread() throws -> [AgentThreadID: String] {
-        let st = try db.prepare(
-            "SELECT id, guest_runtime FROM agent_threads WHERE guest_runtime IS NOT NULL AND guest_runtime != '';"
-        )
+    public func guestRuntimesByThread(ids: Set<AgentThreadID>? = nil) throws -> [AgentThreadID: String] {
+        let values = ids?.map { $0.value.uuidString }
+        let filter = values.map { " AND id IN (" + Array(repeating: "?", count: $0.count).joined(separator: ",") + ")" } ?? ""
+        let st = try db.prepare("SELECT id, guest_runtime FROM agent_threads WHERE guest_runtime IS NOT NULL AND guest_runtime != ''\(filter);")
+        for (index, id) in (values ?? []).enumerated() { try st.bind(Int32(index + 1), id) }
         var runtimes: [AgentThreadID: String] = [:]
         while try st.step() {
             guard let id = st.columnText(0).flatMap(UUID.init(uuidString:)),
@@ -3411,8 +3417,11 @@ public final class AgentMessageRepository: @unchecked Sendable {
     /// PERF-006: the set of thread ids that have at least one message,
     /// computed in a single query. Lets thread-list payloads derive
     /// `provider_locked` for every thread without one query per thread.
-    public func threadIdsWithMessages() throws -> Set<AgentThreadID> {
-        let st = try db.prepare("SELECT DISTINCT thread_id FROM agent_messages;")
+    public func threadIdsWithMessages(ids: Set<AgentThreadID>? = nil) throws -> Set<AgentThreadID> {
+        let values = ids?.map { $0.value.uuidString }
+        let filter = values.map { " WHERE thread_id IN (" + Array(repeating: "?", count: $0.count).joined(separator: ",") + ")" } ?? ""
+        let st = try db.prepare("SELECT DISTINCT thread_id FROM agent_messages\(filter);")
+        for (index, id) in (values ?? []).enumerated() { try st.bind(Int32(index + 1), id) }
         var out: Set<AgentThreadID> = []
         while try st.step() {
             if let uuid = (st.columnText(0)).flatMap({ UUID(uuidString: $0) }) {
@@ -11210,6 +11219,8 @@ public final class SessionSnapshotRepository {
 }
 
 public final class SettingsRepository {
+    public func pairedDevices() throws -> [DeviceTrust] { try DeviceTrustRepository(db: db).list() }
+
     let db: SQLiteDB
     public init(db: SQLiteDB) { self.db = db }
 

@@ -174,7 +174,7 @@ final class SilentWakeOutboxTests: XCTestCase {
     }
 
     func testAcceptNoopsWhenFlagDisabled() throws {
-        // WHY: wake_outbox default-off must preserve log-and-drop; enqueue must
+        // WHY: the wake_outbox kill switch must preserve log-and-drop; enqueue must
         // not start building a backlog while the kill switch is engaged.
         let store = try makeStore()
         let outbox = SilentWakeOutbox(
@@ -327,6 +327,8 @@ final class SilentWakeOutboxTests: XCTestCase {
             deviceId: "device-1"
         )
 
+        try targetStore.upsert(PrivatePushTargetRecord(deviceId: "device-1", serverId: "host-a", purpose: .alert,
+            environment: .sandbox, token: "apns-token", accountID: api.session.user.id, pushTokenType: "apns"))
         let store = SilentWakeOutboxStore(settings: settings)
         let clock = ManualSilentWakeClock(now: Date(timeIntervalSince1970: 3_000))
         let scheduler = ManualSilentWakeScheduler()
@@ -351,6 +353,7 @@ final class SilentWakeOutboxTests: XCTestCase {
             silentWakeOutbox: outbox
         )
         bridgeRef = bridge
+        bridge.setConnectionHintSources(hostId: { "host-a" })
 
         await bridge.deliverSilentCatchUp(
             hostHint: "agent.run.completed",
@@ -366,8 +369,7 @@ final class SilentWakeOutboxTests: XCTestCase {
     }
 
     func testBridgeDoesNotEnqueueOnFailureWhenFlagOff() async throws {
-        // WHY: default-off is a strict additive change; production behavior must
-        // remain log-and-drop until canary flips the flag.
+        // WHY: turning the outbox off must stop both persistence and replay.
         ConnectionFeatureFlags.wakeOutboxEnabled = false
         UserDefaults.standard.removeObject(forKey: "private.silentCatchUp.lastBucket")
         UserDefaults.standard.removeObject(forKey: "private.silentCatchUp.lastBuckets")
@@ -385,6 +387,8 @@ final class SilentWakeOutboxTests: XCTestCase {
             liveActivityToken: nil,
             deviceId: "device-1"
         )
+        try targetStore.upsert(PrivatePushTargetRecord(deviceId: "device-1", serverId: "host-a", purpose: .alert,
+            environment: .sandbox, token: "apns-token", accountID: api.session.user.id, pushTokenType: "apns"))
         let store = SilentWakeOutboxStore(settings: settings)
         let outbox = SilentWakeOutbox(
             store: store,
@@ -398,6 +402,7 @@ final class SilentWakeOutboxTests: XCTestCase {
             settings: settings,
             silentWakeOutbox: outbox
         )
+        bridge.setConnectionHintSources(hostId: { "host-a" })
 
         await bridge.deliverSilentCatchUp(
             hostHint: "agent.run.completed",

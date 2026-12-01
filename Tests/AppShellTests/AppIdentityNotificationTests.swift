@@ -710,6 +710,8 @@ final class AppIdentityNotificationTests: XCTestCase {
         let api = RecordingPrivateAccountAPI()
         accountStore.save(api.session)
         try targetStore.save(pushToken: "apns-token", pushTokenType: "apns", liveActivityToken: nil, deviceId: "device-1")
+        try targetStore.upsert(PrivatePushTargetRecord(deviceId: "device-1", serverId: "host-a", purpose: .alert,
+            environment: .sandbox, token: "apns-token", accountID: api.session.user.id, pushTokenType: "apns"))
         let bridge = PrivateNotificationBridge(accountStore: accountStore, pushTargetStore: targetStore, api: api)
         UserDefaults.standard.removeObject(forKey: "private.silentCatchUp.lastBucket")
         UserDefaults.standard.removeObject(forKey: "private.silentCatchUp.lastBuckets")
@@ -794,7 +796,8 @@ final class AppIdentityNotificationTests: XCTestCase {
             hostHint: "agent.run.completed",
             force: true,
             payload: SilentCatchUpV1(reason: "agent_run_completed"),
-            idempotencyKey: "catchup.run_progress.replay"
+            idempotencyKey: "catchup.run_progress.replay",
+            recipient: SilentWakeRecipient(accountID: api.session.user.id, hostID: "host-a", deviceID: "device-1", environment: .sandbox)
         )
         try await bridge.performSilentCatchUpDelivery(record)
         let replay = try XCTUnwrap(api.alertRequests.last)

@@ -167,6 +167,7 @@ public protocol CommandRouting: AnyObject {
     func cancelDistillAccountOperation() throws -> JSONValue
     func listAgentThreads(workspace: WorkspaceID?) throws -> [AgentThread]
     func listAgentThreadsOffMain(workspace: WorkspaceID?) async throws -> [AgentThread]
+    func listAgentThreadsOffMain(workspace: WorkspaceID?, ids: Set<AgentThreadID>?) async throws -> [AgentThread]
     func createAgentThread(workspace: WorkspaceID?, title: String, provider: AgentProvider, model: String, permissionMode: AgentPermissionMode, reasoningEffort: AgentReasoningEffort, serviceTier: AgentServiceTier, modelSelection: AgentModelSelection?, providerInstanceId: String?, runAsUser: AgentRunAsUser?, surfaceID: SurfaceID?) throws -> AgentThread
     func createAgentThreadRouting(workspace: WorkspaceID?, title: String, provider: AgentProvider, model: String, permissionMode: AgentPermissionMode, reasoningEffort: AgentReasoningEffort, serviceTier: AgentServiceTier, modelSelection: AgentModelSelection?, providerInstanceId: String?, runAsUser: AgentRunAsUser?, surfaceID: SurfaceID?, routing: AgentRoutingRequest?, nestedRunContext: AgentNestedRunContext?) async throws -> AgentThread
     func forkAgentThread(sourceThreadId: AgentThreadID, messageID: String?) async throws -> AgentThread
@@ -294,7 +295,7 @@ public protocol CommandRouting: AnyObject {
     func stopAgentRun(thread: AgentThreadID) throws
     func activeAgentRun(thread: AgentThreadID) throws -> AgentActiveRunSnapshot?
     /// `activeAgentRun` for each thread, read off the main actor (agent.thread.list).
-    func activeAgentRunsOffMain(threads: [AgentThreadID]) async -> [AgentThreadID: AgentActiveRunSnapshot]
+    func activeAgentRunsOffMain(threads: [AgentThreadID]) async throws -> [AgentThreadID: AgentActiveRunSnapshot]
     func activeAgentDelegation(
         thread: AgentThreadID,
         run: AgentRunID
@@ -413,6 +414,7 @@ public protocol CommandRouting: AnyObject {
     func threadGuestRuntime(thread: AgentThreadID) -> String?
     /// Every marked thread's guest runtime, read off the main actor (agent.thread.list).
     func threadGuestRuntimesOffMain() async -> [AgentThreadID: String]
+    func threadListMetadata(ids: Set<AgentThreadID>?) async throws -> (Set<AgentThreadID>, [AgentThreadID: String])
     /// The bot's pending "run on the Mac?" reason for this thread, nil when none.
     func pendingMacExecutionReason(thread: AgentThreadID) -> String?
     /// Locks the thread to `actor` with the composer's lock rules; refusals are `DefiniteMutationRejection`.
@@ -480,6 +482,10 @@ public extension CommandRouting {
     }
     func threadGuestRuntime(thread: AgentThreadID) -> String? { nil }
     func threadGuestRuntimesOffMain() async -> [AgentThreadID: String] { [:] }
+    func threadListMetadata(ids: Set<AgentThreadID>?) async throws -> (Set<AgentThreadID>, [AgentThreadID: String]) {
+        let locked = try await threadIdsWithMessagesOffMain()
+        return (locked, await threadGuestRuntimesOffMain())
+    }
     func pendingMacExecutionReason(thread: AgentThreadID) -> String? { nil }
     func setAgentThreadActor(thread: AgentThreadID, actor: RunActor, executionTarget: ExecutionTarget?) async throws -> AgentThread {
         throw JSONRPCError.notSupported("agent.thread.actor.set")
@@ -535,6 +541,11 @@ public extension CommandRouting {
     func loginDistillAccount(_ provider: DistillAccountProvider) throws -> JSONValue { throw JSONRPCError.notSupported("Distill account management") }
     func logoutDistillAccount(_ provider: DistillAccountProvider) throws -> JSONValue { throw JSONRPCError.notSupported("Distill account management") }
     func cancelDistillAccountOperation() throws -> JSONValue { throw JSONRPCError.notSupported("Distill account management") }
+
+    func listAgentThreadsOffMain(workspace: WorkspaceID?, ids: Set<AgentThreadID>?) async throws -> [AgentThread] {
+        let rows = try await listAgentThreadsOffMain(workspace: workspace)
+        return ids.map { requested in rows.filter { requested.contains($0.id) } } ?? rows
+    }
 
     func bindBotAttentionProfile(profileID: String, hostID: String, deviceID: String) throws {}
     func privatePushRegistrationIsCurrent(_ probe: PrivatePushRegistrationProbe) -> Bool { false }
@@ -975,6 +986,7 @@ public final class JSONRPCDispatcher {
     nonisolated static let checkpointListV1MaxEncodedResponseIDBytes =
         AgentCheckpointListContract.maxEncodedResponseIDBytes
     private var volatileCommandReceipts = BoundedReceiptCache()
+    @TaskLocal public static var pushRegistrationOwner: String?
     @TaskLocal private static var centralMutationExecution = false
     @TaskLocal private static var definiteRejectionRecorder: DefiniteRejectionRecorder?
     /// Transport context for methods that are HTTP-only (checkpoint list).
@@ -2264,7 +2276,16 @@ public final class JSONRPCDispatcher {
         return await dispatchRemoteMutation(req, context: mutationContext)
     }
 
-    private func dispatchRemoteMutation(
+    private func dispatchRemoteMutation(_ req: JSONRPCRequest, context: MutationRequestContext) async -> JSONRPCResponse {
+        if req.method == "private.push_token.update" {
+            return await Self.$pushRegistrationOwner.withValue(context.ownerFingerprint) {
+                await dispatchWithMutationReceipt(req, context: context)
+            }
+        }
+        return await dispatchWithMutationReceipt(req, context: context)
+    }
+
+    private func dispatchWithMutationReceipt(
         _ req: JSONRPCRequest,
         context: MutationRequestContext
     ) async -> JSONRPCResponse {
@@ -2939,11 +2960,13 @@ public final class JSONRPCDispatcher {
                 // Checkpoint-specific admission only: reject explicit v1 items
                 // before any sibling executes. Do not apply global item/byte caps
                 // here — those would change compatibility for every other RPC.
+                var methods: [String] = []
                 for callValue in calls {
                     guard let call = callValue.objectValue,
                           let method = call["method"]?.stringValue else {
                         throw JSONRPCError.invalidParams
                     }
+                    methods.append(method)
                     let callParams = call["params"]?.objectValue ?? [:]
                     try AgentCheckpointListContract.preflightTransport(
                         method: method,
@@ -2959,15 +2982,11 @@ public final class JSONRPCDispatcher {
                         ))
                     }
                 }
-                var results: [JSONValue] = []
-                for (index, callValue) in calls.enumerated() {
-                    guard let call = callValue.objectValue,
-                          let method = call["method"]?.stringValue else {
-                        throw JSONRPCError.invalidParams
-                    }
-                    let callParams = call["params"]?.objectValue ?? [:]
+                let results: [JSONValue] = await Self.orderedBatch(methods) { [self, methods] index in
+                    let method = methods[index]
+                    let callParams = calls[index].objectValue?["params"]?.objectValue ?? [:]
                     let response = await Self.$rpcInBatch.withValue(true) {
-                        await dispatchCore(JSONRPCRequest(
+                        await self.dispatchCore(JSONRPCRequest(
                             jsonrpc: "2.0",
                             id: .number(index),
                             method: method,
@@ -2975,14 +2994,14 @@ public final class JSONRPCDispatcher {
                         ), eventIdentity: eventIdentity)
                     }
                     if let error = response.error {
-                        results.append(.object([
+                        return .object([
                             "error": .object([
                                 "code": .number(Double(error.code)),
                                 "message": .string(error.message)
                             ])
-                        ]))
+                        ])
                     } else {
-                        results.append(response.result ?? .null)
+                        return response.result ?? .null
                     }
                 }
                 return .init(id: id, result: .array(results))
@@ -4066,21 +4085,15 @@ public final class JSONRPCDispatcher {
                 )
             case "agent.thread.list", "host.agent.thread.list":
                 let wid: WorkspaceID? = params["workspace_id"]?.stringValue.flatMap(UUID.init).map(WorkspaceID.init)
-                var threads = try await router.listAgentThreadsOffMain(workspace: wid)
-                // A client that needs known rows names them. The full list is
-                // megabytes on a Mac with hundreds of threads, and a phone
-                // opening one chat downloaded all of it to read one row.
-                if let requested = try Self.requestedThreadIDs(params) {
-                    threads = threads.filter { requested.contains($0.id) }
-                }
+                let requested = try Self.requestedThreadIDs(params)
+                let threads = try await router.listAgentThreadsOffMain(workspace: wid, ids: requested)
+                guard !threads.isEmpty else { return .init(id: id, result: .array([])) }
                 // PERF-007: one batch query for all threads instead of N per-thread queries.
-                let lockedThreads = (try? await router.threadIdsWithMessagesOffMain()) ?? []
+                let (lockedThreads, guestRuntimes) = try await router.threadListMetadata(ids: requested)
                 // One store read for every thread's pending_manual_action.
                 let manualActions = router.pendingManualActions(for: threads)
-                // One off-main query for every thread's guest_runtime.
-                let guestRuntimes = await router.threadGuestRuntimesOffMain()
                 // An idle thread's active run is a SQLite query: read them all off-main.
-                let activeRuns = await router.activeAgentRunsOffMain(threads: threads.map(\.id))
+                let activeRuns = try await router.activeAgentRunsOffMain(threads: threads.map(\.id))
                 return .init(id: id, result: .array(threads.map {
                     encodeThread(
                         $0,
@@ -5836,6 +5849,40 @@ public final class JSONRPCDispatcher {
         "window.list", "window.current",
     ]
 
+    // Snapshot sessions, file grants, nested containers and receipt reads remain ordered.
+    private nonisolated static let independentReads: Set<String> = [
+        "system.ping", "system.capabilities", "workspace.list", "agent.thread.list", "agent.message.list",
+        "agent.message.get", "agent.message.queue.list", "agent.pending_callbacks.list", "agent.plan.notes.get",
+        "agent.account.usage.get", "notification.list", "bot.list", "bot.get", "bot.context.list"
+    ]
+
+    nonisolated static func orderedBatch<Value: Sendable>(_ methods: [String],
+        perform: @escaping @Sendable (Int) async -> Value) async -> [Value] {
+        guard methods.count > 1, methods.allSatisfy(independentReads.contains) else {
+            var ordered: [Value] = []
+            for index in methods.indices { ordered.append(await perform(index)) }
+            return ordered
+        }
+        return await withTaskGroup(of: (Int, Value).self) { group in
+            var results = [Value?](repeating: nil, count: methods.count)
+            var next = 0
+            while next < min(4, methods.count) {
+                let index = next
+                group.addTask { (index, await perform(index)) }
+                next += 1
+            }
+            for await (index, value) in group {
+                results[index] = value
+                if next < methods.count {
+                    let index = next
+                    group.addTask { (index, await perform(index)) }
+                    next += 1
+                }
+            }
+            return results.map { $0! }
+        }
+    }
+
     nonisolated public static func isReadOnlyBatchMethod(_ method: String) -> Bool {
         readOnlyBatchMethods.contains(method)
     }
@@ -5920,7 +5967,7 @@ public final class JSONRPCDispatcher {
     ///   - otherwise the method's required capability (`requiredCapability`)
     ///     must be in the granted set; an unknown method has no required
     ///     capability and is denied (fail closed).
-    nonisolated static func isAuthorized(method: String, grantedCapabilities: String) -> Bool {
+    nonisolated public static func isAuthorized(method: String, grantedCapabilities: String) -> Bool {
         let granted = parseCapabilities(grantedCapabilities)
         if granted.contains("*") { return true }
         guard let needed = requiredCapability(for: method) else { return false }

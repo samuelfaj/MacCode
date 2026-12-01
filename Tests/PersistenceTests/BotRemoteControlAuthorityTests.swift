@@ -63,6 +63,22 @@ final class BotRemoteControlAuthorityTests: XCTestCase {
         XCTAssertNil(after["selected_id"], "Observing a task never selects the destination conversation")
     }
 
+    func testCompactRosterOmitsStudioDetailAndKeepsWorkspaceGrants() throws {
+        let bot = try store.create(name: "Dev", title: "Engineer", description: "", handle: "dev", avatarSymbol: "circle")
+        let workspace = WorkspaceID()
+        let grant = try store.grantContext(hostID: guestHostID, botID: bot.id, context: .workspace(workspace), actions: [.read], expectedRevision: nil)
+        func rows(_ workspace: WorkspaceID) throws -> [[String: Any]] {
+            let result = try authority.dispatch(method: "bot.list", params: ["host_id": guestHostID, "projection": "roster", "workspace_id": workspace.value.uuidString])
+            return try XCTUnwrap(result["bots"] as? [[String: Any]])
+        }
+        let row = try XCTUnwrap(rows(workspace).first { $0["handle"] as? String == "dev" })
+        XCTAssertNil(row["soul"])
+        XCTAssertEqual((row["bindings"] as? [[String: Any]])?.first?["policy_revision"] as? Int64, grant.policyRevision)
+        XCTAssertFalse(try rows(WorkspaceID()).contains { $0["handle"] as? String == "dev" })
+        _ = try store.revokeContext(hostID: guestHostID, botID: bot.id, context: .workspace(workspace), expectedRevision: grant.policyRevision)
+        XCTAssertFalse(try rows(workspace).contains { $0["handle"] as? String == "dev" })
+    }
+
     func testMigrationHidesExistingTaskButNotAnIndependentChatThatLaterReceivedALink() throws {
         let legacy = try SQLiteDB(path: ":memory:")
         try Schema.migrateSteps(legacy, Schema.steps.filter { $0.version <= 103 })

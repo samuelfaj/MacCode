@@ -51,10 +51,10 @@ final class AgentThreadListActiveRunOffMainTests: XCTestCase {
             0,
             "agent.thread.list must not query the durable active run on the main thread"
         )
-        XCTAssertGreaterThan(
+        XCTAssertEqual(
             ctx.coordinator.durableActiveRunThreadProbeForTesting.backgroundCallCount,
             0,
-            "the durable active run must still be consulted, off-main"
+            "idle rows must not require one durable lookup each"
         )
 
         guard case .array(let rows)? = response.result else { return XCTFail("agent.thread.list must return an array") }
@@ -66,6 +66,10 @@ final class AgentThreadListActiveRunOffMainTests: XCTestCase {
             }
             byID[id] = object
         }
+        let filtered = try await router.listAgentThreadsOffMain(workspace: workspace.id, ids: [durable.id])
+        XCTAssertEqual(filtered.map(\.id), [durable.id])
+        let foreign = try await router.listAgentThreadsOffMain(workspace: WorkspaceID(), ids: [durable.id])
+        XCTAssertTrue(foreign.isEmpty)
         let durableRow = try XCTUnwrap(byID[durable.id.value.uuidString])
         XCTAssertEqual(durableRow["active_run_id"], .string(durableRun.id.value.uuidString),
                        "a durable running row is still advertised so the phone shows the run")

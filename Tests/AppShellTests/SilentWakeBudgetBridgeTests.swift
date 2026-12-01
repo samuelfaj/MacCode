@@ -246,19 +246,22 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
         for _ in 0..<3 {
             await send(.attention, on: bridge)
         }
+        try fixture.bindAlert()
         let record = SilentWakeOutboxRecord(
             coalesceClass: .runProgress,
             hostHint: "agent.run.completed",
             force: true,
             payload: SilentCatchUpV1(reason: "agent_run_completed"),
-            idempotencyKey: "catchup.run_progress.replay"
+            idempotencyKey: "catchup.run_progress.replay",
+            recipient: SilentWakeRecipient(accountID: "user-1", hostID: "server-1", deviceID: "device-1", environment: .sandbox)
         )
 
         do {
             try await bridge.performSilentCatchUpDelivery(record)
             XCTFail("a replay the budget refuses must not report success")
         } catch {
-            XCTAssertEqual(error as? SilentWakeOutboxError, .notDelivered("budget"))
+            guard let error = error as? SilentWakeOutboxError, case .budgetDeferred(let date) = error else { return XCTFail("Missing budget deadline") }
+            XCTAssertGreaterThan(date.timeIntervalSinceNow, 3500)
         }
         XCTAssertEqual(fixture.api.requests.count, 3, "the refused replay makes no request")
     }
@@ -273,10 +276,12 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
             hostHint: "agent.run.failed",
             force: true,
             payload: SilentCatchUpV1(reason: "attention"),
-            idempotencyKey: "catchup.attention.replay"
+            idempotencyKey: "catchup.attention.replay",
+            recipient: SilentWakeRecipient(accountID: "user-1", hostID: "server-1", deviceID: "device-1", environment: .sandbox)
         )
 
         let undelivered = try makeFixture()
+        try undelivered.bindAlert()
         let undeliveredBridge = undelivered.makeBridge()
         undelivered.api.script([.notDelivered])
         do {
@@ -291,6 +296,7 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
         XCTAssertEqual(undelivered.api.requests.count, 4, "an undelivered replay leaves all three slots free")
 
         let thrown = try makeFixture()
+        try thrown.bindAlert()
         let thrownBridge = thrown.makeBridge()
         thrown.api.script([.fail])
         do {
@@ -305,6 +311,7 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
         XCTAssertEqual(thrown.api.requests.count, 4, "a replay that threw leaves all three slots free")
 
         let delivered = try makeFixture()
+        try delivered.bindAlert()
         try await delivered.makeBridge().performSilentCatchUpDelivery(record)
         // A second bridge reads the disk only: no in-flight count can explain the refusal.
         let relaunched = delivered.makeBridge()
@@ -330,12 +337,14 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
     func testReplayedProgressWakeReachesAppWhileLiveActivityActiveForDevice() async throws {
         let fixture = try makeFixture()
         try fixture.targetStore.upsert(Self.activityRow(deviceId: "device-1"))
+        try fixture.bindAlert()
         let record = SilentWakeOutboxRecord(
             coalesceClass: .runProgress,
             hostHint: "agent.run.completed",
             force: true,
             payload: SilentCatchUpV1(reason: "agent_run_completed"),
-            idempotencyKey: "catchup.run_progress.replay"
+            idempotencyKey: "catchup.run_progress.replay",
+            recipient: SilentWakeRecipient(accountID: "user-1", hostID: "server-1", deviceID: "device-1", environment: .sandbox)
         )
 
         try await fixture.makeBridge().performSilentCatchUpDelivery(record)
@@ -376,8 +385,92 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
         let legacy = try makeFixture(deviceId: nil)
         try legacy.targetStore.upsert(Self.activityRow(deviceId: "device-1"))
         await legacy.makeBridge().deliverThreadOutcomeRemote(content, phase: .completed)
-        XCTAssertEqual(legacy.api.requests.count, 1)
+        XCTAssertEqual(legacy.api.requests.count, 2, "this device has its own silent coalescing bucket")
         XCTAssertEqual(legacy.api.requests.first?.silent, false)
+    }
+
+    func testBoundFanoutKeepsPeerBudgetsAndAccountsSeparate() async throws {
+        let f = try makeFixture()
+        try f.bindAlert()
+        try f.bindAlert("ipad", token: "tablet")
+        try f.bindAlert("old", token: "other-account", account: "retired")
+        try f.bindAlert("other", token: "other-host", host: "different-host")
+        try f.bindAlert("removed", token: "no-longer-trusted", owner: "revoked")
+        try f.settings.set(Self.budgetKey, Self.budgetValue(device: "device-1", sentSecondsAgo: 7))
+        let content = try XCTUnwrap(RemoteCodeNotificationContent.threadOutcome(threadId: "t", workspaceId: "w", title: "Done", phase: .completed))
+        let accepted = await f.makeBridge().deliver(content)
+        XCTAssertTrue(accepted)
+        let alerts = f.api.requests.filter { !$0.silent }
+        XCTAssertEqual(Set(alerts.map(\.token)), ["apns-token", "tablet"])
+        XCTAssertEqual(Set(alerts.map(\.idempotencyKey)).count, 2)
+        XCTAssertEqual(f.api.requests.filter(\.silent).map(\.token), ["tablet"])
+    }
+
+    func testPendingPreviewResolvesOnlyTheOriginalOwnerAfterTokenRotation() async throws {
+        let f = try makeFixture()
+        try f.bindAlert(token: "rotated")
+        let bridge = f.makeBridge()
+        func record(_ owner: SilentWakeRecipient?) -> SilentWakeOutboxRecord {
+            SilentWakeOutboxRecord(coalesceClass: .attention, hostHint: "thread", force: true,
+                payload: SilentCatchUpV1(), idempotencyKey: "original-key", delta: ["preview": "pending"], recipient: owner)
+        }
+        for owner: SilentWakeRecipient? in [nil, .init(accountID: "old", hostID: "server-1", deviceID: "device-1", environment: .sandbox),
+            .init(accountID: "user-1", hostID: "other", deviceID: "device-1", environment: .sandbox),
+            .init(accountID: "user-1", hostID: "server-1", deviceID: "ipad", environment: .sandbox),
+            .init(accountID: "user-1", hostID: "server-1", deviceID: "device-1", environment: .production)] {
+            do { try await bridge.performSilentCatchUpDelivery(record(owner)); XCTFail("Missing recipient proof") }
+            catch { XCTAssertEqual(error as? SilentWakeOutboxError, .discarded) }
+        }
+        XCTAssertTrue(f.api.requests.isEmpty)
+        try await bridge.performSilentCatchUpDelivery(record(.init(accountID: "user-1", hostID: "server-1", deviceID: "device-1", environment: .sandbox)))
+        XCTAssertEqual(f.api.requests.map(\.token), ["rotated"])
+        XCTAssertEqual(f.api.requests.first?.idempotencyKey, "original-key")
+    }
+
+    func testRetryPolicyDistinguishesAPNsTransportFromRegistrationFailures() {
+        for code in ["apns/timeout", "apns/request-error", "apns/TooManyRequests", "apns/ServiceUnavailable"] {
+            XCTAssertTrue(PrivatePushDeliveryResult(delivered: false, errorCode: code, shouldDropSubscription: false).retryable, code)
+        }
+        for code: String? in ["apns/BadDeviceToken", "apns/Unregistered", "apns/BadPayload", nil] {
+            XCTAssertFalse(PrivatePushDeliveryResult(delivered: false, errorCode: code, shouldDropSubscription: false).retryable)
+        }
+        XCTAssertFalse(PrivatePushDeliveryResult(delivered: false, errorCode: "apns/timeout", shouldDropSubscription: true).retryable)
+    }
+
+    func testTransientResultReplaysOriginalKeyButPermanentResultDoesNot() async throws {
+        ConnectionFeatureFlags.wakeOutboxEnabled = true
+        let f = try makeFixture()
+        try f.bindAlert()
+        let bridge = f.makeBridge()
+        f.api.script([.notDelivered, .delivered, .permanent])
+        await send(.attention, on: bridge)
+        let deadline = Date().addingTimeInterval(5)
+        while f.api.requests.count < 2 && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        await bridge.silentWakeOutboxForTests.flush()
+        XCTAssertEqual(f.api.requests.count, 2)
+        XCTAssertEqual(Set(f.api.requests.map(\.idempotencyKey)).count, 1)
+        await send(.attention, on: bridge)
+        XCTAssertEqual(f.api.requests.count, 3)
+        XCTAssertTrue(try SilentWakeOutboxStore(settings: f.settings).pending().isEmpty)
+    }
+
+    func testBudgetRefusalKeepsNewestWatermarkUntilAvailableSlot() async throws {
+        ConnectionFeatureFlags.wakeOutboxEnabled = true
+        let f = try makeFixture()
+        try f.bindAlert()
+        let bridge = f.makeBridge()
+        try f.settings.set(Self.budgetKey, Self.budgetValue(device: "device-1", sentSecondsAgo: 3597))
+        for seq in ["80", "81"] {
+            await bridge.deliverSilentCatchUp(hostHint: "progress", force: true, payload: SilentCatchUpV1(watermark: seq), coalesceClass: .runProgress)
+        }
+        XCTAssertTrue(f.api.requests.isEmpty)
+        let rows = try SilentWakeOutboxStore(settings: f.settings).pending()
+        XCTAssertEqual(rows.map(\.watermark), ["81"])
+        XCTAssertNotNil(rows.first?.nextAttemptAt)
+        let deadline = Date().addingTimeInterval(7)
+        while f.api.requests.isEmpty && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        await bridge.silentWakeOutboxForTests.flush()
+        XCTAssertEqual(f.api.requests.map { $0.data["rc2_wm"] }, ["81"])
     }
 
     // MARK: - Helpers
@@ -389,6 +482,11 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
         let api: SilentWakeRecordingAPI
 
         /// A bridge over this fixture's stores. A second one stands for a relaunch.
+        func bindAlert(_ device: String = "device-1", token: String = "apns-token", account: String = "user-1", host: String = "server-1", owner: String? = nil) throws {
+            try targetStore.upsert(PrivatePushTargetRecord(deviceId: device, serverId: host, purpose: .alert,
+                environment: .sandbox, token: token, accountID: account, pushTokenType: "apns", pairingOwner: owner))
+        }
+
         func makeBridge(silentWakeOutbox: SilentWakeOutbox? = nil) -> PrivateNotificationBridge {
             let bridge = PrivateNotificationBridge(
                 accountStore: accountStore,
@@ -398,7 +496,7 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
                 silentWakeOutbox: silentWakeOutbox
             )
             bridge.setConnectionHintSources(
-                watermark: { "42" },
+                hostId: { "server-1" }, watermark: { "42" },
                 bootEpoch: { "7" }
             )
             return bridge
@@ -475,6 +573,7 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
 final class SilentWakeRecordingAPI: PrivateAccountAPI, @unchecked Sendable {
     struct Request: Equatable, Sendable {
         let title: String
+        let token: String
         let data: [String: String]
         let idempotencyKey: String
         let silent: Bool
@@ -485,6 +584,7 @@ final class SilentWakeRecordingAPI: PrivateAccountAPI, @unchecked Sendable {
         case delivered
         /// The backend answered without delivering (`delivered: false`, no throw).
         case notDelivered
+        case permanent
         /// The call throws.
         case fail
         /// The call is recorded, then parked until `releaseHeld()`, then delivered.
@@ -554,12 +654,14 @@ final class SilentWakeRecordingAPI: PrivateAccountAPI, @unchecked Sendable {
         silent: Bool
     ) async throws -> PrivatePushDeliveryResult {
         let answer = lock.withLock { () -> Answer in
-            recorded.append(Request(title: title, data: data, idempotencyKey: idempotencyKey, silent: silent))
+            recorded.append(Request(title: title, token: pushToken, data: data, idempotencyKey: idempotencyKey, silent: silent))
             return scripted.isEmpty ? .delivered : scripted.removeFirst()
         }
         switch answer {
         case .delivered:
             break
+        case .permanent:
+            return PrivatePushDeliveryResult(delivered: false, errorCode: "apns/BadPayload", shouldDropSubscription: false)
         case .notDelivered:
             return PrivatePushDeliveryResult(delivered: false, errorCode: "apns/throttled", shouldDropSubscription: false)
         case .fail:

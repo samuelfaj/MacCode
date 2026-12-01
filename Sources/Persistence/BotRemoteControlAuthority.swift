@@ -1136,6 +1136,24 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     }
 
     private func list(params: [String: Any]) throws -> [String: Any] {
+        if params["projection"] != nil {
+            guard string(params, "projection") == "roster", let host = string(params, "host_id"), !host.isEmpty,
+                  Set(params.keys).isSubset(of: ["projection", "host_id", "workspace_id"]) else { throw Error.invalidParams }
+            let workspace = string(params, "workspace_id").flatMap(UUID.init(uuidString:)).map(WorkspaceID.init)
+            guard params["workspace_id"] == nil || workspace != nil else { throw Error.invalidParams }
+            let rows = try store.navigationRoster(hostID: host, workspace: workspace)
+            let bindings = Dictionary(uniqueKeysWithValues: rows.map { ($0.bot.id, $0.bindings) })
+            let bots: [[String: Any]] = BotOrdering.sorted(rows.map { $0.bot }).map { bot in
+                var row: [String: Any] = ["id": id(bot), "handle": bot.handle, "name": bot.name, "title": bot.title,
+                    "avatar_symbol": bot.avatarSymbol, "pinned": bot.pinned, "hidden": bot.hidden,
+                    "workspace_id": bot.workspaceID.map { $0.value.uuidString.lowercased() as Any } ?? NSNull(),
+                    "sort_order": bot.sortOrder.map { $0 as Any } ?? NSNull(),
+                    "bindings": (bindings[bot.id] ?? []).map(encodeContextBinding)]
+                if bot.handle == TitioIdentity.handle { row["titio_inbox"] = onTitioInbox?() }
+                return row
+            }
+            return ["projection": "roster", "host_id": host, "bots": bots]
+        }
         let includeHidden = (params["include_hidden"] as? Bool) ?? false
         let bots = try BotOrdering.sorted(store.list(includeHidden: includeHidden)).map { try encodeBot($0) }
         return ["bots": bots, "unpublished_ids": Array(unpublished).sorted()]
