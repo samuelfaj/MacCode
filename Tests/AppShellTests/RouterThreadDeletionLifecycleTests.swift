@@ -150,4 +150,30 @@ final class RouterThreadDeletionLifecycleTests: XCTestCase {
         XCTAssertNil(tab.viewModel.selectedThreadId)
         XCTAssertEqual(events, [victim.id.value.uuidString])
     }
+
+    /// `agent.thread.delete_many` keeps its wire kind even for one thread: clients
+    /// that asked for a batch hear `agent.thread.deleted_many` once.
+    func test_batchRPCWithOneThreadStillPublishesTheBatchKindOnce() async throws {
+        let (ctx, router, workspace, tab) = try openTab("ROUTER-DELETE-RPC-BATCH")
+        defer { closeAndUnregisterAgentSurfaces(workspace: workspace) }
+        let victim = AgentThread(workspaceId: workspace, title: "batch of one", provider: .codex, model: "m")
+        try ctx.threadRepo.upsert(victim)
+        tab.viewModel.reloadThreads()
+
+        var kinds: [String] = []
+        let token = EventBus.shared.subscribe(since: EventBus.shared.currentSeq) { event in
+            if event.kind.hasPrefix("agent.thread.deleted") { kinds.append(event.kind) }
+        }
+        defer { EventBus.shared.unsubscribe(token) }
+
+        let response = await JSONRPCDispatcher(router: router).dispatch(JSONRPCRequest(
+            jsonrpc: "2.0", id: .number(1), method: "agent.thread.delete_many",
+            params: ["thread_ids": .array([.string(victim.id.value.uuidString)])]
+        ))
+        XCTAssertNil(response.error)
+        try await settle { !kinds.isEmpty }
+
+        XCTAssertEqual(kinds, ["agent.thread.deleted_many"])
+        XCTAssertNil(try ctx.threadRepo.get(id: victim.id))
+    }
 }

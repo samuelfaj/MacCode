@@ -927,13 +927,18 @@ class FakeRouter: CommandRouting, TerminalCommandRouting {
     var reorderAgentThreadCallCount = 0
     var renameAgentThreadCallCount = 0
     var markAgentThreadReadCallCount = 0
+    // The production router publishes the deletion after the store commit.
     func deleteAgentThread(thread: AgentThreadID) async throws {
         deleteAgentThreadCallCount += 1
         threadStore.removeAll { $0.id == thread }
+        EventBus.shared.publish(kind: .agentThreadDeleted, payload: .object(["thread_id": .string(thread.value.uuidString)]))
     }
     func deleteAgentThreads(_ threads: [AgentThreadID]) async throws {
         deleteAgentThreadsCallCount += 1
         threadStore.removeAll { threads.contains($0.id) }
+        EventBus.shared.publish(kind: .agentThreadDeletedMany, payload: .object([
+            "thread_ids": .array(threads.map { .string($0.value.uuidString) })
+        ]))
     }
     func setAgentThreadPinned(thread: AgentThreadID, pinned: Bool) throws -> AgentThread {
         setAgentThreadPinnedCallCount += 1
