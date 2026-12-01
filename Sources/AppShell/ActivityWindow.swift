@@ -1309,9 +1309,14 @@ struct ActivityRootView: View {
 
     private var selection: Binding<String?> {
         Binding(get: { model.selectedID }, set: { id in
-            guard let id, let item = model.page.items.first(where: { $0.id == id }) else { return }
-            model.openDetail(item)
-            narrowDetail = true
+            guard let id else { return }
+            // AppKit's List writes its selection while SwiftUI is updating views; publishing
+            // the model there is undefined behavior, so the row opens on the next main-queue turn.
+            DispatchQueue.main.async {
+                guard let item = model.page.items.first(where: { $0.id == id }) else { return }
+                model.openDetail(item)
+                narrowDetail = true
+            }
         })
     }
 
