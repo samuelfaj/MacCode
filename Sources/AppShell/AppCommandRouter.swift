@@ -7210,7 +7210,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             reloadTranscriptIfSelected: true
         )
         if botPromptApplied { botThreadRunStarted?(runId, thread) }
-        return AgentMessageSendResult(status: .started, runId: runId)
+        return AgentMessageSendResult(status: .started, runId: runId,
+                                      userMessageId: resumeInterrupted ? nil : AgentMessageID(runId.value))
     }
 
     public func drainNextQueuedAgentMessage(

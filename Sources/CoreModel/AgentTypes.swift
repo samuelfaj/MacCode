@@ -2400,11 +2400,13 @@ public enum AgentMessageSendStatus: String, Codable, Sendable, Equatable {
 public struct AgentMessageSendResult: Codable, Sendable, Equatable {
     public let status: AgentMessageSendStatus
     public let runId: AgentRunID?
+    public let userMessageId: AgentMessageID?
     public let queuedMessage: AgentQueuedMessage?
 
-    public init(status: AgentMessageSendStatus, runId: AgentRunID? = nil, queuedMessage: AgentQueuedMessage? = nil) {
+    public init(status: AgentMessageSendStatus, runId: AgentRunID? = nil, queuedMessage: AgentQueuedMessage? = nil, userMessageId: AgentMessageID? = nil) {
         self.status = status
         self.runId = runId
+        self.userMessageId = userMessageId
         self.queuedMessage = queuedMessage
     }
 }

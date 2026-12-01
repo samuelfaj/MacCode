@@ -6387,6 +6387,7 @@ public final class JSONRPCDispatcher {
         if let runId = result.runId {
             payload["run_id"] = .string(runId.value.uuidString)
         }
+        if let messageID = result.userMessageId { payload["user_message_id"] = .string(messageID.value.uuidString) }
         if let queued = result.queuedMessage {
             payload["queued_message_id"] = .string(queued.id.value.uuidString)
             payload["position"] = .number(Double(queued.position))

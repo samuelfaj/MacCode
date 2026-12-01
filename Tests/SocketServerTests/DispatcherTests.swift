@@ -597,7 +597,8 @@ class FakeRouter: CommandRouting, TerminalCommandRouting {
             queuedMessageStore.append(queued)
             return AgentMessageSendResult(status: .queued, queuedMessage: queued)
         }
-        return AgentMessageSendResult(status: .started, runId: AgentRunID())
+        let run = AgentRunID()
+        return AgentMessageSendResult(status: .started, runId: run, userMessageId: AgentMessageID(run.value))
     }
     func implementAgentPlan(thread: AgentThreadID, planId: String, planMarkdown: String?, newThread: Bool, provider: AgentProvider?, model: String?, permissionMode: AgentPermissionMode?, reasoningEffort: AgentReasoningEffort?, serviceTier: AgentServiceTier?, modelSelection: AgentModelSelection?) async throws -> (runId: AgentRunID, implementationThreadId: AgentThreadID) {
         let target: AgentThread
@@ -2535,6 +2536,8 @@ final class DispatcherTests: XCTestCase {
         let first = await d.dispatch(JSONRPCRequest(jsonrpc: "2.0", id: .number(1), method: "agent.message.send", params: params))
         let second = await d.dispatch(JSONRPCRequest(jsonrpc: "2.0", id: .number(2), method: "agent.message.send", params: params))
 
+        let messageID = try XCTUnwrap(first.result?.objectValue?["user_message_id"]?.stringValue)
+        XCTAssertEqual(messageID, first.result?.objectValue?["run_id"]?.stringValue)
         XCTAssertEqual(first.result, second.result,
                        "a retried agent send with the same client_request_id must return the original run id")
         XCTAssertEqual(router.sendAgentMessageCallCount, 1,
