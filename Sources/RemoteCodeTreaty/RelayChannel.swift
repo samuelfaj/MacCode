@@ -19,6 +19,10 @@ public protocol RelayHTTPStatusReporting: AnyObject {
     var upgradeHTTPStatus: Int? { get }
 }
 
+public protocol RelayCloseCodeReporting: AnyObject {
+    var closeCode: Int? { get }
+}
+
 public enum RelayChannelError: Error, Equatable {
     case unexpectedTextFrame, untrustedKey, handshakeTimedOut
 }
@@ -33,7 +37,7 @@ public extension RelayWebSocket {
     }
 }
 
-public final class URLSessionRelayWebSocket: RelayWebSocket, RelayHTTPStatusReporting, @unchecked Sendable {
+public final class URLSessionRelayWebSocket: RelayWebSocket, RelayHTTPStatusReporting, RelayCloseCodeReporting, @unchecked Sendable {
     public static let maximumMessageSize = 1_048_576 + 64
     private let task: URLSessionWebSocketTask
 
@@ -44,6 +48,11 @@ public final class URLSessionRelayWebSocket: RelayWebSocket, RelayHTTPStatusRepo
     }
 
     public var upgradeHTTPStatus: Int? { (task.response as? HTTPURLResponse)?.statusCode }
+
+    public var closeCode: Int? {
+        let code = task.closeCode
+        return code == .invalid ? nil : code.rawValue
+    }
 
     public func send(_ data: Data) async throws {
         try await task.send(.data(data))

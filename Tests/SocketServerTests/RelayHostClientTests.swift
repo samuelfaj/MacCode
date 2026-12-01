@@ -6,7 +6,7 @@ import XCTest
 @testable import SocketServer
 
 /// In-memory relay socket; whatever one side sends is delivered to `peer`.
-private final class MemorySocket: RelayWebSocket, @unchecked Sendable {
+private final class MemorySocket: RelayWebSocket, RelayCloseCodeReporting, @unchecked Sendable {
     private let lock = NSLock()
     private var queue: [RelayMessage] = []
     private var waiters: [CheckedContinuation<RelayMessage, Error>] = []
@@ -357,6 +357,51 @@ final class RelayHostClientTests: XCTestCase {
         XCTAssertEqual(RelayHostClient.reconnectDelay(opened: false, failures: 9, roll: 0.5), 15, accuracy: 1e-9)
         XCTAssertEqual(RelayHostClient.reconnectDelay(opened: false, failures: 1, roll: 0), 0.8, accuracy: 1e-9)
         XCTAssertEqual(RelayHostClient.reconnectDelay(opened: false, failures: 1, roll: 1), 1.2, accuracy: 1e-9)
+    }
+
+    func testReplacedHostDoesNotReclaimItsRegistrationOnWakeOrTokenRefresh() async throws {
+        let server = DirectHTTPServer(
+            port: UInt16.random(in: 44_001...54_000), loopbackOnly: true,
+            dispatcher: JSONRPCDispatcher(router: FakeRouter()), auth: RelayTestAuth(),
+            serverId: serverId, bootEpoch: 1
+        )
+        let firstAttempts = AttemptCounter()
+        let key = Key()
+        let (firstClient, firstRelay) = MemorySocket.pair()
+        let (secondClient, secondRelay) = MemorySocket.pair()
+        func host(_ open: @escaping @Sendable () -> MemorySocket) -> RelayHostClient {
+            RelayHostClient(server: server, relayBase: URL(string: "wss://relay.test")!, serverId: serverId,
+                            hostStatic: key, accessToken: { "account-token" }, trustedDeviceForRelayKey: { _ in nil },
+                            webSocketFactory: { _ in open() })
+        }
+        let first = host {
+            firstAttempts.increment()
+            if firstAttempts.value > 1 { secondRelay.close(code: 4001) }
+            return firstClient
+        }
+        let second = host {
+            firstRelay.close(code: 4001)
+            return secondClient
+        }
+        defer { first.stop(); second.stop() }
+
+        first.start()
+        try await firstRelay.sendText(#"{"type":"hello","mux":1}"#)
+        for _ in 0..<100 where !first.isConnected { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(first.isConnected)
+
+        second.start()
+        try await secondRelay.sendText(#"{"type":"hello","mux":1}"#)
+        for _ in 0..<100 where first.isConnected || !second.isConnected {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertFalse(first.isConnected)
+        XCTAssertTrue(second.isConnected)
+        first.reconnectNow()
+        first.accountChanged()
+        try await Task.sleep(nanoseconds: 600_000_000)
+        XCTAssertEqual(firstAttempts.value, 1, "the displaced Mac must not evict the winner by registering again")
+        XCTAssertTrue(second.isConnected)
     }
 
     func testReconnectNowSkipsPendingBackoffWait() async throws {
@@ -869,7 +914,7 @@ final class RelayHostClientTests: XCTestCase {
         )
         queue.beginDrain()
         XCTAssertTrue(queue.enqueue(Data([0x03]), stream: 8))
-        XCTAssertTrue(queue.enqueueControl(Data([0x09])))
+        XCTAssertFalse(queue.enqueueControl(Data([0x09])), "control shares the pending writer wakeup")
         XCTAssertEqual(queue.dequeue(), Data([0x09]))
         XCTAssertEqual(queue.dequeue(), Data([0x01]))
         XCTAssertEqual(queue.dequeue(), Data([0x03]))
