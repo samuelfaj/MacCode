@@ -8202,6 +8202,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         try ctx.threadRepo.delete(id: thread)
         didDeleteSource = true
         _ = ctx.botPeerHandoffAuthority.commitDeletion(handoffDeletion)
+        // Open Agent App tabs and paired clients learn about a deletion only from this event.
+        publishAgentThreadDeletions([thread])
     }
 
     public func deleteAgentThreads(_ threads: [AgentThreadID]) async throws {
@@ -8224,6 +8226,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         try ctx.threadRepo.delete(ids: threads)
         didDeleteSource = true
         _ = ctx.botPeerHandoffAuthority.commitDeletion(handoffDeletion)
+        publishAgentThreadDeletions(threads)
     }
 
     public func renameAgentThread(thread: AgentThreadID, title: String) throws -> AgentThread {
