@@ -1,5 +1,4 @@
 import AppKit
-import CoreModel
 import OSLog
 import SwiftUI
 import XCTest
