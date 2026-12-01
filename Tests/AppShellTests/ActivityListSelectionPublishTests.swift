@@ -51,12 +51,21 @@ final class ActivityListSelectionPublishTests: XCTestCase {
         return nil
     }
 
-    private func runtimeIssues(since start: Date) throws -> [String] {
+    /// SwiftUI's own runtime-issue fault. logd ingests it with a delay, so poll
+    /// briefly before reporting none. Log timestamps run a few milliseconds off
+    /// `Date()`, so the window opens 100 ms early; the host settled 300 ms before.
+    private func publishDuringUpdateFaults(since start: Date) async throws -> Int {
         let store = try OSLogStore(scope: .currentProcessIdentifier)
-        return try store.getEntries(at: store.position(date: start))
-            .compactMap { $0 as? OSLogEntryLog }
-            .filter { $0.subsystem == "com.apple.runtime-issues" && $0.composedMessage.contains("Publishing changes from within view updates") }
-            .map(\.composedMessage)
+        let from = start.addingTimeInterval(-0.1)
+        let deadline = Date().addingTimeInterval(1.5)
+        while true {
+            let count = try store.getEntries(at: store.position(date: from))
+                .compactMap { $0 as? OSLogEntryLog }
+                .filter { $0.date >= from && $0.composedMessage.contains("Publishing changes from within view updates") }
+                .count
+            if count > 0 || Date() >= deadline { return count }
+            try await Task.sleep(for: .milliseconds(250))
+        }
     }
 
     func test_selectingARowOpensItWithoutPublishingInsideTheViewUpdate() async throws {
@@ -81,6 +90,34 @@ final class ActivityListSelectionPublishTests: XCTestCase {
 
         XCTAssertEqual(model.selectedID, target.id, "the clicked row opens")
         XCTAssertEqual(model.detail?.id, target.id, "the detail shows the clicked row")
-        XCTAssertEqual(try runtimeIssues(since: start), [], "opening the row must not publish inside SwiftUI's view update")
+        XCTAssertEqual(table.selectedRow, row, "the list keeps the clicked row highlighted after the deferred open")
+        let faults = try await publishDuringUpdateFaults(since: start)
+        XCTAssertEqual(faults, 0, "opening the row must not publish inside SwiftUI's view update")
+    }
+
+    /// Two selections before the deferred open runs: the later row wins, as a fast
+    /// second click or arrow press means.
+    func test_aSecondSelectionBeforeTheDeferredOpenWins() async throws {
+        let model = try await loadedModel([item("run:a", title: "First run"), item("run:b", title: "Second run")])
+        let hosting = NSHostingView(rootView: ActivityRootView(model: model).frame(width: 1_200, height: 800))
+        hosting.frame = NSRect(x: 0, y: 0, width: 1_200, height: 800)
+        let window = NSWindow(contentRect: hosting.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(300))
+        defer { window.contentView = nil }
+
+        let table = try XCTUnwrap(tableView(in: hosting))
+        let rows = Array(0..<table.numberOfRows).suffix(2)
+        let items = try XCTUnwrap(model.listSections.first?.items)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(items.count, 2)
+
+        table.selectRowIndexes(IndexSet(integer: try XCTUnwrap(rows.first)), byExtendingSelection: false)
+        table.selectRowIndexes(IndexSet(integer: try XCTUnwrap(rows.last)), byExtendingSelection: false)
+        try await Task.sleep(for: .milliseconds(300))
+
+        XCTAssertEqual(model.selectedID, items.last?.id)
+        XCTAssertEqual(model.detail?.id, items.last?.id)
     }
 }
