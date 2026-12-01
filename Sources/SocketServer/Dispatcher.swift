@@ -4978,7 +4978,6 @@ public final class JSONRPCDispatcher {
                     return .init(id: id, result: cached)
                 }
                 try await router.deleteAgentThread(thread: tid)
-                EventBus.shared.publish(kind: .agentThreadDeleted, payload: .object(["thread_id": .string(tid.value.uuidString)]))
                 let result = JSONValue.bool(true)
                 recordCommandReceipt(method: req.method, clientRequestId: receiptKey, result: result)
                 return .init(id: id, result: result)
@@ -4991,9 +4990,6 @@ public final class JSONRPCDispatcher {
                     return .init(id: id, result: cached)
                 }
                 try await router.deleteAgentThreads(tids)
-                EventBus.shared.publish(kind: .agentThreadDeletedMany, payload: .object([
-                    "thread_ids": .array(tids.map { .string($0.value.uuidString) })
-                ]))
                 let result = JSONValue.bool(true)
                 recordCommandReceipt(method: req.method, clientRequestId: receiptKey, result: result)
                 return .init(id: id, result: result)

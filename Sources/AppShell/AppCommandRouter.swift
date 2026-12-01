@@ -964,31 +964,34 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 "order": .array(order.map { .string($0.value.uuidString) })
             ]))
         case .deleted(let ids):
-            let rawIDs = ids.map { $0.value.uuidString }
-            let kind = ids.count > 1 ? "agent.thread.deleted_many" : "agent.thread.deleted"
-            for surface in SurfaceRegistry.shared.all() {
-                guard let agent = surface as? AgentAppSurface else { continue }
-                agent.viewModel.handleThreadLifecycleEvent(
-                    kind: kind,
-                    threadId: rawIDs.count == 1 ? rawIDs[0] : nil,
-                    threadIds: rawIDs.count > 1 ? rawIDs : nil
-                )
-            }
-            if ids.count > 1 {
-                EventBus.shared.publish(kind: .agentThreadDeletedMany, payload: .object([
-                    "thread_ids": .array(ids.map { .string($0.value.uuidString) })
-                ]))
-            } else if let id = ids.first {
-                EventBus.shared.publish(kind: .agentThreadDeleted, payload: .object([
-                    "thread_id": .string(id.value.uuidString)
-                ]))
-            }
+            publishAgentThreadDeletions(ids)
         }
     }
 
-    func publishAgentThreadDeletions(_ ids: [AgentThreadID]) {
+    /// `asBatch` keeps the `agent.thread.delete_many` wire kind (`deleted_many`
+    /// with `thread_ids`) even when the batch holds one thread.
+    func publishAgentThreadDeletions(_ ids: [AgentThreadID], asBatch: Bool = false) {
         guard !ids.isEmpty else { return }
-        publishAgentThreadLifecycle(.deleted(ids))
+        let batch = asBatch || ids.count > 1
+        let rawIDs = ids.map { $0.value.uuidString }
+        let kind = batch ? "agent.thread.deleted_many" : "agent.thread.deleted"
+        for surface in SurfaceRegistry.shared.all() {
+            guard let agent = surface as? AgentAppSurface else { continue }
+            agent.viewModel.handleThreadLifecycleEvent(
+                kind: kind,
+                threadId: batch ? nil : rawIDs[0],
+                threadIds: batch ? rawIDs : nil
+            )
+        }
+        if batch {
+            EventBus.shared.publish(kind: .agentThreadDeletedMany, payload: .object([
+                "thread_ids": .array(rawIDs.map { .string($0) })
+            ]))
+        } else {
+            EventBus.shared.publish(kind: .agentThreadDeleted, payload: .object([
+                "thread_id": .string(rawIDs[0])
+            ]))
+        }
     }
 
     func publishQueuedMessage(kind: String, _ message: AgentQueuedMessage) {
@@ -8202,6 +8205,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         try ctx.threadRepo.delete(id: thread)
         didDeleteSource = true
         _ = ctx.botPeerHandoffAuthority.commitDeletion(handoffDeletion)
+        // Open Agent App tabs and paired clients learn about a deletion only from this event.
+        publishAgentThreadDeletions([thread])
     }
 
     public func deleteAgentThreads(_ threads: [AgentThreadID]) async throws {
@@ -8224,6 +8229,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         try ctx.threadRepo.delete(ids: threads)
         didDeleteSource = true
         _ = ctx.botPeerHandoffAuthority.commitDeletion(handoffDeletion)
+        publishAgentThreadDeletions(threads, asBatch: true)
     }
 
     public func renameAgentThread(thread: AgentThreadID, title: String) throws -> AgentThread {
