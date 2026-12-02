@@ -72,7 +72,12 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
     private let endpointPollInterval: TimeInterval
     private let navigationTimeout: TimeInterval
     private let navigationPollInterval: TimeInterval
-    private let queue = DispatchQueue(label: "io.remotecode.bot-browser-composite")
+    /// One lane per bot: a bot's own actions keep their order, while another
+    /// bot never waits behind this bot's navigation or snapshot.
+    private let lanes = BotBrowserSerialLanes(label: "io.remotecode.bot-browser-composite")
+    /// One shared Chrome session per app-support root. Creation is guarded so
+    /// concurrent first calls cannot launch two processes or two targets.
+    private let sessionLock = NSLock()
     private var sessions: [String: Session] = [:]
 
     public init(
@@ -137,7 +142,11 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
     }
 
     deinit {
-        for session in sessions.values {
+        sessionLock.lock()
+        let sessions = sessions.values
+        self.sessions.removeAll()
+        sessionLock.unlock()
+        for session in sessions {
             session.process.terminate()
         }
     }
@@ -147,12 +156,11 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
     /// sessions; it cannot affect the user's Chrome profile or focus.
     @discardableResult
     func shutdown(timeout: TimeInterval = 5) -> Bool {
-        let processes: [any ManagedChromeHostProcess] = queue.sync {
-            let processes = sessions.values.map { $0.process }
-            sessions.removeAll()
-            processes.forEach { $0.terminate() }
-            return processes
-        }
+        sessionLock.lock()
+        let processes: [any ManagedChromeHostProcess] = sessions.values.map { $0.process }
+        sessions.removeAll()
+        sessionLock.unlock()
+        processes.forEach { $0.terminate() }
         let deadline = Date().addingTimeInterval(max(0, timeout))
         for process in processes {
             while process.isRunning && Date() < deadline {
@@ -239,7 +247,7 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         url: String,
         appSupport: URL
     ) throws -> [String: Any] {
-        try queue.sync {
+        try lanes.sync(key: botID.value.uuidString) {
             switch route {
             case .chromeHost:
                 return try performChrome(
@@ -325,6 +333,14 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
 
     private func client(for appSupport: URL) throws -> any NativeChromeHostBrowsing {
         let key = appSupport.standardizedFileURL.path
+        // Fast path: established sessions serve every bot concurrently.
+        if let session = liveSession(for: key) {
+            return session.client
+        }
+        // Slow path: exactly one caller launches the shared Chrome session per
+        // app-support root; the rest wait for that one session.
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
         if let session = sessions[key], session.process.isRunning {
             return session.client
         }
@@ -355,12 +371,23 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         }
     }
 
+    private func liveSession(for key: String) -> Session? {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        guard let session = sessions[key], session.process.isRunning else { return nil }
+        return session
+    }
+
     private func waitForEndpoint(
         activePort: URL,
         process: any ManagedChromeHostProcess
     ) -> ChromeDevToolsEndpoint? {
         let interval = endpointPollInterval
         let attempts = max(0, Int(ceil(endpointTimeout / max(interval, 0.001))))
+        // Chrome publishes DevToolsActivePort once, so wake on that write instead
+        // of sampling the file every interval; the interval stays as the bound.
+        let watcher = interval > 0 ? DirectoryChangeWatcher(directory: activePort.deletingLastPathComponent()) : nil
+        defer { watcher?.cancel() }
         for attempt in 0...attempts {
             guard process.isRunning else { return nil }
             if let data = readFile(activePort),
@@ -369,7 +396,11 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
                 return endpoint
             }
             if attempt < attempts, interval > 0 {
-                sleep(interval)
+                if let watcher {
+                    _ = watcher.wait(timeout: interval)
+                } else {
+                    sleep(interval)
+                }
             }
         }
         return nil

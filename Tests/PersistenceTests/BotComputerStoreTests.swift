@@ -262,10 +262,37 @@ final class BotComputerStoreTests: XCTestCase {
             )
         }
 
-        let data = try Data(contentsOf: store.rootDirectory.appendingPathComponent("results.json"))
-        let results = try JSONDecoder().decode([BotComputerActionResult].self, from: data)
-        XCTAssertEqual(results.count, 32)
-        XCTAssertEqual(results.map(\.id), (8..<40).map { "result-\($0)" })
+        let retained = try FileManager.default.contentsOfDirectory(atPath: store.resultsDirectory.path)
+        XCTAssertEqual(retained.count, 32)
+        XCTAssertNil(try store.takeResult(id: "result-0"), "the oldest answers are pruned")
+        XCTAssertEqual(try store.takeResult(id: "result-39")?.id, "result-39", "the newest answers stay")
+    }
+
+    func test_oneBigAnswerIsNotCoLocatedWithEveryOtherAnswer_becauseEachPollDecodedThemAll() throws {
+        // WHY: every 100 ms poll decoded all 32 retained results, including
+        // multi-MB screenshot payloads, under the store's flock.
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = BotComputerStore(appSupportDirectory: root)
+        for index in 0..<8 {
+            try store.writeResult(
+                BotComputerActionResult(
+                    id: "shot-\(index)",
+                    botID: "bot",
+                    payload: String(repeating: "A", count: 256_000),
+                    error: ""
+                )
+            )
+        }
+
+        XCTAssertEqual(try store.takeResult(id: "shot-7")?.id, "shot-7")
+        XCTAssertNil(try store.takeResult(id: "shot-7"), "taking an answer is still take-once")
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: store.rootDirectory.appendingPathComponent("results.json").path
+            ),
+            "big answers must not share one file that every poll has to decode"
+        )
     }
 
     private func tempRoot() -> URL {

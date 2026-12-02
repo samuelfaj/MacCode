@@ -348,6 +348,34 @@ final class BotBrowserStoreTests: XCTestCase {
         XCTAssertEqual(websiteStillWorks["url"] as? String, "https://login.example.test/again", "website still persists")
     }
 
+    func test_abandonedHostAnswersStopGrowingTheMailbox_becauseEveryPollDecodedAllOfThem() throws {
+        // WHY: a caller that timed out never took its answer, so the one shared
+        // results file grew forever and every later 30 ms poll decoded it all.
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("rc-bot-browser-prune-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = BotBrowserStore(appSupportDirectory: root)
+        for index in 0..<100 {
+            try store.writeActionResult(
+                BotBrowserActionResult(id: "act-\(index)", botID: "bot", payload: "{}", error: "")
+            )
+        }
+
+        var retained = 0
+        let legacy = store.rootDirectory.appendingPathComponent("action-results.json")
+        if let data = try? Data(contentsOf: legacy),
+           let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+            retained += rows.count
+        }
+        let perID = store.rootDirectory.appendingPathComponent("BotBrowserActionResults")
+        retained += (try? FileManager.default.contentsOfDirectory(atPath: perID.path).count) ?? 0
+        XCTAssertLessThanOrEqual(retained, 32, "abandoned answers must not accumulate in the mailbox")
+
+        try store.writeActionResult(BotBrowserActionResult(id: "fresh", botID: "bot", payload: "{}", error: ""))
+        XCTAssertEqual(try store.takeActionResult(id: "fresh")?.id, "fresh")
+        XCTAssertNil(try store.takeActionResult(id: "fresh"), "taking an answer is still take-once")
+    }
+
     func test_pendingActionDecodesLegacyJSONWithoutURLTitle() throws {
         // WHY: pending-actions.json queued by an older build has no url/title;
         // it must still drain after an update instead of failing decode and

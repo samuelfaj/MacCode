@@ -262,7 +262,12 @@ public struct BotWebService: Sendable {
     }
 
     public static func defaultFetch(_ url: URL) throws -> (status: Int, body: Data, contentType: String, finalURL: URL) {
-        try fetchFollowingRedirects(url, remaining: BotWebPolicy.maxRedirects)
+        try fetchFollowingRedirects(
+            url,
+            remaining: BotWebPolicy.maxRedirects,
+            deadline: Date().addingTimeInterval(BotWebPolicy.timeoutSeconds),
+            perform: performRequest
+        )
     }
 
     public static func defaultSearch(_ query: String) throws -> [[String: String]] {
@@ -283,16 +288,42 @@ public struct BotWebService: Sendable {
         return try BotWebSearchParser.results(from: fetched.body)
     }
 
-    private static func fetchFollowingRedirects(_ url: URL, remaining: Int) throws -> (status: Int, body: Data, contentType: String, finalURL: URL) {
+    /// One overall deadline covers the whole redirect chain, so a redirecting
+    /// host cannot turn one 15 s policy into a chain of fresh 15 s waits. Each
+    /// hop's request timeout is whatever time is left.
+    static func fetchFollowingRedirects(
+        _ url: URL,
+        remaining: Int,
+        deadline: Date,
+        perform: (URLRequest) throws -> (data: Data, response: HTTPURLResponse)
+    ) throws -> (status: Int, body: Data, contentType: String, finalURL: URL) {
         if remaining < 0 {
             throw BotWebError.invalid("Too many redirects.")
         }
         guard BotWebPolicy.allow(url) else {
             throw BotWebError.invalid("Only public http and https URLs are allowed.")
         }
-        var request = URLRequest(url: url, timeoutInterval: BotWebPolicy.timeoutSeconds)
+        let remainingSeconds = deadline.timeIntervalSinceNow
+        guard remainingSeconds > 0 else {
+            throw BotWebError.invalid("Timed out fetching the URL.")
+        }
+        var request = URLRequest(url: url, timeoutInterval: remainingSeconds)
         request.setValue("RemoteCodeBot/1", forHTTPHeaderField: "User-Agent")
         request.httpMethod = "GET"
+        let (data, http) = try perform(request)
+        if (300...399).contains(http.statusCode),
+           let location = http.value(forHTTPHeaderField: "Location"),
+           let next = URL(string: location, relativeTo: url)?.absoluteURL {
+            return try fetchFollowingRedirects(next, remaining: remaining - 1, deadline: deadline, perform: perform)
+        }
+        let bounded = data.count > BotWebPolicy.maxBytes ? data.prefix(BotWebPolicy.maxBytes) : data
+        let type = http.value(forHTTPHeaderField: "Content-Type") ?? ""
+        return (http.statusCode, Data(bounded), type, http.url ?? url)
+    }
+
+    /// Default transport. A task that outlives the request budget is
+    /// cancelled, so a hung host is not left with an open request.
+    static func performRequest(_ request: URLRequest) throws -> (data: Data, response: HTTPURLResponse) {
         let semaphore = DispatchSemaphore(value: 0)
         var captured: (data: Data?, response: URLResponse?, error: Error?)
         let task = URLSession.shared.dataTask(with: request) { data, response, error in
@@ -300,22 +331,18 @@ public struct BotWebService: Sendable {
             semaphore.signal()
         }
         task.resume()
-        _ = semaphore.wait(timeout: .now() + BotWebPolicy.timeoutSeconds + 1)
+        let budget = max(0.1, request.timeoutInterval) + 1
+        guard semaphore.wait(timeout: .now() + budget) == .success else {
+            task.cancel()
+            throw BotWebError.invalid("Timed out fetching the URL.")
+        }
         if let error = captured.error {
             throw BotWebError.invalid(error.localizedDescription)
         }
         guard let http = captured.response as? HTTPURLResponse else {
             throw BotWebError.invalid("Search or fetch returned no HTTP response.")
         }
-        if (300...399).contains(http.statusCode),
-           let location = http.value(forHTTPHeaderField: "Location"),
-           let next = URL(string: location, relativeTo: url)?.absoluteURL {
-            return try fetchFollowingRedirects(next, remaining: remaining - 1)
-        }
-        let data = captured.data ?? Data()
-        let bounded = data.count > BotWebPolicy.maxBytes ? data.prefix(BotWebPolicy.maxBytes) : data
-        let type = http.value(forHTTPHeaderField: "Content-Type") ?? ""
-        return (http.statusCode, Data(bounded), type, http.url ?? url)
+        return (captured.data ?? Data(), http)
     }
 
     static func parseOptionalBotID(_ value: Any?) -> BotID? {

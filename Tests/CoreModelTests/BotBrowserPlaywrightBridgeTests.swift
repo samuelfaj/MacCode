@@ -263,6 +263,9 @@ final class BotBrowserPlaywrightBridgeTests: XCTestCase {
         var nextResponse: [String: Any] = FakeChild.pageResponse(url: "https://a.test/home", title: "Home")
         var callError: Error?
         var handshakeError: Error?
+        /// Holds this child's tool call so another bot's call can be timed.
+        var callGate: DispatchSemaphore?
+        var callEntered: DispatchSemaphore?
         private(set) var calls: [(name: String, arguments: [String: Any])] = []
         private(set) var terminateCount = 0
 
@@ -288,7 +291,11 @@ final class BotBrowserPlaywrightBridgeTests: XCTestCase {
             calls.append((name, arguments))
             let error = callError
             let response = nextResponse
+            let gate = callGate
+            let entered = callEntered
             lock.unlock()
+            entered?.signal()
+            gate?.wait()
             if let error { throw error }
             return response
         }
@@ -298,6 +305,55 @@ final class BotBrowserPlaywrightBridgeTests: XCTestCase {
             terminateCount += 1
             lock.unlock()
         }
+    }
+
+    func test_slowChildOnOneBotDoesNotDelayAnotherBot_becauseEachBotHasItsOwnLane() throws {
+        // WHY: one global host queue meant a bot's long navigate (up to the 60 s
+        // child deadline) parked every other bot's snapshot behind it.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("rc-pw-lanes-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: appSupport) }
+        let slowBot = BotID()
+        let slowChild = FakeChild()
+        slowChild.callGate = DispatchSemaphore(value: 0)
+        slowChild.callEntered = DispatchSemaphore(value: 0)
+        let fastChild = FakeChild()
+        let escapedBotID = slowBot.value.uuidString.lowercased()
+        let host = makeHost(children: { argv, _ in
+            argv.joined().contains(escapedBotID) ? slowChild : fastChild
+        })
+
+        let slowDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            _ = try? host.perform(
+                botID: slowBot, route: .playwrightLocal, kind: "bot_browser_open", action: "", ref: "",
+                text: "", url: "https://a.test/slow", appSupport: appSupport
+            )
+            slowDone.signal()
+        }
+        XCTAssertEqual(
+            slowChild.callEntered?.wait(timeout: .now() + 5), .success,
+            "the slow bot's navigate reached its child"
+        )
+
+        let fastDone = DispatchSemaphore(value: 0)
+        let fastResult = LockedOptional<[String: Any]>()
+        let started = Date()
+        DispatchQueue.global(qos: .utility).async {
+            fastResult.value = try? host.perform(
+                botID: BotID(), route: .playwrightLocal, kind: "bot_browser_snapshot", action: "", ref: "",
+                text: "", url: "", appSupport: appSupport
+            )
+            fastDone.signal()
+        }
+        XCTAssertEqual(
+            fastDone.wait(timeout: .now() + 3), .success,
+            "an unrelated bot's snapshot must not wait behind another bot's slow navigate"
+        )
+        XCTAssertEqual(fastResult.value?["url"] as? String, "https://a.test/home")
+        XCTAssertLessThan(Date().timeIntervalSince(started), 3)
+        slowChild.callGate?.signal()
+        XCTAssertEqual(slowDone.wait(timeout: .now() + 5), .success)
     }
 
     private func makeHost(
@@ -397,6 +453,15 @@ final class BotBrowserPlaywrightBridgeTests: XCTestCase {
             let child = FakeChild()
             lock.lock(); made.append(child); lock.unlock()
             return child
+        }
+    }
+
+    private final class LockedOptional<Value>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Value?
+        var value: Value? {
+            get { lock.lock(); defer { lock.unlock() }; return stored }
+            set { lock.lock(); stored = newValue; lock.unlock() }
         }
     }
 

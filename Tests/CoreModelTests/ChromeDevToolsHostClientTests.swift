@@ -253,6 +253,56 @@ final class ChromeDevToolsHostClientTests: XCTestCase {
         XCTAssertEqual(mismatchFactory.created.count, 1,
                        "A mismatched reply must not trigger a second socket or visible-target retry.")
     }
+    func test_oneSlowCommandSpendsOneDeadline_becauseTheWriteAndReplyShareIt() {
+        // WHY: a hung Chrome cost the shared browser socket two waits per
+        // command — the write budget and then a fresh reply budget — parking
+        // every other bot's target creation for up to twice the deadline.
+        let socket = SlowWebSocketTask(sendDelay: 0.4, replyDelay: 0.4)
+        let transport = URLSessionChromeDevToolsTransport(timeout: 0.5) { _ in socket }
+        let started = Date()
+        XCTAssertThrowsError(
+            try transport.send(
+                method: "Runtime.enable",
+                parameters: [:],
+                webSocketURL: URL(string: "ws://127.0.0.1:9222/devtools/browser/slow")!
+            )
+        ) { error in
+            XCTAssertEqual(error as? ChromeDevToolsHostClientError, .timeout, "got \(error)")
+        }
+        XCTAssertLessThan(
+            Date().timeIntervalSince(started), 0.75,
+            "the command's write and reply must share one deadline, not two"
+        )
+    }
+
+    private final class SlowWebSocketTask: ChromeDevToolsWebSocketTasking, @unchecked Sendable {
+        private let queue = DispatchQueue(label: "test.slow-cdp-socket")
+        private let sendDelay: TimeInterval
+        private let replyDelay: TimeInterval
+
+        init(sendDelay: TimeInterval, replyDelay: TimeInterval) {
+            self.sendDelay = sendDelay
+            self.replyDelay = replyDelay
+        }
+
+        func resume() {}
+        func cancel() {}
+
+        func send(
+            _ message: URLSessionWebSocketTask.Message,
+            completionHandler: @escaping (Error?) -> Void
+        ) {
+            queue.asyncAfter(deadline: .now() + sendDelay) { completionHandler(nil) }
+        }
+
+        func receive(
+            completionHandler: @escaping (Result<URLSessionWebSocketTask.Message, Error>) -> Void
+        ) {
+            queue.asyncAfter(deadline: .now() + replyDelay) {
+                completionHandler(.success(.string("{\"id\":1,\"result\":{}}")))
+            }
+        }
+    }
 }
 
 private final class FakeEndpointDiscovery: ChromeDevToolsEndpointDiscovering {

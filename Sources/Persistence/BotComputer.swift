@@ -244,10 +244,6 @@ public struct BotComputerActionResult: Codable, Equatable, Sendable {
 public struct BotComputerStore: Sendable {
     public let rootDirectory: URL
 
-    // A timed-out caller can leave a large screenshot result behind. Keep the
-    // durable result channel bounded while retaining the newest responses.
-    private static let maxRetainedResults = 32
-
     public init(appSupportDirectory: URL) {
         self.rootDirectory = appSupportDirectory.appendingPathComponent("BotComputers", isDirectory: true)
     }
@@ -284,26 +280,35 @@ public struct BotComputerStore: Sendable {
 
     public func writeResult(_ result: BotComputerActionResult) throws {
         try withStoreLock {
-            var results = try loadResults()
-            results.removeAll { $0.id == result.id }
-            results.append(result)
-            // PERF: cap only pays when over budget; steady-state writes skip
-            // the suffix copy. Same retained newest-32.
-            if results.count > Self.maxRetainedResults {
-                results.removeFirst(results.count - Self.maxRetainedResults)
-            }
-            try writeJSON(results, to: resultsURL)
+            Self.codecLock.lock()
+            defer { Self.codecLock.unlock() }
+            try resultsMailbox.write(result, id: result.id, encoder: Self.sharedEncoder)
         }
     }
 
     public func takeResult(id: String) throws -> BotComputerActionResult? {
         try withStoreLock {
-            var results = try loadResults()
-            guard let index = results.firstIndex(where: { $0.id == id }) else { return nil }
-            let value = results.remove(at: index)
-            try writeJSON(results, to: resultsURL)
+            Self.codecLock.lock()
+            defer { Self.codecLock.unlock() }
+            if let taken = try resultsMailbox.take(BotComputerActionResult.self, id: id, decoder: Self.sharedDecoder) {
+                return taken
+            }
+            // Answers written before the per-id layout must still reach their caller.
+            guard var legacy = try loadLegacyResults(),
+                  let index = legacy.firstIndex(where: { $0.id == id }) else { return nil }
+            let value = legacy.remove(at: index)
+            try writeJSONLocked(legacy, to: resultsURL)
             return value
         }
+    }
+
+    /// One file per answer id; a poll reads only the caller's own answer.
+    public var resultsDirectory: URL {
+        rootDirectory.appendingPathComponent("BotComputerResults", isDirectory: true)
+    }
+
+    private var resultsMailbox: BotActionResultMailbox {
+        BotActionResultMailbox(directory: resultsDirectory)
     }
 
     private var pendingURL: URL { rootDirectory.appendingPathComponent("pending.json") }
@@ -333,10 +338,12 @@ public struct BotComputerStore: Sendable {
         try readJSON([BotComputerPendingAction].self, from: pendingURL) ?? []
     }
 
-    private func loadResults() throws -> [BotComputerActionResult] {
-        try readJSON([BotComputerActionResult].self, from: resultsURL) ?? []
+    /// Legacy single-file answers, read only when the per-id file is missing.
+    private func loadLegacyResults() throws -> [BotComputerActionResult]? {
+        guard FileManager.default.fileExists(atPath: resultsURL.path) else { return nil }
+        let data = try Data(contentsOf: resultsURL, options: [.mappedIfSafe])
+        return try Self.sharedDecoder.decode([BotComputerActionResult].self, from: data)
     }
-
     // PERF: share JSON codec to avoid per-call allocation (many pending/result I/Os per loop).
     private static let sharedEncoder: JSONEncoder = {
         let e = JSONEncoder()
@@ -365,6 +372,13 @@ public struct BotComputerStore: Sendable {
         Self.codecLock.lock()
         defer { Self.codecLock.unlock() }
         return try Self.sharedDecoder.decode(type, from: data)
+    }
+
+    /// Caller already holds `codecLock`.
+    private func writeJSONLocked<T: Encodable>(_ value: T, to url: URL) throws {
+        try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+        let data = try Self.sharedEncoder.encode(value)
+        try data.write(to: url, options: .atomic)
     }
 }
 
@@ -479,8 +493,6 @@ public struct BotComputerService: Sendable {
     public let store: BotComputerStore
     public var callerThreadID: String?
     public var timeoutMS: Double = 20_000
-
-    private static let resultPollInterval: TimeInterval = 0.1
 
     public init(callerBotID: BotID, store: BotComputerStore, callerThreadID: String? = nil) {
         self.callerBotID = callerBotID
@@ -604,6 +616,12 @@ public struct BotComputerService: Sendable {
             deadline: deadline
         )
         try BotComputerHost.request(store: store, action: pending)
+        // Wake on the host's answer file instead of sampling the mailbox every
+        // 100 ms; the fallback stays bounded so a missed event cannot stall.
+        try? FileManager.default.createDirectory(at: store.resultsDirectory, withIntermediateDirectories: true)
+        let watcher = DirectoryChangeWatcher(directory: store.resultsDirectory)
+        defer { watcher?.cancel() }
+        var fallbackInterval: TimeInterval = 0.02
         while Date() < deadline {
             if let result = try store.takeResult(id: pending.id) {
                 if !result.error.isEmpty {
@@ -615,7 +633,14 @@ public struct BotComputerService: Sendable {
                 }
                 return ["payload": result.payload]
             }
-            Thread.sleep(forTimeInterval: Self.resultPollInterval)
+            let wait = min(deadline.timeIntervalSinceNow, fallbackInterval)
+            if wait <= 0 { break }
+            if let watcher {
+                _ = watcher.wait(timeout: wait)
+            } else {
+                Thread.sleep(forTimeInterval: wait)
+            }
+            fallbackInterval = min(fallbackInterval * 2, 0.25)
         }
         throw BotComputerError.invalid("Docker desktop is not available. Keep MacCode open.")
     }

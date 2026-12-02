@@ -706,9 +706,11 @@ private final class ChromeDevToolsPersistentWebSocket: @unchecked Sendable {
         guard let message = String(data: data, encoding: .utf8) else {
             throw ChromeDevToolsHostClientError.protocolError("command could not be encoded")
         }
-        try sendMessage(.string(message))
-
+        // One deadline covers the write and the reply: a hung Chrome can park
+        // this lane for at most `timeout` per command, not twice that.
         let deadline = Date().addingTimeInterval(timeout)
+        try sendMessage(.string(message), until: deadline)
+
         while true {
             let object = try receiveObject(until: deadline)
             // CDP event frames (for example Page.loadEventFired) arrive before
@@ -726,14 +728,16 @@ private final class ChromeDevToolsPersistentWebSocket: @unchecked Sendable {
         }
     }
 
-    private func sendMessage(_ message: URLSessionWebSocketTask.Message) throws {
+    private func sendMessage(_ message: URLSessionWebSocketTask.Message, until deadline: Date) throws {
+        let remaining = deadline.timeIntervalSinceNow
+        guard remaining > 0 else { throw ChromeDevToolsHostClientError.timeout }
         let semaphore = DispatchSemaphore(value: 0)
         var sendError: Error?
         task.send(message) { error in
             sendError = error
             semaphore.signal()
         }
-        guard semaphore.wait(timeout: .now() + timeout) == .success else {
+        guard semaphore.wait(timeout: .now() + remaining) == .success else {
             throw ChromeDevToolsHostClientError.timeout
         }
         if let sendError {
@@ -903,12 +907,15 @@ public final class URLSessionChromeDevToolsEndpointDiscovery: ChromeDevToolsEndp
         let semaphore = DispatchSemaphore(value: 0)
         var data: Data?
         var responseError: Error?
-        session.dataTask(with: request) { value, _, error in
+        let task = session.dataTask(with: request) { value, _, error in
             data = value
             responseError = error
             semaphore.signal()
-        }.resume()
+        }
+        task.resume()
         guard semaphore.wait(timeout: .now() + timeout) == .success else {
+            // A hung endpoint GET must not keep a request open after we gave up.
+            task.cancel()
             throw ChromeDevToolsHostClientError.timeout
         }
         if let responseError { throw ChromeDevToolsHostClientError.transport(String(describing: responseError)) }
