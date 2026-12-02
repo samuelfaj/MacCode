@@ -493,8 +493,10 @@ final class LocalStorageBudgetTests: XCTestCase {
         ))
         var stepped: [String] = []
         fixture.db.beforeStatementStepForTesting = { stepped.append($0) }
+        let manager = LocalStorageBudgetManager(db: fixture.db)
+        manager.onScanConnectionForTesting = { $0.beforeStatementStepForTesting = { stepped.append($0) } }
 
-        _ = try LocalStorageBudgetManager(db: fixture.db).cleanupExpired(
+        _ = try manager.cleanupExpired(
             now: Date(timeIntervalSince1970: 4_000_000),
             compact: false
         )
@@ -532,13 +534,17 @@ final class LocalStorageBudgetTests: XCTestCase {
             if sql.hasPrefix("COMMIT") || sql.hasPrefix("ROLLBACK") { insideWriteTransaction = false }
         }
         fixture.db.beforeStatementStepForTesting = { sql in
-            if sql.contains("FROM \"terminal_output_chunks\"") { terminalScanSteps += 1 }
             if insideWriteTransaction, markerColumns.contains(where: { sql.contains("\"\($0)\"") }) {
                 registryReadsInsideWriteTransaction.append(sql)
             }
         }
 
         let manager = LocalStorageBudgetManager(db: fixture.db)
+        manager.onScanConnectionForTesting = { scan in
+            scan.beforeStatementStepForTesting = { sql in
+                if sql.contains("FROM \"terminal_output_chunks\"") { terminalScanSteps += 1 }
+            }
+        }
         // Row-count chunking only: a loaded test host must not end chunks early.
         manager.referenceScanChunkBudgetNanoseconds = .max
         let result = try manager.cleanupExpired(now: Date(timeIntervalSince1970: 4_000_000), compact: false)
@@ -559,6 +565,44 @@ final class LocalStorageBudgetTests: XCTestCase {
             XCTAssertNoThrow(try fixture.db.prepare("SELECT rowid FROM \"\(reference.table)\" LIMIT 0;"),
                              "chunked scan pages by rowid; \(reference.table) must keep one")
         }
+    }
+
+    /// WHY: the pass runs 30 s after launch and daily, and its scans read every
+    /// terminal chunk and stream/provider log row (about 12 s on a real 2 GB
+    /// database). On the app's shared connection each chunk re-took the gate
+    /// as soon as it let go, and the unfair gate kept a main-thread read
+    /// waiting for seconds (hang 2026-12-01T16:02:45Z: main blocked 1.3 s on
+    /// the gate in bot.conversation.list behind runCCRRetention). While a scan
+    /// chunk is being read, the shared connection must stay free.
+    func test_scanChunkLeavesTheSharedConnectionFreeForOtherCallers() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(atPath: fixture.directory) }
+        let store = ReversibleContentStore(db: fixture.db)
+        let handle = try store.store("referenced from terminal output", at: Date(timeIntervalSince1970: 1))
+        try TerminalOutputRepository(db: fixture.db).append(
+            surfaceID: "terminal", workspaceID: nil, chunkIndex: 1,
+            data: Data("Recover with \(ReversibleContentStore.marker(for: handle))".utf8)
+        )
+        let manager = LocalStorageBudgetManager(db: fixture.db)
+        var readDuringChunk: DispatchTimeoutResult?
+        manager.onScanConnectionForTesting = { scan in
+            scan.beforeStatementStepForTesting = { sql in
+                guard readDuringChunk == nil, sql.contains("FROM \"terminal_output_chunks\"") else { return }
+                // This step runs inside the chunk's performSync, holding its connection's gate.
+                let done = DispatchSemaphore(value: 0)
+                DispatchQueue.global(qos: .userInteractive).async {
+                    _ = try? fixture.db.performSync { try $0.prepare("SELECT 1;").step() }
+                    done.signal()
+                }
+                readDuringChunk = done.wait(timeout: .now() + 2)
+            }
+        }
+
+        _ = try manager.cleanupExpired(now: Date(timeIntervalSince1970: 4_000_000), compact: false)
+
+        XCTAssertEqual(readDuringChunk, .success, "a read on the shared connection must not wait for a scan chunk")
+        XCTAssertEqual(try store.retrieveText(handle), "referenced from terminal output",
+                       "the scan on its own connection still sees the reference")
     }
 
     /// WHY: the chunked scan runs without the writer lock, and several registry
@@ -744,19 +788,20 @@ final class LocalStorageBudgetTests: XCTestCase {
         )
         try fixture.db.execute("UPDATE agent_stream_events SET created_at = '1970-01-01T00:00:01Z';")
         var terminalScanSteps = 0
-        fixture.db.beforeStatementStepForTesting = { sql in
-            guard sql.contains("FROM \"terminal_output_chunks\"") else { return }
-            terminalScanSteps += 1
-            // Second chunk: the first one already released the gate.
-            if terminalScanSteps == LocalStorageBudgetManager.referenceScanChunkRows + 2 {
-                fixture.db.injectedResultCodesForTesting = [10] // SQLITE_IOERR
-            }
-        }
         let manager = LocalStorageBudgetManager(db: fixture.db)
         manager.referenceScanChunkBudgetNanoseconds = .max
+        manager.onScanConnectionForTesting = { scan in
+            scan.beforeStatementStepForTesting = { [weak scan] sql in
+                guard sql.contains("FROM \"terminal_output_chunks\"") else { return }
+                terminalScanSteps += 1
+                // Second chunk: the first one already released the gate.
+                if terminalScanSteps == LocalStorageBudgetManager.referenceScanChunkRows + 2 {
+                    scan?.injectedResultCodesForTesting = [10] // SQLITE_IOERR
+                }
+            }
+        }
 
         XCTAssertThrowsError(try manager.cleanupExpired(now: Date(timeIntervalSince1970: 4_000_000), compact: false))
-        fixture.db.beforeStatementStepForTesting = nil
 
         XCTAssertGreaterThan(terminalScanSteps, LocalStorageBudgetManager.referenceScanChunkRows,
                              "the failure must hit mid-scan, after a chunk was read")
