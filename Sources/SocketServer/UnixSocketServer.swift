@@ -47,12 +47,19 @@ public final class UnixSocketServer: @unchecked Sendable {
     private var socketFileIdentity: stat?
     private var acceptThread: Thread?
     private let lifecycleLock = NSLock()
+    /// Wakes read loops parked on the global request cap so a saturated
+    /// connection waits for capacity instead of being torn down.
+    private let requestAdmissionCondition = NSCondition()
     private var running = false
     private var starting = false
     private var stopping = false
     private var startCancellationRequested = false
     private var lifecycleGeneration: UInt64 = 0
     private var clientFDs: Set<Int32> = []
+    /// Identity per accepted connection: an fd number can be reused, so a
+    /// delayed timeout must compare this id before shutting a socket down.
+    private var clientConnectionIDs: [Int32: UInt64] = [:]
+    private var nextConnectionID: UInt64 = 0
     private var activeRequestCount = 0
     private let localRequestTimeout: DispatchTimeInterval
     private let agentMessageSendRequestTimeout: DispatchTimeInterval
@@ -261,6 +268,9 @@ public final class UnixSocketServer: @unchecked Sendable {
         let identity = socketFileIdentity
         socketFileIdentity = nil
         lifecycleLock.unlock()
+        requestAdmissionCondition.lock()
+        requestAdmissionCondition.broadcast()
+        requestAdmissionCondition.unlock()
         if listenerFD >= 0 {
             shutdown(listenerFD, SHUT_RDWR)
             close(listenerFD)
@@ -325,7 +335,7 @@ public final class UnixSocketServer: @unchecked Sendable {
                 close(client)
                 continue
             }
-            guard registerClient(client, generation: generation) else {
+            guard let connectionID = registerClient(client, generation: generation) else {
                 shutdown(client, SHUT_RDWR)
                 close(client)
                 if isRunning(generation: generation) {
@@ -343,7 +353,7 @@ public final class UnixSocketServer: @unchecked Sendable {
                     close(client)
                     return
                 }
-                self.handleClient(fd: client, generation: generation)
+                self.handleClient(fd: client, connectionID: connectionID, generation: generation)
             }
         }
     }
@@ -353,22 +363,40 @@ public final class UnixSocketServer: @unchecked Sendable {
         return running && lifecycleGeneration == generation
     }
 
-    private func registerClient(_ fd: Int32, generation: UInt64) -> Bool {
+    private func registerClient(_ fd: Int32, generation: UInt64) -> UInt64? {
         lifecycleLock.lock(); defer { lifecycleLock.unlock() }
         guard running,
               lifecycleGeneration == generation,
-              clientFDs.count < Self.maxConnectedClients else { return false }
+              clientFDs.count < Self.maxConnectedClients else { return nil }
+        nextConnectionID &+= 1
+        let connectionID = nextConnectionID
         clientFDs.insert(fd)
-        return true
+        clientConnectionIDs[fd] = connectionID
+        return connectionID
     }
 
-    private func releaseClient(_ fd: Int32) {
+    private func releaseClient(_ fd: Int32, connectionID: UInt64) {
         lifecycleLock.lock()
-        let wasOwned = clientFDs.remove(fd) != nil
+        let wasOwned = clientConnectionIDs[fd] == connectionID
+        if wasOwned {
+            clientConnectionIDs.removeValue(forKey: fd)
+            clientFDs.remove(fd)
+        }
         lifecycleLock.unlock()
         guard wasOwned else { return }
         shutdown(fd, SHUT_RDWR)
         close(fd)
+    }
+
+    /// Shuts a client socket down only while this connection still owns the
+    /// descriptor. A timeout task that resumes after teardown can outlive the
+    /// fd; the connection id keeps the delayed shutdown off a reused number.
+    private func shutdownIfOwned(_ fd: Int32, connectionID: UInt64) {
+        lifecycleLock.lock()
+        if clientConnectionIDs[fd] == connectionID {
+            shutdown(fd, SHUT_RDWR)
+        }
+        lifecycleLock.unlock()
     }
 
     private func beginRequest(generation: UInt64) -> Bool {
@@ -382,8 +410,13 @@ public final class UnixSocketServer: @unchecked Sendable {
 
     private func endRequest() {
         lifecycleLock.lock()
+        let wasActive = activeRequestCount > 0
         activeRequestCount = max(0, activeRequestCount - 1)
         lifecycleLock.unlock()
+        guard wasActive else { return }
+        requestAdmissionCondition.lock()
+        requestAdmissionCondition.broadcast()
+        requestAdmissionCondition.unlock()
     }
 
     private func disableSIGPIPE(fd: Int32) {
@@ -404,8 +437,9 @@ public final class UnixSocketServer: @unchecked Sendable {
         return setFlags(fd, flags | FD_CLOEXEC) == 0
     }
 
-    private func handleClient(fd: Int32, generation: UInt64) {
+    private func handleClient(fd: Int32, connectionID: UInt64, generation: UInt64) {
         let streamSubscription = UnixStreamSubscriptionState()
+        let connectionRequests = UnixConnectionRequestState()
         let outboundReference = UnixOutboundQueueReference()
         let outbound = WebSocketOutboundQueue(
             label: "rc2.unix.outbound",
@@ -413,12 +447,12 @@ public final class UnixSocketServer: @unchecked Sendable {
             writer: { [weak self] data in
                 self?.write(fd: fd, data: data) ?? false
             },
-            onClose: { reason in
+            onClose: { [weak self] reason in
                 if let subscription = streamSubscription.requestCleanup() {
                     EventBus.shared.unsubscribe(subscription)
                 }
                 let queuedBytes = outboundReference.value?.queuedByteCount ?? 0
-                shutdown(fd, SHUT_RDWR)
+                self?.shutdownIfOwned(fd, connectionID: connectionID)
                 EventBus.shared.publish(kind: .diagnosticUnixSlowClient, payload: .object([
                     "reason": .string(reason),
                     "queued_bytes": .number(Double(queuedBytes)),
@@ -427,14 +461,14 @@ public final class UnixSocketServer: @unchecked Sendable {
             }
         )
         outboundReference.value = outbound
-        let pipeline = UnixConnectionReplyPipeline(outbound: outbound) {
-            shutdown(fd, SHUT_RDWR)
+        let pipeline = UnixConnectionReplyPipeline(outbound: outbound) { [weak self] in
+            self?.shutdownIfOwned(fd, connectionID: connectionID)
         }
         // PERF: stream events encode on this connection's own serial queue, not
         // on the EventBus delivery lane every subscriber and publisher shares.
         let streamLane = UnixStreamEncodeLane(
             label: "rc2.unix.stream-encode",
-            maxPendingFrames: 4_096
+            maxPendingBytes: Self.maxStreamQueuedBytes
         )
         defer {
             pipeline.close()
@@ -445,7 +479,7 @@ public final class UnixSocketServer: @unchecked Sendable {
             outbound.close()
             shutdown(fd, SHUT_RDWR)
             outbound.finish()
-            releaseClient(fd)
+            releaseClient(fd, connectionID: connectionID)
         }
         // PERF: reuse codecs for the connection lifetime. Responses encode from
         // whichever task completes them, so that encoder is lock-protected.
@@ -460,10 +494,12 @@ public final class UnixSocketServer: @unchecked Sendable {
             if n <= 0 {
                 if n == 0 {
                     // The client stopped writing but may still be waiting for
-                    // replies it already asked for.
-                    pipeline.waitUntilDrained(
-                        timeout: Self.timeoutSeconds(botPeerAskRequestTimeout)
-                    )
+                    // replies it already asked for. Enqueueing into the
+                    // outbound queue is not enough: the writer must reach the
+                    // socket before teardown closes the queue and shuts it down.
+                    let drainTimeout = Self.timeoutSeconds(botPeerAskRequestTimeout)
+                    pipeline.waitUntilDrained(timeout: drainTimeout)
+                    _ = outbound.waitForRoom(atMost: 0, timeout: drainTimeout)
                 }
                 break
             }
@@ -496,49 +532,69 @@ public final class UnixSocketServer: @unchecked Sendable {
                     ]))
                     guard let ackData = encoder.encode(ack),
                           let slot = pipeline.reserveSlot() else { return }
-                    // The pipeline queues this acknowledgement ahead of the
-                    // subscribe, so replay and live events are serialized behind
-                    // it, and earlier replies on this connection stay ahead of it.
-                    pipeline.complete(slot: slot, frame: .stream(ack: ackData, install: {
-                        if let existing = streamSubscription.removeCurrent() {
-                            EventBus.shared.unsubscribe(existing)
-                        }
-                        let id = EventBus.shared.subscribe(since: since) { ev in
-                            guard !streamSubscription.isCleanupRequested else { return }
-                            let accepted = streamLane.submit {
-                                guard !streamSubscription.isCleanupRequested else { return }
-                                let payload: [String: JSONValue] = [
-                                    "seq": .number(Double(ev.seq)),
-                                    "kind": .string(ev.kind),
-                                    "ts": .number(ev.ts),
-                                    "payload": ev.payload
-                                ]
-                                let resp = JSONRPCResponse(id: req.id, result: .object(payload))
-                                guard let data = Self.encode(response: resp, encoder: streamEncoder) else { return }
-                                switch outbound.enqueue(data) {
-                                case .accepted, .closed:
-                                    break
-                                case .queueFull:
-                                    _ = outbound.terminate(errorData: nil, closingData: nil, reason: "queue_full")
+                    // The pipeline detaches the previous subscription before
+                    // this ack is queued and subscribes only after it, so no
+                    // stale event can be written after the ack with the old id.
+                    pipeline.complete(slot: slot, frame: .stream(
+                        ack: ackData,
+                        detach: {
+                            let replacement = streamSubscription.replaceSubscription()
+                            if let existing = replacement.oldID {
+                                EventBus.shared.unsubscribe(existing)
+                            }
+                            return replacement.generation
+                        },
+                        install: { streamGeneration in
+                            let id = EventBus.shared.subscribe(since: since) { ev in
+                                guard streamSubscription.isCurrent(streamGeneration) else { return }
+                                var nodeBudget = 128
+                                let weight = Self.estimatedStreamEventBytes(
+                                    ev.payload,
+                                    nodeBudget: &nodeBudget
+                                )
+                                let accepted = streamLane.submit(weight: weight) {
+                                    guard streamSubscription.isCurrent(streamGeneration) else { return }
+                                    let payload: [String: JSONValue] = [
+                                        "seq": .number(Double(ev.seq)),
+                                        "kind": .string(ev.kind),
+                                        "ts": .number(ev.ts),
+                                        "payload": ev.payload
+                                    ]
+                                    let resp = JSONRPCResponse(id: req.id, result: .object(payload))
+                                    guard let data = Self.encode(response: resp, encoder: streamEncoder) else { return }
+                                    guard let result = streamSubscription.enqueueIfCurrent(
+                                        streamGeneration,
+                                        { outbound.enqueue(data) }
+                                    ) else { return }
+                                    switch result {
+                                    case .accepted, .closed:
+                                        break
+                                    case .queueFull:
+                                        _ = outbound.terminate(errorData: nil, closingData: nil, reason: "queue_full")
+                                    }
+                                }
+                                if !accepted, !streamLane.isClosed {
+                                    _ = outbound.terminate(errorData: nil, closingData: nil, reason: "encode_backlog")
                                 }
                             }
-                            if !accepted, !streamLane.isClosed {
-                                _ = outbound.terminate(errorData: nil, closingData: nil, reason: "encode_backlog")
+                            guard streamSubscription.install(id, generation: streamGeneration) else {
+                                EventBus.shared.unsubscribe(id)
+                                // A newer events.stream superseded this frame;
+                                // the connection stays open. Only teardown
+                                // closes it.
+                                return !streamSubscription.isCleanupRequested
                             }
+                            return true
                         }
-                        guard streamSubscription.install(id) else {
-                            EventBus.shared.unsubscribe(id)
-                            return false
-                        }
-                        return true
-                    }))
+                    ))
                     continue
                 }
                 guard submitRequest(
                     req: req,
                     pipeline: pipeline,
                     generation: generation,
-                    encoder: encoder
+                    encoder: encoder,
+                    connectionRequests: connectionRequests
                 ) else { return }
             }
         }
@@ -546,25 +602,25 @@ public final class UnixSocketServer: @unchecked Sendable {
 
     /// Admits one request and starts it concurrently. The reply is handed to
     /// `pipeline`, which keeps request order on the wire. Returns false when the
-    /// connection must close (global request admission refused).
+    /// connection must close (server stopped, not because the cap is full).
     private func submitRequest(
         req: JSONRPCRequest,
         pipeline: UnixConnectionReplyPipeline,
         generation: UInt64,
-        encoder: UnixResponseEncoder
+        encoder: UnixResponseEncoder,
+        connectionRequests: UnixConnectionRequestState
     ) -> Bool {
-        guard beginRequest(generation: generation) else {
-            EventBus.shared.publish(kind: .diagnosticUnixRequestLimit, payload: .object([
-                "max_active_requests": .number(Double(activeRequestLimit))
-            ]))
-            return false
-        }
+        guard awaitRequestSlot(
+            generation: generation,
+            hasInFlight: { connectionRequests.hasInFlight }
+        ) else { return false }
         guard let slot = pipeline.reserveSlot() else {
             // The connection is already closing; release the admission slot the
             // handler will never consume.
             endRequest()
             return false
         }
+        connectionRequests.begin()
         let waitsForPeer = Self.waitsForPeerProgress(req)
         let requestTimeout = Self.requestTimeout(
             for: req,
@@ -578,7 +634,10 @@ public final class UnixSocketServer: @unchecked Sendable {
         // calls a main-actor method. An explicit @MainActor Task keeps
         // every synchronous AppKit/SwiftUI call on the main actor.
         let task = Task { @MainActor in
-            defer { self.endRequest() }
+            defer {
+                connectionRequests.finish()
+                self.endRequest()
+            }
             let response: JSONRPCResponse
             if let localRequestHandlerForTesting {
                 response = await localRequestHandlerForTesting(req)
@@ -614,6 +673,37 @@ public final class UnixSocketServer: @unchecked Sendable {
             pipeline.complete(slot: slot, frame: .response(encoder.encode(response)))
         }
         return true
+    }
+
+    /// Admits one request. A connection that already has replies in flight
+    /// waits for a global slot instead of being closed, so it cannot lose those
+    /// replies when it briefly used every slot. A fresh request on a saturated
+    /// server keeps the existing global backpressure: diagnose and close.
+    private func awaitRequestSlot(
+        generation: UInt64,
+        hasInFlight: () -> Bool
+    ) -> Bool {
+        var publishedLimitDiagnostic = false
+        while true {
+            if beginRequest(generation: generation) { return true }
+            guard isRunning(generation: generation) else { return false }
+            if !publishedLimitDiagnostic {
+                publishedLimitDiagnostic = true
+                EventBus.shared.publish(kind: .diagnosticUnixRequestLimit, payload: .object([
+                    "max_active_requests": .number(Double(activeRequestLimit))
+                ]))
+            }
+            guard hasInFlight() else { return false }
+            requestAdmissionCondition.lock()
+            // Recheck under the condition: an endRequest that already ran
+            // before this wait must not be missed.
+            if beginRequest(generation: generation) {
+                requestAdmissionCondition.unlock()
+                return true
+            }
+            _ = requestAdmissionCondition.wait(until: Date().addingTimeInterval(0.05))
+            requestAdmissionCondition.unlock()
+        }
     }
 
     private static func waitsForPeerProgress(_ req: JSONRPCRequest) -> Bool {
@@ -707,6 +797,44 @@ public final class UnixSocketServer: @unchecked Sendable {
         return data
     }
 
+    /// Cheap bounded estimate of an event payload's encoded size for the
+    /// stream lane's byte budget. It visits at most `nodeBudget` values and
+    /// counts string UTF-8 bytes, so it never serializes the payload on the
+    /// EventBus delivery lane the lane exists to keep free.
+    static func estimatedStreamEventBytes(_ value: JSONValue, nodeBudget: inout Int) -> Int {
+        guard nodeBudget > 0 else { return 0 }
+        nodeBudget -= 1
+        switch value {
+        case .null:
+            return 4
+        case .bool(let flag):
+            return flag ? 4 : 5
+        case .number:
+            return 8
+        case .string(let text):
+            return 2 + text.utf8.count
+        case .array(let items):
+            var total = 2
+            var visited = 0
+            for item in items {
+                guard nodeBudget > 0 else { break }
+                visited += 1
+                total += 1 + estimatedStreamEventBytes(item, nodeBudget: &nodeBudget)
+            }
+            // Floor for elements the node budget skipped, so a huge array is
+            // still accounted once the walk stops early.
+            total += max(0, items.count - visited) * 2
+            return total
+        case .object(let object):
+            var total = 2
+            for (key, item) in object {
+                guard nodeBudget > 0 else { break }
+                total += key.utf8.count + 3
+                    + estimatedStreamEventBytes(item, nodeBudget: &nodeBudget)
+            }
+            return total
+        }
+    }
 
     private func write(fd: Int32, data: Data) -> Bool {
         outboundWriteWillBeginForTesting?(data)
@@ -736,15 +864,46 @@ private final class UnixStreamSubscriptionState: @unchecked Sendable {
     private let lock = NSLock()
     private var subscriptionID: UUID?
     private var cleanupRequested = false
+    /// Bumped on every replacement and teardown. Frames captured for an older
+    /// generation are dropped instead of landing after the new ack with the
+    /// previous request id.
+    private var generation: UInt64 = 0
+
+    /// Detaches the current subscription and invalidates its in-flight frames.
+    func replaceSubscription() -> (oldID: UUID?, generation: UInt64) {
+        lock.lock()
+        generation &+= 1
+        let oldID = subscriptionID
+        subscriptionID = nil
+        let current = generation
+        lock.unlock()
+        return (oldID, current)
+    }
 
     var isCleanupRequested: Bool {
         lock.lock(); defer { lock.unlock() }
         return cleanupRequested
     }
 
-    func install(_ id: UUID) -> Bool {
+    func isCurrent(_ generation: UInt64) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return !cleanupRequested && generation == self.generation
+    }
+
+    /// Enqueues while holding the generation lock, so a replacement cannot
+    /// complete between the staleness check and the enqueue.
+    func enqueueIfCurrent(
+        _ generation: UInt64,
+        _ body: () -> WebSocketOutboundQueue.EnqueueResult
+    ) -> WebSocketOutboundQueue.EnqueueResult? {
+        lock.lock(); defer { lock.unlock() }
+        guard !cleanupRequested, generation == self.generation else { return nil }
+        return body()
+    }
+
+    func install(_ id: UUID, generation: UInt64) -> Bool {
         lock.lock()
-        guard !cleanupRequested else {
+        guard !cleanupRequested, generation == self.generation else {
             lock.unlock()
             return false
         }
@@ -756,18 +915,36 @@ private final class UnixStreamSubscriptionState: @unchecked Sendable {
     func requestCleanup() -> UUID? {
         lock.lock()
         cleanupRequested = true
+        generation &+= 1
         let id = subscriptionID
         subscriptionID = nil
         lock.unlock()
         return id
     }
+}
 
-    func removeCurrent() -> UUID? {
+/// Tracks one connection's in-flight requests so a pipelined line that finds
+/// the global cap full waits for capacity instead of closing the connection
+/// and dropping the replies already in flight.
+private final class UnixConnectionRequestState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var inFlight = 0
+
+    var hasInFlight: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return inFlight > 0
+    }
+
+    func begin() {
         lock.lock()
-        let id = subscriptionID
-        subscriptionID = nil
+        inFlight += 1
         lock.unlock()
-        return id
+    }
+
+    func finish() {
+        lock.lock()
+        inFlight = max(0, inFlight - 1)
+        lock.unlock()
     }
 }
 
@@ -803,13 +980,14 @@ private final class UnixResponseEncoder: @unchecked Sendable {
 private final class UnixStreamEncodeLane: @unchecked Sendable {
     private let lock = NSLock()
     private let queue: DispatchQueue
-    private let maxPendingFrames: Int
-    private var pendingFrames = 0
+    /// Byte budget for retained events; each pending closure holds its payload.
+    private let maxPendingBytes: Int
+    private var pendingBytes = 0
     private var closed = false
 
-    init(label: String, maxPendingFrames: Int) {
+    init(label: String, maxPendingBytes: Int) {
         self.queue = DispatchQueue(label: label)
-        self.maxPendingFrames = max(1, maxPendingFrames)
+        self.maxPendingBytes = max(1, maxPendingBytes)
     }
 
     var isClosed: Bool {
@@ -823,20 +1001,26 @@ private final class UnixStreamEncodeLane: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Returns false when the connection is closing or the encode backlog
-    /// already reached its frame budget.
-    func submit(_ work: @escaping @Sendable () -> Void) -> Bool {
+    /// Returns false when the connection is closing or the retained payloads
+    /// already reached the byte budget. A single event on an idle lane is
+    /// admitted regardless of size so one large payload cannot lock it out.
+    func submit(weight: Int, _ work: @escaping @Sendable () -> Void) -> Bool {
+        let cost = max(0, weight)
         lock.lock()
-        guard !closed, pendingFrames < maxPendingFrames else {
+        guard !closed else {
             lock.unlock()
             return false
         }
-        pendingFrames += 1
+        if pendingBytes > 0, pendingBytes + cost > maxPendingBytes {
+            lock.unlock()
+            return false
+        }
+        pendingBytes += cost
         lock.unlock()
         queue.async { [self] in
             work()
             lock.lock()
-            pendingFrames = max(0, pendingFrames - 1)
+            pendingBytes = max(0, pendingBytes - cost)
             lock.unlock()
         }
         return true
@@ -937,7 +1121,13 @@ private final class UnixConnectionReplyPipeline: @unchecked Sendable {
     enum Frame {
         /// Encoded `\n`-terminated reply, or nil for a request with no reply.
         case response(Data?)
-        case stream(ack: Data, install: @Sendable () -> Bool)
+        /// `detach` removes the previous subscription and returns the new
+        /// generation; `install` subscribes for that generation.
+        case stream(
+            ack: Data,
+            detach: @Sendable () -> UInt64,
+            install: @Sendable (UInt64) -> Bool
+        )
     }
 
     let outbound: WebSocketOutboundQueue
@@ -1004,14 +1194,18 @@ private final class UnixConnectionReplyPipeline: @unchecked Sendable {
             switch frame {
             case .response(let data):
                 if let data { _ = outbound.enqueue(data) }
-            case .stream(let ack, let install):
+            case .stream(let ack, let detach, let install):
+                // Detach before the ack reaches the wire: no event from the
+                // previous subscription can be written after it, and its
+                // in-flight frames are stale from this moment on.
+                let generation = detach()
                 guard outbound.enqueue(ack) == .accepted else {
                     _ = outbound.terminate(errorData: nil, closingData: nil, reason: "queue_full")
                     return true
                 }
                 // Subscribe only once the ack is queued, so replay and live
                 // events cannot overtake it.
-                guard install() else { return true }
+                guard install(generation) else { return true }
             }
         }
         return false
