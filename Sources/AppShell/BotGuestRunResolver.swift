@@ -866,10 +866,19 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
     private let resolveExecutable: (@Sendable () throws -> String)?
     private let hostResolves: @Sendable (String) -> Bool
     private let hostResolvConf: @Sendable () -> String
+    private let engineName: @Sendable () -> String
+    private let useDNSStrategy: @Sendable (BotComputerDNSStrategy?, String) -> Void
+    /// Engine name → the DNS strategy that last made a guest resolve there,
+    /// as kept in `dnsStrategiesURL`.
+    private var keptDNSStrategies: [String: BotComputerDNSStrategy] = [:]
 
     private struct ResolutionProof: Equatable {
         var startedAt: String
         var hostResolvConf: String
+    }
+
+    static func dnsStrategiesURL(appSupport: URL) -> URL {
+        appSupport.appendingPathComponent("bot-computer-dns.json", isDirectory: false)
     }
 
     init(
@@ -880,7 +889,9 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
         hostResolves: @escaping @Sendable (String) -> Bool = BotGuestDockerVM.macResolves,
         hostResolvConf: @escaping @Sendable () -> String = {
             (try? String(contentsOfFile: "/etc/resolv.conf", encoding: .utf8)) ?? ""
-        }
+        },
+        engineName: @escaping @Sendable () -> String = { BotComputerDockerCLI.engineName },
+        useDNSStrategy: @escaping @Sendable (BotComputerDNSStrategy?, String) -> Void = BotComputerDockerCLI.setDNSStrategy
     ) {
         self.appSupport = appSupport
         self.docker = docker
@@ -888,6 +899,17 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
         self.resolveExecutable = resolveExecutable
         self.hostResolves = hostResolves
         self.hostResolvConf = hostResolvConf
+        self.engineName = engineName
+        self.useDNSStrategy = useDNSStrategy
+        // Every Bot container created from now on, by a run or the desktop,
+        // gets the DNS that worked last time.
+        let kept = (try? Data(contentsOf: Self.dnsStrategiesURL(appSupport: appSupport)))
+            .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        for (engine, raw) in kept {
+            guard let strategy = BotComputerDNSStrategy(rawValue: raw) else { continue }
+            keptDNSStrategies[engine] = strategy
+            useDNSStrategy(strategy, engine)
+        }
     }
 
     func prepare(
@@ -935,15 +957,30 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
             // When the Mac cannot resolve the name either, the guest's DNS is
             // not what is broken and the container is left alone.
             if !resolved, hostResolves(Self.resolutionProbeHost) {
-                // A container this call created already has current DNS.
-                if !recreated {
-                    guestResolverLog.error("bot.guest.dns.replacing container=\(container, privacy: .public)")
+                // Recreate the container with each DNS strategy in turn and
+                // keep the first that resolves, for every later container.
+                // A container this call created already has the current one.
+                let engine = engineName()
+                let kept = lock.withLock { keptDNSStrategies[engine] }
+                let current = kept ?? BotComputerDNSStrategy.order(engine: engine)[0]
+                let candidates = (recreated ? [] : [current])
+                    + BotComputerDNSStrategy.order(engine: engine).filter { $0 != current }
+                defer { if !resolved { useDNSStrategy(kept, engine) } }
+                for strategy in candidates {
+                    guestResolverLog.error("bot.guest.dns.replacing container=\(container, privacy: .public) strategy=\(strategy.rawValue, privacy: .public)")
+                    useDNSStrategy(strategy, engine)
                     let ready = try service.provision(botID: botID, requestingThreadID: threadID, replacing: true)
                     container = ready.containerID
                     image = ready.imageReference
                     recreated = !ready.resumed
                     startedAt = ready.startedAt
-                    resolved = try recreated && namesResolve(in: container)
+                    // Kept while another conversation runs in it: nothing to try.
+                    guard recreated else { break }
+                    if try namesResolve(in: container) {
+                        resolved = true
+                        if strategy != kept { keepDNSStrategy(strategy, engine: engine) }
+                        break
+                    }
                 }
                 guard resolved else {
                     guestResolverLog.error("bot.guest.dns.unresolved container=\(container, privacy: .public)")
@@ -975,6 +1012,19 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
         lock.withLock { resolutionProofs[container] = nil }
     }
 
+    private func keepDNSStrategy(_ strategy: BotComputerDNSStrategy, engine: String) {
+        let kept = lock.withLock { () -> [String: BotComputerDNSStrategy] in
+            keptDNSStrategies[engine] = strategy
+            return keptDNSStrategies
+        }
+        guestResolverLog.info("bot.guest.dns.kept engine=\(engine, privacy: .public) strategy=\(strategy.rawValue, privacy: .public)")
+        // The container already works; a failed write only means the next
+        // app launch repairs again.
+        if let data = try? JSONEncoder().encode(kept.mapValues(\.rawValue)) {
+            try? data.write(to: Self.dnsStrategiesURL(appSupport: appSupport), options: .atomic)
+        }
+    }
+
     /// The name a guest must resolve before a run, when the Mac resolves it.
     /// A container's DNS is fixed when it is created and stops working when
     /// the engine's networking mode, a VPN or the Mac's network changes after
@@ -982,9 +1032,7 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
     /// as no account being able to serve the model. A guest that does not
     /// resolve the name is recreated, which gives it the DNS that works now.
     static let resolutionProbeHost = "github.com"
-    static var unresolvedNamesMessage: String {
-        L("the bot's Linux VM cannot resolve internet names (DNS) that this Mac resolves. Restart the Docker engine (Docker Desktop, OrbStack or Kiri), then send again.")
-    }
+    static var unresolvedNamesMessage: String { L(TransientNetworkRetry.unresolvedGuestNamesKey) }
     /// Prints `ok` when the guest resolves the host within 6 s, and when its
     /// image has no `getent` or `timeout` to ask with (a missing tool is not
     /// broken DNS). Exits 0 either way. 6 s: Docker gives one resolver that

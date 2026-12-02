@@ -209,6 +209,20 @@ final class TransientNetworkRetryCoordinatorTests: XCTestCase {
         XCTAssertFalse(TransientNetworkRetry.isRetryableInterruption("VM unavailable: Docker is not running. Start Docker Desktop or OrbStack, then try again."))
     }
 
+    /// WHY: a Bot VM whose DNS repair failed is usually waiting on a VPN or a
+    /// network switch; the send retries itself, and the repair runs again.
+    /// The message is translated, so it is matched in the interface language.
+    func test_aBotVMDNSRepairThatFailed_isRetriedInEveryInterfaceLanguage() {
+        let key = TransientNetworkRetry.unresolvedGuestNamesKey
+        XCTAssertTrue(TransientNetworkRetry.isRetryableInterruption("VM unavailable: \(key)"))
+        let saved = AppLocalization.setting
+        defer { AppLocalization.setting = saved }
+        AppLocalization.setting = "pt-BR"
+        let translated = L(key)
+        XCTAssertNotEqual(translated, key)
+        XCTAssertTrue(TransientNetworkRetry.isRetryableInterruption("VM unavailable: \(translated)"))
+    }
+
     func test_unknownFailure_resumesTheSameSessionAndCompletes() async throws {
         let runner = FlakyRunner(provider: .distill, failure: "Distill ACP failure: Distill ACP RPC error: Internal error", failures: 1)
         let (_, thread, threadRepo) = try await start(runner)

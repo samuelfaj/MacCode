@@ -153,6 +153,28 @@ public extension BotComputerDockerClienting {
     }
 }
 
+/// How a Bot computer's container resolves names. Fixed when the container
+/// is created; a guest that cannot resolve is recreated with the next one.
+public enum BotComputerDNSStrategy: String, CaseIterable, Codable, Sendable {
+    /// The engine's resolver, then the Mac's, over UDP.
+    case engineThenMac = "engine-then-mac"
+    /// The same resolvers over TCP, for a network that drops DNS over UDP.
+    case engineThenMacOverTCP = "engine-then-mac-tcp"
+    /// The Mac's and public resolvers over TCP, for an engine resolver that fails.
+    case macAndPublicOverTCP = "mac-public-tcp"
+    /// Whatever the engine gives a plain container.
+    case engineDefault = "engine-default"
+
+    /// The order a repair tries them in, the engine's usual one first.
+    public static func order(engine: String) -> [BotComputerDNSStrategy] {
+        engine == "Kiri"
+            ? [.engineThenMac, .engineThenMacOverTCP, .macAndPublicOverTCP, .engineDefault]
+            : [.engineDefault, .engineThenMacOverTCP, .macAndPublicOverTCP, .engineThenMac]
+    }
+
+    var readsEngineResolvers: Bool { self == .engineThenMac || self == .engineThenMacOverTCP }
+}
+
 public struct BotComputerContainerInspect: Equatable, Sendable {
     public var running: Bool
     public var imageID: String
@@ -303,13 +325,32 @@ public struct BotComputerDockerCLI: BotComputerDockerClienting {
     /// switch between them. Through macOS Internet Sharing, its resolver
     /// answers SERVFAIL for some hosts (github.com) the Mac itself resolves.
     /// With shared NAT off (the mode that works under a VPN) only TCP leaves
-    /// the VM, so a resolver outside it never answers. On Kiri the Bot
-    /// computer therefore asks Kiri's own resolver first and the Mac's
-    /// resolvers after it: Docker moves to the next one on SERVFAIL or timeout.
-    /// ponytail: keyed on the engine name; drop once Kiri's own DNS is reliable.
+    /// the VM, so a resolver outside it never answers over UDP. Bot computers
+    /// on Kiri therefore start with Kiri's own resolver first and the Mac's
+    /// resolvers after it: Docker moves to the next one on SERVFAIL or
+    /// timeout. When a guest still cannot resolve, the run's preparation
+    /// tries the other `BotComputerDNSStrategy` cases and keeps the first
+    /// that works (`setDNSStrategy`).
     private static let engineLock = NSLock()
     /// From the last `docker info`; provisioning always asks it before `create`.
     private static var engineOperatingSystem = ""
+    /// Engine name → the DNS new Bot containers get on it, when it is not the
+    /// engine's first in `BotComputerDNSStrategy.order`.
+    private static var dnsStrategies: [String: BotComputerDNSStrategy] = [:]
+
+    /// The engine of the last `docker info` ("Kiri", "Docker Desktop", …).
+    public static var engineName: String {
+        engineLock.withLock { engineOperatingSystem.trimmingCharacters(in: .whitespacesAndNewlines) }
+    }
+
+    public static func dnsStrategy(engine: String) -> BotComputerDNSStrategy {
+        engineLock.withLock { dnsStrategies[engine] } ?? BotComputerDNSStrategy.order(engine: engine)[0]
+    }
+
+    /// nil goes back to the engine's first strategy.
+    public static func setDNSStrategy(_ strategy: BotComputerDNSStrategy?, engine: String) {
+        engineLock.withLock { dnsStrategies[engine] = strategy }
+    }
 
     static func operatingSystem(fromInfo info: String) -> String {
         for line in info.split(whereSeparator: \.isNewline) {
@@ -337,18 +378,38 @@ public struct BotComputerDockerCLI: BotComputerDockerClienting {
         }
     }
 
+    /// Asked after the Mac's own resolvers when DNS goes over TCP.
+    static let publicResolvers = ["1.1.1.1", "8.8.8.8"]
+
     /// `engineResolvConf` is the /etc/resolv.conf the engine gives a plain
-    /// container. Without a resolver of the engine's own nothing is passed and
-    /// the engine's default stays: the Mac's resolvers alone are unreachable
-    /// from a VM that only carries TCP out.
-    static func dnsArguments(engineResolvConf: String, hostResolvConf: String) -> [String] {
+    /// container. With `use-vc` the guest asks over TCP, and Docker's
+    /// embedded resolver forwards over TCP too.
+    static func dnsArguments(
+        strategy: BotComputerDNSStrategy, engineResolvConf: String, hostResolvConf: String
+    ) -> [String] {
         let engine = nameservers(inResolvConf: engineResolvConf)
-        guard !engine.isEmpty else { return [] }
+        let mac = nameservers(inResolvConf: hostResolvConf)
+        let candidates: [String]
+        switch strategy {
+        case .engineDefault:
+            return []
+        case .engineThenMac:
+            // Without a resolver of the engine's own the engine's default
+            // stays: the Mac's resolvers alone do not answer over UDP from a
+            // VM that only carries TCP out.
+            guard !engine.isEmpty else { return [] }
+            candidates = engine + mac
+        case .engineThenMacOverTCP:
+            candidates = engine + mac
+        case .macAndPublicOverTCP:
+            candidates = mac + publicResolvers
+        }
         var servers: [String] = []
-        for address in engine + nameservers(inResolvConf: hostResolvConf) where !servers.contains(address) {
+        for address in candidates where !servers.contains(address) {
             servers.append(address)
         }
-        return servers.prefix(dnsServerLimit).flatMap { ["--dns", $0] }
+        let tcp = strategy == .engineThenMac ? [] : ["--dns-option", "use-vc"]
+        return servers.prefix(dnsServerLimit).flatMap { ["--dns", $0] } + tcp
     }
 
     static func engineResolvConfArguments(image: String) -> [String] {
@@ -390,13 +451,16 @@ public struct BotComputerDockerCLI: BotComputerDockerClienting {
         for bind in options.binds {
             args += ["-v", bind]
         }
-        if Self.engineLock.withLock({ Self.engineOperatingSystem }) == "Kiri" {
+        let strategy = Self.dnsStrategy(engine: Self.engineName)
+        if strategy != .engineDefault {
             // Read now, not remembered: both lists change with the engine's
             // networking mode and the Mac's network.
-            let engineResolvConf = (try? run(Self.engineResolvConfArguments(image: options.image)))
-                .map { String(decoding: $0, as: UTF8.self) } ?? ""
+            let engineResolvConf = strategy.readsEngineResolvers
+                ? (try? run(Self.engineResolvConfArguments(image: options.image)))
+                    .map { String(decoding: $0, as: UTF8.self) } ?? ""
+                : ""
             let resolvConf = (try? String(contentsOfFile: "/etc/resolv.conf", encoding: .utf8)) ?? ""
-            args += Self.dnsArguments(engineResolvConf: engineResolvConf, hostResolvConf: resolvConf)
+            args += Self.dnsArguments(strategy: strategy, engineResolvConf: engineResolvConf, hostResolvConf: resolvConf)
         }
         args.append(options.image)
         let data = try run(args)

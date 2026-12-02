@@ -897,21 +897,81 @@ final class BotComputerDockerClientTests: XCTestCase {
         let mac = "# macOS\nnameserver 1.0.0.1\nnameserver 127.0.0.1\nnameserver fe80::1%en0\n"
             + "nameserver 1.1.1.1\nnameserver 9.9.9.9\n"
         XCTAssertEqual(
-            BotComputerDockerCLI.dnsArguments(engineResolvConf: kiri, hostResolvConf: mac),
+            BotComputerDockerCLI.dnsArguments(strategy: .engineThenMac, engineResolvConf: kiri, hostResolvConf: mac),
             ["--dns", "172.17.0.1", "--dns", "1.0.0.1", "--dns", "1.1.1.1"],
             "Kiri's resolver first; IPv4, non-loopback only; at most the three Docker forwards to"
         )
         // No resolver of Kiri's own is known: its default stays, never the Mac's resolvers alone.
-        XCTAssertEqual(BotComputerDockerCLI.dnsArguments(engineResolvConf: "", hostResolvConf: mac), [])
+        XCTAssertEqual(BotComputerDockerCLI.dnsArguments(strategy: .engineThenMac, engineResolvConf: "", hostResolvConf: mac), [])
         XCTAssertEqual(
-            BotComputerDockerCLI.dnsArguments(engineResolvConf: "nameserver 127.0.0.11\n", hostResolvConf: mac), []
+            BotComputerDockerCLI.dnsArguments(strategy: .engineThenMac, engineResolvConf: "nameserver 127.0.0.11\n", hostResolvConf: mac), []
         )
         XCTAssertEqual(
-            BotComputerDockerCLI.dnsArguments(engineResolvConf: "nameserver 1.1.1.1\n", hostResolvConf: mac),
+            BotComputerDockerCLI.dnsArguments(strategy: .engineThenMac, engineResolvConf: "nameserver 1.1.1.1\n", hostResolvConf: mac),
             ["--dns", "1.1.1.1", "--dns", "1.0.0.1", "--dns", "9.9.9.9"],
             "a resolver both name is passed once"
         )
         XCTAssertEqual(BotComputerDockerCLI.operatingSystem(fromInfo: "Server:\n Kernel Version: 6.12\n Operating System: Kiri\n OSType: linux\n"), "Kiri")
+    }
+
+    func test_theRepairStrategiesAskOverTCP_soANetworkThatDropsUDPStillResolves() {
+        // WHY: measured on Kiri with shared NAT off: the Mac's resolvers time
+        // out over UDP and answer in ~25 ms with `use-vc`, which Docker's
+        // embedded resolver honors by forwarding over TCP too.
+        let kiri = "nameserver 172.17.0.1\n"
+        let mac = "nameserver 1.0.0.1\nnameserver 1.1.1.1\n"
+        XCTAssertEqual(
+            BotComputerDockerCLI.dnsArguments(strategy: .engineThenMacOverTCP, engineResolvConf: kiri, hostResolvConf: mac),
+            ["--dns", "172.17.0.1", "--dns", "1.0.0.1", "--dns", "1.1.1.1", "--dns-option", "use-vc"]
+        )
+        XCTAssertEqual(
+            BotComputerDockerCLI.dnsArguments(strategy: .macAndPublicOverTCP, engineResolvConf: kiri, hostResolvConf: mac),
+            ["--dns", "1.0.0.1", "--dns", "1.1.1.1", "--dns", "8.8.8.8", "--dns-option", "use-vc"],
+            "the engine's resolver is left out; public resolvers fill in after the Mac's"
+        )
+        XCTAssertEqual(
+            BotComputerDockerCLI.dnsArguments(strategy: .macAndPublicOverTCP, engineResolvConf: "", hostResolvConf: ""),
+            ["--dns", "1.1.1.1", "--dns", "8.8.8.8", "--dns-option", "use-vc"]
+        )
+        XCTAssertEqual(
+            BotComputerDockerCLI.dnsArguments(strategy: .engineDefault, engineResolvConf: kiri, hostResolvConf: mac), []
+        )
+        XCTAssertEqual(BotComputerDNSStrategy.order(engine: "Kiri").first, .engineThenMac)
+        XCTAssertEqual(BotComputerDNSStrategy.order(engine: "Docker Desktop").first, .engineDefault,
+                       "other engines keep their own DNS until it fails")
+        XCTAssertEqual(Set(BotComputerDNSStrategy.order(engine: "Kiri")), Set(BotComputerDNSStrategy.allCases))
+        XCTAssertEqual(Set(BotComputerDNSStrategy.order(engine: "OrbStack")), Set(BotComputerDNSStrategy.allCases))
+    }
+
+    func test_createUsesTheStrategyKeptForItsEngine() throws {
+        // WHY: once a repair found the DNS that works, every Bot container
+        // created on that engine (by a run or the desktop) gets it.
+        let options = BotComputerContainerCreateOptions(
+            name: "remotecode-bot-dns", image: "remotecode-computer:test", labels: [:], environment: [:],
+            binds: [], hostIP: "127.0.0.1", hostPort: 0, containerPort: 6080, shmSize: 1_024, network: "bot-net"
+        )
+        var calls: [[String]] = []
+        let cli = BotComputerDockerCLI { args in
+            calls.append(args)
+            switch args.first {
+            case "info": return Data(" Operating System: Docker Desktop\n".utf8)
+            default: return Data("container-id\n".utf8)
+            }
+        }
+        _ = try cli.info()
+        BotComputerDockerCLI.setDNSStrategy(.macAndPublicOverTCP, engine: "Docker Desktop")
+        defer {
+            BotComputerDockerCLI.setDNSStrategy(nil, engine: "Docker Desktop")
+            _ = try? BotComputerDockerCLI { _ in Data() }.info()
+        }
+        XCTAssertEqual(BotComputerDockerCLI.engineName, "Docker Desktop")
+        _ = try cli.create(options: options)
+        let create = try XCTUnwrap(calls.last)
+        XCTAssertFalse(calls.contains { $0.first == "run" }, "this strategy does not read the engine's resolver")
+        XCTAssertTrue(create.contains("use-vc"), "\(create)")
+        let index = try XCTUnwrap(create.firstIndex(of: "use-vc"))
+        XCTAssertEqual(create[index - 1], "--dns-option")
+        XCTAssertEqual(create.last, "remotecode-computer:test")
     }
 
     func test_createOnKiriReadsKirisResolverFromAPlainContainer_andOtherEnginesKeepTheirOwnDNS() throws {

@@ -42,6 +42,12 @@ private final class ScriptedDockerDaemon: @unchecked Sendable {
     var dnsBroken = false
     /// A container created now gets DNS that works.
     var createRestoresDNS = true
+    /// When set, a container created now resolves only with one of these.
+    var resolvingStrategies: Set<BotComputerDNSStrategy>?
+    /// The strategy new containers get (nil: the engine's first).
+    var dnsStrategy: BotComputerDNSStrategy?
+    /// Every strategy a create was made with, in order.
+    var createdWith: [BotComputerDNSStrategy] = []
     private var starts = 0
 
     var launches: [[String]] { lock.withLock { recorded } }
@@ -80,7 +86,13 @@ private final class ScriptedDockerDaemon: @unchecked Sendable {
             }
             return Data()
         case "create":
-            if createRestoresDNS { dnsBroken = false }
+            let strategy = dnsStrategy ?? BotComputerDNSStrategy.order(engine: "Kiri")[0]
+            createdWith.append(strategy)
+            if let resolving = resolvingStrategies {
+                dnsBroken = !resolving.contains(strategy)
+            } else if createRestoresDNS {
+                dnsBroken = false
+            }
             let name = value(after: "--name", in: args) ?? ""
             containers[name] = Container(
                 running: false,
@@ -290,10 +302,12 @@ final class BotGuestPrepareCallCountTests: XCTestCase {
         macResolves: Bool = true,
         macResolvConf: @escaping @Sendable () -> String = { "nameserver 192.0.2.1\n" }
     ) -> BotGuestDockerVM {
-        BotGuestDockerVM(
+        let daemon = guest.daemon
+        return BotGuestDockerVM(
             appSupport: guest.support, docker: guest.docker, service: guest.service,
             resolveExecutable: rememberingArchitecture ? { "/usr/local/bin/docker" } : nil,
-            hostResolves: { _ in macResolves }, hostResolvConf: macResolvConf
+            hostResolves: { _ in macResolves }, hostResolvConf: macResolvConf,
+            engineName: { "Kiri" }, useDNSStrategy: { strategy, _ in daemon.dnsStrategy = strategy }
         )
     }
 
@@ -664,7 +678,47 @@ final class BotGuestPrepareCallCountTests: XCTestCase {
         XCTAssertThrowsError(try prepare(vm, guest)) { error in
             XCTAssertEqual(error as? DistillGuestLaunchError, .unavailable(BotGuestDockerVM.unresolvedNamesMessage))
         }
-        XCTAssertEqual(guest.daemon.launches.filter { $0.first == "create" }.count, 1, "recreated once, never in a loop")
+        XCTAssertEqual(
+            guest.daemon.createdWith, BotComputerDNSStrategy.order(engine: "Kiri"),
+            "each DNS strategy tried once, Kiri's usual one first, never in a loop"
+        )
+        XCTAssertNil(guest.daemon.dnsStrategy, "nothing worked: later containers keep the usual DNS")
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: BotGuestDockerVM.dnsStrategiesURL(appSupport: guest.support).path
+        ))
+    }
+
+    func test_whenKirisUsualDNSFails_theFirstStrategyThatResolvesIsKept_evenAfterARelaunch() throws {
+        // WHY: under a VPN Kiri's VM may carry only TCP out, or its resolver
+        // may fail; which DNS works depends on the Mac. The send must find
+        // the one that works by itself, and keep it so the next container
+        // (and the next app launch) starts with it instead of failing again.
+        let guest = try makeRunningGuest()
+        let vm = makeVM(guest)
+        try prepare(vm, guest)
+        restartEngineWithStaleDNS(guest)
+        guest.daemon.resolvingStrategies = [.macAndPublicOverTCP]
+        guest.daemon.createdWith = []
+
+        XCTAssertEqual(try prepare(vm, guest).container, guest.container)
+
+        XCTAssertEqual(guest.daemon.createdWith, [.engineThenMac, .engineThenMacOverTCP, .macAndPublicOverTCP])
+        XCTAssertFalse(guest.daemon.dnsBroken)
+        XCTAssertEqual(guest.daemon.dnsStrategy, .macAndPublicOverTCP, "later containers get the DNS that worked")
+        let kept = try Data(contentsOf: BotGuestDockerVM.dnsStrategiesURL(appSupport: guest.support))
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: kept), ["Kiri": "mac-public-tcp"])
+
+        // The app launches again: the kept DNS applies before any run.
+        guest.daemon.dnsStrategy = nil
+        let relaunched = makeVM(guest)
+        XCTAssertEqual(guest.daemon.dnsStrategy, .macAndPublicOverTCP)
+
+        // The container's DNS goes stale again: the kept strategy is tried first.
+        restartEngineWithStaleDNS(guest)
+        guest.daemon.createdWith = []
+        try prepare(relaunched, guest)
+        XCTAssertEqual(guest.daemon.createdWith, [.macAndPublicOverTCP])
+        XCTAssertFalse(guest.daemon.dnsBroken)
     }
 
     func test_whenTheMacCannotResolveEither_theGuestIsNotRecreated_andIsAskedAgainNextSend() throws {

@@ -36,6 +36,11 @@ public enum TransientNetworkRetry {
         "cancelled", "cancellationerror"
     ]
 
+    /// The send a Bot VM's DNS repair could not finish (`L`-translated).
+    /// Retried: a VPN or the Mac's network often settles within a minute.
+    public static let unresolvedGuestNamesKey =
+        "the bot's Linux VM cannot resolve internet names (DNS) that this Mac resolves. Restart the Docker engine (Docker Desktop, OrbStack or Kiri), then send again."
+
     public static func isRetryableInterruption(_ errorMessage: String?) -> Bool {
         guard let errorMessage, !errorMessage.isEmpty else { return false }
         if errorMessage.hasPrefix(marker) || errorMessage.hasPrefix(guestProcessMarker)
@@ -45,7 +50,9 @@ public enum TransientNetworkRetry {
         let normalized = errorMessage.lowercased()
         // A slow Docker check is the one "VM unavailable" that a later attempt fixes.
         if normalized.contains("checking docker timed out")
-            || normalized.contains("could not start the linux desktop") { return true }
+            || normalized.contains("could not start the linux desktop")
+            || normalized.contains(L(unresolvedGuestNamesKey).lowercased())
+            || normalized.contains(unresolvedGuestNamesKey.lowercased()) { return true }
         return !permanentFailureMarkers.contains(where: normalized.contains)
     }
 }
