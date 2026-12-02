@@ -102,66 +102,99 @@ public final class CommandReceiptPersistenceGateway: @unchecked Sendable {
 
 /// C6: the dispatcher's off-MainActor receipt writer. Claim and commit await
 /// the receipt queue; finalize builds the transaction `EventBus` runs on its
-/// delivery lane. Encoding uses sorted keys, like the router's synchronous
-/// methods, so stored result and payload bytes are unchanged.
+/// delivery lane, with the result and event payloads already encoded.
+/// Encoding uses sorted keys, like the router's synchronous methods, so stored
+/// result and payload bytes are unchanged.
 struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
     private final class RepositoryBox: @unchecked Sendable {
         let repo: CommandReceiptRepository
         init(_ repo: CommandReceiptRepository) { self.repo = repo }
     }
 
+    /// Records the encodes this writer issued. Instance-scoped so a concurrent
+    /// writer in another suite cannot consume or misreport them.
+    final class EncodeProbe: @unchecked Sendable {
+        private let lock = NSLock()
+        private var encodeCount = 0
+        private var lastEncodeOnMainThread = false
+        private var beforeEncode: (() -> Void)?
+        private var afterEncode: (() -> Void)?
+
+        var count: Int {
+            lock.lock(); defer { lock.unlock() }
+            return encodeCount
+        }
+
+        var ranOnMainThread: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return lastEncodeOnMainThread
+        }
+
+        /// Test seam: runs on the encoding thread before and after each encode.
+        func setHooks(before: (() -> Void)?, after: (() -> Void)? = nil) {
+            lock.lock()
+            beforeEncode = before
+            afterEncode = after
+            lock.unlock()
+        }
+
+        func record() {
+            lock.lock()
+            encodeCount += 1
+            lastEncodeOnMainThread = Thread.isMainThread
+            let before = beforeEncode
+            let after = afterEncode
+            lock.unlock()
+            before?()
+            after?()
+        }
+    }
+
     private let box: RepositoryBox
     private let gateway: CommandReceiptPersistenceGateway
+    let encodeProbe = EncodeProbe()
 
     init(repo: CommandReceiptRepository, gateway: CommandReceiptPersistenceGateway = .shared) {
         self.box = RepositoryBox(repo)
         self.gateway = gateway
     }
 
-#if DEBUG
-    /// Test seam: sorted-key encodes issued by this writer.
-    nonisolated(unsafe) static var encodeCountForTesting = 0
-    /// Test seam: whether the last encode ran on the main thread.
-    nonisolated(unsafe) static var lastEncodeOnMainThreadForTesting = false
-#endif
-
-    /// Encodes result and event payloads on a utility queue as soon as the
-    /// transaction is built. The delivery-lane closure then runs SQLite only;
-    /// it waits for this work only if the encode is still running.
-    private final class PreparedPayloads: @unchecked Sendable {
-        private let done = DispatchSemaphore(value: 0)
-        private var outcome: Result<(resultJSON: String, payloadJSONs: [String]), Error>!
-
-        func start(result: JSONValue, events: [EventBus.MutationEventIntent]) {
-            let payloads = events.map(\.payload)
-            DispatchQueue.global(qos: .userInitiated).async {
-                self.outcome = Result {
-                    (
-                        try CommandReceiptOffMainWriter.sortedJSON(result),
-                        try payloads.map { try CommandReceiptOffMainWriter.sortedJSON($0) }
-                    )
-                }
-                self.done.signal()
-            }
-        }
-
-        func wait() throws -> (resultJSON: String, payloadJSONs: [String]) {
-            done.wait()
-            return try outcome.get()
-        }
-    }
-
-    private static func sortedJSON<T: Encodable>(_ value: T) throws -> String {
-#if DEBUG
-        encodeCountForTesting += 1
-        lastEncodeOnMainThreadForTesting = Thread.isMainThread
-#endif
+    private static func sortedJSON<T: Encodable>(_ value: T, probe: EncodeProbe) throws -> String {
+        probe.record()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard let json = String(data: try encoder.encode(value), encoding: .utf8) else {
             throw JSONRPCError.internalError
         }
         return json
+    }
+
+    private static func encodePayloads(
+        result: JSONValue,
+        events: [EventBus.MutationEventIntent],
+        probe: EncodeProbe
+    ) throws -> (resultJSON: String, payloadJSONs: [String]) {
+        let payloads = events.map(\.payload)
+        return (
+            try sortedJSON(result, probe: probe),
+            try payloads.map { try sortedJSON($0, probe: probe) }
+        )
+    }
+
+    /// Encodes off the caller's executor so a large result or event payload never
+    /// holds MainActor or the EventBus delivery lane.
+    private static func encodePayloadsOffCaller(
+        result: JSONValue,
+        events: [EventBus.MutationEventIntent],
+        probe: EncodeProbe
+    ) async throws -> (resultJSON: String, payloadJSONs: [String]) {
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result {
+                    try encodePayloads(result: result, events: events, probe: probe)
+                })
+            }
+        }
     }
 
     func claim(
@@ -192,17 +225,20 @@ struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
         result: JSONValue
     ) async throws {
         let box = box
+        let probe = encodeProbe
         try await gateway.perform {
             try box.repo.commit(
                 method: method,
                 clientRequestId: clientRequestId,
                 ownerFingerprint: ownerFingerprint,
                 paramsHash: paramsHash,
-                resultJSON: try Self.sortedJSON(result)
+                resultJSON: try Self.sortedJSON(result, probe: probe)
             )
         }
     }
 
+    /// Encodes on the calling thread. Fallback for routers that run the commit
+    /// closure on the delivery lane themselves.
     func finalizeTransaction(
         method: String,
         clientRequestId: String,
@@ -210,20 +246,59 @@ struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
         paramsHash: String,
         result: JSONValue,
         events: [EventBus.MutationEventIntent]
+    ) throws -> @Sendable (Int64) throws -> [EventBus.Event] {
+        transaction(
+            method: method,
+            clientRequestId: clientRequestId,
+            ownerFingerprint: ownerFingerprint,
+            paramsHash: paramsHash,
+            events: events,
+            encoded: try Self.encodePayloads(result: result, events: events, probe: encodeProbe)
+        )
+    }
+
+    /// Encodes before returning, so the closure the delivery lane runs only does
+    /// SQLite: a large result or agent payload never delays other clients'
+    /// events. Encode failures throw here, before the commit is queued.
+    func prepareFinalizeTransaction(
+        method: String,
+        clientRequestId: String,
+        ownerFingerprint: String,
+        paramsHash: String,
+        result: JSONValue,
+        events: [EventBus.MutationEventIntent]
+    ) async throws -> @Sendable (Int64) throws -> [EventBus.Event] {
+        let encoded = try await Self.encodePayloadsOffCaller(
+            result: result,
+            events: events,
+            probe: encodeProbe
+        )
+        return transaction(
+            method: method,
+            clientRequestId: clientRequestId,
+            ownerFingerprint: ownerFingerprint,
+            paramsHash: paramsHash,
+            events: events,
+            encoded: encoded
+        )
+    }
+
+    private func transaction(
+        method: String,
+        clientRequestId: String,
+        ownerFingerprint: String,
+        paramsHash: String,
+        events: [EventBus.MutationEventIntent],
+        encoded: (resultJSON: String, payloadJSONs: [String])
     ) -> @Sendable (Int64) throws -> [EventBus.Event] {
         let box = box
         let gateway = gateway
-        // Encode off the EventBus delivery lane and off the caller: the finalize
-        // closure runs on the delivery lane and a large result or agent payload
-        // must not delay other clients' events. Failures are rethrown from
-        // inside the closure as before.
-        let prepared = PreparedPayloads()
-        prepared.start(result: result, events: events)
         return { minimumEventSequence in
             let signposter = PerfSwitchMetrics.signposter
             let interval = signposter.beginInterval("receipt_finalize", id: signposter.makeSignpostID())
             defer { signposter.endInterval("receipt_finalize", interval) }
-            let (resultJSON, payloadJSONs) = try prepared.wait()
+            let resultJSON = encoded.resultJSON
+            let payloadJSONs = encoded.payloadJSONs
             let intents = events.enumerated().map { index, event in
                 CommandReceiptEventIntent(
                     kind: event.kind.rawValue,

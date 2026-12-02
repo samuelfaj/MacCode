@@ -176,7 +176,9 @@ public final class DurableReplaySubscription: @unchecked Sendable {
         self.bus = bus
     }
 
-    /// Called on the EventBus delivery queue.
+    /// Called on the EventBus fan-out lane: the delivery lane only reserves the
+    /// sequence, so a slow replaying connection adds its byte walk and buffering
+    /// to the lane that serves every subscriber.
     func receive(_ item: Item) {
         lock.lock()
         if isLive, let deliver {
@@ -191,6 +193,8 @@ public final class DurableReplaySubscription: @unchecked Sendable {
         }
         buffered.append(item)
         if case .event(let event) = item {
+            // Per-scalar payload walk, on the fan-out lane: the bound is worth
+            // more than the walk, but it is real CPU on a shared lane.
             bufferedBytes += EventBus.retainedJSONByteCount(event)
         }
         if buffered.count > Self.maximumBufferedItems || bufferedBytes > Self.maximumBufferedBytes {

@@ -2648,18 +2648,18 @@ public final class JSONRPCDispatcher {
             if let eventSink {
                 let events = try eventSink.seal()
                 if let offMainReceiptWriter {
-                    // Queued on the delivery lane before this task suspends, so
-                    // a later MainActor publish still sorts after these events.
-                    _ = try await EventBus.shared.enqueuePersistedCommit(
-                        offMainReceiptWriter.finalizeTransaction(
-                            method: req.method,
-                            clientRequestId: clientRequestId,
-                            ownerFingerprint: context.ownerFingerprint,
-                            paramsHash: paramsHash,
-                            result: committedResult,
-                            events: events
-                        )
-                    ).value()
+                    // Encode before the commit is queued: the delivery-lane
+                    // closure then runs SQLite only, so no other client's events
+                    // wait for this mutation's JSON work.
+                    let transaction = try await offMainReceiptWriter.prepareFinalizeTransaction(
+                        method: req.method,
+                        clientRequestId: clientRequestId,
+                        ownerFingerprint: context.ownerFingerprint,
+                        paramsHash: paramsHash,
+                        result: committedResult,
+                        events: events
+                    )
+                    _ = try await EventBus.shared.enqueuePersistedCommit(transaction).value()
                 } else {
                     _ = try EventBus.shared.commitPersistedEvents { minimumEventSequence in
                         try receiptRouter.finalizeCommandReceipt(

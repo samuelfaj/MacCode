@@ -146,7 +146,7 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
         let bus = EventBus(asynchronousFanout: true)
         let entered = DispatchSemaphore(value: 0)
         let release = DispatchSemaphore(value: 0)
-        EventBus.sizeWalkProbeForTesting = {
+        bus.sizeWalkProbeForTesting = {
             entered.signal()
             _ = release.wait(timeout: .now() + 5)
         }
@@ -183,8 +183,9 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
             hostId: "host",
             bootEpoch: 1
         )
-        var walks = 0
-        EventBus.sizeWalkProbeForTesting = { walks += 1 }
+        // Thread-scoped: a walk from another suite on another thread cannot
+        // perturb this count.
+        let walksBefore = EventBus.jsonValueWalkCountForTesting
 
         let batcher = WebSocketEventBatcher(
             enabled: true,
@@ -196,8 +197,8 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
         batcher.flush()
 
         XCTAssertEqual(
-            walks,
-            0,
+            EventBus.jsonValueWalkCountForTesting,
+            walksBefore,
             "batcher admission must use the frame's cached wire size, not re-walk the payload per subscriber"
         )
     }
@@ -205,23 +206,22 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
     func test_frameEncodingOnOneThreadDoesNotWaitForAnother() {
         let entered = DispatchSemaphore(value: 0)
         let release = DispatchSemaphore(value: 0)
-        let lock = NSLock()
-        var firstCall = true
-        ConnectionTransportFrame.encodeProbeForTesting = {
-            lock.lock()
-            let isFirst = firstCall
-            firstCall = false
-            lock.unlock()
-            guard isFirst else { return }
-            entered.signal()
-            _ = release.wait(timeout: .now() + 5)
-        }
+        // Unique connection id: the probe only fires for this connection, so a
+        // concurrent encode from another suite cannot consume it.
+        let connectionId = "encode-probe-" + UUID().uuidString
+        ConnectionTransportFrame.encodeProbeForTesting = (
+            connectionId: connectionId,
+            run: {
+                entered.signal()
+                _ = release.wait(timeout: .now() + 5)
+            }
+        )
         defer { ConnectionTransportFrame.encodeProbeForTesting = nil }
 
         let frame = ConnectionTransportFrame.closing(ConnectionClosingFrame(
             protocolVersion: ConnectionTransportFrame.protocolVersion,
             type: "closing",
-            connectionId: "connection",
+            connectionId: connectionId,
             hostId: "host",
             bootEpoch: 1,
             code: 1000,

@@ -852,8 +852,25 @@ enum ConnectionTransportFrame: Equatable, Sendable {
     }
 
 #if DEBUG
-    /// Test seam: runs once at the start of the next frame encode.
-    nonisolated(unsafe) static var encodeProbeForTesting: (() -> Void)?
+    /// Test seam: runs once at the start of the next encode of a frame for the
+    /// listed connection, so a concurrent encode for another connection cannot
+    /// consume it.
+    nonisolated(unsafe) static var encodeProbeForTesting: (connectionId: String, run: () -> Void)?
+
+    /// Connection this frame belongs to.
+    var connectionIdForTesting: String {
+        switch self {
+        case .welcome(let frame): return frame.connectionId
+        case .heartbeat(let frame): return frame.connectionId
+        case .closing(let frame): return frame.connectionId
+        case .error(let frame): return frame.connectionId
+        case .event(let frame): return frame.connectionId
+        case .baselineRequired(let frame): return frame.connectionId
+        case .snapshot(let frame): return frame.connectionId
+        case .streamGap(let frame): return frame.connectionId
+        case .replayComplete(let frame): return frame.connectionId
+        }
+    }
 #endif
 
     case welcome(ConnectionWelcomeFrame)
@@ -869,9 +886,9 @@ enum ConnectionTransportFrame: Equatable, Sendable {
 
     func encoded() throws -> Data {
 #if DEBUG
-        if let probe = Self.encodeProbeForTesting {
+        if let probe = Self.encodeProbeForTesting, probe.connectionId == connectionIdForTesting {
             Self.encodeProbeForTesting = nil
-            probe()
+            probe.run()
         }
 #endif
         let encoder = Self.frameEncoder()
