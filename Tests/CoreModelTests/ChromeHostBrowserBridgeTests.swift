@@ -409,8 +409,313 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
         XCTAssertEqual(playwright.calls, [.playwrightGuest])
     }
 
+    func test_anotherBotsSlowChromeCallDoesNotDelayThisBot_becauseEachBotHasItsOwnLane() throws {
+        // WHY: every bot shared one serial bridge queue, so one bot stuck in a
+        // Chrome state read or navigation parked an unrelated bot's snapshot.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeLanes-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: appSupport) }
+        let slowBot = BotID()
+        let client = LaneClient(endpoint: endpoint(), blockedBot: slowBot)
+        let bridge = laneBridge(process: FakeProcess(), client: client)
+
+        // Warm the shared session so this measures lanes, not the one launch.
+        _ = try bridge.perform(
+            botID: BotID(), route: .chromeHost, kind: "state", action: "", ref: "", text: "",
+            url: "", appSupport: appSupport
+        )
+
+        let slowDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            _ = try? bridge.perform(
+                botID: slowBot, route: .chromeHost, kind: "state", action: "", ref: "", text: "",
+                url: "", appSupport: appSupport
+            )
+            slowDone.signal()
+        }
+        XCTAssertEqual(client.entered.wait(timeout: .now() + 5), .success, "the slow bot reached Chrome")
+
+        let fastDone = DispatchSemaphore(value: 0)
+        let started = Date()
+        DispatchQueue.global(qos: .utility).async {
+            _ = try? bridge.perform(
+                botID: BotID(), route: .chromeHost, kind: "state", action: "", ref: "", text: "",
+                url: "", appSupport: appSupport
+            )
+            fastDone.signal()
+        }
+        XCTAssertEqual(
+            fastDone.wait(timeout: .now() + 3), .success,
+            "an unrelated bot must not wait behind another bot's slow Chrome call"
+        )
+        XCTAssertLessThan(Date().timeIntervalSince(started), 3)
+        XCTAssertEqual(client.peakConcurrency, 2, "different bots' Chrome work must overlap")
+        client.gate.signal()
+        XCTAssertEqual(slowDone.wait(timeout: .now() + 5), .success)
+    }
+
+    func test_oneBotsChromeWorkStaysSerialized_becauseItsActionsMustNotReorder() throws {
+        // WHY: per-bot lanes may not let one bot's snapshot race its own act.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeSerial-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: appSupport) }
+        let client = LaneClient(endpoint: endpoint(), blockedBot: nil)
+        client.holdInterval = 0.05
+        let bridge = laneBridge(process: FakeProcess(), client: client)
+        let bot = BotID()
+
+        let finished = DispatchSemaphore(value: 0)
+        for _ in 0..<4 {
+            DispatchQueue.global(qos: .utility).async {
+                _ = try? bridge.perform(
+                    botID: bot, route: .chromeHost, kind: "state", action: "", ref: "", text: "",
+                    url: "", appSupport: appSupport
+                )
+                finished.signal()
+            }
+        }
+        for _ in 0..<4 {
+            XCTAssertEqual(finished.wait(timeout: .now() + 10), .success)
+        }
+        XCTAssertEqual(client.peakConcurrency, 1, "one bot's browser actions keep their order")
+    }
+
+    func test_chromeEndpointIsDetectedOnThePortFileWrite_becauseLaunchMustNotPoll() throws {
+        // WHY: the launch wait slept 50 ms between reads for up to 5 s, adding
+        // that latency to the first open; the file write itself wakes the wait.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeWatch-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: appSupport) }
+        let profile = ManagedChromeHostBrowserBridge.profileDirectory(appSupport: appSupport)
+        try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
+        let activePort = ManagedChromeHostBrowserBridge.activePortFile(appSupport: appSupport)
+        let intervalSleeps = CallCounter()
+        let portWrittenAt = DateBox()
+        let client = LaneClient(endpoint: endpoint(), blockedBot: nil)
+        let bridge = ManagedChromeHostBrowserBridge(
+            resolveExecutable: { URL(fileURLWithPath: "/fake/Google Chrome") },
+            launchProcess: { _, _ in FakeProcess() },
+            makeClient: { _ in client },
+            readFile: { url in try? Data(contentsOf: url) },
+            createDirectory: { url in
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            },
+            removeFile: { _ in },
+            sleep: { _ in intervalSleeps.increment() },
+            endpointTimeout: 2,
+            endpointPollInterval: 0.05
+        )
+        DispatchQueue.global(qos: .utility).async {
+            // Chrome writes many profile files before the port file; these must
+            // not be counted as consumed launch attempts.
+            for index in 0..<50 {
+                try? Data("profile-file".utf8).write(
+                    to: profile.appendingPathComponent("burst-\(index)")
+                )
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+            try? Data("9223\n/devtools/browser/test\n".utf8).write(to: activePort, options: .atomic)
+            portWrittenAt.set(Date())
+        }
+
+        let payload = try bridge.perform(
+            botID: BotID(), route: .chromeHost, kind: "state", action: "", ref: "", text: "",
+            url: "", appSupport: appSupport
+        )
+        XCTAssertEqual(payload["url"] as? String, "https://state.test")
+        XCTAssertEqual(
+            intervalSleeps.count, 0,
+            "the port-file write must wake the wait instead of a fixed 50 ms sleep"
+        )
+        let wakeLatency = try XCTUnwrap(portWrittenAt.value).timeIntervalSinceNow * -1
+        XCTAssertLessThan(
+            wakeLatency, 1.0,
+            "the port-file write must wake the wait well before the 2 s endpoint deadline"
+        )
+    }
+
+    func test_manyDirectoryEventsBeforeThePortFileStillFindTheEndpoint_becauseWakeupsAreNotAttempts() throws {
+        // WHY: Chrome writes many profile files while launching. Counting those
+        // wakeups as attempts exhausted the wait before DevToolsActivePort
+        // existed, failing the first open.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeBurst-\\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: appSupport) }
+        let profile = ManagedChromeHostBrowserBridge.profileDirectory(appSupport: appSupport)
+        try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
+        let activePort = ManagedChromeHostBrowserBridge.activePortFile(appSupport: appSupport)
+        let watcher = BurstWatcher()
+        let client = LaneClient(endpoint: endpoint(), blockedBot: nil)
+        let bridge = ManagedChromeHostBrowserBridge(
+            resolveExecutable: { URL(fileURLWithPath: "/fake/Google Chrome") },
+            launchProcess: { _, _ in FakeProcess() },
+            makeClient: { _ in client },
+            readFile: { url in
+                guard url == activePort else { return nil }
+                // The port file appears only after more unrelated wakeups than
+                // the old attempt budget allowed.
+                return watcher.wakeups >= 150 ? Data("9223\n/devtools/browser/test\n".utf8) : nil
+            },
+            createDirectory: { url in
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            },
+            removeFile: { _ in },
+            sleep: { _ in },
+            makeWatcher: { _ in watcher },
+            endpointTimeout: 5,
+            endpointPollInterval: 0.05
+        )
+
+        let payload = try bridge.perform(
+            botID: BotID(), route: .chromeHost, kind: "state", action: "", ref: "", text: "",
+            url: "", appSupport: appSupport
+        )
+        XCTAssertEqual(payload["url"] as? String, "https://state.test")
+        XCTAssertGreaterThanOrEqual(watcher.wakeups, 150)
+    }
+
+    private func laneBridge(
+        process: FakeProcess,
+        client: LaneClient
+    ) -> ManagedChromeHostBrowserBridge {
+        ManagedChromeHostBrowserBridge(
+            resolveExecutable: { URL(fileURLWithPath: "/fake/Google Chrome") },
+            launchProcess: { _, _ in process },
+            makeClient: { _ in client },
+            readFile: { _ in Data("9223\n/devtools/browser/test\n".utf8) },
+            createDirectory: { _ in },
+            removeFile: { _ in },
+            sleep: { _ in },
+            endpointTimeout: 0,
+            endpointPollInterval: 0
+        )
+    }
+
+    /// Records how many bot calls reach Chrome at once and can hold one bot
+    /// inside Chrome so another bot's call can be timed against it.
+    private final class LaneClient: NativeChromeHostBrowsing, @unchecked Sendable {
+        let endpoint: ChromeDevToolsEndpoint
+        let blockedBot: BotID?
+        let entered = DispatchSemaphore(value: 0)
+        let gate = DispatchSemaphore(value: 0)
+        var holdInterval: TimeInterval = 0
+        private let lock = NSLock()
+        private var concurrent = 0
+        private var peak = 0
+
+        init(endpoint: ChromeDevToolsEndpoint, blockedBot: BotID?) {
+            self.endpoint = endpoint
+            self.blockedBot = blockedBot
+        }
+
+        var peakConcurrency: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return peak
+        }
+
+        private func enter() {
+            lock.lock()
+            concurrent += 1
+            peak = max(peak, concurrent)
+            lock.unlock()
+        }
+
+        private func leave() {
+            lock.lock()
+            concurrent -= 1
+            lock.unlock()
+        }
+
+        private func hold(_ botID: BotID) {
+            if botID == blockedBot {
+                entered.signal()
+                gate.wait()
+            }
+            if holdInterval > 0 {
+                Thread.sleep(forTimeInterval: holdInterval)
+            }
+        }
+
+        private func target(botID: BotID) -> ChromeDevToolsTarget {
+            ChromeDevToolsTarget(botID: botID, targetID: "target-1", webSocketURL: endpoint.browserWebSocketURL)
+        }
+
+        func open(botID: BotID, url: String, title: String?) throws -> ChromeDevToolsPageState {
+            enter()
+            defer { leave() }
+            hold(botID)
+            return ChromeDevToolsPageState(url: url, title: title ?? "", isReady: true)
+        }
+
+        func state(botID: BotID) throws -> ChromeDevToolsPageState {
+            enter()
+            defer { leave() }
+            hold(botID)
+            return ChromeDevToolsPageState(url: "https://state.test", title: "State", isReady: true)
+        }
+
+        func snapshot(botID: BotID) throws -> ChromeDevToolsSnapshot {
+            enter()
+            defer { leave() }
+            hold(botID)
+            return ChromeDevToolsSnapshot(target: target(botID: botID), token: "token-1", elements: [])
+        }
+
+        func perform(
+            botID: BotID,
+            action: String,
+            ref: String?,
+            text: String,
+            deltaX: Double,
+            deltaY: Double
+        ) throws -> ChromeDevToolsActionResult {
+            enter()
+            defer { leave() }
+            hold(botID)
+            return ChromeDevToolsActionResult(target: target(botID: botID), action: action, ref: ref)
+        }
+    }
+
     private final class LockedClientBox: @unchecked Sendable {
         var client: FakeNativeClient?
+    }
+
+    private final class BurstWatcher: DirectoryChangeWatching, @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+
+        var wakeups: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return count
+        }
+
+        func wait(timeout: TimeInterval) -> Bool {
+            lock.lock()
+            count += 1
+            lock.unlock()
+            return true
+        }
+
+        func cancel() {}
+    }
+
+    private final class DateBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Date?
+
+        var value: Date? {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+
+        func set(_ date: Date) {
+            lock.lock()
+            stored = date
+            lock.unlock()
+        }
     }
 
     private final class CallCounter: @unchecked Sendable {

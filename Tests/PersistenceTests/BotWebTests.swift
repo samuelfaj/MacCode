@@ -69,4 +69,36 @@ final class BotWebTests: XCTestCase {
             XCTAssertEqual(error as? BotWebError, .crossBot)
         }
     }
+
+    func test_redirectChainSharesOneDeadline_becauseEveryHopUsedToResetTheTimeout() throws {
+        // WHY: five redirects at 15 s each could hold the gateway handler ~96 s,
+        // because every hop built a fresh full timeout and the data task was
+        // never cancelled. One budget now covers the whole chain.
+        var hopTimeouts: [TimeInterval] = []
+        let deadline = Date().addingTimeInterval(0.6)
+        XCTAssertThrowsError(
+            try BotWebService.fetchFollowingRedirects(
+                URL(string: "https://example.com/start")!,
+                remaining: BotWebPolicy.maxRedirects,
+                deadline: deadline
+            ) { request in
+                hopTimeouts.append(request.timeoutInterval)
+                Thread.sleep(forTimeInterval: 0.35)
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: 302,
+                    httpVersion: nil,
+                    headerFields: ["Location": "https://example.com/again"]
+                )!
+                return (Data(), response)
+            }
+        ) { error in
+            XCTAssertTrue(String(describing: error).contains("Timed out"), "got \(error)")
+        }
+        XCTAssertEqual(hopTimeouts.count, 2, "the chain stops once its one budget is spent")
+        XCTAssertLessThanOrEqual(
+            hopTimeouts.last ?? BotWebPolicy.timeoutSeconds, 0.3,
+            "a later hop may only spend the time that is left, never a fresh 15 s"
+        )
+    }
 }

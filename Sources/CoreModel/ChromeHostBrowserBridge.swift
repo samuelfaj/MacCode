@@ -54,6 +54,7 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
     public typealias CreateDirectory = @Sendable (URL) throws -> Void
     public typealias RemoveFile = @Sendable (URL) throws -> Void
     public typealias Sleep = @Sendable (TimeInterval) -> Void
+    public typealias MakeWatcher = @Sendable (URL) -> (any DirectoryChangeWatching)?
 
     private struct Session {
         let process: any ManagedChromeHostProcess
@@ -68,11 +69,17 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
     private let createDirectory: CreateDirectory
     private let removeFile: RemoveFile
     private let sleep: Sleep
+    private let makeWatcher: MakeWatcher
     private let endpointTimeout: TimeInterval
     private let endpointPollInterval: TimeInterval
     private let navigationTimeout: TimeInterval
     private let navigationPollInterval: TimeInterval
-    private let queue = DispatchQueue(label: "io.remotecode.bot-browser-composite")
+    /// One lane per bot: a bot's own actions keep their order, while another
+    /// bot never waits behind this bot's navigation or snapshot.
+    private let lanes = BotBrowserSerialLanes(label: "io.remotecode.bot-browser-composite")
+    /// One shared Chrome session per app-support root. Creation is guarded so
+    /// concurrent first calls cannot launch two processes or two targets.
+    private let sessionLock = NSLock()
     private var sessions: [String: Session] = [:]
 
     public init(
@@ -110,6 +117,9 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         sleep: @escaping Sleep = { interval in
             Thread.sleep(forTimeInterval: interval)
         },
+        makeWatcher: @escaping MakeWatcher = { directory in
+            DirectoryChangeWatcher(directory: directory)
+        },
         endpointTimeout: TimeInterval = 5,
         endpointPollInterval: TimeInterval = 0.05,
         navigationTimeout: TimeInterval = 5,
@@ -123,6 +133,7 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         self.createDirectory = createDirectory
         self.removeFile = removeFile
         self.sleep = sleep
+        self.makeWatcher = makeWatcher
         self.endpointTimeout = max(0, endpointTimeout)
         self.endpointPollInterval = max(0, endpointPollInterval)
         self.navigationTimeout = max(0, navigationTimeout)
@@ -137,7 +148,11 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
     }
 
     deinit {
-        for session in sessions.values {
+        sessionLock.lock()
+        let sessions = sessions.values
+        self.sessions.removeAll()
+        sessionLock.unlock()
+        for session in sessions {
             session.process.terminate()
         }
     }
@@ -147,12 +162,11 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
     /// sessions; it cannot affect the user's Chrome profile or focus.
     @discardableResult
     func shutdown(timeout: TimeInterval = 5) -> Bool {
-        let processes: [any ManagedChromeHostProcess] = queue.sync {
-            let processes = sessions.values.map { $0.process }
-            sessions.removeAll()
-            processes.forEach { $0.terminate() }
-            return processes
-        }
+        sessionLock.lock()
+        let processes: [any ManagedChromeHostProcess] = sessions.values.map { $0.process }
+        sessions.removeAll()
+        sessionLock.unlock()
+        processes.forEach { $0.terminate() }
         let deadline = Date().addingTimeInterval(max(0, timeout))
         for process in processes {
             while process.isRunning && Date() < deadline {
@@ -239,7 +253,7 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         url: String,
         appSupport: URL
     ) throws -> [String: Any] {
-        try queue.sync {
+        try lanes.sync(key: botID.value.uuidString) {
             switch route {
             case .chromeHost:
                 return try performChrome(
@@ -325,6 +339,14 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
 
     private func client(for appSupport: URL) throws -> any NativeChromeHostBrowsing {
         let key = appSupport.standardizedFileURL.path
+        // Fast path: established sessions serve every bot concurrently.
+        if let session = liveSession(for: key) {
+            return session.client
+        }
+        // Slow path: exactly one caller launches the shared Chrome session per
+        // app-support root; the rest wait for that one session.
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
         if let session = sessions[key], session.process.isRunning {
             return session.client
         }
@@ -355,24 +377,41 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         }
     }
 
+    private func liveSession(for key: String) -> Session? {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        guard let session = sessions[key], session.process.isRunning else { return nil }
+        return session
+    }
+
     private func waitForEndpoint(
         activePort: URL,
         process: any ManagedChromeHostProcess
     ) -> ChromeDevToolsEndpoint? {
         let interval = endpointPollInterval
-        let attempts = max(0, Int(ceil(endpointTimeout / max(interval, 0.001))))
-        for attempt in 0...attempts {
+        // Chrome writes many profile files before it publishes DevToolsActivePort,
+        // and every directory event wakes the watcher. Re-read on each wake until
+        // the deadline instead of counting wakeups as attempts, or unrelated
+        // profile writes would exhaust the wait before the port file exists.
+        let deadline = Date().addingTimeInterval(endpointTimeout)
+        let watcher = interval > 0 ? makeWatcher(activePort.deletingLastPathComponent()) : nil
+        defer { watcher?.cancel() }
+        while true {
             guard process.isRunning else { return nil }
             if let data = readFile(activePort),
                let raw = String(data: data, encoding: .utf8),
                let endpoint = Self.endpoint(fromActivePort: raw) {
                 return endpoint
             }
-            if attempt < attempts, interval > 0 {
-                sleep(interval)
+            let remaining = deadline.timeIntervalSinceNow
+            if remaining <= 0 { return nil }
+            let pause = interval > 0 ? min(interval, remaining) : remaining
+            if let watcher {
+                _ = watcher.wait(timeout: pause)
+            } else {
+                sleep(pause)
             }
         }
-        return nil
     }
 
     private func settleNavigation(
@@ -424,6 +463,54 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
             lines.append(line)
         }
         return lines.joined(separator: "\n")
+    }
+}
+
+/// Blocks one waiter until entries inside a directory change, with a bounded
+/// timeout so a missed event can never strand the caller.
+///
+/// Writers in this app replace their result files atomically, which gives the
+/// file a new inode; watching the parent directory keeps working across those
+/// replaces where a watch on the file itself would go dead. Callers keep a
+/// bounded fallback wait so replacing the watcher with a poll is never required
+/// for correctness, only for latency.
+public protocol DirectoryChangeWatching: AnyObject {
+    /// True when the directory changed, false when the timeout elapsed first.
+    func wait(timeout: TimeInterval) -> Bool
+    func cancel()
+}
+
+public final class DirectoryChangeWatcher: DirectoryChangeWatching, @unchecked Sendable {
+    private var source: DispatchSourceFileSystemObject?
+    private let semaphore = DispatchSemaphore(value: 0)
+
+    /// Nil when the directory cannot be opened for watching; callers then use
+    /// their bounded poll.
+    public init?(directory: URL) {
+        let descriptor = open(directory.path, O_EVTONLY)
+        guard descriptor >= 0 else { return nil }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: descriptor,
+            eventMask: [.write, .extend, .rename, .delete],
+            queue: DispatchQueue(label: "io.remotecode.directory-change-watch", qos: .utility)
+        )
+        source.setEventHandler { [semaphore] in semaphore.signal() }
+        source.setCancelHandler { close(descriptor) }
+        source.resume()
+        self.source = source
+    }
+
+    public func wait(timeout: TimeInterval) -> Bool {
+        semaphore.wait(timeout: .now() + max(0, timeout)) == .success
+    }
+
+    public func cancel() {
+        source?.cancel()
+        source = nil
+    }
+
+    deinit {
+        cancel()
     }
 }
 
