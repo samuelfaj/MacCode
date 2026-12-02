@@ -28,6 +28,18 @@ public struct AgentThreadReadMark: Sendable, Equatable {
     }
 }
 
+/// Result of an off-main plan-notes save: the wire result plus the compact
+/// realtime event, whose digest/preview were computed inside the writer hop.
+public struct AgentPlanNotesSaveOutcome: Sendable {
+    public let result: JSONValue
+    public let event: JSONValue
+
+    public init(result: JSONValue, event: JSONValue) {
+        self.result = result
+        self.event = event
+    }
+}
+
 public struct AgentActiveDelegationSnapshot: Sendable, Equatable {
     public let threadId: AgentThreadID
     public let runId: AgentRunID
@@ -281,6 +293,14 @@ public protocol CommandRouting: AnyObject {
     /// Same body, read off the main actor (paired-device paging).
     func agentPlanNotesOffMain(thread: AgentThreadID) async throws -> String
     func saveAgentPlanNotes(thread: AgentThreadID, notes: String) throws
+    /// Digest/full-body CAS, save, and compact event projection in one writer
+    /// hop so the body compared is the body replaced.
+    func saveAgentPlanNotesOffMain(
+        thread: AgentThreadID,
+        notes: String,
+        expectedContentDigest: String?,
+        expectedNotes: String?
+    ) async throws -> AgentPlanNotesSaveOutcome
     func commandReceipt(method: String, clientRequestId: String) -> JSONValue?
     func recordCommandReceipt(method: String, clientRequestId: String, result: JSONValue)
     func respondAgentRequest(thread: AgentThreadID, requestId: String, response: AgentProviderRequestResponse) async throws
@@ -510,6 +530,37 @@ public extension CommandRouting {
     // Hosts that support these off-main variants override them; the synchronous
     // form keeps non-app conformers (tests) correct without a hop.
     func agentPlanNotesOffMain(thread: AgentThreadID) async throws -> String { try agentPlanNotes(thread: thread) }
+    func saveAgentPlanNotesOffMain(
+        thread: AgentThreadID,
+        notes: String,
+        expectedContentDigest: String?,
+        expectedNotes: String?
+    ) async throws -> AgentPlanNotesSaveOutcome {
+        let current = try agentPlanNotes(thread: thread)
+        if let expectedContentDigest {
+            let currentDigest = PlanNotesProjectionV1.contentDigest(of: current)
+            guard currentDigest == expectedContentDigest else {
+                throw DefiniteMutationRejection(PlanNotesProjectionV1.saveDigestMismatchError(
+                    currentDigest: currentDigest,
+                    expectedDigest: expectedContentDigest
+                ))
+            }
+        } else if let expectedNotes, current != expectedNotes {
+            throw DefiniteMutationRejection(JSONRPCError(
+                code: -32009,
+                message: "Plan notes changed on another device.",
+                data: nil
+            ))
+        }
+        try saveAgentPlanNotes(thread: thread, notes: notes)
+        let digest = PlanNotesProjectionV1.contentDigest(of: notes)
+        return AgentPlanNotesSaveOutcome(
+            result: expectedContentDigest == nil
+                ? .bool(true)
+                : PlanNotesProjectionV1.saveResult(notes: notes, digest: digest),
+            event: PlanNotesProjectionV1.compactUpdateEvent(threadId: thread, notes: notes, digest: digest)
+        )
+    }
     func agentCheckpointDiffOffMain(thread: AgentThreadID, checkpointTurnCount: Int, expectedRunID: UUID?, path: String?) async throws -> String {
         try agentCheckpointDiff(thread: thread, checkpointTurnCount: checkpointTurnCount, expectedRunID: expectedRunID, path: path)
     }
@@ -4503,38 +4554,17 @@ public final class JSONRPCDispatcher {
                 // Opt-in protocol_version 1: digest CAS (no full prior body on the
                 // wire). Absent version keeps legacy expected_notes full-body CAS.
                 // Present-but-invalid must not silently downgrade.
-                if let saveCaps = try PlanNotesProjectionV1.parseSaveCaps(params) {
-                    let current = try await router.agentPlanNotesOffMain(thread: tid)
-                    // CAS must compare the exact body the write will replace; the
-                    // hash is CPU work, so compute it off MainActor.
-                    let currentDigest = await Task.detached(priority: .userInitiated) {
-                        PlanNotesProjectionV1.contentDigest(of: current)
-                    }.value
-                    if currentDigest != saveCaps.expectedContentDigest {
-                        throw DefiniteMutationRejection(PlanNotesProjectionV1.saveDigestMismatchError(
-                            currentNotes: current,
-                            expectedDigest: saveCaps.expectedContentDigest
-                        ))
-                    }
-                    try router.saveAgentPlanNotes(thread: tid, notes: notes)
-                    let result = await Task.detached(priority: .userInitiated) {
-                        PlanNotesProjectionV1.saveResult(notes: notes)
-                    }.value
-                    recordCommandReceipt(method: req.method, clientRequestId: receiptKey, result: result)
-                    return .init(id: id, result: result)
-                }
-                if let expected = params["expected_notes"]?.stringValue,
-                   try await router.agentPlanNotesOffMain(thread: tid) != expected {
-                    throw DefiniteMutationRejection(JSONRPCError(
-                        code: -32009,
-                        message: "Plan notes changed on another device.",
-                        data: nil
-                    ))
-                }
-                try router.saveAgentPlanNotes(thread: tid, notes: notes)
-                let result: JSONValue = .bool(true)
-                recordCommandReceipt(method: req.method, clientRequestId: receiptKey, result: result)
-                return .init(id: id, result: result)
+                let saveCaps = try PlanNotesProjectionV1.parseSaveCaps(params)
+                // Read, compare and write happen inside one writer hop, so a
+                // concurrent editor cannot commit between the CAS check and save.
+                let outcome = try await router.saveAgentPlanNotesOffMain(
+                    thread: tid,
+                    notes: notes,
+                    expectedContentDigest: saveCaps?.expectedContentDigest,
+                    expectedNotes: saveCaps == nil ? params["expected_notes"]?.stringValue : nil
+                )
+                recordCommandReceipt(method: req.method, clientRequestId: receiptKey, result: outcome.result)
+                return .init(id: id, result: outcome.result)
             case "agent.message.list":
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init) else { throw JSONRPCError.invalidParams }
                 let limit = params["limit"]?.intValue ?? 200
@@ -5498,14 +5528,12 @@ public final class JSONRPCDispatcher {
                     let inlineResponse: [String: JSONValue]
                     do {
                         // 32 MiB decode plus JPEG encode passes and hashing are
-                        // not MainActor work; the temp path is unique per call.
-                        inlineResponse = try await Task.detached(priority: .userInitiated) {
-                            try BrowserScreenshotInlineV1.makeResponse(
-                                fileURL: screenshotURL,
-                                requestedMaxBytes: maxBytes,
-                                requestedMaxPixelDimension: maxPixelDimension
-                            )
-                        }.value
+                        // not MainActor work, and the serial gate bounds them.
+                        inlineResponse = try await BrowserScreenshotInlineV1.makeResponseBounded(
+                            fileURL: screenshotURL,
+                            requestedMaxBytes: maxBytes,
+                            requestedMaxPixelDimension: maxPixelDimension
+                        )
                     } catch {
                         throw JSONRPCError(
                             code: -32013,
@@ -6370,10 +6398,10 @@ public final class JSONRPCDispatcher {
 
     nonisolated static func queuedMessagePayload(
         _ message: AgentQueuedMessage,
-        coder: DispatcherRowEncoder
+        coder: DispatcherRowEncoder,
+        formatter: ISO8601DateFormatter
     ) -> JSONValue {
         guard case .object(var object) = coder.encode(message) else { return .null }
-        let formatter = ISO8601DateFormatter()
         object["id"] = .string(message.id.value.uuidString)
         object["thread_id"] = .string(message.threadId.value.uuidString)
         object["threadId"] = .string(message.threadId.value.uuidString)
@@ -6393,7 +6421,8 @@ public final class JSONRPCDispatcher {
     nonisolated static func queuedMessageArray(_ messages: [AgentQueuedMessage]) -> JSONValue {
         rowEncodingProbeForTesting?()
         let coder = DispatcherRowEncoder()
-        return .array(messages.map { queuedMessagePayload($0, coder: coder) })
+        let formatter = ISO8601DateFormatter()
+        return .array(messages.map { queuedMessagePayload($0, coder: coder, formatter: formatter) })
     }
 
     nonisolated static func messagePagePayload(
@@ -6437,9 +6466,9 @@ public final class JSONRPCDispatcher {
     }
 
     nonisolated static func v1MessageCursorPayload(
-        _ cursor: AgentMessageCursor
+        _ cursor: AgentMessageCursor,
+        formatter: ISO8601DateFormatter
     ) -> JSONValue {
-        let formatter = ISO8601DateFormatter()
         return .object([
             "created_at": .string(formatter.string(from: cursor.createdAt)),
             "id": .string(cursor.id.value.uuidString),
@@ -6453,12 +6482,13 @@ public final class JSONRPCDispatcher {
         coder: DispatcherRowEncoder
     ) -> JSONValue? {
         rowEncodingProbeForTesting?()
+        let formatter = ISO8601DateFormatter()
         return AgentMessageTransport.v1ListResult(
             from: budgeted,
             maxResponseBytes: maxBodyBytes,
             responseID: responseID,
             basePayload: { messagePayload($0, coder: coder) },
-            encodeCursor: { v1MessageCursorPayload($0) }
+            encodeCursor: { v1MessageCursorPayload($0, formatter: formatter) }
         )
     }
 

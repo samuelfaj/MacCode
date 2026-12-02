@@ -89,9 +89,12 @@ final class AgentReadPathOffMainTests: XCTestCase {
         let thread = AgentThreadID()
         let body = String(repeating: "plan notes line\n", count: 2_000)
         try router.saveAgentPlanNotes(thread: thread, notes: body)
+        let digest = PlanNotesProjectionV1.contentDigest(of: body)
 
         var probeCalls = 0
         var probeOnMain = false
+        var digestCalls = 0
+        var digestOnMain = false
         let probeLock = NSLock()
         PlanNotesProjectionV1.cpuProbeForTesting = {
             probeLock.lock()
@@ -99,13 +102,19 @@ final class AgentReadPathOffMainTests: XCTestCase {
             probeOnMain = probeOnMain || Thread.isMainThread
             probeLock.unlock()
         }
+        PlanNotesProjectionV1.digestProbeForTesting = {
+            probeLock.lock()
+            digestCalls += 1
+            digestOnMain = digestOnMain || Thread.isMainThread
+            probeLock.unlock()
+        }
         AgentAppReadGateway.resetExecutionProbesForTesting()
         defer {
             PlanNotesProjectionV1.cpuProbeForTesting = nil
+            PlanNotesProjectionV1.digestProbeForTesting = nil
             AgentAppReadGateway.resetExecutionProbesForTesting()
         }
 
-        let digest = PlanNotesProjectionV1.contentDigest(of: body)
         let response = await dispatcher.dispatch(request(
             "agent.plan.notes.get",
             [
@@ -127,6 +136,8 @@ final class AgentReadPathOffMainTests: XCTestCase {
         probeLock.lock()
         XCTAssertEqual(probeCalls, 1, "page()+digest must run on the detached hop")
         XCTAssertFalse(probeOnMain, "plan-notes page work must never run on MainActor")
+        XCTAssertEqual(digestCalls, 1, "page digest must run off MainActor")
+        XCTAssertFalse(digestOnMain, "page digest must never run on MainActor")
         probeLock.unlock()
 
         // Digest-CAS save hashes the prior and the new body off MainActor too.
@@ -145,6 +156,10 @@ final class AgentReadPathOffMainTests: XCTestCase {
         probeLock.lock()
         XCTAssertGreaterThanOrEqual(probeCalls, 2)
         XCTAssertFalse(probeOnMain)
+        // CAS prior-body digest + new-body digest both ran off MainActor, and
+        // publishing the compact event reused the precomputed digest.
+        XCTAssertGreaterThanOrEqual(digestCalls, 3, "save CAS hashes must run off MainActor")
+        XCTAssertFalse(digestOnMain, "save CAS/publish must never hash on MainActor")
         probeLock.unlock()
         XCTAssertEqual(try router.agentPlanNotes(thread: thread), body + "tail")
     }

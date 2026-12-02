@@ -42,6 +42,33 @@ enum BrowserScreenshotInlineV1 {
         return Int(number)
     }
 
+    /// Serial encode gate: one decode/encode at a time, so several paired
+    /// devices cannot multiply peak memory and CPU in a pressure-governed app.
+    private static let encodeQueue = DispatchQueue(
+        label: "io.remotecode.browser-screenshot-inline-encode",
+        qos: .userInitiated
+    )
+
+    static func makeResponseBounded(
+        fileURL: URL,
+        requestedMaxBytes: Int,
+        requestedMaxPixelDimension: Int
+    ) async throws -> [String: JSONValue] {
+        try await withCheckedThrowingContinuation { continuation in
+            encodeQueue.async {
+                do {
+                    continuation.resume(returning: try makeResponse(
+                        fileURL: fileURL,
+                        requestedMaxBytes: requestedMaxBytes,
+                        requestedMaxPixelDimension: requestedMaxPixelDimension
+                    ))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
     static func makeResponse(
         fileURL: URL,
         requestedMaxBytes: Int,
