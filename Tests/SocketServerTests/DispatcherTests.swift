@@ -407,7 +407,7 @@ class FakeRouter: CommandRouting, TerminalCommandRouting {
         threadStore.append(thread)
         return thread
     }
-    func uploadAgentAttachment(workspace: WorkspaceID, filename: String, mimeType: String?, dataBase64: String) throws -> AgentAttachmentUploadResult {
+    func uploadAgentAttachment(workspace: WorkspaceID, filename: String, mimeType: String?, dataBase64: String) async throws -> AgentAttachmentUploadResult {
         guard let data = Data(base64Encoded: dataBase64), !data.isEmpty,
               data.count <= 25 * 1024 * 1024 else { throw JSONRPCError.invalidParams }
         let digest = String(repeating: "a", count: 64)
@@ -421,7 +421,7 @@ class FakeRouter: CommandRouting, TerminalCommandRouting {
             composerInsertionText: "/tmp/remote-code-fake-attachments/\(digest)/\(filename)"
         )
     }
-    func importAgentAttachment(workspace: WorkspaceID, relativePath: String) throws -> AgentAttachmentUploadResult {
+    func importAgentAttachment(workspace: WorkspaceID, relativePath: String) async throws -> AgentAttachmentUploadResult {
         let id = String(repeating: "b", count: 64)
         return AgentAttachmentUploadResult(
             id: id,

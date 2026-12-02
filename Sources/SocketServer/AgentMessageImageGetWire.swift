@@ -22,6 +22,17 @@ public enum AgentMessageImageGetWire {
         public let messageID: AgentMessageID
         public let ref: String
         public let maxPixel: Int
+
+        /// Identity for in-flight coalescing: identical params describe the
+        /// same request and can share one load.
+        var coalescingKey: String {
+            [
+                threadID.value.uuidString,
+                messageID.value.uuidString,
+                ref,
+                String(maxPixel),
+            ].joined(separator: "\u{0}")
+        }
     }
 
     /// Validates params before any lookup. Missing or mistyped fields are -32602.
@@ -45,6 +56,18 @@ public enum AgentMessageImageGetWire {
     /// Reads, downsamples and encodes the image `request.ref` names. `message`
     /// is nil when it does not exist. Blocking file and image work: call it off
     /// the main actor.
+    public static func loadCoalesced(
+        _ request: Request,
+        message: AgentMessage?,
+        homeDirectory: String = NSHomeDirectory()
+    ) async throws -> JSONValue {
+        try await inFlightLoads.value(for: request.coalescingKey) {
+            try await Task.detached(priority: .userInitiated) {
+                try load(request, message: message, homeDirectory: homeDirectory)
+            }.value
+        }
+    }
+
     public static func load(
         _ request: Request,
         message: AgentMessage?,
@@ -63,8 +86,22 @@ public enum AgentMessageImageGetWire {
             throw notFound("file")
         }
         guard (attributes[.type] as? FileAttributeType) == .typeRegular else { throw invalid("not_regular_file") }
-        if let size = attributes[.size] as? NSNumber, size.int64Value > maxSourceFileBytes {
+        let sourceSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+        if sourceSize > maxSourceFileBytes {
             throw invalid("too_large")
+        }
+        // The source identity (path, size, mtime) plus the requested long edge
+        // determines the encoded reply; a hit reuses that immutable encoding.
+        let modified = (attributes[.modificationDate] as? Date)?
+            .timeIntervalSince1970 ?? 0
+        let cacheKey = [
+            resolved.path,
+            String(sourceSize),
+            String(modified),
+            String(request.maxPixel),
+        ].joined(separator: "\u{0}")
+        if let cached = responseCache.value(for: cacheKey) {
+            return cached
         }
         guard let imageSource = CGImageSourceCreateWithURL(resolved as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetCount(imageSource) > 0 else {
@@ -73,14 +110,25 @@ public enum AgentMessageImageGetWire {
         guard let encoded = encodeUnderCap(imageSource, maxPixel: request.maxPixel) else {
             throw invalid("not_image")
         }
-        return .object([
+        let value = JSONValue.object([
             "mime": .string(encoded.mime),
             "width": .number(Double(encoded.width)),
             "height": .number(Double(encoded.height)),
             "sha256": .string(SHA256.hash(data: encoded.data).map { String(format: "%02x", $0) }.joined()),
             "data_base64": .string(encoded.data.base64EncodedString()),
         ])
+        responseCache.insert(
+            value,
+            cost: AgentAttachmentGetWire.encodedCost(encoded.data.count),
+            for: cacheKey
+        )
+        return value
     }
+
+    static let responseCache =
+        AttachmentReadCache<JSONValue>(maximumEntries: 64, maximumCost: 32 * 1_024 * 1_024)
+
+    static let inFlightLoads = AttachmentInFlightLoads()
 
     /// PNG for images with alpha when it fits, otherwise JPEG; the long edge
     /// shrinks until the bytes fit under `maxBytes`.

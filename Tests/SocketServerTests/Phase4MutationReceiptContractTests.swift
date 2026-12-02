@@ -1033,7 +1033,7 @@ private final class Phase4ReceiptFakeRouter: FakeRouter, CommandReceiptStateRout
         filename: String,
         mimeType: String?,
         dataBase64: String
-    ) throws -> AgentAttachmentUploadResult {
+    ) async throws -> AgentAttachmentUploadResult {
         synchronousBatchEffectCallCount += 1
         let id = String(repeating: "c", count: 64)
         return AgentAttachmentUploadResult(
@@ -1050,7 +1050,7 @@ private final class Phase4ReceiptFakeRouter: FakeRouter, CommandReceiptStateRout
     override func importAgentAttachment(
         workspace: WorkspaceID,
         relativePath: String
-    ) throws -> AgentAttachmentUploadResult {
+    ) async throws -> AgentAttachmentUploadResult {
         synchronousBatchEffectCallCount += 1
         let id = String(repeating: "d", count: 64)
         return AgentAttachmentUploadResult(

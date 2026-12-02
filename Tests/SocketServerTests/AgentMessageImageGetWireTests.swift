@@ -212,4 +212,19 @@ final class AgentMessageImageGetWireTests: XCTestCase {
             "domain": .string("message_image"), "kind": .string("not_found"),
         ])).kind, .messageImageNotFound)
     }
+
+    func test_repeatedImageRequestReusesTheEncodedReply() throws {
+        // WHY: scrolling a thread re-requests the same thumbnail; the source is
+        // unchanged, so it must not be decoded and re-encoded for every request.
+        let path = try writeImage("cache.png", width: 1_600, height: 1_000, noise: true)
+        let msg = message("Saved the chart to \(path).")
+        let request = try request(msg, ref: path, maxPixel: 1_024)
+        AgentMessageImageGetWire.responseCache.reset()
+
+        let first = try AgentMessageImageGetWire.load(request, message: msg)
+        let second = try AgentMessageImageGetWire.load(request, message: msg)
+
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(AgentMessageImageGetWire.responseCache.hits, 1)
+    }
 }

@@ -42,14 +42,14 @@ final class WorkspaceEditTests: XCTestCase {
         XCTAssertNil(ctx.state.workspaces[ws.id]?.metadata["description"])
     }
 
-    func test_agentAttachmentUploadReturnsOpaqueReferenceAndStoresExactBytesOutsideWorkspace() throws {
+    func test_agentAttachmentUploadReturnsOpaqueReferenceAndStoresExactBytesOutsideWorkspace() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("RC2AttachmentUpload-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let (ctx, router) = try make()
         let ws = try router.createWorkspace(name: "w", cwd: dir.path)
 
-        let uploaded = try router.uploadAgentAttachment(
+        let uploaded = try await router.uploadAgentAttachment(
             workspace: ws.id,
             filename: "../mobile note.txt",
             mimeType: "text/plain",
@@ -78,7 +78,7 @@ final class WorkspaceEditTests: XCTestCase {
         XCTAssertEqual(try String(contentsOfFile: resolved.path), "hello from ios")
     }
 
-    func test_agentAttachmentUploadRejects25MBPlusOneBeforeStaging() throws {
+    func test_agentAttachmentUploadRejects25MBPlusOneBeforeStaging() async throws {
         // WHY: the host cannot trust a paired client to apply its UI-side cap.
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("RC2AttachmentUploadLimit-\(UUID().uuidString)", isDirectory: true)
@@ -91,12 +91,15 @@ final class WorkspaceEditTests: XCTestCase {
             count: AgentAttachmentStore.maximumSizeBytes + 1
         ).base64EncodedString()
 
-        XCTAssertThrowsError(try router.uploadAgentAttachment(
-            workspace: ws.id,
-            filename: "oversized.bin",
-            mimeType: "application/octet-stream",
-            dataBase64: oversized
-        )) { error in
+        do {
+            _ = try await router.uploadAgentAttachment(
+                workspace: ws.id,
+                filename: "oversized.bin",
+                mimeType: "application/octet-stream",
+                dataBase64: oversized
+            )
+            XCTFail("oversized base64 must be rejected before staging")
+        } catch {
             XCTAssertTrue(String(describing: error).contains("25 MB"))
         }
         let attachmentRoot = ctx.appSupportDirectory
@@ -105,7 +108,7 @@ final class WorkspaceEditTests: XCTestCase {
                        "oversized base64 must be rejected before host storage is created")
     }
 
-    func test_agentAttachmentImportAllowsOnlyReadableWorkspaceRelativeFile() throws {
+    func test_agentAttachmentImportAllowsOnlyReadableWorkspaceRelativeFile() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("RC2AttachmentImport-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -113,12 +116,22 @@ final class WorkspaceEditTests: XCTestCase {
         let ws = try router.createWorkspace(name: "w", cwd: dir.path)
         try "workspace bytes".write(to: dir.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
 
-        let imported = try router.importAgentAttachment(workspace: ws.id, relativePath: "notes.txt")
+        let imported = try await router.importAgentAttachment(workspace: ws.id, relativePath: "notes.txt")
 
         XCTAssertEqual(imported.displayName, "notes.txt")
         XCTAssertEqual(imported.mimeType, "text/plain")
-        XCTAssertThrowsError(try router.importAgentAttachment(workspace: ws.id, relativePath: "/etc/passwd"))
-        XCTAssertThrowsError(try router.importAgentAttachment(workspace: ws.id, relativePath: "../outside.txt"))
+        do {
+            _ = try await router.importAgentAttachment(workspace: ws.id, relativePath: "/etc/passwd")
+            XCTFail("absolute paths must be rejected")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("workspace-relative"))
+        }
+        do {
+            _ = try await router.importAgentAttachment(workspace: ws.id, relativePath: "../outside.txt")
+            XCTFail("parent traversal must be rejected")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("workspace-relative"))
+        }
         let resolved = try AgentAttachmentStore(
             root: ctx.appSupportDirectory.appendingPathComponent("agent-attachments", isDirectory: true)
         ).resolveClientReference(AgentAttachment(
@@ -133,7 +146,7 @@ final class WorkspaceEditTests: XCTestCase {
         XCTAssertEqual(try String(contentsOfFile: resolved.path), "workspace bytes")
     }
 
-    func test_agentAttachmentImportRejects25MBPlusOneBeforeReadingFile() throws {
+    func test_agentAttachmentImportRejects25MBPlusOneBeforeReadingFile() async throws {
         // WHY: a workspace file can bypass the mobile upload route, so import
         // needs the same host-authoritative byte ceiling before Data(contentsOf:).
         let dir = FileManager.default.temporaryDirectory
@@ -148,16 +161,56 @@ final class WorkspaceEditTests: XCTestCase {
         let (ctx, router) = try make()
         let ws = try router.createWorkspace(name: "w", cwd: dir.path)
 
-        XCTAssertThrowsError(try router.importAgentAttachment(
-            workspace: ws.id,
-            relativePath: "oversized.dat"
-        )) { error in
+        do {
+            _ = try await router.importAgentAttachment(
+                workspace: ws.id,
+                relativePath: "oversized.dat"
+            )
+            XCTFail("oversized import must be rejected")
+        } catch {
             XCTAssertTrue(String(describing: error).contains("25 MB"))
         }
         let attachmentRoot = ctx.appSupportDirectory
             .appendingPathComponent("agent-attachments", isDirectory: true)
         XCTAssertFalse(FileManager.default.fileExists(atPath: attachmentRoot.path),
                        "oversized import must be rejected before host storage is created")
+    }
+
+    func test_uploadStagingLeavesTheMainActorResponsive() async throws {
+        // WHY: a 16 MB base64 decode, hash and durable write used to run on the
+        // main actor, freezing every RPC and the UI for the upload's duration.
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RC2AttachmentOffMain-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (_ctx, router) = try make()
+        let ws = try router.createWorkspace(name: "w", cwd: dir.path)
+        let bytes = 16 * 1_024 * 1_024
+        let payload = Data(repeating: 0x5a, count: bytes).base64EncodedString()
+
+        var heartbeats = 0
+        let heartbeat = Task { @MainActor in
+            while !Task.isCancelled {
+                heartbeats += 1
+                try? await Task.sleep(nanoseconds: 2_000_000)
+            }
+        }
+        await Task.yield()
+        let uploaded = try await router.uploadAgentAttachment(
+            workspace: ws.id,
+            filename: "big.bin",
+            mimeType: "application/octet-stream",
+            dataBase64: payload
+        )
+        heartbeat.cancel()
+        _ = await heartbeat.result
+
+        XCTAssertEqual(uploaded.sizeBytes, bytes)
+        XCTAssertGreaterThan(
+            heartbeats,
+            3,
+            "the main actor must keep pumping while attachment bytes are decoded and staged"
+        )
     }
 
     func test_workspacePinAndDragOrder_useSharedWindowOrder() throws {

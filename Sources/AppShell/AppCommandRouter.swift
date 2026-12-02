@@ -9905,49 +9905,51 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         try await runGit(workspace) { GitDiff.deliver(in: $0, copy: copy, environment: nil) }
     }
 
-    public func uploadAgentAttachment(workspace: WorkspaceID, filename: String, mimeType: String?, dataBase64: String) throws -> AgentAttachmentUploadResult {
+    public func uploadAgentAttachment(workspace: WorkspaceID, filename: String, mimeType: String?, dataBase64: String) async throws -> AgentAttachmentUploadResult {
         guard let decodedSize = Self.decodedBase64Size(dataBase64),
               decodedSize <= AgentAttachmentStore.maximumSizeBytes else {
             throw JSONRPCError(code: -32602, message: "Attachment exceeds the 25 MB limit or has invalid data.")
         }
-        guard let data = Data(base64Encoded: dataBase64), !data.isEmpty else {
-            throw JSONRPCError(code: -32602, message: "Invalid attachment data.")
-        }
         let safeName = Self.safeAttachmentFilename(filename)
         let metadata = try Self.uploadAttachmentMetadata(filename: safeName, mimeType: mimeType)
-        let attachment = try agentAttachmentStore().stage(
-            data: data,
-            displayName: safeName,
-            kind: metadata.kind,
-            mimeType: metadata.mimeType
-        )
-        guard let reference = AgentAttachmentReference(attachment) else {
-            throw JSONRPCError(code: -32000, message: "Attachment staging produced incomplete metadata.")
-        }
-        // iOS (and other paired clients) insert this host path into the composer
-        // as ordinary text — same UX as macOS Finder drop/paste. Prefer a
-        // display-name hardlink so the path keeps a recognizable filename.
-        let insertionPath = (try? Self.composerInsertionPath(for: attachment, store: agentAttachmentStore()))
-            ?? attachment.path
-        return AgentAttachmentUploadResult(reference, composerInsertionText: insertionPath)
+        let store = try agentAttachmentStore()
+        // PERF: the 25 MB base64 decode, hashing and durable write run off the
+        // main actor. Validation above already rejected oversized or malformed
+        // input before any disk work.
+        return try await Task.detached(priority: .userInitiated) {
+            guard let data = Data(base64Encoded: dataBase64), !data.isEmpty else {
+                throw JSONRPCError(code: -32602, message: "Invalid attachment data.")
+            }
+            let attachment = try store.stage(
+                data: data,
+                displayName: safeName,
+                kind: metadata.kind,
+                mimeType: metadata.mimeType
+            )
+            guard let reference = AgentAttachmentReference(attachment) else {
+                throw JSONRPCError(code: -32000, message: "Attachment staging produced incomplete metadata.")
+            }
+            // iOS (and other paired clients) insert this host path into the composer
+            // as ordinary text — same UX as macOS Finder drop/paste. Prefer a
+            // display-name hardlink so the path keeps a recognizable filename.
+            let insertionPath = (try? Self.composerInsertionPath(for: attachment, store: store))
+                ?? attachment.path
+            return AgentAttachmentUploadResult(reference, composerInsertionText: insertionPath)
+        }.value
     }
 
     /// Message lookup and file/image work both run off the main actor.
     public func getAgentAttachment(_ request: AgentAttachmentGetWire.Request) async throws -> JSONValue {
         let store = try agentAttachmentStore()
         let message = try await agentAppReadGateway.message(id: request.messageID)
-        return try await Task.detached(priority: .userInitiated) {
-            try AgentAttachmentGetWire.load(request, message: message, store: store)
-        }.value
+        return try await AgentAttachmentGetWire.loadCoalesced(request, message: message, store: store)
     }
 
     /// Message lookup on the read gateway; file checks, decode and encode off
     /// the main actor.
     public func getAgentMessageImage(_ request: AgentMessageImageGetWire.Request) async throws -> JSONValue {
         let message = try await agentAppReadGateway.message(id: request.messageID)
-        return try await Task.detached(priority: .userInitiated) {
-            try AgentMessageImageGetWire.load(request, message: message)
-        }.value
+        return try await AgentMessageImageGetWire.loadCoalesced(request, message: message)
     }
 
     /// Reads the stored usage file off the main actor; never probes a provider.
@@ -9960,36 +9962,43 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         }.value
     }
 
-    public func importAgentAttachment(workspace: WorkspaceID, relativePath: String) throws -> AgentAttachmentUploadResult {
+    public func importAgentAttachment(workspace: WorkspaceID, relativePath: String) async throws -> AgentAttachmentUploadResult {
         let raw = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty, !raw.hasPrefix("/"), !raw.split(separator: "/").contains("..") else {
             throw JSONRPCError(code: -32602, message: "Attachment import path must be workspace-relative.")
         }
-        let root = URL(fileURLWithPath: try workspaceCwd(workspace))
-            .standardizedFileURL.resolvingSymlinksInPath()
-        let target = root.appendingPathComponent(raw)
-            .standardizedFileURL.resolvingSymlinksInPath()
-        let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        var isDirectory: ObjCBool = false
-        guard target.path.hasPrefix(prefix),
-              FileManager.default.fileExists(atPath: target.path, isDirectory: &isDirectory),
-              !isDirectory.boolValue,
-              FileManager.default.isReadableFile(atPath: target.path) else {
-            throw JSONRPCError(code: -32602, message: "Attachment import target is not a readable workspace file.")
-        }
-        let attributes = try? FileManager.default.attributesOfItem(atPath: target.path)
-        if let size = (attributes?[.size] as? NSNumber)?.int64Value,
-           size > Int64(AgentAttachmentStore.maximumSizeBytes) {
-            throw JSONRPCError(code: -32602, message: "Attachment exceeds the 25 MB limit.")
-        }
-        // Prefer the original workspace path for composer insertion so agents
-        // see a stable project path. Still stage a managed copy for any legacy
-        // structured-attachment consumers of the opaque id.
-        let attachment = try agentAttachmentStore().stage(path: target.path)
-        guard let reference = AgentAttachmentReference(attachment) else {
-            throw JSONRPCError(code: -32000, message: "Attachment import produced incomplete metadata.")
-        }
-        return AgentAttachmentUploadResult(reference, composerInsertionText: target.path)
+        let rootPath = try workspaceCwd(workspace)
+        let store = try agentAttachmentStore()
+        // PERF: symlink resolution, the stat/containment check and the staged
+        // copy (up to 25 MB) run off the main actor. Path containment is still
+        // checked before any copy.
+        return try await Task.detached(priority: .userInitiated) {
+            let root = URL(fileURLWithPath: rootPath)
+                .standardizedFileURL.resolvingSymlinksInPath()
+            let target = root.appendingPathComponent(raw)
+                .standardizedFileURL.resolvingSymlinksInPath()
+            let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+            var isDirectory: ObjCBool = false
+            guard target.path.hasPrefix(prefix),
+                  FileManager.default.fileExists(atPath: target.path, isDirectory: &isDirectory),
+                  !isDirectory.boolValue,
+                  FileManager.default.isReadableFile(atPath: target.path) else {
+                throw JSONRPCError(code: -32602, message: "Attachment import target is not a readable workspace file.")
+            }
+            let attributes = try? FileManager.default.attributesOfItem(atPath: target.path)
+            if let size = (attributes?[.size] as? NSNumber)?.int64Value,
+               size > Int64(AgentAttachmentStore.maximumSizeBytes) {
+                throw JSONRPCError(code: -32602, message: "Attachment exceeds the 25 MB limit.")
+            }
+            // Prefer the original workspace path for composer insertion so agents
+            // see a stable project path. Still stage a managed copy for any legacy
+            // structured-attachment consumers of the opaque id.
+            let attachment = try store.stage(path: target.path)
+            guard let reference = AgentAttachmentReference(attachment) else {
+                throw JSONRPCError(code: -32000, message: "Attachment import produced incomplete metadata.")
+            }
+            return AgentAttachmentUploadResult(reference, composerInsertionText: target.path)
+        }.value
     }
 
     private func agentAttachmentStore() throws -> AgentAttachmentStore {
@@ -10001,7 +10010,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
 
     /// Hardlink the content-addressed blob under a display-name path so paired
     /// clients can insert a human-recognizable absolute path into the composer.
-    private static func composerInsertionPath(
+    private nonisolated static func composerInsertionPath(
         for attachment: AgentAttachment,
         store: AgentAttachmentStore
     ) throws -> String {
