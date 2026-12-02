@@ -879,23 +879,6 @@ private final class BoundedSnapshotReadOutcome: @unchecked Sendable {
     }
 }
 
-private final class SocketReadyOnceFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var set = false
-
-    var isSet: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return set
-    }
-
-    func trySet() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        if set { return false }
-        set = true
-        return true
-    }
-}
-
 final class WebSocketLivenessState: @unchecked Sendable {
     enum Action: Equatable {
         case none
@@ -1700,11 +1683,15 @@ public final class DirectHTTPServer: @unchecked Sendable {
     private var _listenerPublicationState: ListenerPublicationState = .idle
     private var _listenerPublishAttempt: Int = 0
     private let listenerRetryPolicy = ListenerRetryPolicy.default
-    // PERF: concurrent HTTP JSON-RPC / snapshot responses used to allocate a
-    // JSONEncoder per encode. Share one encoder; serialize concurrent encodes
-    // (JSONEncoder is not thread-safe).
-    private let jsonEncodeLock = NSLock()
-    private let sharedJSONEncoder = JSONEncoder()
+    /// Test seam: receives the number of `encodeJSON` calls in flight. The
+    /// retired process-wide encoder lock capped it at 1, so a multi-MB snapshot
+    /// encode delayed every other connection's response.
+    var jsonEncodeInFlightObserverForTesting: (@Sendable (Int) -> Void)?
+    private let jsonEncodeInFlight = JSONEncodeInFlightCounter()
+    /// Test seam: fires for every body produced by re-serializing a dictionary
+    /// (`rpcJSONData`). Successful RPC responses are single-encode now and must
+    /// never take that second pass.
+    var rpcJSONSerializationObserverForTesting: (@Sendable () -> Void)?
     /// Test seam: nanoseconds budget for `sync.snapshot` state capture (default 5s).
     var snapshotReadTimeoutNanosecondsForTesting: UInt64?
 
@@ -2118,8 +2105,8 @@ public final class DirectHTTPServer: @unchecked Sendable {
         }
     }
 
-    /// C-02: park until the kernel reports the socket is writable (or timeout).
-    /// Uses `DispatchSourceWrite` so a full send buffer is a wait, not a close.
+    /// C-02: park until the kernel reports the socket is writable (or timeout),
+    /// so a full send buffer is a wait, not a close.
     static func waitForWritable(fd: Int32, timeout: TimeInterval) -> Bool {
         waitForSocketReady(fd: fd, interest: .writable, timeout: timeout)
     }
@@ -2129,42 +2116,47 @@ public final class DirectHTTPServer: @unchecked Sendable {
         waitForSocketReady(fd: fd, interest: .readable, timeout: timeout)
     }
 
-    private enum SocketReadyInterest {
+    /// C-02: park until the kernel reports the socket ready (or timeout).
+    /// PERF: one `poll(2)` with the remaining deadline instead of a fresh
+    /// DispatchQueue + DispatchSource (and two dispatches) per EAGAIN, so a
+    /// slow link pays a syscall, not source construction, on every wait.
+    enum SocketReadyInterest {
         case readable
         case writable
-    }
 
-    private static func waitForSocketReady(
-        fd: Int32,
-        interest: SocketReadyInterest,
-        timeout: TimeInterval
-    ) -> Bool {
-        guard fd >= 0, timeout > 0 else { return false }
-        let semaphore = DispatchSemaphore(value: 0)
-        let queue = DispatchQueue(label: "rc2.socket.ready.\(fd)")
-        let source: DispatchSourceProtocol
-        switch interest {
-        case .readable:
-            source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-        case .writable:
-            source = DispatchSource.makeWriteSource(fileDescriptor: fd, queue: queue)
-        }
-        let fired = SocketReadyOnceFlag()
-        source.setEventHandler {
-            if fired.trySet() {
-                source.cancel()
-                semaphore.signal()
+        var pollEvents: Int32 {
+            switch self {
+            case .readable: return POLLIN
+            case .writable: return POLLOUT
             }
         }
-        source.setCancelHandler {}
-        source.resume()
-        let result = semaphore.wait(timeout: .now() + timeout)
-        if !fired.isSet {
-            source.cancel()
+    }
+
+    static func waitForSocketReady(
+        fd: Int32,
+        interest: SocketReadyInterest,
+        timeout: TimeInterval,
+        pollFn: (UnsafeMutablePointer<pollfd>, nfds_t, Int32) -> Int32 = {
+            Darwin.poll($0, $1, $2)
         }
-        // Flush cancel so GCD releases its ref on the fd before the caller closes.
-        queue.sync {}
-        return result == .success && fired.isSet
+    ) -> Bool {
+        guard fd >= 0, timeout > 0 else { return false }
+        let deadline = Date().timeIntervalSinceReferenceDate + timeout
+        while true {
+            let remaining = deadline - Date().timeIntervalSinceReferenceDate
+            if remaining <= 0 { return false }
+            let milliseconds = Int32(min(Double(Int32.max), (remaining * 1_000).rounded(.up)))
+            var descriptor = pollfd(fd: fd, events: Int16(interest.pollEvents), revents: 0)
+            let result = pollFn(&descriptor, 1, max(1, milliseconds))
+            if result > 0 {
+                // A recycled/closed descriptor reports POLLNVAL: treat it as
+                // not ready so the caller's timeout path closes the socket.
+                return descriptor.revents & Int16(POLLNVAL) == 0
+            }
+            if result == 0 { return false }
+            if errno == EINTR { continue }
+            return false
+        }
     }
 
     /// Numeric source IP of an accepted connection, used as the throttle key.
@@ -4415,8 +4407,11 @@ public final class DirectHTTPServer: @unchecked Sendable {
                 }
             }
             let responses = await JSONRPCDispatcher.orderedBatch(methods) { [self] index in
-                let object = await self.dispatchStrictRPCItem(batch[index], principal: principal, wireTransport: wireTransport)
-                return self.rpcJSONData(object)
+                await self.dispatchStrictRPCItem(
+                    batch[index],
+                    principal: principal,
+                    wireTransport: wireTransport
+                )
             }
             var data = Data([0x5b])
             for (index, response) in responses.enumerated() {
@@ -4476,20 +4471,20 @@ public final class DirectHTTPServer: @unchecked Sendable {
             }
         }
 
-        return rpcJSONData(await dispatchStrictRPCItem(
+        return await dispatchStrictRPCItem(
             root,
             principal: principal,
             wireTransport: wireTransport
-        ))
+        )
     }
 
     private func dispatchStrictRPCItem(
         _ value: Any,
         principal: DirectRPCPrincipal,
         wireTransport: AgentCheckpointListContract.WireTransport = .http
-    ) async -> [String: Any] {
+    ) async -> Data {
         guard let object = value as? [String: Any] else {
-            return rpcErrorObject(.invalidRequest, id: NSNull())
+            return rpcErrorData(.invalidRequest, id: NSNull())
         }
         let fallbackID = strictRPCID(
             object["id"],
@@ -4506,13 +4501,13 @@ public final class DirectHTTPServer: @unchecked Sendable {
                   object["id"],
                   keyIsPresent: object.keys.contains("id")
               ) else {
-            return rpcErrorObject(.invalidRequest, id: fallbackID)
+            return rpcErrorData(.invalidRequest, id: fallbackID)
         }
 
         var rawParams: [String: Any]?
         if object.keys.contains("params") {
             guard let objectParams = object["params"] as? [String: Any] else {
-                return rpcErrorObject(.invalidRequest, id: wireID)
+                return rpcErrorData(.invalidRequest, id: wireID)
             }
             rawParams = objectParams
         }
@@ -4521,16 +4516,16 @@ public final class DirectHTTPServer: @unchecked Sendable {
             params: rawParams,
             grantedCapabilities: principal.grantedCapabilities
         ) else {
-            return rpcErrorObject(Self.rpcCapabilityDenied(method: method), id: wireID)
+            return rpcErrorData(Self.rpcCapabilityDenied(method: method), id: wireID)
         }
         if ["bot.conversation.enqueue", "bot.conversation.export.preview", "bot.conversation.export"].contains(method), !principal.isAuthenticated {
-            return rpcErrorObject(JSONRPCError(code: -32098,
+            return rpcErrorData(JSONRPCError(code: -32098,
                 message: "Contextual data operations require an authenticated paired connection."), id: wireID)
         }
         // Perf reports come from paired phones only: a tokenless loopback
         // caller (trusted Mac-local otherwise) has no bearer and writes no log.
         if method == ClientPerfReport.method, !principal.isAuthenticated {
-            return rpcErrorObject(JSONRPCError(code: -32098,
+            return rpcErrorData(JSONRPCError(code: -32098,
                 message: "Perf reports require an authenticated paired connection."), id: wireID)
         }
         if method == AgentCheckpointListContract.method {
@@ -4545,9 +4540,9 @@ public final class DirectHTTPServer: @unchecked Sendable {
                     isExplicitV1: isV1
                 )
             } catch let error as JSONRPCError {
-                return rpcErrorObject(error, id: NSNull())
+                return rpcErrorData(error, id: NSNull())
             } catch {
-                return rpcErrorObject(.invalidRequest, id: NSNull())
+                return rpcErrorData(.invalidRequest, id: NSNull())
             }
             if isV1,
                let stringID = wireID as? String,
@@ -4555,16 +4550,16 @@ public final class DirectHTTPServer: @unchecked Sendable {
                     > JSONRPCDispatcher.checkpointListV1MaxEncodedResponseIDBytes {
                 // The HTTP seam restores the exact wire id after dispatcher encoding.
                 // Reject here so restoration cannot reintroduce a hostile id.
-                return rpcErrorObject(.invalidRequest, id: NSNull())
+                return rpcErrorData(.invalidRequest, id: NSNull())
             }
         }
         if method == "sync.snapshot" {
-            // Handled by `dispatchRPC` single-encode path (C-24); this branch
-            // only exists for batch items that still go through the dict form.
+            // Single-encode path shared with `dispatchRPC` (C-24); batch items
+            // return the encoded bytes unchanged instead of a decoded dict.
             guard let rawParams else {
-                return rpcErrorObject(.invalidParams, id: wireID)
+                return rpcErrorData(.invalidParams, id: wireID)
             }
-            return await dispatchSyncSnapshotObject(
+            return await encodeSyncSnapshotResponse(
                 rawParams: rawParams,
                 wireID: wireID,
                 ownerFingerprint: principal.ownerFingerprint
@@ -4572,45 +4567,33 @@ public final class DirectHTTPServer: @unchecked Sendable {
         }
         if method == "sync.snapshot.begin" {
             guard let rawParams else {
-                return rpcErrorObject(.invalidParams, id: wireID)
+                return rpcErrorData(.invalidParams, id: wireID)
             }
-            let data = await encodeSyncSnapshotBeginResponse(
+            return await encodeSyncSnapshotBeginResponse(
                 rawParams: rawParams,
                 wireID: wireID,
                 ownerFingerprint: principal.ownerFingerprint
             )
-            if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                return object
-            }
-            return rpcErrorObject(.internalError, id: wireID)
         }
         if method == "sync.snapshot.chunk" {
             guard let rawParams else {
-                return rpcErrorObject(.invalidParams, id: wireID)
+                return rpcErrorData(.invalidParams, id: wireID)
             }
-            let data = encodeSyncSnapshotChunkResponse(
+            return encodeSyncSnapshotChunkResponse(
                 rawParams: rawParams,
                 wireID: wireID,
                 ownerFingerprint: principal.ownerFingerprint
             )
-            if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                return object
-            }
-            return rpcErrorObject(.internalError, id: wireID)
         }
         if method == "sync.snapshot.commit" {
             guard let rawParams else {
-                return rpcErrorObject(.invalidParams, id: wireID)
+                return rpcErrorData(.invalidParams, id: wireID)
             }
-            let data = encodeSyncSnapshotCommitResponse(
+            return encodeSyncSnapshotCommitResponse(
                 rawParams: rawParams,
                 wireID: wireID,
                 ownerFingerprint: principal.ownerFingerprint
             )
-            if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                return object
-            }
-            return rpcErrorObject(.internalError, id: wireID)
         }
         let params = rawParams?.mapValues(JSONValue.from)
         let requestID: JSONRPCID?
@@ -4628,7 +4611,7 @@ public final class DirectHTTPServer: @unchecked Sendable {
                 // inspect ids; the exact finite wire number is restored below.
                 requestID = .number(0)
             }
-        default: return rpcErrorObject(.invalidRequest, id: NSNull())
+        default: return rpcErrorData(.invalidRequest, id: NSNull())
         }
         let request = JSONRPCRequest(
             jsonrpc: "2.0",
@@ -4655,18 +4638,20 @@ public final class DirectHTTPServer: @unchecked Sendable {
         case .localTest:
             response = await dispatcher.dispatch(request, mutationContext: mutationContext)
         }
-        guard let encoded = try? encodeJSON(response),
-              var object = try? JSONSerialization.jsonObject(with: encoded) as? [String: Any] else {
-            return rpcErrorObject(.internalError, id: wireID)
+        // One encode pass with the exact wire id: the response is no longer
+        // JSONEncoded, parsed back to a dictionary and re-serialized just to
+        // restore it. When the dispatcher deliberately nulled the id (hostile
+        // id / envelope overflow), the wire id stays null.
+        let responseID: Any = response.id == nil ? NSNull() : wireID
+        let envelope = StrictRPCWireEnvelope(
+            id: SnapshotRPCWireID(responseID),
+            result: response.result,
+            error: response.error
+        )
+        guard let encoded = try? encodeJSON(envelope) else {
+            return rpcErrorData(.internalError, id: wireID)
         }
-        // Restore the exact wire id for finite responses. When the dispatcher
-        // deliberately nulled the id (hostile id / envelope overflow), keep null.
-        if response.id == nil {
-            object["id"] = NSNull()
-        } else {
-            object["id"] = wireID
-        }
-        return object
+        return encoded
     }
 
     /// The dispatcher's snapshot deadline starts only once the main actor runs
@@ -4749,24 +4734,6 @@ public final class DirectHTTPServer: @unchecked Sendable {
             ownerFingerprint: ownerFingerprint,
             phaseMetrics: phaseMetrics
         )
-    }
-
-    /// Batch-item dict form of snapshot (still single-encodes the frame once;
-    /// outer batch encode is unavoidable for multi-response arrays).
-    private func dispatchSyncSnapshotObject(
-        rawParams: [String: Any],
-        wireID: Any,
-        ownerFingerprint: String
-    ) async -> [String: Any] {
-        let data = await encodeSyncSnapshotResponse(
-            rawParams: rawParams,
-            wireID: wireID,
-            ownerFingerprint: ownerFingerprint
-        )
-        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            return object
-        }
-        return rpcErrorObject(.internalError, id: wireID)
     }
 
     /// Parses the opt-in `ConnectionSnapshotThreadWindow.parameter`.
@@ -5391,14 +5358,22 @@ public final class DirectHTTPServer: @unchecked Sendable {
     // Data("{}".utf8) on every rpcJSONData miss.
     private static let emptyJSONObjectData = Data([0x7b, 0x7d]) // {}
 
+    /// PERF: one encode is independent of every other encode, so each call gets
+    /// its own `JSONEncoder` (not thread-safe, hence never shared). The previous
+    /// process-wide lock serialized all connections behind the slowest frame.
     private func encodeJSON<T: Encodable>(_ value: T) throws -> Data {
-        jsonEncodeLock.lock()
-        defer { jsonEncodeLock.unlock() }
-        return try sharedJSONEncoder.encode(value)
+        guard let observer = jsonEncodeInFlightObserverForTesting else {
+            return try JSONEncoder().encode(value)
+        }
+        let inFlight = jsonEncodeInFlight.enter()
+        observer(inFlight)
+        defer { jsonEncodeInFlight.leave() }
+        return try JSONEncoder().encode(value)
     }
 
     private func rpcJSONData(_ value: Any) -> Data {
-        (try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]))
+        if let observer = rpcJSONSerializationObserverForTesting { observer() }
+        return (try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]))
             ?? Self.emptyJSONObjectData
     }
 
@@ -6990,7 +6965,18 @@ public enum RPCDispatchSchedulerClass: String, Sendable, Equatable {
     /// - Interactive: malformed JSON, empty batch, non-object items, missing
     ///   method, any non-bulk method (mutations, stop/input/control, etc.),
     ///   or a mixed batch containing any interactive item.
-    public static func classify(bodyData: Data) -> RPCDispatchSchedulerClass {
+    ///
+    /// PERF: this runs on the connection thread before the RPC Task exists, so
+    /// it must not re-parse the whole body (the dispatcher parses it again).
+    /// Only a body that literally names a bulk method can classify as bulk;
+    /// every other body answers interactive without a JSON parse. `didFullParse`
+    /// is a test seam that reports when the exact structural parse ran.
+    public static func classify(
+        bodyData: Data,
+        didFullParse: (() -> Void)? = nil
+    ) -> RPCDispatchSchedulerClass {
+        guard containsBulkMethodLiteral(bodyData) else { return .interactive }
+        didFullParse?()
         let root: Any
         do {
             root = try JSONSerialization.jsonObject(with: bodyData, options: [.fragmentsAllowed])
@@ -7038,9 +7024,41 @@ public enum RPCDispatchSchedulerClass: String, Sendable, Equatable {
         }
         return bulkMethods.contains(method)
     }
+
+    /// Bulk method names as they appear verbatim as a JSON string value. A
+    /// method escaped with `\u` is not matched and classifies interactive,
+    /// which is the same conservative admission as an unreadable body.
+    private static let bulkMethodLiterals: [Data] = bulkMethods.map {
+        Data("\"\($0)\"".utf8)
+    }
+
+    private static func containsBulkMethodLiteral(_ bodyData: Data) -> Bool {
+        for literal in bulkMethodLiterals where bodyData.range(of: literal) != nil {
+            return true
+        }
+        return false
+    }
 }
 
 // MARK: - C-24 single-encode snapshot RPC envelope
+
+/// In-flight encode depth for `jsonEncodeInFlightObserverForTesting` only.
+private final class JSONEncodeInFlightCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func enter() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        count += 1
+        return count
+    }
+
+    func leave() {
+        lock.lock()
+        count -= 1
+        lock.unlock()
+    }
+}
 
 /// Wire `id` for the snapshot success envelope. Preserves string / integer /
 /// null fidelity without forcing a Data→Any round-trip.
@@ -7086,4 +7104,14 @@ private struct SnapshotRPCSuccessEnvelope: Encodable {
     let jsonrpc: String = "2.0"
     let id: SnapshotRPCWireID
     let result: ConnectionSnapshotFrame
+}
+
+/// Full JSON-RPC body for one HTTP call — one encode of the exact wire `id`
+/// plus the dispatcher's result or error, so the id never needs a Data→Any
+/// round trip before the response is written.
+private struct StrictRPCWireEnvelope: Encodable {
+    let jsonrpc: String = "2.0"
+    let id: SnapshotRPCWireID
+    let result: JSONValue?
+    let error: JSONRPCError?
 }
