@@ -860,6 +860,150 @@ final class UnixSocketServerTests: XCTestCase {
         XCTAssertEqual(EventBus.shared.subscriberCountForTests, subscriberBaseline)
     }
 
+    @MainActor
+    func testPipelinedRequestsRunConcurrentlyAndRepliesKeepRequestOrder() async throws {
+        // WHY: a slow local RPC used to park the connection thread on a
+        // semaphore until the @MainActor handler answered. A request pipelined
+        // behind it could not even start, so one slow RPC stalled the whole
+        // connection for its deadline.
+        let socketURL = URL(
+            fileURLWithPath: "/tmp/rc2-u-pipeline-\(UUID().uuidString.prefix(8)).sock"
+        )
+        let progress = UnixRequestProgress()
+        let server = UnixSocketServer(
+            socketPath: socketURL.path,
+            dispatcher: JSONRPCDispatcher(router: FakeRouter()),
+            localRequestTimeoutForTesting: .seconds(5),
+            activeRequestLimitForTesting: 8,
+            localRequestHandlerForTesting: { request in
+                progress.begin(request.id)
+                if request.id == .string("slow") {
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                }
+                progress.end(request.id)
+                return JSONRPCResponse(id: request.id, result: .object(["ok": .bool(true)]))
+            }
+        )
+        try server.start()
+        defer { server.stop() }
+
+        let client = try connectUnix(path: socketURL.path)
+        defer { Darwin.close(client) }
+        let slow = #"{"jsonrpc":"2.0","id":"slow","method":"workspace.open","params":{}}"# + "\n"
+        let fast = #"{"jsonrpc":"2.0","id":"fast","method":"workspace.list","params":{}}"# + "\n"
+        // Socket reads run off the main actor: the handlers below need it.
+        let replies = try await Task.detached {
+            try self.writeAll(fd: client, data: Data((slow + fast).utf8))
+            return [try self.readLine(fd: client), try self.readLine(fd: client)]
+        }.value
+
+        XCTAssertTrue(replies[0].contains(#""id":"slow""#), "replies must keep request order: \(replies[0])")
+        XCTAssertTrue(replies[1].contains(#""id":"fast""#), "replies must keep request order: \(replies[1])")
+        let fastFinished = try XCTUnwrap(progress.endTime(.string("fast")))
+        let slowFinished = try XCTUnwrap(progress.endTime(.string("slow")))
+        XCTAssertLessThan(
+            fastFinished,
+            slowFinished,
+            "a pipelined fast request must not wait for the slow one to finish"
+        )
+    }
+
+    @MainActor
+    func testEventStreamDoesNotEncodeOnTheEventBusDeliveryLane() throws {
+        // WHY: every EventBus subscriber shares one delivery lane. A Unix
+        // events.stream client used to JSON-encode each event inline on that
+        // lane, so attaching one delayed every other subscriber and publisher.
+        // Comparing the same large publish with and without a stream client
+        // isolates the client's share of the lane.
+        let socketURL = URL(
+            fileURLWithPath: "/tmp/rc2-u-lane-\(UUID().uuidString.prefix(8)).sock"
+        )
+        let server = UnixSocketServer(
+            socketPath: socketURL.path,
+            dispatcher: JSONRPCDispatcher(router: FakeRouter())
+        )
+        try server.start()
+        defer {
+            server.stop()
+            try? FileManager.default.removeItem(at: socketURL)
+        }
+        Thread.sleep(forTimeInterval: 0.05)
+
+        let unattached = unixDeliveryLaneDelay()
+
+        let client = try connectUnix(path: socketURL.path)
+        defer { Darwin.close(client) }
+        let streamStart = EventBus.shared.currentSeq
+        let request = #"{"jsonrpc":"2.0","id":"stream","method":"events.stream","params":{"after_seq":\#(streamStart)}}"# + "\n"
+        try writeAll(fd: client, data: Data(request.utf8))
+        XCTAssertTrue(try readLine(fd: client).contains(#""subscribed":true"#))
+
+        let attached = unixDeliveryLaneDelay()
+
+        XCTAssertLessThan(
+            attached - unattached,
+            0.05,
+            "an events.stream client must not encode on the shared delivery lane "
+                + "(\(Int(attached * 1_000)) ms attached vs \(Int(unattached * 1_000)) ms unattached)"
+        )
+    }
+
+    /// Time from publishing a marker to its delivery, behind one 16 MiB event.
+    private func unixDeliveryLaneDelay() -> TimeInterval {
+        let markerKind = "unix.lane.probe.\(UUID().uuidString)"
+        let markerReceived = DispatchSemaphore(value: 0)
+        let probe = EventBus.shared.subscribe(since: EventBus.shared.currentSeq) { event in
+            if event.kind == markerKind { markerReceived.signal() }
+        }
+        defer { EventBus.shared.unsubscribe(probe) }
+
+        // Many small objects: cheap to size, expensive to JSON-encode.
+        let items = JSONValue.array((0..<100_000).map { index in
+            .object(["index": .number(Double(index)), "value": .string("x")])
+        })
+        let started = Date()
+        EventBus.shared.publish(kind: .surfaceOutput, payload: .object([
+            "surface_id": .string("unix-lane-probe"),
+            "seq": .number(1),
+            "items": items
+        ]))
+        EventBus.shared.publishRawForTesting(kind: markerKind, payload: .string("probe"))
+        _ = markerReceived.wait(timeout: .now() + 30)
+        return Date().timeIntervalSince(started)
+    }
+
+    @MainActor
+    func testHalfClosedClientStillReceivesItsInFlightReply() async throws {
+        // WHY: requests now run concurrently with the read loop, so EOF can
+        // arrive while a reply is still pending. A client that half-closes its
+        // write side must still receive the reply it already asked for.
+        let socketURL = URL(
+            fileURLWithPath: "/tmp/rc2-u-halfclose-\(UUID().uuidString.prefix(8)).sock"
+        )
+        let server = UnixSocketServer(
+            socketPath: socketURL.path,
+            dispatcher: JSONRPCDispatcher(router: FakeRouter()),
+            localRequestTimeoutForTesting: .seconds(5),
+            activeRequestLimitForTesting: 8,
+            localRequestHandlerForTesting: { request in
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                return JSONRPCResponse(id: request.id, result: .object(["ok": .bool(true)]))
+            }
+        )
+        try server.start()
+        defer { server.stop() }
+
+        let client = try connectUnix(path: socketURL.path)
+        defer { Darwin.close(client) }
+        let request = #"{"jsonrpc":"2.0","id":"half","method":"workspace.list","params":{}}"# + "\n"
+        let reply = try await Task.detached {
+            try self.writeAll(fd: client, data: Data(request.utf8))
+            shutdown(client, SHUT_WR)
+            return try self.readLine(fd: client)
+        }.value
+        XCTAssertTrue(reply.contains(#""id":"half""#), "a half-closed client keeps its reply: \(reply)")
+    }
+
     private func connectUnix(path: String) throws -> Int32 {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         XCTAssertGreaterThanOrEqual(fd, 0)
@@ -971,6 +1115,29 @@ private final class LockedUnixBool: @unchecked Sendable {
         set {
             lock.lock(); storage = newValue; lock.unlock()
         }
+    }
+}
+
+private final class UnixRequestProgress: @unchecked Sendable {
+    private let lock = NSLock()
+    private var started: [JSONRPCID: Date] = [:]
+    private var ended: [JSONRPCID: Date] = [:]
+
+    func begin(_ id: JSONRPCID?) {
+        lock.lock()
+        started[id ?? .string("")] = Date()
+        lock.unlock()
+    }
+
+    func end(_ id: JSONRPCID?) {
+        lock.lock()
+        ended[id ?? .string("")] = Date()
+        lock.unlock()
+    }
+
+    func endTime(_ id: JSONRPCID?) -> Date? {
+        lock.lock(); defer { lock.unlock() }
+        return ended[id ?? .string("")]
     }
 }
 
