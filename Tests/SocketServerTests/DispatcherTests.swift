@@ -1062,9 +1062,14 @@ class FakeRouter: CommandRouting, TerminalCommandRouting {
         return SurfaceDescriptor(type: .terminal, title: "Run: \(name)")
     }
     var projectOpenInEditorError: Error?
+    var projectOpenInEditorOffMainCallCount = 0
     func projectOpenInEditor(workspace: WorkspaceID) throws -> String {
         if let projectOpenInEditorError { throw projectOpenInEditorError }
         return "Finder"
+    }
+    func projectOpenInEditorOffMain(workspace: WorkspaceID) async throws -> String {
+        projectOpenInEditorOffMainCallCount += 1
+        return try projectOpenInEditor(workspace: workspace)
     }
     func browserNavigate(surface: SurfaceID, url: String) throws {}
     func browserBack(surface: SurfaceID) throws {}
@@ -1127,12 +1132,38 @@ class FakeRouter: CommandRouting, TerminalCommandRouting {
         filesState["revision"] = .number(Double((filesState["revision"]?.intValue ?? 0) + 1))
         return .object(filesState)
     }
-    func fsWorkspaceList(workspace: WorkspaceID, path: String?) throws -> JSONValue { try WorkspaceFileService().list(root: projectCwd, path: path) }
+    /// Simulated disk latency so tests can tell a MainActor listing from an off-main one.
+    var fsListSyncDelay: TimeInterval = 0
+    var fsListOffMainDelay: TimeInterval = 0
+    var fsListSyncCallCount = 0
+    var fsListOffMainCallCount = 0
+    func fsWorkspaceList(workspace: WorkspaceID, path: String?) throws -> JSONValue {
+        fsListSyncCallCount += 1
+        if fsListSyncDelay > 0 { Thread.sleep(forTimeInterval: fsListSyncDelay) }
+        return try WorkspaceFileService().list(root: projectCwd, path: path)
+    }
+    func fsWorkspaceListOffMain(workspace: WorkspaceID, path: String?) async throws -> JSONValue {
+        fsListOffMainCallCount += 1
+        let root = projectCwd
+        let delay = fsListOffMainDelay
+        return try await Task.detached(priority: .userInitiated) {
+            if delay > 0 { Thread.sleep(forTimeInterval: delay) }
+            return try WorkspaceFileService().list(root: root, path: path)
+        }.value
+    }
     func fsWorkspaceRead(workspace: WorkspaceID, path: String, maxBytes: Int?) throws -> JSONValue { try WorkspaceFileService().read(root: projectCwd, path: path, maxBytes: maxBytes) }
     func fsWorkspacePreviewURL(workspace: WorkspaceID, path: String) throws -> JSONValue { try WorkspaceFileService().previewURL(root: projectCwd, path: path) }
     func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) throws -> JSONValue { try WorkspaceFileService().createFile(root: projectCwd, path: path, content: content) }
     func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) throws -> JSONValue { try WorkspaceFileService().rename(root: projectCwd, path: path, newName: newName) }
     func fsWorkspaceDelete(workspace: WorkspaceID, paths: [String]) throws -> JSONValue { try WorkspaceFileService().delete(root: projectCwd, paths: paths) }
+    var fsDeleteOffMainCallCount = 0
+    func fsWorkspaceDeleteOffMain(workspace: WorkspaceID, paths: [String]) async throws -> JSONValue {
+        fsDeleteOffMainCallCount += 1
+        let root = projectCwd
+        return try await Task.detached(priority: .userInitiated) {
+            try WorkspaceFileService().delete(root: root, paths: paths)
+        }.value
+    }
     func filesEditSession(sessionID: String) throws -> JSONValue {
         guard let session = FileEditSessionStore.shared.session(sessionID: sessionID) else {
             throw JSONRPCError(code: -32602, message: "edit session not found")
@@ -6482,5 +6513,173 @@ final class DispatcherTests: XCTestCase {
                 "\(method) must remain Unix-catalog-only (method not found on local IPC), not paired Bot remote (-32004)"
             )
         }
+    }
+}
+
+
+/// PERF: `fs.*` RPCs used to run their disk work inline on the MainActor
+/// dispatcher, so one slow listing stalled every other request.
+@MainActor
+final class FileRoutingOffMainTests: XCTestCase {
+    func test_fsWorkspaceListUsesOffMainPathAndKeepsOtherRequestsMoving() async throws {
+        let router = FakeRouter()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rc2-fs-offmain-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try "a".write(to: dir.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        router.projectCwd = dir.path
+        router.fsListSyncDelay = 0.5
+        router.fsListOffMainDelay = 0.5
+        let dispatcher = JSONRPCDispatcher(router: router)
+        let params: [String: JSONValue] = ["workspace_id": .string(UUID().uuidString)]
+
+        let started = Date()
+        let slow = Task {
+            await dispatcher.dispatch(JSONRPCRequest(jsonrpc: "2.0", id: .number(1), method: "fs.workspace.list", params: params))
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let other = await dispatcher.dispatch(JSONRPCRequest(jsonrpc: "2.0", id: .number(2), method: "fs.roots", params: nil))
+        let otherReturnedAt = Date()
+        let listed = await slow.value
+
+        XCTAssertNotNil(other.result, "a cheap RPC must still be answered while a listing runs")
+        XCTAssertLessThan(otherReturnedAt.timeIntervalSince(started), 0.25,
+                          "a slow listing must not hold the MainActor and stall unrelated requests")
+        XCTAssertEqual(router.fsListOffMainCallCount, 1)
+        XCTAssertEqual(router.fsListSyncCallCount, 0, "fs.workspace.list must not call the blocking listing on the MainActor")
+        XCTAssertEqual(listed.result?.objectValue?["entries"]?.arrayValue?.count, 1)
+    }
+
+    /// A recursive delete (node_modules, build output) must not run its
+    /// removeItem loop on the MainActor dispatcher.
+    func test_fsWorkspaceDeleteUsesOffMainPath() async throws {
+        let router = FakeRouter()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rc2-fs-delete-\(UUID().uuidString)", isDirectory: true)
+        let tree = dir.appendingPathComponent("build/out", isDirectory: true)
+        try FileManager.default.createDirectory(at: tree, withIntermediateDirectories: true)
+        try "x".write(to: tree.appendingPathComponent("artifact.o"), atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        router.projectCwd = dir.path
+        let dispatcher = JSONRPCDispatcher(router: router)
+
+        let response = await dispatcher.dispatch(JSONRPCRequest(
+            jsonrpc: "2.0",
+            id: .number(1),
+            method: "fs.workspace.delete",
+            params: [
+                "workspace_id": .string(UUID().uuidString),
+                "paths": .array([.string("build")])
+            ]
+        ))
+
+        XCTAssertEqual(response.result?.objectValue?["count"]?.intValue, 1)
+        XCTAssertEqual(router.fsDeleteOffMainCallCount, 1,
+                       "recursive deletes must run through the off-main file path")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("build").path))
+    }
+
+    func test_projectOpenInEditorUsesOffMainPath() async throws {
+        let router = FakeRouter()
+        let dispatcher = JSONRPCDispatcher(router: router)
+        let response = await dispatcher.dispatch(JSONRPCRequest(
+            jsonrpc: "2.0",
+            id: .number(1),
+            method: "project.open_in_editor",
+            params: ["workspace_id": .string(UUID().uuidString)]
+        ))
+
+        XCTAssertEqual(response.result?.objectValue?["app"], .string("Finder"))
+        XCTAssertEqual(router.projectOpenInEditorOffMainCallCount, 1,
+                       "the editor launch loop must run off the MainActor")
+    }
+}
+
+/// PERF: mutations now run off the MainActor, so the dispatcher's old
+/// per-workspace ordering has to come from the gate instead.
+final class WorkspaceFileMutationGateTests: XCTestCase {
+    private final class OverlapProbe: @unchecked Sendable {
+        private let lock = NSLock()
+        private var active = 0
+        private var peak = 0
+
+        func enter() {
+            lock.lock()
+            active += 1
+            peak = max(peak, active)
+            lock.unlock()
+        }
+
+        func exit() {
+            lock.lock()
+            active -= 1
+            lock.unlock()
+        }
+
+        var peakConcurrency: Int {
+            lock.lock(); defer { lock.unlock() }
+            return peak
+        }
+    }
+
+    func test_gateSerializesMutationsForOneRoot() async {
+        let gate = WorkspaceFileMutationGate()
+        let probe = OverlapProbe()
+
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<4 {
+                group.addTask {
+                    await gate.acquire("/workspace")
+                    probe.enter()
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                    probe.exit()
+                    gate.release("/workspace")
+                }
+            }
+        }
+
+        XCTAssertEqual(probe.peakConcurrency, 1,
+                       "two mutations of the same workspace must never overlap once they leave the MainActor")
+    }
+
+    func test_gateAllowsDifferentRootsToRunConcurrently() async {
+        let gate = WorkspaceFileMutationGate()
+        let probe = OverlapProbe()
+
+        await withTaskGroup(of: Void.self) { group in
+            for root in ["/workspace-a", "/workspace-b"] {
+                group.addTask {
+                    await gate.acquire(root)
+                    probe.enter()
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                    probe.exit()
+                    gate.release(root)
+                }
+            }
+        }
+
+        XCTAssertEqual(probe.peakConcurrency, 2, "the gate keys on the workspace root, not globally")
+    }
+
+    /// A synchronous MainActor UI mutation must wait for an in-flight off-main
+    /// mutation on the same root; they share one gate.
+    func test_blockingAcquireWaitsForAsyncHolder() async {
+        let gate = WorkspaceFileMutationGate()
+        let probe = OverlapProbe()
+        await gate.acquire("/workspace")
+        let blockedAcquireFinished = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            gate.acquireBlocking("/workspace")
+            probe.enter()
+            gate.release("/workspace")
+            probe.exit()
+            blockedAcquireFinished.signal()
+        }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(probe.peakConcurrency, 0, "a blocking acquire must wait for the async holder")
+        gate.release("/workspace")
+        XCTAssertEqual(blockedAcquireFinished.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(probe.peakConcurrency, 1, "the blocking holder runs only after the async holder released")
     }
 }

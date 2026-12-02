@@ -2,6 +2,7 @@ import XCTest
 import AppKit
 import SwiftUI
 import Foundation
+import Darwin
 import CoreModel
 import SocketServer
 @testable import AppShell
@@ -178,6 +179,39 @@ final class FileExplorerOutlineTests: XCTestCase {
         XCTAssertEqual(parsed["a"], .containsChanges)
     }
 
+    /// PERF: FSEvents bursts used to re-list every loaded directory synchronously
+    /// on the MainActor, which is the same actor that serves every RPC.
+    func test_watcherBurstCoalescesToListingOnceOffTheMainActor() throws {
+        let model = makeModel()
+        defer { model.close() }
+        model.loadInitialState()
+        model.expandedPaths = ["src", "src/lib"]
+        let src = try XCTUnwrap(model.entries.first { $0.name == "src" })
+        _ = model.childEntries(for: src)
+        let lib = try XCTUnwrap(model.childEntries(for: src).first { $0.name == "lib" })
+        _ = model.childEntries(for: lib)
+        XCTAssertTrue(model.allKnownEntry(relativePath: "src/lib/stores") != nil)
+        router.resetListTracking()
+
+        // Three separate FSEvents bursts inside one debounce window.
+        model.explorerDidObserveChanges(["src/lib"])
+        model.explorerDidObserveChanges(["src/lib"])
+        model.explorerDidObserveChanges(["src/lib"])
+        try "c".write(to: root.appendingPathComponent("src/lib/added.js"), atomically: true, encoding: .utf8)
+
+        XCTAssertTrue(waitUntil { self.router.asyncListPaths.contains("src/lib") },
+                      "the coalesced watcher refresh must list the changed directory")
+        XCTAssertTrue(waitUntil { model.allKnownEntry(relativePath: "src/lib/added.js") != nil },
+                      "refreshed listings must be applied to the tree")
+        pump()
+        XCTAssertEqual(router.asyncListPaths.filter { $0 == "src/lib" }.count, 1,
+                       "a burst of watcher events must cost one listing per directory")
+        XCTAssertEqual(router.syncListCallCount, 0,
+                       "watcher refreshes must not walk directories on the MainActor")
+        XCTAssertFalse(router.asyncListRanOnMainThread,
+                       "off-main refresh listings must not run on the MainActor")
+    }
+
     func test_copyIntoFolderNeverOverwrites() throws {
         let outside = FileManager.default.temporaryDirectory.appendingPathComponent("drop-\(UUID().uuidString).json")
         try "dropped".write(to: outside, atomically: true, encoding: .utf8)
@@ -212,8 +246,54 @@ private final class ExplorerDiskRouter: FilesSurfaceRouting {
         return .object(state)
     }
 
+    private let trackingLock = NSLock()
+    private var asyncListPathsStorage: [String] = []
+    private var asyncListRanOnMainThreadStorage = false
+    private var syncListCountStorage = 0
+
+    var asyncListPaths: [String] {
+        trackingLock.lock(); defer { trackingLock.unlock() }
+        return asyncListPathsStorage
+    }
+
+    var asyncListRanOnMainThread: Bool {
+        trackingLock.lock(); defer { trackingLock.unlock() }
+        return asyncListRanOnMainThreadStorage
+    }
+
+    var syncListCallCount: Int {
+        trackingLock.lock(); defer { trackingLock.unlock() }
+        return syncListCountStorage
+    }
+
+    func resetListTracking() {
+        trackingLock.lock(); defer { trackingLock.unlock() }
+        asyncListPathsStorage = []
+        asyncListRanOnMainThreadStorage = false
+        syncListCountStorage = 0
+    }
+
     func fsWorkspaceList(workspace: WorkspaceID, path: String?) throws -> JSONValue {
-        try service.list(root: root.path, path: path)
+        trackingLock.lock(); syncListCountStorage += 1; trackingLock.unlock()
+        return try service.list(root: root.path, path: path)
+    }
+
+    func fsWorkspaceListOffMain(workspace: WorkspaceID, path: String?) async throws -> JSONValue {
+        let listing = service
+        let rootPath = root.path
+        // pthread_main_np reports real isolation without the async-context
+        // ban on Thread.isMainThread.
+        let listed = try await Task.detached(priority: .userInitiated) { () throws -> (JSONValue, Bool) in
+            (try listing.list(root: rootPath, path: path), pthread_main_np() != 0)
+        }.value
+        recordAsyncList(path: path ?? "", ranOnMain: listed.1)
+        return listed.0
+    }
+
+    private func recordAsyncList(path: String, ranOnMain: Bool) {
+        trackingLock.lock(); defer { trackingLock.unlock() }
+        asyncListPathsStorage.append(path)
+        asyncListRanOnMainThreadStorage = asyncListRanOnMainThreadStorage || ranOnMain
     }
 
     func filesEditOpen(surface: SurfaceID, path: String) throws -> JSONValue {

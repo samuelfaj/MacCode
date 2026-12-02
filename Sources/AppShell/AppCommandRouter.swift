@@ -2626,14 +2626,20 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     }
 
     public func filesOpenTab(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, path: String) throws -> SurfaceDescriptor {
-        guard let ctx = context, let ws = ctx.state.workspaces[workspace] else { throw LayoutError.workspaceNotFound }
         let info = try fileTabInfo(workspace: workspace, path: path)
+        return try openFilesTab(workspace: workspace, sourceSurface: sourceSurface, paneID: paneID, relativePath: info.relativePath)
+    }
+
+    /// Opens the Files tab for an already-resolved path, so the caller can do the
+    /// path resolution off the MainActor.
+    func openFilesTab(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, relativePath: String) throws -> SurfaceDescriptor {
+        guard let ctx = context, let ws = ctx.state.workspaces[workspace] else { throw LayoutError.workspaceNotFound }
         let targetPane = paneID ?? sourceSurface.flatMap { paneIDContaining(surface: $0, in: ws.layout) }
         if let targetPane, ws.layout.find(paneID: targetPane) == nil { throw LayoutError.paneNotFound }
-        if let existing = try reuseFilesSurface(workspace: workspace, path: info.relativePath) {
+        if let existing = try reuseFilesSurface(workspace: workspace, path: relativePath) {
             return existing
         }
-        let desc = makeFilesSurface(workspace: workspace, cwd: ws.cwd, title: L("Files"), selectedPath: info.relativePath)
+        let desc = makeFilesSurface(workspace: workspace, cwd: ws.cwd, title: L("Files"), selectedPath: relativePath)
         try ctx.apply(.addSurface(workspace, paneID: targetPane, descriptor: desc))
         windowController?.refreshFromState()
         reconcileSurfaceVisibility()
@@ -2661,11 +2667,17 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     }
 
     public func filesSplitTab(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, direction: SplitDirection, path: String) throws -> SurfaceDescriptor {
-        guard let ctx = context, let ws = ctx.state.workspaces[workspace] else { throw LayoutError.workspaceNotFound }
         let info = try fileTabInfo(workspace: workspace, path: path)
+        return try splitFilesTab(workspace: workspace, sourceSurface: sourceSurface, paneID: paneID, direction: direction, relativePath: info.relativePath)
+    }
+
+    /// Splits the Files tab for an already-resolved path, so the caller can do
+    /// the path resolution off the MainActor.
+    func splitFilesTab(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, direction: SplitDirection, relativePath: String) throws -> SurfaceDescriptor {
+        guard let ctx = context, let ws = ctx.state.workspaces[workspace] else { throw LayoutError.workspaceNotFound }
         let targetPane = paneID ?? sourceSurface.flatMap { paneIDContaining(surface: $0, in: ws.layout) } ?? ws.focusedPaneID ?? ws.layout.paneIDs().first
         guard let targetPane else { throw LayoutError.paneNotFound }
-        let desc = try filesOpenTab(workspace: workspace, sourceSurface: sourceSurface, paneID: targetPane, path: info.relativePath)
+        let desc = try openFilesTab(workspace: workspace, sourceSurface: sourceSurface, paneID: targetPane, relativePath: relativePath)
         try splitFilesSurface(workspace: workspace, paneID: targetPane, surface: desc.id, direction: direction)
         return desc
     }
@@ -9826,11 +9838,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     }
 
     private func fileTabInfo(workspace: WorkspaceID, path: String) throws -> (relativePath: String, title: String) {
-        let read = try WorkspaceFileService().read(root: try workspaceCwd(workspace), path: path, maxBytes: 0)
-        guard let object = read.objectValue,
-              let relativePath = object["relative_path"]?.stringValue else {
-            throw JSONRPCError(code: -32602, message: "file path unavailable", data: .string(path))
-        }
+        // Only the path and title are needed; reading up to 2 MiB of the file here
+        // ran on the MainActor for every tab open.
+        let relativePath = try WorkspaceFileService()
+            .relativePathOfExistingFile(root: try workspaceCwd(workspace), path: path)
         let title = (relativePath as NSString).lastPathComponent
         return (relativePath, title.isEmpty ? L("Files") : title)
     }
@@ -11410,23 +11421,151 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     }
 
     public func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) throws -> JSONValue {
-        try WorkspaceFileService().createFile(root: try workspaceCwd(workspace), path: path, content: content)
+        try withWorkspaceFileMutation(workspace) { root in
+            try WorkspaceFileService().createFile(root: root, path: path, content: content)
+        }
     }
 
     public func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) throws -> JSONValue {
-        try WorkspaceFileService().rename(root: try workspaceCwd(workspace), path: path, newName: newName)
+        try withWorkspaceFileMutation(workspace) { root in
+            try WorkspaceFileService().rename(root: root, path: path, newName: newName)
+        }
     }
 
     public func fsWorkspaceDelete(workspace: WorkspaceID, paths: [String]) throws -> JSONValue {
-        try WorkspaceFileService().delete(root: try workspaceCwd(workspace), paths: paths)
+        try withWorkspaceFileMutation(workspace) { root in
+            try WorkspaceFileService().delete(root: root, paths: paths)
+        }
     }
 
     public func fsWorkspaceCreateDirectory(workspace: WorkspaceID, path: String) throws -> JSONValue {
-        try WorkspaceFileService().createDirectory(root: try workspaceCwd(workspace), path: path)
+        try withWorkspaceFileMutation(workspace) { root in
+            try WorkspaceFileService().createDirectory(root: root, path: path)
+        }
     }
 
     public func fsWorkspaceMoveItem(workspace: WorkspaceID, sourcePath: String, destinationDirectoryPath: String) throws -> JSONValue {
-        try WorkspaceFileService().moveItem(root: try workspaceCwd(workspace), sourcePath: sourcePath, destinationDirectoryPath: destinationDirectoryPath)
+        try withWorkspaceFileMutation(workspace) { root in
+            try WorkspaceFileService().moveItem(root: root, sourcePath: sourcePath, destinationDirectoryPath: destinationDirectoryPath)
+        }
+    }
+
+    // MARK: - Workspace file RPCs off the MainActor
+
+    /// Listings, reads, creates, renames and deletes blocked the MainActor
+    /// dispatcher, so a slow directory or a large read stalled every request and
+    /// window. They now run on their own thread; path containment and the
+    /// symlink checks stay inside `WorkspaceFileService`, before any I/O.
+    private func workspaceFileRoot(_ workspace: WorkspaceID) throws -> String {
+        (try workspaceCwd(workspace) as NSString).standardizingPath
+    }
+
+    private func runWorkspaceFileRead<T: Sendable>(
+        _ workspace: WorkspaceID,
+        _ body: @escaping @Sendable (String) -> Result<T, Error>
+    ) async throws -> T {
+        let root = try workspaceFileRoot(workspace)
+        return try await ProviderCLIProbe.runOffCooperativePool { body(root) }.get()
+    }
+
+    /// Synchronous MainActor mutations take the same per-root gate as the off-main
+    /// RPC variants, so a Mac create/move/rename/delete cannot interleave with an
+    /// in-flight off-main mutation on the same workspace root.
+    private func withWorkspaceFileMutation<T>(
+        _ workspace: WorkspaceID,
+        _ body: (String) throws -> T
+    ) throws -> T {
+        let root = try workspaceFileRoot(workspace)
+        WorkspaceFileMutationGate.shared.acquireBlocking(root)
+        defer { WorkspaceFileMutationGate.shared.release(root) }
+        return try body(root)
+    }
+
+    /// Mutations keep the dispatcher's per-workspace ordering through the gate.
+    /// The gate is released on the worker thread: a MainActor UI mutation may be
+    /// blocked in `acquireBlocking`, so the release must not need the MainActor.
+    private func runWorkspaceFileMutation<T: Sendable>(
+        _ workspace: WorkspaceID,
+        _ body: @escaping @Sendable (String) -> Result<T, Error>
+    ) async throws -> T {
+        let root = try workspaceFileRoot(workspace)
+        await WorkspaceFileMutationGate.shared.acquire(root)
+        let result = await ProviderCLIProbe.runOffCooperativePool {
+            let result = body(root)
+            WorkspaceFileMutationGate.shared.release(root)
+            return result
+        }
+        return try result.get()
+    }
+
+    public func fsWorkspaceListOffMain(workspace: WorkspaceID, path: String?) async throws -> JSONValue {
+        try await runWorkspaceFileRead(workspace) { root in
+            Result { try WorkspaceFileService().list(root: root, path: path) }
+        }
+    }
+
+    public func fsWorkspaceReadOffMain(workspace: WorkspaceID, path: String, maxBytes: Int?) async throws -> JSONValue {
+        try await runWorkspaceFileRead(workspace) { root in
+            Result { try WorkspaceFileService().read(root: root, path: path, maxBytes: maxBytes) }
+        }
+    }
+
+    public func fsWorkspacePreviewURLOffMain(workspace: WorkspaceID, path: String) async throws -> JSONValue {
+        try await runWorkspaceFileRead(workspace) { root in
+            Result { try WorkspaceFileService().previewURL(root: root, path: path) }
+        }
+    }
+
+    public func fsWorkspaceCreateFileOffMain(workspace: WorkspaceID, path: String, content: String) async throws -> JSONValue {
+        try await runWorkspaceFileMutation(workspace) { root in
+            Result { try WorkspaceFileService().createFile(root: root, path: path, content: content) }
+        }
+    }
+
+    public func fsWorkspaceRenameOffMain(workspace: WorkspaceID, path: String, newName: String) async throws -> JSONValue {
+        try await runWorkspaceFileMutation(workspace) { root in
+            Result { try WorkspaceFileService().rename(root: root, path: path, newName: newName) }
+        }
+    }
+
+    public func fsWorkspaceDeleteOffMain(workspace: WorkspaceID, paths: [String]) async throws -> JSONValue {
+        try await runWorkspaceFileMutation(workspace) { root in
+            Result { try WorkspaceFileService().delete(root: root, paths: paths) }
+        }
+    }
+
+    public func filesOpenTabOffMain(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, path: String) async throws -> SurfaceDescriptor {
+        let root = try workspaceFileRoot(workspace)
+        let relativePath = try await ProviderCLIProbe.runOffCooperativePool {
+            Result { try WorkspaceFileService().relativePathOfExistingFile(root: root, path: path) }
+        }.get()
+        return try withSuppressedLayoutEvents {
+            try openFilesTab(workspace: workspace, sourceSurface: sourceSurface, paneID: paneID, relativePath: relativePath)
+        }
+    }
+
+    public func filesSplitTabOffMain(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, direction: SplitDirection, path: String) async throws -> SurfaceDescriptor {
+        let root = try workspaceFileRoot(workspace)
+        let relativePath = try await ProviderCLIProbe.runOffCooperativePool {
+            Result { try WorkspaceFileService().relativePathOfExistingFile(root: root, path: path) }
+        }.get()
+        return try withSuppressedLayoutEvents {
+            try splitFilesTab(workspace: workspace, sourceSurface: sourceSurface, paneID: paneID, direction: direction, relativePath: relativePath)
+        }
+    }
+
+    public func sshFilesLocalListOffMain(path: String?) async throws -> JSONValue {
+        let fallback = context?.state.workspaces.values.first?.cwd ?? NSHomeDirectory()
+        return try await ProviderCLIProbe.runOffCooperativePool {
+            Result { try Self.makeLocalSSHFileListingBlocking(path: path, fallbackDirectory: fallback) }
+        }.get()
+    }
+
+    public func projectOpenInEditorOffMain(workspace: WorkspaceID) async throws -> String {
+        let cwd = try workspaceCwd(workspace)
+        return try await ProviderCLIProbe.runOffCooperativePool {
+            Result { try ProjectScripts.openInEditor(cwd: cwd) }
+        }.get()
     }
 
     public func filesStateGet(surface: SurfaceID) throws -> JSONValue {
@@ -12037,9 +12176,17 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     }
 
     private func makeLocalSSHFileListing(path rawPath: String?) throws -> JSONValue {
+        try Self.makeLocalSSHFileListingBlocking(
+            path: rawPath,
+            fallbackDirectory: context?.state.workspaces.values.first?.cwd ?? NSHomeDirectory()
+        )
+    }
+
+    /// Local directory listing for the SSH files browser. `fallbackDirectory`
+    /// is resolved by the caller so this can run off the MainActor.
+    nonisolated static func makeLocalSSHFileListingBlocking(path rawPath: String?, fallbackDirectory: String) throws -> JSONValue {
         let fm = FileManager.default
-        let fallback = context?.state.workspaces.values.first?.cwd ?? NSHomeDirectory()
-        let input = (rawPath?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? rawPath! : fallback
+        let input = (rawPath?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? rawPath! : fallbackDirectory
         let path = ((input as NSString).expandingTildeInPath as NSString).standardizingPath
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
@@ -12049,10 +12196,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         // parent (e.g. ~/OrbStack NFS) — that re-triggers Network Volumes TCC.
         let listed = try HostSafeDirectoryListing.list(path: path, fileManager: fm)
         var entries: [JSONValue] = []
-        if let parent = makeParentEntry(for: path) { entries.append(parent) }
+        if let parent = Self.makeParentEntry(for: path) { entries.append(parent) }
         let children = listed.map { entry -> JSONValue in
-            makeLocalEntry(from: entry)
-        }.sorted(by: sortSSHEntries)
+            Self.makeLocalEntry(from: entry)
+        }.sorted(by: Self.sortSSHEntries)
         return .object([
             "path": .string(path),
             "parent_path": path == "/" ? .null : .string((path as NSString).deletingLastPathComponent),
@@ -12060,7 +12207,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         ])
     }
 
-    private func makeParentEntry(for path: String) -> JSONValue? {
+    nonisolated private static func makeParentEntry(for path: String) -> JSONValue? {
         guard path != "/" else { return nil }
         return .object([
             "name": .string(".."),
@@ -12072,12 +12219,12 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         ])
     }
 
-    private func makeLocalEntry(_ url: URL) -> JSONValue {
+    nonisolated private static func makeLocalEntry(_ url: URL) -> JSONValue {
         let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
         let isDirectory = values?.isDirectory == true
         let size = isDirectory ? "" : "\(values?.fileSize ?? 0)"
         let modified = values?.contentModificationDate.map(Self.shortDateFormatter.string(from:)) ?? ""
-        let type = isDirectory ? L("File folder") : fileType(for: url.lastPathComponent)
+        let type = isDirectory ? L("File folder") : Self.fileType(for: url.lastPathComponent)
         return .object([
             "name": .string(url.lastPathComponent),
             "path": .string(url.path),
@@ -12090,12 +12237,12 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
 
     /// Listing entry that never requires a second resourceValues pass (and never
     /// forces Network Volumes TCC for opaque NFS mount children of a local parent).
-    private func makeLocalEntry(from entry: HostSafeDirectoryListing.Entry) -> JSONValue {
+    nonisolated private static func makeLocalEntry(from entry: HostSafeDirectoryListing.Entry) -> JSONValue {
         let size = entry.isDirectory ? "" : "\(entry.fileSize ?? 0)"
         let modified = entry.contentModificationDate.map(Self.shortDateFormatter.string(from:)) ?? ""
         let type = entry.isDirectory
             ? (entry.isNetworkVolume ? L("Network volume") : L("File folder"))
-            : fileType(for: entry.name)
+            : Self.fileType(for: entry.name)
         return .object([
             "name": .string(entry.name),
             "path": .string(entry.path),
@@ -12127,10 +12274,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 "path": .string(child),
                 "kind": .string(kind),
                 "size": .string(parts[2]),
-                "file_type": .string(kind == "directory" ? L("File folder") : fileType(for: name)),
+                "file_type": .string(kind == "directory" ? L("File folder") : Self.fileType(for: name)),
                 "modified": .string(parts[3])
             ])
-        }.sorted(by: sortSSHEntries)
+        }.sorted(by: Self.sortSSHEntries)
         return .object([
             "path": .string(path),
             "parent_path": path == "/" ? .null : .string((path as NSString).deletingLastPathComponent),
@@ -12138,7 +12285,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         ])
     }
 
-    private func sortSSHEntries(_ lhs: JSONValue, _ rhs: JSONValue) -> Bool {
+    nonisolated private static func sortSSHEntries(_ lhs: JSONValue, _ rhs: JSONValue) -> Bool {
         let lo = lhs.objectValue ?? [:]
         let ro = rhs.objectValue ?? [:]
         let ln = lo["name"]?.stringValue ?? ""
@@ -12151,7 +12298,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         return ln.localizedCaseInsensitiveCompare(rn) == .orderedAscending
     }
 
-    private func fileType(for name: String) -> String {
+    nonisolated private static func fileType(for name: String) -> String {
         Self.fileTypeLabel(for: name)
     }
 

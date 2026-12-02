@@ -164,6 +164,7 @@ public protocol CommandRouting: AnyObject {
     func sshTransferUploadAsync(surface: SurfaceID, localPath: String, remotePath: String) async throws -> JSONValue
     func sshTransferDownloadAsync(surface: SurfaceID, remotePath: String, localPath: String) async throws -> JSONValue
     func sshFilesLocalList(path: String?) throws -> JSONValue
+    func sshFilesLocalListOffMain(path: String?) async throws -> JSONValue
     func sshFilesRemoteList(surface: SurfaceID, path: String?) throws -> JSONValue
     func sshFilesRemoteListAsync(surface: SurfaceID, path: String?) async throws -> JSONValue
     func sshFilesRemoteManage(surface: SurfaceID, operation: SSHRemoteFileOperation) async throws -> JSONValue
@@ -384,6 +385,7 @@ public protocol CommandRouting: AnyObject {
     func projectScripts(workspace: WorkspaceID) throws -> [ProjectScript]
     func projectRunScript(workspace: WorkspaceID, name: String) throws -> SurfaceDescriptor
     func projectOpenInEditor(workspace: WorkspaceID) throws -> String
+    func projectOpenInEditorOffMain(workspace: WorkspaceID) async throws -> String
     // browser P0
     func browserNavigate(surface: SurfaceID, url: String) throws
     func browserBack(surface: SurfaceID) throws
@@ -442,6 +444,16 @@ public protocol CommandRouting: AnyObject {
     func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) throws -> JSONValue
     func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) throws -> JSONValue
     func fsWorkspaceDelete(workspace: WorkspaceID, paths: [String]) throws -> JSONValue
+    /// Disk I/O must not run on the MainActor dispatcher. Mutating variants keep
+    /// the per-workspace order the sync methods had.
+    func fsWorkspaceListOffMain(workspace: WorkspaceID, path: String?) async throws -> JSONValue
+    func fsWorkspaceReadOffMain(workspace: WorkspaceID, path: String, maxBytes: Int?) async throws -> JSONValue
+    func fsWorkspacePreviewURLOffMain(workspace: WorkspaceID, path: String) async throws -> JSONValue
+    func fsWorkspaceCreateFileOffMain(workspace: WorkspaceID, path: String, content: String) async throws -> JSONValue
+    func fsWorkspaceRenameOffMain(workspace: WorkspaceID, path: String, newName: String) async throws -> JSONValue
+    func fsWorkspaceDeleteOffMain(workspace: WorkspaceID, paths: [String]) async throws -> JSONValue
+    func filesOpenTabOffMain(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, path: String) async throws -> SurfaceDescriptor
+    func filesSplitTabOffMain(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, direction: SplitDirection, path: String) async throws -> SurfaceDescriptor
     func filesEditSession(sessionID: String) throws -> JSONValue
     func filesAIComplete(sessionID: String, draftRevision: Int, caretUTF16: Int) async throws -> JSONValue
     func filesEditOpen(surface: SurfaceID, path: String) throws -> JSONValue
@@ -523,6 +535,20 @@ public extension CommandRouting {
     func captureHostBrowserToChat(callerThread: AgentThreadID, surface: SurfaceID?, reason: String) throws -> JSONValue { throw JSONRPCError.notSupported("host.browser.screenshot") }
     func postChatImages(callerThread: AgentThreadID, paths: [String], caption: String?) throws -> JSONValue { throw JSONRPCError.notSupported("host.chat.image") }
     func activityListOffMain(params: [String: JSONValue]) async throws -> JSONValue { try activityList(params: params) }
+    func fsWorkspaceListOffMain(workspace: WorkspaceID, path: String?) async throws -> JSONValue { try fsWorkspaceList(workspace: workspace, path: path) }
+    func fsWorkspaceReadOffMain(workspace: WorkspaceID, path: String, maxBytes: Int?) async throws -> JSONValue { try fsWorkspaceRead(workspace: workspace, path: path, maxBytes: maxBytes) }
+    func fsWorkspacePreviewURLOffMain(workspace: WorkspaceID, path: String) async throws -> JSONValue { try fsWorkspacePreviewURL(workspace: workspace, path: path) }
+    func fsWorkspaceCreateFileOffMain(workspace: WorkspaceID, path: String, content: String) async throws -> JSONValue { try fsWorkspaceCreateFile(workspace: workspace, path: path, content: content) }
+    func fsWorkspaceRenameOffMain(workspace: WorkspaceID, path: String, newName: String) async throws -> JSONValue { try fsWorkspaceRename(workspace: workspace, path: path, newName: newName) }
+    func fsWorkspaceDeleteOffMain(workspace: WorkspaceID, paths: [String]) async throws -> JSONValue { try fsWorkspaceDelete(workspace: workspace, paths: paths) }
+    func filesOpenTabOffMain(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, path: String) async throws -> SurfaceDescriptor {
+        try filesOpenTab(workspace: workspace, sourceSurface: sourceSurface, paneID: paneID, path: path)
+    }
+    func filesSplitTabOffMain(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, direction: SplitDirection, path: String) async throws -> SurfaceDescriptor {
+        try filesSplitTab(workspace: workspace, sourceSurface: sourceSurface, paneID: paneID, direction: direction, path: path)
+    }
+    func sshFilesLocalListOffMain(path: String?) async throws -> JSONValue { try sshFilesLocalList(path: path) }
+    func projectOpenInEditorOffMain(workspace: WorkspaceID) async throws -> String { try projectOpenInEditor(workspace: workspace) }
     func activitySetViewed(params: [String: JSONValue]) async throws -> JSONValue { throw JSONRPCError.notSupported("agent.activity.viewed.set") }
     func activityAcknowledge(params: [String: JSONValue]) async throws -> JSONValue { throw JSONRPCError.notSupported("agent.activity.acknowledge") }
     func listScheduledTasksRemote() throws -> JSONValue { throw JSONRPCError.notSupported("scheduled_task.list") }
@@ -3607,7 +3633,7 @@ public final class JSONRPCDispatcher {
                 ]))
                 return .init(id: id, result: result)
             case "ssh.files.local.list":
-                return .init(id: id, result: try router.sshFilesLocalList(path: params["path"]?.stringValue))
+                return .init(id: id, result: try await router.sshFilesLocalListOffMain(path: params["path"]?.stringValue))
             case "ssh.files.remote.mkdir", "ssh.files.remote.rename", "ssh.files.remote.delete":
                 guard let sid = params["surface_id"]?.stringValue.flatMap(UUID.init).map(SurfaceID.init) ?? params["id"]?.stringValue.flatMap(UUID.init).map(SurfaceID.init) else { throw JSONRPCError.invalidParams }
                 let operation: SSHRemoteFileOperation
@@ -3648,19 +3674,19 @@ public final class JSONRPCDispatcher {
                 return .init(id: id, result: .object(["path": .string(created)]))
             case "fs.workspace.list":
                 guard let wid = params["workspace_id"]?.stringValue.flatMap(UUID.init).map(WorkspaceID.init) else { throw JSONRPCError.invalidParams }
-                return .init(id: id, result: try router.fsWorkspaceList(workspace: wid, path: params["path"]?.stringValue))
+                return .init(id: id, result: try await router.fsWorkspaceListOffMain(workspace: wid, path: params["path"]?.stringValue))
             case "fs.workspace.read":
                 guard let wid = params["workspace_id"]?.stringValue.flatMap(UUID.init).map(WorkspaceID.init),
                       let path = params["path"]?.stringValue else { throw JSONRPCError.invalidParams }
-                return .init(id: id, result: try router.fsWorkspaceRead(workspace: wid, path: path, maxBytes: params["max_bytes"]?.intValue))
+                return .init(id: id, result: try await router.fsWorkspaceReadOffMain(workspace: wid, path: path, maxBytes: params["max_bytes"]?.intValue))
             case "fs.workspace.preview_url":
                 guard let wid = params["workspace_id"]?.stringValue.flatMap(UUID.init).map(WorkspaceID.init),
                       let path = params["path"]?.stringValue else { throw JSONRPCError.invalidParams }
-                return .init(id: id, result: try router.fsWorkspacePreviewURL(workspace: wid, path: path))
+                return .init(id: id, result: try await router.fsWorkspacePreviewURLOffMain(workspace: wid, path: path))
             case "fs.workspace.create_file":
                 guard let wid = params["workspace_id"]?.stringValue.flatMap(UUID.init).map(WorkspaceID.init),
                       let path = params["path"]?.stringValue else { throw JSONRPCError.invalidParams }
-                let result = try router.fsWorkspaceCreateFile(workspace: wid, path: path, content: params["content"]?.stringValue ?? "")
+                let result = try await router.fsWorkspaceCreateFileOffMain(workspace: wid, path: path, content: params["content"]?.stringValue ?? "")
                 EventBus.shared.publish(kind: .fsWorkspaceChanged, payload: .object([
                     "workspace_id": .string(wid.value.uuidString),
                     "action": .string("create_file"),
@@ -3671,7 +3697,7 @@ public final class JSONRPCDispatcher {
                 guard let wid = params["workspace_id"]?.stringValue.flatMap(UUID.init).map(WorkspaceID.init),
                       let path = params["path"]?.stringValue,
                       let newName = params["new_name"]?.stringValue else { throw JSONRPCError.invalidParams }
-                let result = try router.fsWorkspaceRename(workspace: wid, path: path, newName: newName)
+                let result = try await router.fsWorkspaceRenameOffMain(workspace: wid, path: path, newName: newName)
                 EventBus.shared.publish(kind: .fsWorkspaceChanged, payload: .object([
                     "workspace_id": .string(wid.value.uuidString),
                     "action": .string("rename"),
@@ -3683,7 +3709,7 @@ public final class JSONRPCDispatcher {
                 let paths = params["paths"]?.arrayValue?.compactMap { $0.stringValue }
                     ?? params["path"]?.stringValue.map { [$0] }
                     ?? []
-                let result = try router.fsWorkspaceDelete(workspace: wid, paths: paths)
+                let result = try await router.fsWorkspaceDeleteOffMain(workspace: wid, paths: paths)
                 EventBus.shared.publish(kind: .fsWorkspaceChanged, payload: .object([
                     "workspace_id": .string(wid.value.uuidString),
                     "action": .string("delete"),
@@ -3695,9 +3721,8 @@ public final class JSONRPCDispatcher {
                       let path = params["path"]?.stringValue else { throw JSONRPCError.invalidParams }
                 let sourceSurface = params["surface_id"]?.stringValue.flatMap(UUID.init).map(SurfaceID.init)
                 let pid = params["pane_id"]?.stringValue.flatMap(UUID.init).map(PaneID.init)
-                let surface = try withSuppressedLayoutEvents {
-                    try router.filesOpenTab(workspace: wid, sourceSurface: sourceSurface, paneID: pid, path: path)
-                }
+                let opened = try await router.filesOpenTabOffMain(workspace: wid, sourceSurface: sourceSurface, paneID: pid, path: path)
+                let surface = try withSuppressedLayoutEvents { opened }
                 EventBus.shared.publish(kind: .surfaceCreated, payload: .object([
                     "workspace_id": .string(wid.value.uuidString),
                     "surface": encode(surface)
@@ -3710,9 +3735,7 @@ public final class JSONRPCDispatcher {
                       let path = params["path"]?.stringValue else { throw JSONRPCError.invalidParams }
                 let sourceSurface = params["surface_id"]?.stringValue.flatMap(UUID.init).map(SurfaceID.init)
                 let pid = params["pane_id"]?.stringValue.flatMap(UUID.init).map(PaneID.init)
-                let surface = try withSuppressedLayoutEvents {
-                    try router.filesSplitTab(workspace: wid, sourceSurface: sourceSurface, paneID: pid, direction: dir, path: path)
-                }
+                let surface = try await router.filesSplitTabOffMain(workspace: wid, sourceSurface: sourceSurface, paneID: pid, direction: dir, path: path)
                 EventBus.shared.publish(kind: .paneSplit, payload: .object([
                     "workspace_id": .string(wid.value.uuidString),
                     "surface": encode(surface)
@@ -5542,7 +5565,7 @@ public final class JSONRPCDispatcher {
                 return .init(id: id, result: encode(s))
             case "project.open_in_editor":
                 guard let wid = params["workspace_id"]?.stringValue.flatMap(UUID.init).map(WorkspaceID.init) else { throw JSONRPCError.invalidParams }
-                let app = try router.projectOpenInEditor(workspace: wid)
+                let app = try await router.projectOpenInEditorOffMain(workspace: wid)
                 EventBus.shared.publish(kind: .projectOpenedInEditor, payload: .object([
                     "workspace_id": .string(wid.value.uuidString),
                     "app": .string(app)

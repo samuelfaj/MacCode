@@ -317,6 +317,11 @@ final class FileTreeStore<Item: FileTreeItem> {
         childCache.removeValue(forKey: path)
     }
 
+    /// Seed a cached listing fetched off the MainActor, without touching nodes.
+    func setCachedChildren(_ items: [Item], for path: String) {
+        Self.noteChildCacheEntry(&childCache, path: path, items: items, countLimit: cacheCountLimit)
+    }
+
     /// Expand a directory node, fetching its children the first time only. A node already carrying
     /// `children` is not re-fetched (`force` re-lists, e.g. after a mutation in that directory).
     /// Returns false and stays collapsed if the lazy fetch throws, so a failed listing doesn't
@@ -409,6 +414,8 @@ protocol FilesSurfaceRouting: AnyObject {
     func filesEditClose(sessionID: String) throws -> JSONValue
     func filesStateGet(surface: SurfaceID) throws -> JSONValue
     func fsWorkspaceList(workspace: WorkspaceID, path: String?) throws -> JSONValue
+    /// Async listing for refreshes that must not walk directories on the MainActor.
+    func fsWorkspaceListOffMain(workspace: WorkspaceID, path: String?) async throws -> JSONValue
     func filesStateUpdate(surface: SurfaceID, patch: [String: JSONValue], baseRevision: Int?, deviceID: String?) throws -> JSONValue
     func filesEditOpen(surface: SurfaceID, path: String) throws -> JSONValue
     func fsWorkspaceRead(workspace: WorkspaceID, path: String, maxBytes: Int?) throws -> JSONValue
@@ -427,6 +434,9 @@ extension AppCommandRouter: FilesSurfaceRouting {}
 
 extension FilesSurfaceRouting {
     func filesEditSession(sessionID: String) throws -> JSONValue { throw JSONRPCError.notSupported("files.edit.session") }
+    func fsWorkspaceListOffMain(workspace: WorkspaceID, path: String?) async throws -> JSONValue {
+        try fsWorkspaceList(workspace: workspace, path: path)
+    }
 }
 
 // MARK: - Pure per-extension icon helper (no AppKit, no MainActor; tested in FileExtensionIconTests)
@@ -1116,7 +1126,9 @@ final class FilesViewModel: ObservableObject {
     weak var editorTextView: CodeEditorTextView?
     var openAISettings: (() -> Void)?
     @Published var inlineSuggestionState: InlineSuggestionState = .idle
-    @Published var currentDirectory = ""
+    @Published var currentDirectory = "" {
+        didSet { treeRefreshGeneration &+= 1 }
+    }
     @Published var entries: [FileEntry] = []
     @Published var selectedEntry: FileEntry?
     /// VS Code-style open file tabs. Explorer activation adds to this list;
@@ -1147,6 +1159,10 @@ final class FilesViewModel: ObservableObject {
     var restoringExpansion = false
     var fileWatcher: ExplorerFileWatcher?
     var gitGeneration = 0
+    var watcherRefreshTimer: Timer?
+    var pendingWatcherDirs: Set<String> = []
+    var treeRefreshGeneration = 0
+    var treeRefreshTask: Task<Void, Never>?
     @Published var caretLine = 1
     @Published var caretColumn = 1
     /// Status-bar values read from the edit session on load: "LF"/"CRLF" and the file encoding id.
@@ -1239,6 +1255,10 @@ final class FilesViewModel: ObservableObject {
         if let sessionID { _ = try? router?.filesEditClose(sessionID: sessionID) }
         fileWatcher?.stop()
         fileWatcher = nil
+        watcherRefreshTimer?.invalidate()
+        watcherRefreshTimer = nil
+        treeRefreshTask?.cancel()
+        treeRefreshTask = nil
         expansionPersistTimer?.invalidate()
         persistExpansionNow()
     }
