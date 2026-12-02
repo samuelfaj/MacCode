@@ -1,6 +1,12 @@
 import Foundation
 import CoreModel
 import SQLite3
+import os
+
+private let sqliteReadPeerLog = Logger(
+    subsystem: "io.remotecode.persistence",
+    category: "read-peer"
+)
 
 protocol SQLiteDBOwnedMaintenance: AnyObject {
     func cancel()
@@ -184,10 +190,41 @@ public final class SQLiteDB {
     private(set) var transientLockAttemptCountForTesting = 0
     var busyRetryMaxAttemptsForTesting: Int?
     var busyRetryMaxSleepNanosecondsForTesting: UInt64?
+    /// Replaces the real backoff sleep. Runs outside the connection gate on
+    /// purpose: tests block here and prove another thread can still use the
+    /// connection while this statement backs off.
+    var busyRetrySleepForTesting: ((UInt64) -> Void)?
+
+    // Per-thread count of `operationLock` holds on this connection. `operationLock`
+    // is recursive, so an inner unlock only drops the inner hold; the retry loop
+    // needs this to know whether it owns the outermost gate (and may therefore
+    // sleep outside it) or is nested in a wider performSync/transaction.
+    private let gateDepthKey = "RemoteCode.SQLiteDB.gateDepth.\(UUID().uuidString)"
+
+    private func acquireOperationGate() {
+        operationLock.lock()
+        let thread = Thread.current.threadDictionary
+        thread[gateDepthKey] = (thread[gateDepthKey] as? Int ?? 0) + 1
+    }
+
+    private func releaseOperationGate() {
+        let thread = Thread.current.threadDictionary
+        let depth = (thread[gateDepthKey] as? Int ?? 1) - 1
+        if depth > 0 {
+            thread[gateDepthKey] = depth
+        } else {
+            thread.removeObject(forKey: gateDepthKey)
+        }
+        operationLock.unlock()
+    }
+
+    private var operationGateDepthOnCurrentThread: Int {
+        (Thread.current.threadDictionary[gateDepthKey] as? Int) ?? 0
+    }
 
     func withSerializedOperation<T>(_ block: () throws -> T) rethrows -> T {
-        operationLock.lock()
-        defer { operationLock.unlock() }
+        acquireOperationGate()
+        defer { releaseOperationGate() }
         return try block()
     }
 
@@ -214,39 +251,56 @@ public final class SQLiteDB {
         return injectedResultCodesForTesting.removeFirst()
     }
 
-    fileprivate func withTransientLockRetry<T>(
-        onRetry: (() -> Void)? = nil,
-        _ operation: () throws -> T
-    ) throws -> T {
+    /// Runs one statement sequence with bounded transient-lock retry.
+    ///
+    /// Each attempt takes the connection gate for exactly that attempt, so for
+    /// the outermost operation the backoff sleep happens **outside** the gate. A
+    /// nested operation (inside a wider `performSync`, transaction, or
+    /// readTransaction) must not sleep: its inner unlock only drops one recursive
+    /// hold, so the outer owner would keep every other repository parked for the
+    /// whole backoff. Nested helpers therefore rethrow the transient failure and
+    /// the outermost owner retries its whole unit.
+    fileprivate func withSerializedStatementRetry<T>(_ attempt: () throws -> T) rethrows -> T {
+        let ownsOutermostGate = operationGateDepthOnCurrentThread == 0
         let maxAttempts = max(1, busyRetryMaxAttemptsForTesting ?? BusyRetryDefaults.maxAttempts)
         let maxSleep = busyRetryMaxSleepNanosecondsForTesting ?? BusyRetryDefaults.maxSleepNanoseconds
-        var attempt = 0
+        var attempts = 0
         var slept: UInt64 = 0
         var sleepStep = BusyRetryDefaults.initialSleepNanoseconds
-        transientLockAttemptCountForTesting = 0
+        var inTransaction = false
 
         while true {
-            transientLockAttemptCountForTesting += 1
+            attempts += 1
             do {
-                return try operation()
-            } catch {
-                let transient: Bool
-                if let sqliteError = error as? SQLiteError {
-                    transient = sqliteError.isTransientLockContention
-                } else {
-                    transient = false
+                return try withSerializedOperation {
+                    // A statement inside an open transaction must never re-run on
+                    // its own: the transaction owner ROLLBACKs and restarts the
+                    // whole unit. Do not count or reset its attempts either.
+                    inTransaction = transactionDepth > 0
+                    guard !inTransaction else { return try attempt() }
+                    if attempts == 1 { transientLockAttemptCountForTesting = 0 }
+                    transientLockAttemptCountForTesting += 1
+                    return try attempt()
                 }
-                attempt += 1
+            } catch {
+                let transient = (error as? SQLiteError)?.isTransientLockContention ?? false
+                guard transient, !inTransaction, ownsOutermostGate else { throw error }
                 let budgetLeft = slept < maxSleep
-                guard transient, attempt < maxAttempts, budgetLeft else { throw error }
+                guard attempts < maxAttempts, budgetLeft else { throw error }
 
-                onRetry?()
+                // Drop the failed statement's WAL read snapshot before waiting so
+                // the next BEGIN IMMEDIATE is less likely to hit BUSY_SNAPSHOT.
+                withSerializedOperation { releaseReadSnapshotForRetry() }
 
                 let remaining = maxSleep - slept
                 let delay = min(sleepStep, remaining, BusyRetryDefaults.maxSingleSleepNanoseconds)
                 if delay > 0 {
-                    // Short park only — total sleep is hard-capped by maxSleep.
-                    Thread.sleep(forTimeInterval: TimeInterval(delay) / 1_000_000_000)
+                    // Short park outside the gate — total sleep is hard-capped.
+                    if let sleepHook = busyRetrySleepForTesting {
+                        sleepHook(delay)
+                    } else {
+                        Thread.sleep(forTimeInterval: TimeInterval(delay) / 1_000_000_000)
+                    }
                     slept += delay
                 }
                 sleepStep = min(
@@ -387,25 +441,15 @@ public final class SQLiteDB {
 
     public func execute(_ sql: String) throws {
         try measureCallerWaitIfOnMain {
-            try withSerializedOperation {
-                // Inside an open transaction, surface lock errors immediately so the
-                // transaction owner can ROLLBACK and retry the whole unit.
-                let run: () throws -> Void = { [self] in
-                    if transactionDepth > 0 {
-                        try executeDirect(sql)
-                    } else {
-                        try withTransientLockRetry(onRetry: { [self] in
-                            releaseReadSnapshotForRetry()
-                        }) {
-                            try executeDirect(sql)
-                        }
-                    }
+            // Inside an open transaction, surface lock errors immediately so the
+            // transaction owner can ROLLBACK and retry the whole unit.
+            let onSerialQueue = DispatchQueue.getSpecific(key: Self.queueKey) != nil
+            try withSerializedStatementRetry {
+                if onSerialQueue {
+                    try executeDirect(sql)
+                } else {
+                    try queue.sync { try executeDirect(sql) }
                 }
-                if DispatchQueue.getSpecific(key: Self.queueKey) != nil {
-                    try run()
-                    return
-                }
-                try queue.sync { try run() }
             }
         }
     }
@@ -457,7 +501,11 @@ public final class SQLiteDB {
 
     public func performSync<T>(_ block: (SQLiteDB) throws -> T) rethrows -> T {
         try measureCallerWaitIfOnMain {
-            try withSerializedOperation {
+            // The whole block is the retry unit. Nested statement/transaction
+            // helpers rethrow transient locks instead of sleeping while this gate
+            // is held, so a BUSY inside `performSync { transaction { … } }` backs
+            // off outside the gate and re-runs the serialized block.
+            try withSerializedStatementRetry {
                 if DispatchQueue.getSpecific(key: Self.queueKey) != nil {
                     return try block(self)
                 }
@@ -550,25 +598,22 @@ public final class SQLiteDB {
     }
 
     public func transaction<T>(_ block: () throws -> T) throws -> T {
-        try withSerializedOperation {
-            // Retry the whole BEGIN…COMMIT unit only. Never re-enter a partially
-            // applied multi-statement transaction: every failure ROLLBACKs first.
-            try withTransientLockRetry(onRetry: { [self] in
-                releaseReadSnapshotForRetry()
-            }) {
-                let eventRowCountBeforeTransaction = cachedEventRowCount
-                transactionDepth += 1
-                defer { transactionDepth -= 1 }
-                try execute("BEGIN IMMEDIATE;")
-                do {
-                    let r = try block()
-                    try execute("COMMIT;")
-                    return r
-                } catch {
-                    try? execute("ROLLBACK;")
-                    cachedEventRowCount = eventRowCountBeforeTransaction
-                    throw error
-                }
+        // Retry the whole BEGIN…COMMIT unit only. Never re-enter a partially
+        // applied multi-statement transaction: every failure ROLLBACKs first,
+        // and the retry sleep happens outside the connection gate.
+        try withSerializedStatementRetry {
+            let eventRowCountBeforeTransaction = cachedEventRowCount
+            transactionDepth += 1
+            defer { transactionDepth -= 1 }
+            try execute("BEGIN IMMEDIATE;")
+            do {
+                let r = try block()
+                try execute("COMMIT;")
+                return r
+            } catch {
+                try? execute("ROLLBACK;")
+                cachedEventRowCount = eventRowCountBeforeTransaction
+                throw error
             }
         }
     }
@@ -579,22 +624,37 @@ public final class SQLiteDB {
     /// Writers (agent upserts, other repositories) can still acquire the reserved
     /// lock concurrently. Use `transaction` for any multi-statement write unit.
     public func readTransaction<T>(_ block: () throws -> T) throws -> T {
-        try withSerializedOperation {
-            try withTransientLockRetry(onRetry: { [self] in
-                releaseReadSnapshotForRetry()
-            }) {
-                transactionDepth += 1
-                defer { transactionDepth -= 1 }
-                try execute("BEGIN DEFERRED;")
-                do {
-                    let r = try block()
-                    try execute("COMMIT;")
-                    return r
-                } catch {
-                    try? execute("ROLLBACK;")
-                    throw error
-                }
+        try withSerializedStatementRetry {
+            transactionDepth += 1
+            defer { transactionDepth -= 1 }
+            try execute("BEGIN DEFERRED;")
+            do {
+                let r = try block()
+                try execute("COMMIT;")
+                return r
+            } catch {
+                try? execute("ROLLBACK;")
+                throw error
             }
+        }
+    }
+
+    /// Another read-only connection to the same database file.
+    ///
+    /// Independent readers must not queue behind one another's statement decode,
+    /// so each read lane gets its own connection. In-memory databases have no
+    /// second connection; callers share the only one (still correct, just serial).
+    public func makeReadOnlyPeer() -> SQLiteDB {
+        guard path != ":memory:" else { return self }
+        do {
+            return try SQLiteDB(path: path, readonly: true)
+        } catch {
+            // Falling back keeps reads correct but silently serializes them on
+            // the caller's connection, so the lost isolation must be observable.
+            sqliteReadPeerLog.error(
+                "read-only peer open failed path=\(self.path, privacy: .public) error=\(String(describing: error), privacy: .public)"
+            )
+            return self
         }
     }
 
@@ -662,36 +722,29 @@ public final class SQLiteStatement {
 
     public func step() throws -> Bool {
         guard let db else { throw SQLiteError.step("database closed") }
-        return try db.withSerializedOperation {
-            let once: () throws -> Bool = { [self] in
-                db.beforeStatementStepForTesting?(self.sql)
-                if let injected = db.takeInjectedResultCodeForTesting() {
-                    if injected == SQLITE_ROW { return true }
-                    if injected == SQLITE_DONE { return false }
-                    if SQLiteError.isTransientLockCode(injected) {
-                        // Preserve bindings so a retry can re-step the same write.
-                        sqlite3_reset(self.handle)
-                        throw SQLiteError.step("database is locked")
-                    }
-                    throw SQLiteError.step("injected sqlite error (\(injected))")
-                }
-                let rc = sqlite3_step(self.handle)
-                if rc == SQLITE_ROW { return true }
-                if rc == SQLITE_DONE { return false }
-                if SQLiteError.isTransientLockCode(rc) {
-                    // Statement did not complete; reset for a safe re-step. Do not
-                    // clear bindings — the caller's bind values must remain.
+        // Mid-transaction steps never self-retry (partial apply risk); the retry
+        // helper enforces that and keeps the gate during the sleep when nested.
+        return try db.withSerializedStatementRetry { [self] in
+            db.beforeStatementStepForTesting?(self.sql)
+            if let injected = db.takeInjectedResultCodeForTesting() {
+                if injected == SQLITE_ROW { return true }
+                if injected == SQLITE_DONE { return false }
+                if SQLiteError.isTransientLockCode(injected) {
+                    // Preserve bindings so a retry can re-step the same write.
                     sqlite3_reset(self.handle)
+                    throw SQLiteError.step("database is locked")
                 }
-                throw SQLiteError.step(db.lastErrorMessage())
+                throw SQLiteError.step("injected sqlite error (\(injected))")
             }
-            // Mid-transaction steps must not self-retry (partial apply risk).
-            if db.transactionDepth > 0 {
-                return try once()
+            let rc = sqlite3_step(self.handle)
+            if rc == SQLITE_ROW { return true }
+            if rc == SQLITE_DONE { return false }
+            if SQLiteError.isTransientLockCode(rc) {
+                // Statement did not complete; reset for a safe re-step. Do not
+                // clear bindings — the caller's bind values must remain.
+                sqlite3_reset(self.handle)
             }
-            return try db.withTransientLockRetry(onRetry: {
-                db.releaseReadSnapshotForRetry()
-            }, once)
+            throw SQLiteError.step(db.lastErrorMessage())
         }
     }
 
