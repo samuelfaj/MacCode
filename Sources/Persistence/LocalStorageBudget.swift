@@ -279,6 +279,8 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
     var beforeAttachmentCleanupLockForTesting: (() -> Void)?
     /// Runs after each chunked reference scan, before its delete transaction.
     var beforeCleanupWriteTransactionForTesting: (() -> Void)?
+    /// Receives the connection the chunked scans read from, before they start.
+    var onScanConnectionForTesting: ((SQLiteDB) -> Void)?
     /// Chunked reference scans tried while other writes keep landing, before
     /// the delete transaction re-reads the whole registry under the writer lock.
     static let referenceScanAttempts = 3
@@ -386,11 +388,16 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
                 try deleteExpiredThreadUndoGCPins(database, expiresAtOrBefore: now)
             }
         }
+        // The chunked scans read on their own read-only connection. On `db`,
+        // each chunk re-took the gate the instant it released it, and the gate
+        // is an unfair lock: a main-thread read waited seconds behind the scan.
+        let scanDB = db.path == ":memory:" ? db : try SQLiteDB(path: db.path, readonly: true)
+        onScanConnectionForTesting?(scanDB)
         var eligible = try expiredReversibleCandidates(cutoffMs: cutoffMs)
         var reversible = 0
         for attempt in 1...Self.referenceScanAttempts where !eligible.isEmpty {
             let scanVersion = try db.performSync { try writeVersion($0) }
-            eligible.subtract(try referencedHandlesInChunks(among: eligible))
+            eligible.subtract(try referencedHandlesInChunks(among: eligible, scanDB: scanDB))
             beforeCleanupWriteTransactionForTesting?()
             guard !eligible.isEmpty else { break }
             let exactRescan = attempt == Self.referenceScanAttempts
@@ -413,11 +420,13 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
         }
         let streamEvents = try deleteExpiredTerminalRunRows(
             table: "agent_stream_events",
-            cutoffText: cutoffText
+            cutoffText: cutoffText,
+            scanDB: scanDB
         )
         let providerLogs = try deleteExpiredTerminalRunRows(
             table: "agent_provider_event_logs",
-            cutoffText: cutoffText
+            cutoffText: cutoffText,
+            scanDB: scanDB
         )
         // The opaque-column digest scan only feeds blob deletion; skip it when
         // there is no attachment root or no blob is old enough.
@@ -534,17 +543,18 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
         }
     }
 
-    /// Candidates some durable field names, read in chunks of at most
-    /// `referenceScanChunkRows` rows or `referenceScanChunkBudgetNanoseconds`
-    /// per `performSync`, so the connection gate is released between chunks.
+    /// Candidates some durable field names, read on `scanDB` in chunks of at
+    /// most `referenceScanChunkRows` rows or `referenceScanChunkBudgetNanoseconds`
+    /// per `performSync`.
     /// Without a write transaction this view is exact only if no commit landed
     /// meanwhile; `cleanupExpired` checks that under the writer lock.
-    private func referencedHandlesInChunks(among candidates: Set<String>) throws -> Set<String> {
+    private func referencedHandlesInChunks(among candidates: Set<String>, scanDB: SQLiteDB) throws -> Set<String> {
         var referenced = Set<String>()
         for reference in LocalStorageRecoveryReferenceRegistry.markerColumns {
             let column = quoted(reference.column)
             // SQLite's instr() skips marker-free rows in C without copying them out.
             try forEachRowInChunks(
+                on: scanDB,
                 table: reference.table,
                 columns: "CASE WHEN instr(\(column), '[[rc:') > 0 THEN \(column) END",
                 filter: "\(column) IS NOT NULL"
@@ -557,7 +567,7 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
         }
         for reference in LocalStorageRecoveryReferenceRegistry.directHandleColumns {
             let column = quoted(reference.column)
-            try forEachRowInChunks(table: reference.table, columns: column, filter: "\(column) IS NOT NULL") { statement in
+            try forEachRowInChunks(on: scanDB, table: reference.table, columns: column, filter: "\(column) IS NOT NULL") { statement in
                 guard let raw = statement.columnText(1)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
                       candidates.contains(raw) else { return }
                 referenced.insert(raw)
@@ -570,6 +580,7 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
     /// `filter`, in rowid order. `?1` is the chunk cursor; `bindings` fill
     /// `?2`, `?3`, ... in `columns`.
     private func forEachRowInChunks(
+        on scanDB: SQLiteDB,
         table: String,
         columns: String,
         filter: String,
@@ -583,7 +594,7 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
             """
         var afterRowID = Int64.min
         while true {
-            let lastRowID: Int64? = try db.performSync { database in
+            let lastRowID: Int64? = try scanDB.performSync { database in
                 let statement = try database.prepare(sql)
                 defer { statement.reset() }
                 try statement.bind(1, afterRowID)
@@ -880,13 +891,15 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
     /// time go.
     private func deleteExpiredTerminalRunRows(
         table: String,
-        cutoffText: String
+        cutoffText: String,
+        scanDB: SQLiteDB
     ) throws -> Int {
         let statuses = Self.terminalRunStatusRawValuesSorted
         let placeholders = Self.terminalRunStatusPlaceholders
         let statusParameters = statuses.indices.map { "?\($0 + 3)" }.joined(separator: ", ")
         var expired: [Int64] = []
         try forEachRowInChunks(
+            on: scanDB,
             table: table,
             columns: "created_at < ?2 AND run_id IN (SELECT id FROM agent_runs WHERE status IN (\(statusParameters)))",
             filter: "run_id IS NOT NULL",
