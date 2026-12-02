@@ -427,7 +427,18 @@ public final class UnixSocketServer: @unchecked Sendable {
             }
         )
         outboundReference.value = outbound
+        let pipeline = UnixConnectionReplyPipeline(outbound: outbound) {
+            shutdown(fd, SHUT_RDWR)
+        }
+        // PERF: stream events encode on this connection's own serial queue, not
+        // on the EventBus delivery lane every subscriber and publisher shares.
+        let streamLane = UnixStreamEncodeLane(
+            label: "rc2.unix.stream-encode",
+            maxPendingFrames: 4_096
+        )
         defer {
+            pipeline.close()
+            streamLane.close()
             if let subscription = streamSubscription.requestCleanup() {
                 EventBus.shared.unsubscribe(subscription)
             }
@@ -436,18 +447,26 @@ public final class UnixSocketServer: @unchecked Sendable {
             outbound.finish()
             releaseClient(fd)
         }
-        // PERF: reuse codecs for the connection lifetime. Client read/respond
-        // stays on this queue; EventBus stream deliveries run on a different
-        // serial queue, so keep a dedicated stream encoder (JSONEncoder is not
-        // thread-safe across concurrent encode calls).
+        // PERF: reuse codecs for the connection lifetime. Responses encode from
+        // whichever task completes them, so that encoder is lock-protected.
+        // `streamEncoder` is only touched on the stream encode lane.
         let decoder = JSONDecoder()
-        let clientEncoder = JSONEncoder()
+        let encoder = UnixResponseEncoder()
         let streamEncoder = JSONEncoder()
         var buffer = Data()
         var tmp = [UInt8](repeating: 0, count: 4096)
         while isRunning(generation: generation) {
             let n = read(fd, &tmp, tmp.count)
-            if n <= 0 { break }
+            if n <= 0 {
+                if n == 0 {
+                    // The client stopped writing but may still be waiting for
+                    // replies it already asked for.
+                    pipeline.waitUntilDrained(
+                        timeout: Self.timeoutSeconds(botPeerAskRequestTimeout)
+                    )
+                }
+                break
+            }
             buffer.append(tmp, count: n)
             if buffer.count > Self.maxClientLineBytes {
                 return
@@ -458,73 +477,81 @@ public final class UnixSocketServer: @unchecked Sendable {
                 buffer.removeSubrange(buffer.startIndex...nlIdx)
                 if lineData.isEmpty { continue }
                 // Single decode per line (avoids a second JSONDecoder pass in
-                // respond for ordinary request/response traffic).
+                // submitRequest for ordinary request/response traffic).
                 let req: JSONRPCRequest
                 do {
                     req = try decoder.decode(JSONRPCRequest.self, from: lineData)
                 } catch {
+                    guard let slot = pipeline.reserveSlot() else { return }
                     let resp = JSONRPCResponse(id: nil, error: .parseError)
-                    if let data = Self.encode(response: resp, encoder: clientEncoder) {
-                        _ = outbound.enqueue(data)
-                    }
+                    pipeline.complete(slot: slot, frame: .response(encoder.encode(resp)))
                     continue
                 }
                 // Special-case events.stream so this connection becomes a
                 // long-lived event feed instead of a single request/response.
                 if req.method == "events.stream" {
                     let since: Int64 = req.params?["after_seq"]?.intValue.map(Int64.init) ?? 0
-                    if let existing = streamSubscription.removeCurrent() {
-                        EventBus.shared.unsubscribe(existing)
-                    }
-                    // Queue the acknowledgement before subscribing. Any replay or
-                    // live event delivered by subscribe is then serialized behind
-                    // the ack instead of racing ahead of it.
                     let ack = JSONRPCResponse(id: req.id, result: .object([
                         "subscribed": .bool(true)
                     ]))
-                    guard let ackData = Self.encode(response: ack, encoder: clientEncoder),
-                          outbound.enqueue(ackData) == .accepted else {
-                        _ = outbound.terminate(errorData: nil, closingData: nil, reason: "queue_full")
-                        return
-                    }
-                    let id = EventBus.shared.subscribe(since: since) { ev in
-                        guard !streamSubscription.isCleanupRequested else { return }
-                        let payload: [String: JSONValue] = [
-                            "seq": .number(Double(ev.seq)),
-                            "kind": .string(ev.kind),
-                            "ts": .number(ev.ts),
-                            "payload": ev.payload
-                        ]
-                        let resp = JSONRPCResponse(id: req.id, result: .object(payload))
-                        guard let data = Self.encode(response: resp, encoder: streamEncoder) else { return }
-                        switch outbound.enqueue(data) {
-                        case .accepted, .closed:
-                            break
-                        case .queueFull:
-                            _ = outbound.terminate(errorData: nil, closingData: nil, reason: "queue_full")
+                    guard let ackData = encoder.encode(ack),
+                          let slot = pipeline.reserveSlot() else { return }
+                    // The pipeline queues this acknowledgement ahead of the
+                    // subscribe, so replay and live events are serialized behind
+                    // it, and earlier replies on this connection stay ahead of it.
+                    pipeline.complete(slot: slot, frame: .stream(ack: ackData, install: {
+                        if let existing = streamSubscription.removeCurrent() {
+                            EventBus.shared.unsubscribe(existing)
                         }
-                    }
-                    guard streamSubscription.install(id) else {
-                        EventBus.shared.unsubscribe(id)
-                        return
-                    }
+                        let id = EventBus.shared.subscribe(since: since) { ev in
+                            guard !streamSubscription.isCleanupRequested else { return }
+                            let accepted = streamLane.submit {
+                                guard !streamSubscription.isCleanupRequested else { return }
+                                let payload: [String: JSONValue] = [
+                                    "seq": .number(Double(ev.seq)),
+                                    "kind": .string(ev.kind),
+                                    "ts": .number(ev.ts),
+                                    "payload": ev.payload
+                                ]
+                                let resp = JSONRPCResponse(id: req.id, result: .object(payload))
+                                guard let data = Self.encode(response: resp, encoder: streamEncoder) else { return }
+                                switch outbound.enqueue(data) {
+                                case .accepted, .closed:
+                                    break
+                                case .queueFull:
+                                    _ = outbound.terminate(errorData: nil, closingData: nil, reason: "queue_full")
+                                }
+                            }
+                            if !accepted, !streamLane.isClosed {
+                                _ = outbound.terminate(errorData: nil, closingData: nil, reason: "encode_backlog")
+                            }
+                        }
+                        guard streamSubscription.install(id) else {
+                            EventBus.shared.unsubscribe(id)
+                            return false
+                        }
+                        return true
+                    }))
                     continue
                 }
-                guard respond(
+                guard submitRequest(
                     req: req,
-                    outbound: outbound,
+                    pipeline: pipeline,
                     generation: generation,
-                    encoder: clientEncoder
+                    encoder: encoder
                 ) else { return }
             }
         }
     }
 
-    private func respond(
+    /// Admits one request and starts it concurrently. The reply is handed to
+    /// `pipeline`, which keeps request order on the wire. Returns false when the
+    /// connection must close (global request admission refused).
+    private func submitRequest(
         req: JSONRPCRequest,
-        outbound: WebSocketOutboundQueue,
+        pipeline: UnixConnectionReplyPipeline,
         generation: UInt64,
-        encoder: JSONEncoder
+        encoder: UnixResponseEncoder
     ) -> Bool {
         guard beginRequest(generation: generation) else {
             EventBus.shared.publish(kind: .diagnosticUnixRequestLimit, payload: .object([
@@ -532,8 +559,20 @@ public final class UnixSocketServer: @unchecked Sendable {
             ]))
             return false
         }
-        let semaphore = DispatchSemaphore(value: 0)
-        let slot = LockedUnixResponse()
+        guard let slot = pipeline.reserveSlot() else {
+            // The connection is already closing; release the admission slot the
+            // handler will never consume.
+            endRequest()
+            return false
+        }
+        let waitsForPeer = Self.waitsForPeerProgress(req)
+        let requestTimeout = Self.requestTimeout(
+            for: req,
+            local: localRequestTimeout,
+            agentMessageSend: agentMessageSendRequestTimeout,
+            botPeerAsk: botPeerAskRequestTimeout
+        )
+        let waiter = UnixResponseWaiter()
         // The CommandRouting conformance is @preconcurrency, so the
         // compiler will not insert an actor hop when the dispatcher
         // calls a main-actor method. An explicit @MainActor Task keeps
@@ -546,60 +585,72 @@ public final class UnixSocketServer: @unchecked Sendable {
             } else {
                 response = await dispatcher.dispatchUnixSocket(req)
             }
-            slot.value = response
-            semaphore.signal()
+            waiter.finish(response)
         }
-        let requestTimeout: DispatchTimeInterval
-        let waitsForPeer = req.method == "bot.peer.ask"
-            || (req.method == "bot.peer.status" && req.params?["wait"]?.boolValue == true)
-        if waitsForPeer {
-            requestTimeout = botPeerAskRequestTimeout
-        } else if req.method == "agent.message.send"
-            || RemoteCodeHostCatalog.usesUnixCatalogDeadline(req.method) {
-            requestTimeout = agentMessageSendRequestTimeout
-        } else {
-            requestTimeout = localRequestTimeout
-        }
-        if waitsForPeer {
-            guard waitForBotPeerAsk(
-                semaphore: semaphore,
-                timeout: requestTimeout,
-                task: task,
-                req: req,
-                outbound: outbound
-            ) else {
-                return false
-            }
-        } else {
-            guard semaphore.wait(timeout: .now() + requestTimeout) == .success else {
+        // Awaiting suspends this task instead of parking the connection thread
+        // for the whole RPC deadline, so pipelined requests keep running.
+        Task {
+            if waitsForPeer {
+                guard await self.awaitBotPeerAskProgress(
+                    waiter: waiter,
+                    task: task,
+                    req: req,
+                    outbound: pipeline.outbound,
+                    timeout: requestTimeout
+                ) else {
+                    pipeline.close(shutDownSocket: true)
+                    return
+                }
+            } else if !(await waiter.wait(nanoseconds: Self.timeoutNanoseconds(requestTimeout))) {
                 task.cancel()
                 EventBus.shared.publish(kind: .diagnosticUnixRequestTimeout, payload: .object([
                     "method": .string(req.method),
                     "timeout_seconds": .number(Self.timeoutSeconds(requestTimeout))
                 ]))
-                return false
+                pipeline.close(shutDownSocket: true)
+                return
             }
-        }
-        if let resp = slot.value, let data = Self.encode(response: resp, encoder: encoder) {
-            _ = outbound.enqueue(data)
+            guard let response = waiter.value else { return }
+            pipeline.complete(slot: slot, frame: .response(encoder.encode(response)))
         }
         return true
     }
 
-    private func waitForBotPeerAsk(
-        semaphore: DispatchSemaphore,
-        timeout: DispatchTimeInterval,
+    private static func waitsForPeerProgress(_ req: JSONRPCRequest) -> Bool {
+        req.method == "bot.peer.ask"
+            || (req.method == "bot.peer.status" && req.params?["wait"]?.boolValue == true)
+    }
+
+    private static func requestTimeout(
+        for req: JSONRPCRequest,
+        local: DispatchTimeInterval,
+        agentMessageSend: DispatchTimeInterval,
+        botPeerAsk: DispatchTimeInterval
+    ) -> DispatchTimeInterval {
+        if waitsForPeerProgress(req) {
+            return botPeerAsk
+        }
+        if req.method == "agent.message.send"
+            || RemoteCodeHostCatalog.usesUnixCatalogDeadline(req.method) {
+            return agentMessageSend
+        }
+        return local
+    }
+
+    private func awaitBotPeerAskProgress(
+        waiter: UnixResponseWaiter,
         task: Task<Void, Never>,
         req: JSONRPCRequest,
-        outbound: WebSocketOutboundQueue
-    ) -> Bool {
+        outbound: WebSocketOutboundQueue,
+        timeout: DispatchTimeInterval
+    ) async -> Bool {
         let idle = Self.timeoutSeconds(timeout)
         var lastProgress = Date()
-        let slice: DispatchTimeInterval = idle <= 0.25 ? .milliseconds(20) : .milliseconds(250)
+        let sliceNanoseconds: UInt64 = idle <= 0.25 ? 20_000_000 : 250_000_000
         let threadID = req.params?["thread_id"]?.stringValue ?? ""
         let runID = req.params?["run_id"]?.stringValue ?? ""
         while true {
-            if semaphore.wait(timeout: .now() + slice) == .success {
+            if await waiter.wait(nanoseconds: sliceNanoseconds) {
                 return true
             }
             if task.isCancelled { return false }
@@ -642,11 +693,20 @@ public final class UnixSocketServer: @unchecked Sendable {
         }
     }
 
-    private static func encode(response: JSONRPCResponse, encoder: JSONEncoder) -> Data? {
+    /// Deadline in nanoseconds for an async wait. `.never` degrades to a very
+    /// long sleep so the wait still suspends instead of spinning.
+    private static func timeoutNanoseconds(_ timeout: DispatchTimeInterval) -> UInt64 {
+        let seconds = timeoutSeconds(timeout)
+        guard seconds >= 0 else { return 10 * 365 * 24 * 60 * 60 * 1_000_000_000 }
+        return UInt64(seconds * 1_000_000_000)
+    }
+
+    static func encode(response: JSONRPCResponse, encoder: JSONEncoder) -> Data? {
         guard var data = try? encoder.encode(response) else { return nil }
         data.append(0x0A)
         return data
     }
+
 
     private func write(fd: Int32, data: Data) -> Bool {
         outboundWriteWillBeginForTesting?(data)
@@ -726,17 +786,234 @@ private final class UnixOutboundQueueReference: @unchecked Sendable {
     }
 }
 
-private final class LockedUnixResponse: @unchecked Sendable {
+/// Locks around one connection's reusable response encoder: replies are encoded
+/// by whichever task completed them, and by the stream subscriber's raw path.
+private final class UnixResponseEncoder: @unchecked Sendable {
     private let lock = NSLock()
-    private var storage: JSONRPCResponse?
+    private let encoder = JSONEncoder()
+
+    func encode(_ response: JSONRPCResponse) -> Data? {
+        lock.lock(); defer { lock.unlock() }
+        return UnixSocketServer.encode(response: response, encoder: encoder)
+    }
+}
+
+/// Serial lane that encodes one connection's stream events and hands the bytes
+/// to the bounded outbound queue in event order, off the EventBus delivery lane.
+private final class UnixStreamEncodeLane: @unchecked Sendable {
+    private let lock = NSLock()
+    private let queue: DispatchQueue
+    private let maxPendingFrames: Int
+    private var pendingFrames = 0
+    private var closed = false
+
+    init(label: String, maxPendingFrames: Int) {
+        self.queue = DispatchQueue(label: label)
+        self.maxPendingFrames = max(1, maxPendingFrames)
+    }
+
+    var isClosed: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return closed
+    }
+
+    func close() {
+        lock.lock()
+        closed = true
+        lock.unlock()
+    }
+
+    /// Returns false when the connection is closing or the encode backlog
+    /// already reached its frame budget.
+    func submit(_ work: @escaping @Sendable () -> Void) -> Bool {
+        lock.lock()
+        guard !closed, pendingFrames < maxPendingFrames else {
+            lock.unlock()
+            return false
+        }
+        pendingFrames += 1
+        lock.unlock()
+        queue.async { [self] in
+            work()
+            lock.lock()
+            pendingFrames = max(0, pendingFrames - 1)
+            lock.unlock()
+        }
+        return true
+    }
+}
+
+/// First-result-wins async wait for one Unix request's reply. Replaces the
+/// semaphore that parked the connection thread for the whole RPC deadline.
+private final class UnixResponseWaiter: @unchecked Sendable {
+    private struct Waiter {
+        var continuation: CheckedContinuation<Bool, Never>?
+    }
+
+    private let lock = NSLock()
+    private var response: JSONRPCResponse?
+    private var finished = false
+    private var waiters: [UInt64: Waiter] = [:]
+    private var nextWaiterID: UInt64 = 0
 
     var value: JSONRPCResponse? {
-        get {
-            lock.lock(); defer { lock.unlock() }
-            return storage
+        lock.lock(); defer { lock.unlock() }
+        return response
+    }
+
+    func finish(_ response: JSONRPCResponse) {
+        lock.lock()
+        guard !finished else {
+            lock.unlock()
+            return
         }
-        set {
-            lock.lock(); storage = newValue; lock.unlock()
+        finished = true
+        self.response = response
+        let pending = waiters
+        waiters.removeAll()
+        lock.unlock()
+        for waiter in pending.values {
+            waiter.continuation?.resume(returning: true)
         }
+    }
+
+    /// Suspends until the reply arrives or `nanoseconds` elapse. Returns true
+    /// when the reply arrived; callers read it from `value`.
+    func wait(nanoseconds: UInt64) async -> Bool {
+        guard let id = registerWaiter() else { return true }
+
+        let timer = Task { [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            self.expireWaiter(id)
+        }
+        defer { timer.cancel() }
+
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            attach(continuation, to: id)
+        }
+    }
+
+    /// Registers a waiter id, or nil when the reply already arrived. Kept
+    /// synchronous so the async `wait` never locks directly.
+    private func registerWaiter() -> UInt64? {
+        lock.lock(); defer { lock.unlock() }
+        guard !finished else { return nil }
+        let id = nextWaiterID
+        nextWaiterID &+= 1
+        waiters[id] = Waiter()
+        return id
+    }
+
+    private func attach(_ continuation: CheckedContinuation<Bool, Never>, to id: UInt64) {
+        lock.lock()
+        guard var waiter = waiters[id] else {
+            // Resolved before the continuation attached.
+            let arrived = finished
+            lock.unlock()
+            continuation.resume(returning: arrived)
+            return
+        }
+        waiter.continuation = continuation
+        waiters[id] = waiter
+        lock.unlock()
+    }
+
+    private func expireWaiter(_ id: UInt64) {
+        lock.lock()
+        guard let waiter = waiters.removeValue(forKey: id) else {
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        waiter.continuation?.resume(returning: false)
+    }
+}
+
+/// Orders one Unix connection's replies. Requests run concurrently, but their
+/// replies reach the socket in request order, and a stream mode switch
+/// subscribes only after every earlier reply is queued (ack before replay).
+private final class UnixConnectionReplyPipeline: @unchecked Sendable {
+    enum Frame {
+        /// Encoded `\n`-terminated reply, or nil for a request with no reply.
+        case response(Data?)
+        case stream(ack: Data, install: @Sendable () -> Bool)
+    }
+
+    let outbound: WebSocketOutboundQueue
+    private let condition = NSCondition()
+    private let closeConnection: @Sendable () -> Void
+    private var nextSlot: UInt64 = 0
+    private var nextToEmit: UInt64 = 0
+    private var pending: [UInt64: Frame] = [:]
+    private var closed = false
+
+    init(outbound: WebSocketOutboundQueue, closeConnection: @escaping @Sendable () -> Void) {
+        self.outbound = outbound
+        self.closeConnection = closeConnection
+    }
+
+    func reserveSlot() -> UInt64? {
+        condition.lock(); defer { condition.unlock() }
+        guard !closed else { return nil }
+        let slot = nextSlot
+        nextSlot &+= 1
+        return slot
+    }
+
+    func complete(slot: UInt64, frame: Frame) {
+        var mustClose = false
+        condition.lock()
+        if !closed {
+            pending[slot] = frame
+            mustClose = drainLocked()
+        }
+        condition.unlock()
+        condition.broadcast()
+        if mustClose { close(shutDownSocket: true) }
+    }
+
+    /// Blocks until every reserved reply has been emitted. A client that
+    /// half-closed its write side still expects replies it already asked for.
+    func waitUntilDrained(timeout: TimeInterval) {
+        let deadline = Date().addingTimeInterval(max(0, timeout))
+        condition.lock()
+        while !closed, nextToEmit < nextSlot, Date() < deadline {
+            _ = condition.wait(until: min(deadline, Date().addingTimeInterval(0.05)))
+        }
+        condition.unlock()
+    }
+
+    /// Stops emitting. `shutDownSocket` also wakes the blocked read so the
+    /// reader thread runs the connection teardown exactly once.
+    func close(shutDownSocket: Bool = false) {
+        condition.lock()
+        let becameClosed = !closed
+        closed = true
+        pending.removeAll()
+        condition.unlock()
+        condition.broadcast()
+        if shutDownSocket, becameClosed { closeConnection() }
+    }
+
+    /// Emits contiguous completed slots in request order. Call with the
+    /// condition held. Returns true when the connection has to close.
+    private func drainLocked() -> Bool {
+        while let frame = pending.removeValue(forKey: nextToEmit) {
+            nextToEmit &+= 1
+            switch frame {
+            case .response(let data):
+                if let data { _ = outbound.enqueue(data) }
+            case .stream(let ack, let install):
+                guard outbound.enqueue(ack) == .accepted else {
+                    _ = outbound.terminate(errorData: nil, closingData: nil, reason: "queue_full")
+                    return true
+                }
+                // Subscribe only once the ack is queued, so replay and live
+                // events cannot overtake it.
+                guard install() else { return true }
+            }
+        }
+        return false
     }
 }
