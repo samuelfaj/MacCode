@@ -686,7 +686,9 @@ public final class AppContext {
         self.providerPendingCallbackRepo = ProviderPendingCallbackRepository(db: db)
         self.proposedPlanRepo = AgentProposedPlanRepository(db: db)
         self.turnCheckpointRepo = AgentTurnCheckpointRepository(db: db)
-        self.checkpointListGateway = AgentTurnCheckpointListGateway(db: db)
+        // Reads on the WAL reader: a checkpoint page must not hold the write
+        // connection and stall EventLog/receipt/run writers for the whole scan.
+        self.checkpointListGateway = AgentTurnCheckpointListGateway(db: db, readDB: self.readDB)
         // Own WAL reader for the paired device's snapshot: Mac UI reads (Activity,
         // Pet) on `readDB` must never make the phone's connection wait.
         let pairedDeviceReadDB = db.path == ":memory:" ? db : try SQLiteDB(path: db.path, readonly: true)

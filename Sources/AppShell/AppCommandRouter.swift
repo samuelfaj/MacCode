@@ -218,10 +218,15 @@ struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
 /// Off-MainActor owner for Agent App refresh/read RPC persistence work.
 ///
 /// The dispatcher and router are MainActor-isolated, but these RPCs can read
-/// large SQLite rows and decode provider JSON. Keep that work on one serial
-/// queue and return only immutable Sendable values to the actor boundary.
+/// large SQLite rows and decode provider JSON. Work runs on a small set of
+/// independent lanes, each with its own serial queue and its own WAL reader, so
+/// an approval poll or the thread list never waits behind a body-budget page or
+/// an activity scan. Only immutable Sendable values cross the actor boundary.
 public final class AgentAppReadGateway: @unchecked Sendable {
     public static let queueLabel = "io.remotecode.agent-app-read"
+    public static let messagesQueueLabel = "io.remotecode.agent-app-read.messages"
+    public static let approvalsQueueLabel = "io.remotecode.agent-app-read.approvals"
+    public static let activityQueueLabel = "io.remotecode.agent-app-read.activity"
 
     // MARK: - Test probes (executor proof, not latency alone)
 
@@ -241,55 +246,71 @@ public final class AgentAppReadGateway: @unchecked Sendable {
         readSkippedCancelledCountForTesting = 0
     }
 
-    /// WAL reader. Every gateway method is a pure read, so paired-device
-    /// list/page reads never wait on the writer connection's operation gate.
-    private let readDB: SQLiteDB
-    private let queue: DispatchQueue
-    // PERF: listPendingCallbacks allocated JSONDecoder per off-MainActor poll.
-    // Gateway work is serial on `queue`, so one instance decoder is safe and
-    // avoids per-call codec construction while decode behavior is unchanged.
-    private let pendingCallbackDecoder = JSONDecoder()
+    /// One serial lane: its own queue, its own read-only connection, and its own
+    /// decoder. Gateway work is serial within a lane, so one decoder is safe.
+    private final class Lane: @unchecked Sendable {
+        let label: String
+        let queue: DispatchQueue
+        let db: SQLiteDB
+        let decoder = JSONDecoder()
+
+        init(label: String, db: SQLiteDB) {
+            self.label = label
+            self.queue = DispatchQueue(label: label, qos: .userInitiated)
+            self.db = db
+        }
+    }
+
+    private let threadsLane: Lane
+    private let messagesLane: Lane
+    private let approvalsLane: Lane
+    private let activityLane: Lane
 
     public init(db: SQLiteDB, readDB: SQLiteDB? = nil) {
-        self.readDB = readDB ?? db
-        self.queue = DispatchQueue(label: Self.queueLabel, qos: .userInitiated)
+        let reader = readDB ?? db
+        // Independent readers: a heavy page's statement decode cannot occupy the
+        // connection an approval prompt or the thread list needs.
+        self.threadsLane = Lane(label: Self.queueLabel, db: reader.makeReadOnlyPeer())
+        self.messagesLane = Lane(label: Self.messagesQueueLabel, db: reader.makeReadOnlyPeer())
+        self.approvalsLane = Lane(label: Self.approvalsQueueLabel, db: reader.makeReadOnlyPeer())
+        self.activityLane = Lane(label: Self.activityQueueLabel, db: reader.makeReadOnlyPeer())
     }
 
     public func listThreads(workspaceId: WorkspaceID?, ids: Set<AgentThreadID>? = nil) async throws -> [AgentThread] {
-        try await execute {
-            try AgentThreadRepository(db: self.readDB).list(workspaceId: workspaceId, ids: ids)
+        try await execute(on: threadsLane) { db in
+            try AgentThreadRepository(db: db).list(workspaceId: workspaceId, ids: ids)
         }
     }
 
     func listActivity(service: ActivityService, params: [String: JSONValue]) async throws -> JSONValue {
-        try await execute { try service.list(params) }
+        try await execute(on: activityLane) { _ in try service.list(params) }
     }
 
     func activityCounts(service: ActivityService) async throws -> HostActivityCounts {
-        try await execute { try service.counts() }
+        try await execute(on: activityLane) { _ in try service.counts() }
     }
 
     public func message(id: AgentMessageID) async throws -> AgentMessage? {
-        try await execute {
-            try AgentMessageRepository(db: self.readDB).get(id: id)
+        try await execute(on: messagesLane) { db in
+            try AgentMessageRepository(db: db).get(id: id)
         }
     }
 
     public func threadIdsWithMessages(ids: Set<AgentThreadID>? = nil) async throws -> Set<AgentThreadID> {
-        try await execute {
-            try AgentMessageRepository(db: self.readDB).threadIdsWithMessages(ids: ids)
+        try await execute(on: messagesLane) { db in
+            try AgentMessageRepository(db: db).threadIdsWithMessages(ids: ids)
         }
     }
 
     public func guestRuntimesByThread(ids: Set<AgentThreadID>? = nil) async throws -> [AgentThreadID: String] {
-        try await execute {
-            try AgentThreadRepository(db: self.readDB).guestRuntimesByThread(ids: ids)
+        try await execute(on: threadsLane) { db in
+            try AgentThreadRepository(db: db).guestRuntimesByThread(ids: ids)
         }
     }
 
     public func listMessages(threadId: AgentThreadID, limit: Int) async throws -> [AgentMessage] {
-        try await execute {
-            try AgentMessageRepository(db: self.readDB).listRecent(
+        try await execute(on: messagesLane) { db in
+            try AgentMessageRepository(db: db).listRecent(
                 threadId: threadId,
                 limit: max(0, min(limit, 500))
             )
@@ -302,8 +323,8 @@ public final class AgentAppReadGateway: @unchecked Sendable {
         before: AgentMessageCursor?,
         after: AgentMessageCursor?
     ) async throws -> AgentMessagePage {
-        try await execute {
-            try AgentMessageRepository(db: self.readDB).listPage(
+        try await execute(on: messagesLane) { db in
+            try AgentMessageRepository(db: db).listPage(
                 threadId: threadId,
                 limit: max(0, min(limit, 500)),
                 before: before,
@@ -320,8 +341,8 @@ public final class AgentAppReadGateway: @unchecked Sendable {
         budget: Int,
         contentLimit: Int
     ) async throws -> AgentMessageBodyBudgetResult {
-        try await execute {
-            try AgentMessageRepository(db: self.readDB).listPageWithinBodyBudget(
+        try await execute(on: messagesLane) { db in
+            try AgentMessageRepository(db: db).listPageWithinBodyBudget(
                 threadId: threadId,
                 limit: max(1, min(limit, 500)),
                 before: before,
@@ -336,16 +357,17 @@ public final class AgentAppReadGateway: @unchecked Sendable {
     }
 
     public func listQueuedMessages(threadId: AgentThreadID) async throws -> [AgentQueuedMessage] {
-        try await execute {
-            try AgentQueuedMessageRepository(db: self.readDB).list(threadId: threadId)
+        try await execute(on: approvalsLane) { db in
+            try AgentQueuedMessageRepository(db: db).list(threadId: threadId)
         }
     }
 
     public func listPendingCallbacks(threadId: AgentThreadID) async throws -> AssistantPendingCallbacksSnapshot {
-        try await execute {
+        let decoder = approvalsLane.decoder
+        return try await execute(on: approvalsLane) { db in
             PendingCallbackSnapshotMapper.snapshot(
-                from: try ProviderPendingCallbackRepository(db: self.readDB).listVisible(threadId: threadId),
-                decoder: self.pendingCallbackDecoder
+                from: try ProviderPendingCallbackRepository(db: db).listVisible(threadId: threadId),
+                decoder: decoder
             )
         }
     }
@@ -360,26 +382,29 @@ public final class AgentAppReadGateway: @unchecked Sendable {
         func cancel() { lock.lock(); cancelled = true; lock.unlock() }
     }
 
-    private func execute<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+    private func execute<T: Sendable>(
+        on lane: Lane,
+        _ work: @escaping @Sendable (SQLiteDB) throws -> T
+    ) async throws -> T {
         let pending = PendingRead()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                enqueue(work, pending: pending, continuation: continuation)
+                enqueue(on: lane, work, pending: pending, continuation: continuation)
             }
         } onCancel: {
             pending.cancel()
         }
     }
 
-    /// The queue is serial: a read whose caller was cancelled while it waited is
-    /// skipped, so superseded refreshes do not delay the reads queued behind them
-    /// (the paired device's snapshot waits on this queue too).
+    /// Each lane is serial: a read whose caller was cancelled while it waited is
+    /// skipped, so superseded refreshes do not delay the reads queued behind them.
     private func enqueue<T: Sendable>(
-        _ work: @escaping @Sendable () throws -> T,
+        on lane: Lane,
+        _ work: @escaping @Sendable (SQLiteDB) throws -> T,
         pending: PendingRead,
         continuation: CheckedContinuation<T, Error>
     ) {
-        queue.async {
+        lane.queue.async {
             guard !pending.isCancelled else {
                 Self.readSkippedCancelledCountForTesting += 1
                 continuation.resume(throwing: CancellationError())
@@ -397,11 +422,11 @@ public final class AgentAppReadGateway: @unchecked Sendable {
                 Thread.sleep(forTimeInterval: TimeInterval(delay) / 1_000_000_000)
             }
             do {
-                // The queue keeps the work off MainActor; performSync also
-                // takes the read connection's operation gate for the complete
+                // The lane keeps the work off MainActor; performSync also takes
+                // the connection's operation gate for the complete
                 // statement/decode sequence and resets its statements after,
                 // so no WAL read snapshot outlives the call.
-                let result = try self.readDB.performSync { _ in try work() }
+                let result = try lane.db.performSync { database in try work(database) }
                 continuation.resume(returning: result)
             } catch {
                 continuation.resume(throwing: error)
