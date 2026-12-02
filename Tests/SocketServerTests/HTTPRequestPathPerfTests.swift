@@ -31,16 +31,24 @@ final class HTTPRequestPathPerfTests: XCTestCase {
     /// encode. Two independent responses must now be encodable at the same
     /// time; the old lock made an in-flight depth above 1 impossible.
     @MainActor
-    func test_encodeJSON_concurrentResponsesEncodeWithoutWaitingOnEachOther() async throws {
+    func test_encodeJSON_concurrentResponsesEncodeWithoutWaitingOnEachOther() throws {
         let server = makeServer()
         let probe = EncodeOverlapProbe()
         server.jsonEncodeInFlightObserverForTesting = { inFlight in probe.observe(inFlight) }
 
-        let body = Data(#"{"jsonrpc":"2.0","id":"overlap","method":"workspace.list","params":{}}"#.utf8)
-        async let first = server.dispatchRPC(bodyData: body)
-        async let second = server.dispatchRPC(bodyData: body)
-        _ = try await (first, second)
-
+        // Dedicated OS threads, not the cooperative pool: the probe parks the
+        // first encode until a second enters, which must not depend on pool
+        // width (a one-worker executor would otherwise deadlock the test).
+        let finished = DispatchGroup()
+        for _ in 0..<2 {
+            finished.enter()
+            let thread = Thread {
+                _ = try? server.encodeJSON(["method": "workspace.list"])
+                finished.leave()
+            }
+            thread.start()
+        }
+        XCTAssertEqual(finished.wait(timeout: .now() + 15), .success)
         XCTAssertGreaterThanOrEqual(
             probe.maxDepth,
             2,
@@ -61,6 +69,10 @@ final class HTTPRequestPathPerfTests: XCTestCase {
 
         let data = await server.dispatchRPC(bodyData: body)
         XCTAssertEqual(secondPasses.value, 0, "a successful response must not be parsed back and re-serialized")
+        XCTAssertTrue(
+            String(decoding: data.prefix(6), as: UTF8.self) == #"{"id":"#,
+            "the single encode must keep the canonical sorted-key bytes the old final pass produced"
+        )
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual((object["id"] as? NSNumber)?.stringValue, "9007199254740993")
         XCTAssertEqual(object["jsonrpc"] as? String, "2.0")
@@ -75,6 +87,10 @@ final class HTTPRequestPathPerfTests: XCTestCase {
         let body = Data(#"{"jsonrpc":"2.0","id":"err-1","method":"not.a.method","params":{}}"#.utf8)
 
         let data = await server.dispatchRPC(bodyData: body)
+        XCTAssertTrue(
+            String(decoding: data.prefix(9), as: UTF8.self) == #"{"error":"#,
+            "error envelopes must stay canonical sorted-key bytes"
+        )
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(object["id"] as? String, "err-1")
         XCTAssertNotNil(object["error"])

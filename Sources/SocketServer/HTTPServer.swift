@@ -2141,9 +2141,12 @@ public final class DirectHTTPServer: @unchecked Sendable {
         }
     ) -> Bool {
         guard fd >= 0, timeout > 0 else { return false }
-        let deadline = Date().timeIntervalSinceReferenceDate + timeout
+        // Monotonic: the removed DispatchSemaphore wait used the DispatchTime
+        // clock. A wall-clock step must not stretch or cut the readiness wait.
+        let start = DispatchTime.now().uptimeNanoseconds
         while true {
-            let remaining = deadline - Date().timeIntervalSinceReferenceDate
+            let remaining = timeout
+                - Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000
             if remaining <= 0 { return false }
             let milliseconds = Int32(min(Double(Int32.max), (remaining * 1_000).rounded(.up)))
             var descriptor = pollfd(fd: fd, events: Int16(interest.pollEvents), revents: 0)
@@ -5361,14 +5364,18 @@ public final class DirectHTTPServer: @unchecked Sendable {
     /// PERF: one encode is independent of every other encode, so each call gets
     /// its own `JSONEncoder` (not thread-safe, hence never shared). The previous
     /// process-wide lock serialized all connections behind the slowest frame.
-    private func encodeJSON<T: Encodable>(_ value: T) throws -> Data {
+    /// Sorted keys keep the canonical bytes the old JSONSerialization final pass
+    /// produced; without it nested dictionaries would follow hash order.
+    func encodeJSON<T: Encodable>(_ value: T) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
         guard let observer = jsonEncodeInFlightObserverForTesting else {
-            return try JSONEncoder().encode(value)
+            return try encoder.encode(value)
         }
         let inFlight = jsonEncodeInFlight.enter()
         observer(inFlight)
         defer { jsonEncodeInFlight.leave() }
-        return try JSONEncoder().encode(value)
+        return try encoder.encode(value)
     }
 
     private func rpcJSONData(_ value: Any) -> Data {
