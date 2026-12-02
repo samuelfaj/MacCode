@@ -884,6 +884,89 @@ final class BotComputerDockerClientTests: XCTestCase {
         }
         XCTAssertEqual(calls.count, 3)
     }
+
+    func test_kiriBotComputersAskKirisResolverFirstAndTheMacsAfterIt() {
+        // WHY: Kiri resolves names for containers in two ways the user switches
+        // between. Through macOS Internet Sharing its resolver answers SERVFAIL
+        // for github.com, so the Mac's resolvers are asked after it. With shared
+        // NAT off (the mode that works under a VPN) only TCP leaves the VM, so
+        // the Mac's resolvers alone never answer: every lookup in the Bot
+        // computer timed out and its agent failed with "No available account
+        // route". Docker moves on to the next resolver on SERVFAIL or timeout.
+        let kiri = "nameserver 172.17.0.1\n"
+        let mac = "# macOS\nnameserver 1.0.0.1\nnameserver 127.0.0.1\nnameserver fe80::1%en0\n"
+            + "nameserver 1.1.1.1\nnameserver 9.9.9.9\n"
+        XCTAssertEqual(
+            BotComputerDockerCLI.dnsArguments(engineResolvConf: kiri, hostResolvConf: mac),
+            ["--dns", "172.17.0.1", "--dns", "1.0.0.1", "--dns", "1.1.1.1"],
+            "Kiri's resolver first; IPv4, non-loopback only; at most the three Docker forwards to"
+        )
+        // No resolver of Kiri's own is known: its default stays, never the Mac's resolvers alone.
+        XCTAssertEqual(BotComputerDockerCLI.dnsArguments(engineResolvConf: "", hostResolvConf: mac), [])
+        XCTAssertEqual(
+            BotComputerDockerCLI.dnsArguments(engineResolvConf: "nameserver 127.0.0.11\n", hostResolvConf: mac), []
+        )
+        XCTAssertEqual(
+            BotComputerDockerCLI.dnsArguments(engineResolvConf: "nameserver 1.1.1.1\n", hostResolvConf: mac),
+            ["--dns", "1.1.1.1", "--dns", "1.0.0.1", "--dns", "9.9.9.9"],
+            "a resolver both name is passed once"
+        )
+        XCTAssertEqual(BotComputerDockerCLI.operatingSystem(fromInfo: "Server:\n Kernel Version: 6.12\n Operating System: Kiri\n OSType: linux\n"), "Kiri")
+    }
+
+    func test_createOnKiriReadsKirisResolverFromAPlainContainer_andOtherEnginesKeepTheirOwnDNS() throws {
+        // WHY: the resolver Kiri gives containers depends on its networking
+        // mode, so it is read from a plain container of the same image at
+        // every create. Engines whose own DNS works are not touched.
+        let options = BotComputerContainerCreateOptions(
+            name: "remotecode-bot-dns", image: "remotecode-computer:test", labels: [:], environment: [:],
+            binds: [], hostIP: "127.0.0.1", hostPort: 0, containerPort: 6080, shmSize: 1_024, network: "bot-net"
+        )
+        func launches(engine: String) throws -> [[String]] {
+            var calls: [[String]] = []
+            let cli = BotComputerDockerCLI { args in
+                calls.append(args)
+                switch args.first {
+                case "info": return Data(" Operating System: \(engine)\n".utf8)
+                case "run": return Data("nameserver 172.17.0.1\n".utf8)
+                default: return Data("container-id\n".utf8)
+                }
+            }
+            _ = try cli.info()
+            _ = try cli.create(options: options)
+            return Array(calls.dropFirst())
+        }
+        // The engine of the last `docker info` is process-wide state.
+        defer { _ = try? BotComputerDockerCLI { _ in Data() }.info() }
+
+        let kiri = try launches(engine: "Kiri")
+        XCTAssertEqual(kiri.first, ["run", "--rm", "--entrypoint", "cat", "remotecode-computer:test", "/etc/resolv.conf"])
+        let create = try XCTUnwrap(kiri.last)
+        XCTAssertEqual(create.first, "create")
+        XCTAssertEqual(create.last, "remotecode-computer:test")
+        let dns = try XCTUnwrap(create.firstIndex(of: "--dns"))
+        XCTAssertEqual(create[dns + 1], "172.17.0.1", "Kiri's own resolver is asked first: \(create)")
+
+        let other = try launches(engine: "Docker Desktop")
+        XCTAssertEqual(other.map(\.first), ["create"], "no plain container is run on another engine")
+        XCTAssertFalse(other[0].contains("--dns"))
+    }
+
+    func test_inspectReadsWhenTheContainerLastStarted() throws {
+        // WHY: a container's DNS stops working when the engine's VM restarts
+        // in another networking mode. The start time rides on the inspect
+        // every send already makes, so a run knows to check name resolution
+        // again without another docker process per send.
+        var formats: [String] = []
+        let cli = BotComputerDockerCLI { args in
+            formats.append(args[2])
+            return Data("true sha256:abc 36385 net-a, {}\n\"/h\"\n2026-12-02T20:00:27.009259000Z\n".utf8)
+        }
+        let inspect = try cli.inspect(name: "remotecode-bot-b")
+        XCTAssertEqual(inspect.startedAt, "2026-12-02T20:00:27.009259000Z")
+        XCTAssertEqual(inspect.homeSource, "/h")
+        XCTAssertTrue(formats.first?.hasSuffix("\n{{.State.StartedAt}}") == true)
+    }
 }
 
 private final class DockerNetworkRunRecorder: @unchecked Sendable {
@@ -922,20 +1005,5 @@ private final class DockerNetworkRunRecorder: @unchecked Sendable {
             throw BotComputerDockerError.provisioningFailed
         }
         throw BotComputerDockerError.provisioningFailed
-    }
-
-
-    func test_kiriBotComputersAskTheMacsResolversNotTheSharingProxy() {
-        // WHY: on Kiri the VM's DNS goes through macOS Internet Sharing, which
-        // answers SERVFAIL for github.com, so Bots could not clone, push or deploy.
-        // Loopback resolvers are unreachable from the VM; other engines keep their own DNS.
-        let mac = "# macOS\nnameserver 1.0.0.1\nnameserver 127.0.0.1\nnameserver 1.1.1.1\n"
-        XCTAssertEqual(
-            BotComputerDockerCLI.dnsArguments(engineOperatingSystem: "Kiri\n", hostResolvConf: mac),
-            ["--dns", "1.0.0.1", "--dns", "1.1.1.1"]
-        )
-        XCTAssertEqual(BotComputerDockerCLI.dnsArguments(engineOperatingSystem: "OrbStack", hostResolvConf: mac), [])
-        XCTAssertEqual(BotComputerDockerCLI.dnsArguments(engineOperatingSystem: "Kiri", hostResolvConf: "nameserver 127.0.0.1\n"), [])
-        XCTAssertEqual(BotComputerDockerCLI.operatingSystem(fromInfo: "Server:\n Kernel Version: 6.12\n Operating System: Kiri\n OSType: linux\n"), "Kiri")
     }
 }

@@ -163,13 +163,17 @@ public struct BotComputerContainerInspect: Equatable, Sendable {
     /// app's Application Support (the installed app or a debug sandbox) owns
     /// the container.
     public var homeSource: String?
+    /// Docker's `.State.StartedAt`: changes whenever the container (or the
+    /// engine's VM under it) starts again. Empty when Docker printed none.
+    public var startedAt: String
     public init(
         running: Bool,
         imageID: String,
         hostPort: Int,
         networkNames: [String] = [],
         labels: [String: String] = [:],
-        homeSource: String? = nil
+        homeSource: String? = nil,
+        startedAt: String = ""
     ) {
         self.running = running
         self.imageID = imageID
@@ -177,6 +181,7 @@ public struct BotComputerContainerInspect: Equatable, Sendable {
         self.networkNames = networkNames
         self.labels = labels
         self.homeSource = homeSource
+        self.startedAt = startedAt
     }
 }
 
@@ -294,9 +299,13 @@ public struct BotComputerDockerCLI: BotComputerDockerClienting {
         ])
     }
 
-    /// Kiri's VM resolves names through macOS Internet Sharing, which answers
-    /// SERVFAIL for some hosts (github.com) the Mac itself resolves. On Kiri the
-    /// Bot computer asks the Mac's own non-loopback resolvers instead.
+    /// Kiri resolves names for containers in one of two ways, and the user can
+    /// switch between them. Through macOS Internet Sharing, its resolver
+    /// answers SERVFAIL for some hosts (github.com) the Mac itself resolves.
+    /// With shared NAT off (the mode that works under a VPN) only TCP leaves
+    /// the VM, so a resolver outside it never answers. On Kiri the Bot
+    /// computer therefore asks Kiri's own resolver first and the Mac's
+    /// resolvers after it: Docker moves to the next one on SERVFAIL or timeout.
     /// ponytail: keyed on the engine name; drop once Kiri's own DNS is reliable.
     private static let engineLock = NSLock()
     /// From the last `docker info`; provisioning always asks it before `create`.
@@ -312,15 +321,38 @@ public struct BotComputerDockerCLI: BotComputerDockerClienting {
         return ""
     }
 
-    static func dnsArguments(engineOperatingSystem: String, hostResolvConf: String) -> [String] {
-        guard engineOperatingSystem.trimmingCharacters(in: .whitespacesAndNewlines) == "Kiri" else { return [] }
-        return hostResolvConf.split(whereSeparator: \.isNewline).flatMap { line -> [String] in
+    /// Docker forwards to at most this many resolvers.
+    static let dnsServerLimit = 3
+
+    /// The IPv4 resolvers a resolv.conf names, in order, without loopback
+    /// ones. Bot networks are IPv4, and Docker refuses a scoped IPv6 address.
+    static func nameservers(inResolvConf text: String) -> [String] {
+        text.split(whereSeparator: \.isNewline).compactMap { line -> String? in
             let fields = line.split(whereSeparator: \.isWhitespace)
-            guard fields.count >= 2, fields[0] == "nameserver" else { return [] }
+            guard fields.count >= 2, fields[0] == "nameserver" else { return nil }
             let address = String(fields[1])
-            guard !address.hasPrefix("127."), address != "::1" else { return [] }
-            return ["--dns", address]
+            var parsed = in_addr()
+            guard inet_pton(AF_INET, address, &parsed) == 1, !address.hasPrefix("127.") else { return nil }
+            return address
         }
+    }
+
+    /// `engineResolvConf` is the /etc/resolv.conf the engine gives a plain
+    /// container. Without a resolver of the engine's own nothing is passed and
+    /// the engine's default stays: the Mac's resolvers alone are unreachable
+    /// from a VM that only carries TCP out.
+    static func dnsArguments(engineResolvConf: String, hostResolvConf: String) -> [String] {
+        let engine = nameservers(inResolvConf: engineResolvConf)
+        guard !engine.isEmpty else { return [] }
+        var servers: [String] = []
+        for address in engine + nameservers(inResolvConf: hostResolvConf) where !servers.contains(address) {
+            servers.append(address)
+        }
+        return servers.prefix(dnsServerLimit).flatMap { ["--dns", $0] }
+    }
+
+    static func engineResolvConfArguments(image: String) -> [String] {
+        ["run", "--rm", "--entrypoint", "cat", image, "/etc/resolv.conf"]
     }
 
     public func create(options: BotComputerContainerCreateOptions) throws -> String {
@@ -358,9 +390,14 @@ public struct BotComputerDockerCLI: BotComputerDockerClienting {
         for bind in options.binds {
             args += ["-v", bind]
         }
-        let engine = Self.engineLock.withLock { Self.engineOperatingSystem }
-        let resolvConf = (try? String(contentsOfFile: "/etc/resolv.conf", encoding: .utf8)) ?? ""
-        args += Self.dnsArguments(engineOperatingSystem: engine, hostResolvConf: resolvConf)
+        if Self.engineLock.withLock({ Self.engineOperatingSystem }) == "Kiri" {
+            // Read now, not remembered: both lists change with the engine's
+            // networking mode and the Mac's network.
+            let engineResolvConf = (try? run(Self.engineResolvConfArguments(image: options.image)))
+                .map { String(decoding: $0, as: UTF8.self) } ?? ""
+            let resolvConf = (try? String(contentsOfFile: "/etc/resolv.conf", encoding: .utf8)) ?? ""
+            args += Self.dnsArguments(engineResolvConf: engineResolvConf, hostResolvConf: resolvConf)
+        }
         args.append(options.image)
         let data = try run(args)
         return (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -444,15 +481,18 @@ public struct BotComputerDockerCLI: BotComputerDockerClienting {
             "inspect",
             "-f",
             "{{.State.Running}} {{.Image}} {{with (index .NetworkSettings.Ports \"6080/tcp\")}}{{(index . 0).HostPort}}{{else}}0{{end}} {{range $k, $_ := .NetworkSettings.Networks}}{{$k}},{{end}} {{json .Config.Labels}}"
-                + "\n{{range .Mounts}}{{if eq .Destination \"\(BotComputerGuestSpec.guestUserHome)\"}}{{json .Source}}{{end}}{{end}}",
+                + "\n{{range .Mounts}}{{if eq .Destination \"\(BotComputerGuestSpec.guestUserHome)\"}}{{json .Source}}{{end}}{{end}}"
+                + "\n{{.State.StartedAt}}",
             name,
         ])
         // Line 2: the home bind's source, JSON-quoted (it may hold spaces).
+        // Line 3: when the container last started.
         guard let decoded = String(data: data, encoding: .utf8) else {
             throw BotComputerDockerError.provisioningFailed
         }
         let lines = decoded
-            .split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+            .split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false)
+        let startedAt = lines.count > 2 ? lines[2].trimmingCharacters(in: .whitespacesAndNewlines) : ""
         let text = (lines.first.map(String.init) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let homeSource = lines.dropFirst().first
@@ -485,7 +525,8 @@ public struct BotComputerDockerCLI: BotComputerDockerClienting {
             hostPort: port,
             networkNames: networks,
             labels: labels,
-            homeSource: homeSource
+            homeSource: homeSource,
+            startedAt: startedAt
         )
     }
 

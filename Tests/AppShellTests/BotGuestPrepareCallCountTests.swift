@@ -19,6 +19,8 @@ private final class ScriptedDockerDaemon: @unchecked Sendable {
         var imageID: String
         var networks: [String]
         var labels: [String: String]
+        /// Docker's `.State.StartedAt`: a new value at every start.
+        var startedAt = "start-0"
     }
 
     static let png = BotComputerGuestObserve.pngSignature + Data(repeating: 1, count: 16)
@@ -36,6 +38,11 @@ private final class ScriptedDockerDaemon: @unchecked Sendable {
     var screenDown = false
     /// Runs when a `docker stop` arrives, while its container is still running.
     var beforeStop: (() throws -> Void)?
+    /// No container resolves internet names: their DNS, fixed at create, went stale.
+    var dnsBroken = false
+    /// A container created now gets DNS that works.
+    var createRestoresDNS = true
+    private var starts = 0
 
     var launches: [[String]] { lock.withLock { recorded } }
     func forgetLaunches() { lock.withLock { recorded.removeAll() } }
@@ -73,6 +80,7 @@ private final class ScriptedDockerDaemon: @unchecked Sendable {
             }
             return Data()
         case "create":
+            if createRestoresDNS { dnsBroken = false }
             let name = value(after: "--name", in: args) ?? ""
             containers[name] = Container(
                 running: false,
@@ -82,7 +90,9 @@ private final class ScriptedDockerDaemon: @unchecked Sendable {
             )
             return Data(name.utf8)
         case "start":
+            starts += 1
             containers[last]?.running = true
+            containers[last]?.startedAt = "start-\(starts)"
             return Data()
         case "stop":
             try beforeStop?()
@@ -99,6 +109,8 @@ private final class ScriptedDockerDaemon: @unchecked Sendable {
             let exists = containers.keys.contains { last == "name=^/\($0)$" }
             return Data((exists ? "id\n" : "").utf8)
         case "exec":
+            // The name-resolution probe prints `ok` when the guest resolves.
+            if last == BotGuestDockerVM.resolutionProbeScript { return Data((dnsBroken ? "" : "ok").utf8) }
             // The screenshot; any other exec (the tools probe) prints nothing.
             guard args.contains("import") else { return Data() }
             if screenDown { throw BotComputerDockerError.provisioningFailed }
@@ -141,7 +153,7 @@ private final class ScriptedDockerDaemon: @unchecked Sendable {
         guard let container = containers[name] else { throw BotComputerDockerError.provisioningFailed }
         let labels = String(decoding: try JSONEncoder().encode(container.labels), as: UTF8.self)
         let networks = container.networks.map { $0 + "," }.joined()
-        return Data("\(container.running) \(container.imageID) 49152 \(networks) \(labels)\n\n".utf8)
+        return Data("\(container.running) \(container.imageID) 49152 \(networks) \(labels)\n\n\(container.startedAt)\n".utf8)
     }
 
     private func value(after flag: String, in args: [String]) -> String? {
@@ -222,6 +234,7 @@ final class BotGuestPrepareCallCountTests: XCTestCase {
         let daemon: ScriptedDockerDaemon
         let docker: BotComputerDockerCLI
         let service: BotComputerGuestService
+        let runs: BotVMRunRegistry
         let support: URL
         let recipe: URL
         let botID: BotID
@@ -259,22 +272,28 @@ final class BotGuestPrepareCallCountTests: XCTestCase {
             try JSONEncoder().encode(workspaces).write(to: manifest)
         }
         let docker = BotComputerDockerCLI(run: { try daemon.run($0) })
+        let runs = BotVMRunRegistry()
         let service = BotComputerGuestService(
             appSupport: support, docker: docker, recipeContext: recipe,
-            observeAttempts: 1, observeDelay: 0, vmRuns: BotVMRunRegistry()
+            observeAttempts: 1, observeDelay: 0, vmRuns: runs
         )
         return Guest(
-            daemon: daemon, docker: docker, service: service, support: support, recipe: recipe, botID: botID
+            daemon: daemon, docker: docker, service: service, runs: runs,
+            support: support, recipe: recipe, botID: botID
         )
     }
 
-    private func makeVM(_ guest: Guest, rememberingArchitecture: Bool = true) -> BotGuestDockerVM {
-        guard rememberingArchitecture else {
-            return BotGuestDockerVM(appSupport: guest.support, docker: guest.docker, service: guest.service)
-        }
-        return BotGuestDockerVM(
+    /// `macResolves` and `macResolvConf` stand for the Mac's own DNS: no test asks the real one.
+    private func makeVM(
+        _ guest: Guest,
+        rememberingArchitecture: Bool = true,
+        macResolves: Bool = true,
+        macResolvConf: @escaping @Sendable () -> String = { "nameserver 192.0.2.1\n" }
+    ) -> BotGuestDockerVM {
+        BotGuestDockerVM(
             appSupport: guest.support, docker: guest.docker, service: guest.service,
-            resolveExecutable: { "/usr/local/bin/docker" }
+            resolveExecutable: rememberingArchitecture ? { "/usr/local/bin/docker" } : nil,
+            hostResolves: { _ in macResolves }, hostResolvConf: macResolvConf
         )
     }
 
@@ -304,7 +323,7 @@ final class BotGuestPrepareCallCountTests: XCTestCase {
         // agent could start. The checks stay; Docker is asked fewer times.
         let guest = try makeRunningGuest()
         let vm = makeVM(guest, rememberingArchitecture: false)
-        try prepare(vm, guest) // the first prepare also probes the image's tools, once per container image
+        try prepare(vm, guest) // the first prepare also probes name resolution and the image's tools, once per container start and image
         guest.daemon.forgetLaunches()
 
         let prepared = try prepare(vm, guest)
@@ -399,6 +418,8 @@ final class BotGuestPrepareCallCountTests: XCTestCase {
             "image inspect", "inspect", "inspect", "network create", "network inspect",
             // `update` sets the always-on restart policy on older containers (2026-10-19).
             "image inspect", "inspect", "inspect", "update", "start", "screenshot", "inspect",
+            // A container that started again resolves names again before a run (2026-12-02).
+            "exec",
         ], "a stopped container is started and screenshotted, not recreated")
         guest.daemon.forgetLaunches()
         try prepare(vm, guest)
@@ -581,11 +602,11 @@ final class BotGuestPrepareCallCountTests: XCTestCase {
             "the deleted folder must not be bound again: \(creates)"
         )
         // The short check, then exactly what this send launched before (the
-        // last one is the tools probe of a new container).
+        // last two are the name-resolution and tools probes of a new container).
         XCTAssertEqual(verbs(guest), [
             "info", "image inspect", "inspect",
             "inspect", "image inspect", "inspect", "inspect", "network create", "network inspect",
-            "image inspect", "inspect", "rm", "create", "start", "screenshot", "inspect", "exec",
+            "image inspect", "inspect", "rm", "create", "start", "screenshot", "inspect", "exec", "exec",
         ])
         XCTAssertThrowsError(try BotGuestRunResolver.guestCwd(
             requestCwd: project.path, workspace: project.path, mounted: prepared.mountedWorkspaces
@@ -594,6 +615,129 @@ final class BotGuestPrepareCallCountTests: XCTestCase {
                 "this conversation's folder \(project.path) is not inside a folder mounted in the bot's Linux VM."
             ))
         }
+    }
+
+    // MARK: - Name resolution before a run
+
+    /// The engine restarted its VM: every container started again, and the
+    /// DNS each was created with no longer answers.
+    private func restartEngineWithStaleDNS(_ guest: Guest) {
+        guest.daemon.dnsBroken = true
+        guest.daemon.containers[guest.container]?.startedAt = "after-engine-restart"
+    }
+
+    func test_aGuestThatCannotResolveWhatTheMacResolves_isRecreatedBeforeItsRun() throws {
+        // WHY: a container's DNS is fixed when it is created. After Kiri's VM
+        // restarted with shared NAT off (the mode that works under a VPN) the
+        // Bot's running, current container resolved nothing: its agent could
+        // reach no provider and the send failed with "No Distill account can
+        // serve this model now". A new container gets the DNS that works now.
+        let guest = try makeRunningGuest()
+        let vm = makeVM(guest)
+        try prepare(vm, guest)
+        restartEngineWithStaleDNS(guest)
+        guest.daemon.forgetLaunches()
+
+        XCTAssertEqual(try prepare(vm, guest).container, guest.container)
+
+        let launched = verbs(guest)
+        for verb in ["rm", "create", "start", "screenshot"] {
+            XCTAssertTrue(launched.contains(verb), "a guest that resolves nothing must be recreated: \(launched)")
+        }
+        XCTAssertFalse(guest.daemon.dnsBroken)
+        guest.daemon.forgetLaunches()
+        try prepare(vm, guest)
+        XCTAssertEqual(verbs(guest), ["info", "image inspect", "inspect"], "it resolves again: the next send is short")
+    }
+
+    func test_aGuestThatStillResolvesNothingAfterBeingRecreated_failsTheSendNamingDNS() throws {
+        // WHY: when a new container does not help, the engine itself cannot
+        // resolve. The send must say so, not start an agent that then reports
+        // an account or quota problem that does not exist.
+        let guest = try makeRunningGuest()
+        let vm = makeVM(guest)
+        try prepare(vm, guest)
+        restartEngineWithStaleDNS(guest)
+        guest.daemon.createRestoresDNS = false
+        guest.daemon.forgetLaunches()
+
+        XCTAssertThrowsError(try prepare(vm, guest)) { error in
+            XCTAssertEqual(error as? DistillGuestLaunchError, .unavailable(BotGuestDockerVM.unresolvedNamesMessage))
+        }
+        XCTAssertEqual(guest.daemon.launches.filter { $0.first == "create" }.count, 1, "recreated once, never in a loop")
+    }
+
+    func test_whenTheMacCannotResolveEither_theGuestIsNotRecreated_andIsAskedAgainNextSend() throws {
+        // WHY: offline, nothing resolves anywhere. Recreating the container
+        // would end everything running in it for nothing; the run starts and
+        // fails as it would on the Mac. Not resolving is never remembered.
+        let guest = try makeRunningGuest()
+        let vm = makeVM(guest, macResolves: false)
+        try prepare(vm, guest)
+        restartEngineWithStaleDNS(guest)
+        guest.daemon.forgetLaunches()
+
+        XCTAssertEqual(try prepare(vm, guest).container, guest.container)
+
+        XCTAssertEqual(verbs(guest), ["info", "image inspect", "inspect", "exec"])
+        guest.daemon.forgetLaunches()
+        try prepare(vm, guest)
+        XCTAssertEqual(verbs(guest), ["info", "image inspect", "inspect", "exec"], "asked again while it does not resolve")
+    }
+
+    func test_aGuestAnotherConversationRunsIn_isNotRecreated_andTheSendNamesDNS() throws {
+        // WHY: recreating the container would kill the other conversation's
+        // agent. This send still must not start an agent that cannot reach
+        // its provider.
+        let guest = try makeRunningGuest()
+        let vm = makeVM(guest)
+        try prepare(vm, guest)
+        XCTAssertNil(guest.runs.tryBegin(botID: guest.botID, entry: .init(
+            threadID: AgentThreadID(), runID: AgentRunID(), title: "Other conversation", workspace: ""
+        )))
+        restartEngineWithStaleDNS(guest)
+        guest.daemon.forgetLaunches()
+
+        XCTAssertThrowsError(try prepare(vm, guest)) { error in
+            XCTAssertEqual(error as? DistillGuestLaunchError, .unavailable(BotGuestDockerVM.unresolvedNamesMessage))
+        }
+        let launched = verbs(guest)
+        XCTAssertFalse(launched.contains("rm") || launched.contains("create"), "\(launched)")
+    }
+
+    func test_nameResolutionIsAskedAgainOnlyAfterARestartAResolverChangeOrAFailedRun() throws {
+        // WHY (P1-02): asking on every send would be a fourth docker process.
+        // A guest's DNS only stops working when its container (or the engine
+        // under it) starts again or the Mac's network changes; a failed run
+        // asks again because it may be the first sign of anything else.
+        let guest = try makeRunningGuest()
+        let resolvConf = OSAllocatedUnfairLock(initialState: "nameserver 192.0.2.1\n")
+        let vm = makeVM(guest, macResolvConf: { resolvConf.withLock { $0 } })
+        try prepare(vm, guest)
+        let short = ["info", "image inspect", "inspect"]
+
+        guest.daemon.forgetLaunches()
+        try prepare(vm, guest)
+        XCTAssertEqual(verbs(guest), short, "nothing changed: not asked")
+
+        guest.daemon.containers[guest.container]?.startedAt = "started-again"
+        guest.daemon.forgetLaunches()
+        try prepare(vm, guest)
+        XCTAssertEqual(verbs(guest), short + ["exec"], "the container started again")
+
+        resolvConf.withLock { $0 = "nameserver 198.51.100.1\n" }
+        guest.daemon.forgetLaunches()
+        try prepare(vm, guest)
+        XCTAssertEqual(verbs(guest), short + ["exec"], "the Mac's resolvers changed")
+
+        vm.runFailed(container: guest.container)
+        guest.daemon.forgetLaunches()
+        try prepare(vm, guest)
+        XCTAssertEqual(verbs(guest), short + ["exec"], "a run failed")
+
+        guest.daemon.forgetLaunches()
+        try prepare(vm, guest)
+        XCTAssertEqual(verbs(guest), short, "resolving in this state: not asked again")
     }
 
     func test_aDaemonThatWentDownStillFailsAsDockerNotRunning_andNothingElseIsTried() throws {

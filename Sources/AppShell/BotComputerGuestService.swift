@@ -14,6 +14,8 @@ public struct BotComputerGuestReady: Equatable, Sendable {
     public var containerID: String
     public var imageReference: String
     public var capturedPNG: Data
+    /// Docker's `.State.StartedAt` of the container, as `BotComputerContainerInspect` has it.
+    public var startedAt: String = ""
 }
 
 /// Secret-free projection used by paired clients. The noVNC loopback URL and
@@ -218,8 +220,14 @@ public final class BotComputerGuestService: @unchecked Sendable {
     /// `requestingThreadID` is the thread whose own run provisions the guest
     /// before starting in it; that run holding the bot does not keep an
     /// outdated container. nil treats any run holding the bot as another's.
-    public func provision(botID: BotID, requestingThreadID: AgentThreadID? = nil) throws -> BotComputerGuestReady {
-        try provision(botID: botID, keeping: [], requestingThreadID: requestingThreadID, contextualNetworkPolicy: false)
+    /// `replacing` recreates a container that is current too, for one whose
+    /// network settings (fixed when it was created) stopped working; it is
+    /// still kept while another run holds the bot.
+    public func provision(
+        botID: BotID, requestingThreadID: AgentThreadID? = nil, replacing: Bool = false
+    ) throws -> BotComputerGuestReady {
+        try provision(botID: botID, keeping: [], requestingThreadID: requestingThreadID,
+                      contextualNetworkPolicy: false, replacing: replacing)
     }
 
     public func provision(
@@ -284,7 +292,8 @@ public final class BotComputerGuestService: @unchecked Sendable {
         keeping: Set<String>,
         requestingThreadID: AgentThreadID?,
         contextualNetworkPolicy: Bool = false,
-        sharedVirtualMachine: Bool = false
+        sharedVirtualMachine: Bool = false,
+        replacing: Bool = false
     ) throws -> BotComputerGuestReady {
         Self.noteActivity(botID: botID)
         let home = try BotGuestHome.ensure(appSupport: appSupport, botID: botID)
@@ -307,7 +316,7 @@ public final class BotComputerGuestService: @unchecked Sendable {
             if contextualNetworkPolicy == policyLabel, networkMatches(existing, network: network),
                currentWorkspacesLabel(existing) == BotComputerGuestSpec.workspacesLabel(workspaces),
                heldByAnotherRun(botID: botID, requestingThreadID: requestingThreadID)
-                || (imageMatches(existing, tag: image) && runtimeIsCurrent(existing)) {
+                || (!replacing && imageMatches(existing, tag: image) && runtimeIsCurrent(existing)) {
                 // Containers made before `--restart unless-stopped` keep Docker's default policy.
                 do {
                     try docker.update(name: name, restartPolicy: "unless-stopped")
@@ -1126,7 +1135,8 @@ public final class BotComputerGuestService: @unchecked Sendable {
             resumed: resumed,
             containerID: name,
             imageReference: inspect.imageID,
-            capturedPNG: png
+            capturedPNG: png,
+            startedAt: inspect.startedAt
         )
         stateLock.withLock {
             _lastReady = ready

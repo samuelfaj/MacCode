@@ -1913,6 +1913,8 @@ final class BotComputerGuestServiceTests: XCTestCase {
         var probes = 0
         var probeAnswer = "git wmctrl "
         fake.execOutput = { command in
+            // The guest resolves names; this test is about the tools probe.
+            if command.last == BotGuestDockerVM.resolutionProbeScript { return Data("ok".utf8) }
             guard command.first == "sh", command.last == BotGuestDockerVM.toolsProbeScript else { return nil }
             probes += 1
             return Data(probeAnswer.utf8)
@@ -1922,7 +1924,10 @@ final class BotComputerGuestServiceTests: XCTestCase {
             recipeContext: AppShellResourceBundle.computerGuestRecipeURL(),
             observeAttempts: 1, observeDelay: 0
         )
-        let vm = BotGuestDockerVM(appSupport: support, docker: fake, service: service)
+        let vm = BotGuestDockerVM(
+            appSupport: support, docker: fake, service: service,
+            hostResolves: { _ in false }, hostResolvConf: { "" }
+        )
         let botID = BotID()
         XCTAssertThrowsError(try vm.prepare(
             botID: botID, threadID: AgentThreadID(), workspace: nil, registeredWorkspaces: []

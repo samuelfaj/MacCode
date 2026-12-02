@@ -27,6 +27,13 @@ protocol BotGuestVMPreparing: Sendable {
         workspace: String?,
         registeredWorkspaces: Set<String>
     ) throws -> BotGuestVM
+    /// A run in `container` failed: what `prepare` remembers having verified
+    /// about it is verified again on the next run.
+    func runFailed(container: String)
+}
+
+extension BotGuestVMPreparing {
+    func runFailed(container: String) {}
 }
 
 /// Decides and prepares, per Distill run, whether it runs inside its bot's
@@ -510,8 +517,9 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
                 guestCommand: guestCommand,
                 envFileURL: envFile,
                 lease: nil,
-                teardown: { [weak self] _ in
+                teardown: { [weak self] status in
                     heartbeat.stop()
+                    if status == .failed { vmPreparer.runFailed(container: vm.container) }
                     if !delegated { self?.forgetPlan(runID: runID) }
                     mirror.end(runID: runID)
                     gateway.revoke(runID: runID)
@@ -852,17 +860,34 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
     /// Container name → image whose tools passed the probe. Tools come from
     /// the image, so a container keeps its result until it is recreated.
     private var probedImages: [String: String] = [:]
+    /// Container name → the state it resolved names in. Its DNS can only
+    /// break when one of these changes, so it is probed again only then.
+    private var resolutionProofs: [String: ResolutionProof] = [:]
     private let resolveExecutable: (@Sendable () throws -> String)?
+    private let hostResolves: @Sendable (String) -> Bool
+    private let hostResolvConf: @Sendable () -> String
+
+    private struct ResolutionProof: Equatable {
+        var startedAt: String
+        var hostResolvConf: String
+    }
+
     init(
         appSupport: URL,
         docker: any BotComputerDockerClienting,
         service: BotComputerGuestService,
-        resolveExecutable: (@Sendable () throws -> String)? = nil
+        resolveExecutable: (@Sendable () throws -> String)? = nil,
+        hostResolves: @escaping @Sendable (String) -> Bool = BotGuestDockerVM.macResolves,
+        hostResolvConf: @escaping @Sendable () -> String = {
+            (try? String(contentsOfFile: "/etc/resolv.conf", encoding: .utf8)) ?? ""
+        }
     ) {
         self.appSupport = appSupport
         self.docker = docker
         self.service = service
         self.resolveExecutable = resolveExecutable
+        self.hostResolves = hostResolves
+        self.hostResolvConf = hostResolvConf
     }
 
     func prepare(
@@ -873,9 +898,10 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
     ) throws -> BotGuestVM {
         _ = try resolveExecutable?()
         let arch = try dockerArchitecture()
-        let container: String
-        let image: String
-        let recreated: Bool
+        var container: String
+        var image: String
+        var recreated: Bool
+        var startedAt: String
         if let running = try? service.runningCurrentContainer(
             botID: botID, workspace: workspace,
             registered: registeredWorkspaces, requestingThreadID: threadID, contextualNetworkPolicy: false
@@ -883,6 +909,7 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
             container = BotComputerGuestSpec.containerName(botID: botID)
             image = running.imageID
             recreated = false
+            startedAt = running.startedAt
         } else {
             // Anything but running and current takes the path every send took
             // before. It starts with `docker info`, which is what names a
@@ -899,6 +926,35 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
             container = ready.containerID
             image = ready.imageReference
             recreated = !ready.resumed
+            startedAt = ready.startedAt
+        }
+        let hostResolvers = hostResolvConf()
+        if lock.withLock({ resolutionProofs[container] })
+            != ResolutionProof(startedAt: startedAt, hostResolvConf: hostResolvers) {
+            var resolved = try namesResolve(in: container)
+            // When the Mac cannot resolve the name either, the guest's DNS is
+            // not what is broken and the container is left alone.
+            if !resolved, hostResolves(Self.resolutionProbeHost) {
+                // A container this call created already has current DNS.
+                if !recreated {
+                    guestResolverLog.error("bot.guest.dns.replacing container=\(container, privacy: .public)")
+                    let ready = try service.provision(botID: botID, requestingThreadID: threadID, replacing: true)
+                    container = ready.containerID
+                    image = ready.imageReference
+                    recreated = !ready.resumed
+                    startedAt = ready.startedAt
+                    resolved = try recreated && namesResolve(in: container)
+                }
+                guard resolved else {
+                    guestResolverLog.error("bot.guest.dns.unresolved container=\(container, privacy: .public)")
+                    throw DistillGuestLaunchError.unavailable(Self.unresolvedNamesMessage)
+                }
+            }
+            if resolved {
+                lock.withLock {
+                    resolutionProofs[container] = ResolutionProof(startedAt: startedAt, hostResolvConf: hostResolvers)
+                }
+            }
         }
         try checkTools(container: container, image: image, recreated: recreated)
         let manifest = BotComputerGuestSpec.workspacesURL(appSupport: appSupport, botID: botID)
@@ -913,6 +969,57 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
             throw DistillGuestLaunchError.unavailable(L("Docker did not report its CPU architecture."))
         }
         return arch
+    }
+
+    func runFailed(container: String) {
+        lock.withLock { resolutionProofs[container] = nil }
+    }
+
+    /// The name a guest must resolve before a run, when the Mac resolves it.
+    /// A container's DNS is fixed when it is created and stops working when
+    /// the engine's networking mode, a VPN or the Mac's network changes after
+    /// that. Its agent then cannot reach any provider, which Distill reports
+    /// as no account being able to serve the model. A guest that does not
+    /// resolve the name is recreated, which gives it the DNS that works now.
+    static let resolutionProbeHost = "github.com"
+    static var unresolvedNamesMessage: String {
+        L("the bot's Linux VM cannot resolve internet names (DNS) that this Mac resolves. Restart the Docker engine (Docker Desktop, OrbStack or Kiri), then send again.")
+    }
+    /// Prints `ok` when the guest resolves the host within 6 s, and when its
+    /// image has no `getent` or `timeout` to ask with (a missing tool is not
+    /// broken DNS). Exits 0 either way. 6 s: Docker gives one resolver that
+    /// does not answer about 4 s before it asks the next, and the guest's own
+    /// lookups give up after 5 s.
+    static let resolutionProbeScript =
+        "if ! command -v getent >/dev/null 2>&1 || ! command -v timeout >/dev/null 2>&1 "
+        + "|| timeout 6 getent ahostsv4 \(resolutionProbeHost) >/dev/null 2>&1; then printf ok; fi"
+
+    private func namesResolve(in container: String) throws -> Bool {
+        let output = try docker.exec(
+            name: container,
+            command: ["sh", "-c", Self.resolutionProbeScript],
+            user: BotComputerGuestSpec.agentUser,
+            detach: false
+        )
+        return String(decoding: output, as: UTF8.self) == "ok"
+    }
+
+    /// Whether this Mac resolves `host` within 5 s; a lookup that hangs counts as no.
+    static func macResolves(_ host: String) -> Bool {
+        let resolved = OSAllocatedUnfairLock(initialState: false)
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            var hints = addrinfo()
+            hints.ai_family = AF_INET
+            hints.ai_socktype = SOCK_STREAM
+            var result: UnsafeMutablePointer<addrinfo>?
+            if getaddrinfo(host, nil, &hints, &result) == 0 {
+                freeaddrinfo(result)
+                resolved.withLock { $0 = true }
+            }
+            done.signal()
+        }
+        return done.wait(timeout: .now() + 5) == .success && resolved.withLock { $0 }
     }
 
     static let toolsProbeScript =
@@ -936,7 +1043,7 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
             .split(separator: " ").map(String.init).filter { !$0.isEmpty }
         guard missing.isEmpty else {
             throw DistillGuestLaunchError.unavailable(
-                "the bot's Linux image lacks \(missing.joined(separator: ", ")). "
+                L("the bot's Linux image lacks %1$@.", missing.joined(separator: ", ")) + " "
                     + L("Add them to the bot's Dockerfile, or restore the default one, and rebuild.")
             )
         }
