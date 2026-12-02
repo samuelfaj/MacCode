@@ -6,7 +6,7 @@ import XCTest
 @testable import SocketServer
 
 /// In-memory relay socket; whatever one side sends is delivered to `peer`.
-private final class MemorySocket: RelayWebSocket, @unchecked Sendable {
+private final class MemorySocket: RelayWebSocket, RelayCloseCodeReporting, @unchecked Sendable {
     private let lock = NSLock()
     private var queue: [RelayMessage] = []
     private var waiters: [CheckedContinuation<RelayMessage, Error>] = []
@@ -357,6 +357,51 @@ final class RelayHostClientTests: XCTestCase {
         XCTAssertEqual(RelayHostClient.reconnectDelay(opened: false, failures: 9, roll: 0.5), 15, accuracy: 1e-9)
         XCTAssertEqual(RelayHostClient.reconnectDelay(opened: false, failures: 1, roll: 0), 0.8, accuracy: 1e-9)
         XCTAssertEqual(RelayHostClient.reconnectDelay(opened: false, failures: 1, roll: 1), 1.2, accuracy: 1e-9)
+    }
+
+    func testReplacedHostDoesNotReclaimItsRegistrationOnWakeOrTokenRefresh() async throws {
+        let server = DirectHTTPServer(
+            port: UInt16.random(in: 44_001...54_000), loopbackOnly: true,
+            dispatcher: JSONRPCDispatcher(router: FakeRouter()), auth: RelayTestAuth(),
+            serverId: serverId, bootEpoch: 1
+        )
+        let firstAttempts = AttemptCounter()
+        let key = Key()
+        let (firstClient, firstRelay) = MemorySocket.pair()
+        let (secondClient, secondRelay) = MemorySocket.pair()
+        func host(_ open: @escaping @Sendable () -> MemorySocket) -> RelayHostClient {
+            RelayHostClient(server: server, relayBase: URL(string: "wss://relay.test")!, serverId: serverId,
+                            hostStatic: key, accessToken: { "account-token" }, trustedDeviceForRelayKey: { _ in nil },
+                            webSocketFactory: { _ in open() })
+        }
+        let first = host {
+            firstAttempts.increment()
+            if firstAttempts.value > 1 { secondRelay.close(code: 4001) }
+            return firstClient
+        }
+        let second = host {
+            firstRelay.close(code: 4001)
+            return secondClient
+        }
+        defer { first.stop(); second.stop() }
+
+        first.start()
+        try await firstRelay.sendText(#"{"type":"hello","mux":1}"#)
+        for _ in 0..<100 where !first.isConnected { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(first.isConnected)
+
+        second.start()
+        try await secondRelay.sendText(#"{"type":"hello","mux":1}"#)
+        for _ in 0..<100 where first.isConnected || !second.isConnected {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertFalse(first.isConnected)
+        XCTAssertTrue(second.isConnected)
+        first.reconnectNow()
+        first.accountChanged()
+        try await Task.sleep(nanoseconds: 600_000_000)
+        XCTAssertEqual(firstAttempts.value, 1, "the displaced Mac must not evict the winner by registering again")
+        XCTAssertTrue(second.isConnected)
     }
 
     func testReconnectNowSkipsPendingBackoffWait() async throws {
@@ -832,5 +877,48 @@ final class RelayHostClientTests: XCTestCase {
             responderStaticPublicKey: rig.hostKey.publicKey.rawRepresentation, serverId: serverId)
         for _ in 0..<300 where socket.closedCode == nil { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(socket.closedCode, 4401)
+    }
+
+    func testInnerMuxOutboundQueue_shortStreamProgressesWhileBulkStreamHoldsItsShare() {
+        // WHY: a bulk download at its fair share must not pause a stream with a
+        // short response; the single writer takes one frame per stream per turn.
+        let queue = RelayInnerOutboundQueue()
+        let activeStreams = 2
+        var bulkFrames = 0
+        while !queue.isSaturated(stream: 1, activeStreams: activeStreams), bulkFrames < 10_000 {
+            queue.enqueue(
+                Data(repeating: UInt8(bulkFrames % 251), count: 32 * 1_024),
+                stream: 1
+            )
+            bulkFrames += 1
+        }
+        XCTAssertTrue(queue.isSaturated(stream: 1, activeStreams: activeStreams),
+                      "the bulk stream must stop reading at its fair share")
+        XCTAssertFalse(queue.isSaturated(stream: 2, activeStreams: activeStreams),
+                       "a stream without queued bytes must keep reading")
+        queue.enqueue(Data("short-response".utf8), stream: 2)
+        XCTAssertFalse(queue.isSaturated(stream: 2, activeStreams: activeStreams))
+        XCTAssertEqual(queue.dequeue(), Data(repeating: 0, count: 32 * 1_024))
+        XCTAssertEqual(queue.dequeue(), Data("short-response".utf8),
+                       "the short response follows one bulk frame, not the whole backlog")
+    }
+
+    func testInnerMuxOutboundQueue_preservesPerStreamOrderAndControlPriority() {
+        // WHY: fair scheduling must not reorder one stream's bytes, and a
+        // rejected OPEN's CLOSE may pass unrelated stream queues.
+        let queue = RelayInnerOutboundQueue()
+        XCTAssertTrue(queue.enqueue(Data([0x01]), stream: 7))
+        XCTAssertFalse(
+            queue.enqueue(Data([0x02]), stream: 7),
+            "a burst must share one writer wakeup instead of queuing a token per frame"
+        )
+        queue.beginDrain()
+        XCTAssertTrue(queue.enqueue(Data([0x03]), stream: 8))
+        XCTAssertFalse(queue.enqueueControl(Data([0x09])), "control shares the pending writer wakeup")
+        XCTAssertEqual(queue.dequeue(), Data([0x09]))
+        XCTAssertEqual(queue.dequeue(), Data([0x01]))
+        XCTAssertEqual(queue.dequeue(), Data([0x03]))
+        XCTAssertEqual(queue.dequeue(), Data([0x02]))
+        XCTAssertNil(queue.dequeue())
     }
 }

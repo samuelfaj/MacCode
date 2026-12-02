@@ -26,6 +26,9 @@ public enum SnapshotChunkSizePolicy {
     public static let maximumCachedTransfers = 8
     public static let maximumCachedBytes = 16 * 1_024 * 1_024
     public static let defaultTTLNanoseconds: UInt64 = 120_000_000_000
+    /// Retry window for an identical commit whose response was lost. The
+    /// receipt only replays that commit; it never re-adopts the transfer.
+    public static let commitReceiptTTLNanoseconds: UInt64 = 120_000_000_000
     /// Mirrors client adaptive step sizes so host negotiation stays aligned.
     public static let increaseStepBytes = 16 * 1_024
     public static let decreaseStepBytes = 16 * 1_024
@@ -147,6 +150,14 @@ struct SnapshotChunkInsertResult: Sendable {
     let releasedReservations: [SnapshotChunkTransferRecord]
 }
 
+/// Commit outcome: a fresh acceptance or the receipt of an identical retry.
+/// A replay is authorized by the same owner, transfer, snapshot and digest;
+/// it publishes the earlier sequence without adopting anything a second time.
+enum SnapshotChunkCommitOutcome: Sendable {
+    case committed(SnapshotChunkTransferRecord)
+    case replayed(transferId: String, snapshotId: String, sequence: Int64)
+}
+
 /// Pure split/digest helpers — shared by production cache and unit tests.
 public enum SnapshotChunkCodec {
     /// Lowercase SHA-256 hex. Nibble table avoids per-byte `String(format:)` on
@@ -253,22 +264,36 @@ struct SnapshotChunkTransferRecord: Sendable {
 public final class SnapshotChunkTransferCache: @unchecked Sendable {
     public typealias ClockNanoseconds = () -> UInt64
 
+    /// Short-lived proof of one accepted commit. Bounded by `maxTransfers`
+    /// and by its own expiry; it never keeps the frame bytes.
+    private struct CommitReceipt {
+        let ownerFingerprint: String
+        let snapshotId: String
+        let digest: String
+        let sequence: Int64
+        let expiresAtNanoseconds: UInt64
+    }
+
     private let lock = NSLock()
     private var transfers: [String: SnapshotChunkTransferRecord] = [:]
+    private var commitReceipts: [String: CommitReceipt] = [:]
     private var totalCachedBytes = 0
     private let clock: ClockNanoseconds
     private let ttlNanoseconds: UInt64
+    private let commitReceiptTTLNanoseconds: UInt64
     private let maxTransfers: Int
     private let maxCachedBytes: Int
 
     public init(
         clock: @escaping ClockNanoseconds = { DispatchTime.now().uptimeNanoseconds },
         ttlNanoseconds: UInt64 = SnapshotChunkSizePolicy.defaultTTLNanoseconds,
+        commitReceiptTTLNanoseconds: UInt64 = SnapshotChunkSizePolicy.commitReceiptTTLNanoseconds,
         maxTransfers: Int = SnapshotChunkSizePolicy.maximumCachedTransfers,
         maxCachedBytes: Int = SnapshotChunkSizePolicy.maximumCachedBytes
     ) {
         self.clock = clock
         self.ttlNanoseconds = ttlNanoseconds
+        self.commitReceiptTTLNanoseconds = commitReceiptTTLNanoseconds
         self.maxTransfers = max(1, maxTransfers)
         self.maxCachedBytes = max(SnapshotChunkSizePolicy.maximumTotalBytes, maxCachedBytes)
     }
@@ -358,12 +383,17 @@ public final class SnapshotChunkTransferCache: @unchecked Sendable {
         chunkIndex: Int,
         ownerFingerprint: String
     ) throws -> SnapshotChunkResponse {
-        lock.lock(); defer { lock.unlock() }
+        // Validate owner, expiry and index under the lock, but retain only the
+        // immutable slice. Base64 encoding runs outside the critical section so
+        // one large chunk does not serialize every other fetch, including
+        // another phone's fetches against the same cache.
+        lock.lock()
         let now = clock()
         // Resolve the requested transfer first so expiry is distinguishable from
         // unknown, then sweep other expired entries for deterministic cleanup.
         guard let record = transfers[transferId] else {
             _ = evictExpiredLocked(now: now)
+            lock.unlock()
             throw SnapshotChunkTransferFailure.transferUnknown
         }
         if now >= record.expiresAtNanoseconds {
@@ -371,20 +401,40 @@ public final class SnapshotChunkTransferCache: @unchecked Sendable {
             let matches = record.ownerFingerprint == ownerFingerprint
             _ = removeLocked(transferId: transferId)
             _ = evictExpiredLocked(now: now)
+            lock.unlock()
             throw matches
                 ? SnapshotChunkTransferFailure.transferExpired
                 : SnapshotChunkTransferFailure.identityMismatch
         }
         _ = evictExpiredLocked(now: now)
         guard record.ownerFingerprint == ownerFingerprint else {
+            lock.unlock()
             throw SnapshotChunkTransferFailure.identityMismatch
         }
         // Re-read after sweep in case concurrent cleanup removed it (single-threaded
         // lock makes this a pure defensive re-check).
         guard let live = transfers[transferId] else {
+            lock.unlock()
             throw SnapshotChunkTransferFailure.transferUnknown
         }
-        return try live.chunkResponse(index: chunkIndex)
+        guard live.chunks.indices.contains(chunkIndex) else {
+            lock.unlock()
+            throw SnapshotChunkTransferFailure.chunkOutOfRange
+        }
+        let payload = live.chunks[chunkIndex]
+        let byteOffset = SnapshotChunkTransferRecord.byteOffset(
+            forChunkIndex: chunkIndex,
+            chunkBytes: live.chunkBytes
+        )
+        lock.unlock()
+
+        return SnapshotChunkResponse(
+            transferId: transferId,
+            chunkIndex: chunkIndex,
+            byteOffset: byteOffset,
+            byteCount: payload.count,
+            payloadBase64: payload.base64EncodedString()
+        )
     }
 
     /// Atomically validate + remove a transfer for `sync.snapshot.commit`.
@@ -392,16 +442,30 @@ public final class SnapshotChunkTransferCache: @unchecked Sendable {
     /// Connection/host/boot and WS watermarks are not preconditions.
     /// On success the caller may publish sequence metadata; mismatch leaves the
     /// transfer in place; expiry removes it.
+    ///
+    /// A retry that repeats the exact accepted identity returns the earlier
+    /// result (a `replayed` receipt) instead of `transferUnknown`, so losing
+    /// only the commit response does not force a new baseline. The receipt
+    /// keeps no frame bytes and expires on its own short TTL.
     func takeForCommit(
         transferId: String,
         snapshotId: String,
         digest: String,
         ownerFingerprint: String
-    ) throws -> SnapshotChunkTransferRecord {
+    ) throws -> SnapshotChunkCommitOutcome {
         lock.lock(); defer { lock.unlock() }
         let now = clock()
         guard let record = transfers[transferId] else {
             _ = evictExpiredLocked(now: now)
+            if let replay = try replayLocked(
+                transferId: transferId,
+                snapshotId: snapshotId,
+                digest: digest,
+                ownerFingerprint: ownerFingerprint,
+                now: now
+            ) {
+                return replay
+            }
             throw SnapshotChunkTransferFailure.transferUnknown
         }
         if now >= record.expiresAtNanoseconds {
@@ -423,7 +487,18 @@ public final class SnapshotChunkTransferCache: @unchecked Sendable {
         guard let taken = removeLocked(transferId: transferId) else {
             throw SnapshotChunkTransferFailure.transferUnknown
         }
-        return taken
+        recordReceiptLocked(
+            CommitReceipt(
+                ownerFingerprint: ownerFingerprint,
+                snapshotId: taken.snapshotId,
+                digest: taken.digest,
+                sequence: taken.sequence,
+                expiresAtNanoseconds: now &+ commitReceiptTTLNanoseconds
+            ),
+            transferId: transferId,
+            now: now
+        )
+        return .committed(taken)
     }
 
     @discardableResult
@@ -435,7 +510,52 @@ public final class SnapshotChunkTransferCache: @unchecked Sendable {
     func removeAllForTests() {
         lock.lock(); defer { lock.unlock() }
         transfers.removeAll()
+        commitReceipts.removeAll()
         totalCachedBytes = 0
+    }
+
+    /// Exact-identity replay only: same owner, transfer, snapshot and digest.
+    /// Any divergence is refused as before. An expired receipt reads as unknown.
+    private func replayLocked(
+        transferId: String,
+        snapshotId: String,
+        digest: String,
+        ownerFingerprint: String,
+        now: UInt64
+    ) throws -> SnapshotChunkCommitOutcome? {
+        guard let receipt = commitReceipts[transferId] else { return nil }
+        guard now < receipt.expiresAtNanoseconds else {
+            commitReceipts[transferId] = nil
+            return nil
+        }
+        guard receipt.ownerFingerprint == ownerFingerprint else {
+            throw SnapshotChunkTransferFailure.identityMismatch
+        }
+        let normalizedDigest = digest == receipt.digest ? digest : digest.lowercased()
+        guard receipt.snapshotId == snapshotId,
+              receipt.digest == normalizedDigest else {
+            throw SnapshotChunkTransferFailure.commitMismatch
+        }
+        return .replayed(
+            transferId: transferId,
+            snapshotId: receipt.snapshotId,
+            sequence: receipt.sequence
+        )
+    }
+
+    private func recordReceiptLocked(
+        _ receipt: CommitReceipt,
+        transferId: String,
+        now: UInt64
+    ) {
+        commitReceipts = commitReceipts.filter { now < $0.value.expiresAtNanoseconds }
+        while commitReceipts.count >= maxTransfers {
+            guard let oldest = commitReceipts.min(by: {
+                $0.value.expiresAtNanoseconds < $1.value.expiresAtNanoseconds
+            }) else { break }
+            commitReceipts[oldest.key] = nil
+        }
+        commitReceipts[transferId] = receipt
     }
 
     @discardableResult

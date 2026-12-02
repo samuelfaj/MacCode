@@ -1113,10 +1113,13 @@ final class GrokACPAdapterTests: ProviderProcessTestCase {
         let gate = DispatchSemaphore(value: 0)
         adapter.beforeCancelWriteForTesting = { gate.wait() }
         let box = GrokACPEventBox()
-        let handle = try await adapter.startSession(makeRequest()) { box.append($0) }
+        let request = makeRequest()
+        _ = try await adapter.startSession(request) { box.append($0) }
         try await Task.sleep(nanoseconds: 50_000_000)
         let started = Date()
-        handle.cancel()
+        XCTAssertFalse(adapter.interruptTurn(threadId: request.threadId, ifCurrent: AgentRunID()),
+                       "An alert from an earlier run must not reserve cancellation for this turn")
+        XCTAssertTrue(adapter.interruptTurn(threadId: request.threadId, ifCurrent: request.runId))
         XCTAssertLessThan(Date().timeIntervalSince(started), 0.1)
         gate.signal()
         let finished = try await box.waitFinished(timeout: 3)

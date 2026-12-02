@@ -18,6 +18,33 @@ final class TitioNoticeContextBox: @unchecked Sendable {
     }
 }
 
+/// Settings source shared by the notice hooks. `SettingsStore` caches per
+/// instance and invalidates only the writer, so a save made through any other
+/// instance is picked up here only when the process-wide revision moves.
+final class TitioNoticeSettingsReader: @unchecked Sendable {
+    private let lock = NSLock()
+    private let store: SettingsStore
+    private var revision: UInt64
+    private var cached: AppSettings
+
+    init(store: SettingsStore) {
+        self.store = store
+        self.revision = SettingsStore.revision
+        self.cached = store.load()
+    }
+
+    func current() -> AppSettings {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = SettingsStore.revision
+        if now != revision {
+            cached = store.reload()
+            revision = now
+        }
+        return cached
+    }
+}
+
 /// The §16 language inputs: the user's recent messages in any Titio
 /// conversation (newest first) and recent card labels (a card tap is stored
 /// as a user row with its label), read off the MainActor for each voice call.
@@ -68,7 +95,7 @@ extension AppContext {
     ) -> TitioNoticeHooks {
         let language = TitioLanguageInputSource(botStore: botStore, messageRepo: messageRepo, notices: TitioNoticeRepository(db: db))
         let bindings = BotAttentionPushBindingStore(db: db)
-        let settings = SettingsStore(db: db)
+        let settings = TitioNoticeSettingsReader(store: SettingsStore(db: db))
         return TitioNoticeHooks(
             resolveInbox: { lang in
                 await MainActor.run { box.context?.router?.resolveTitioInbox(language: lang) }
@@ -121,11 +148,11 @@ extension AppContext {
                 }
             },
             postBanner: { content in
-                SystemNotifier.shared.post(content, settings: settings.load())
+                SystemNotifier.shared.post(content, settings: settings.current())
             },
             deliverPush: { content in
                 guard bridge.hasAlertPushTarget else { return true }
-                return await bridge.deliver(content.withSound(settings.load().notificationSoundEnabled))
+                return await bridge.deliver(content.withSound(settings.current().notificationSoundEnabled))
             },
             pushBinding: {
                 TitioNoticePushBinding(profileID: bindings.unique(hostID: hostID)?.profileID, hostID: hostID)
@@ -574,7 +601,8 @@ extension AppContext {
                 threadId: threadUUID.uuidString, runId: runUUID.uuidString,
                 workspaceId: inputs.chrome?.workspaceId?.value.uuidString,
                 title: inputs.chrome?.title, phase: status,
-                isNestedWorker: inputs.isNestedWorker, finalMessageId: inputs.finalMessageId
+                isNestedWorker: inputs.isNestedWorker, finalMessageId: inputs.finalMessageId,
+                eventSeq: event.seq
             ) else { return true }
             _ = ingestTitioRunOutcome(threadId: thread, runId: run, status: status,
                 workspaceId: inputs.chrome?.workspaceId, threadTitle: inputs.chrome?.title,

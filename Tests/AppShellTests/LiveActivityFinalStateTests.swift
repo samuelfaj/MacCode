@@ -81,13 +81,15 @@ final class LiveActivityFinalStateTests: XCTestCase {
 
     // WHY: with Titio on, the card used to end as completed/"success" whatever
     // the run did, so a failed Bot or agent run looked fine on the Lock Screen.
-    // A user's own stop is not an error and still ends as completed.
+    // A user's own stop is not an error, but it is not a success either: the v1
+    // mapping and the iOS local snapshot both end it as failed/"Stopped" with
+    // the interrupted pet.
     func testTitioCardEndsWithTheRunsFailure() async {
         for (status, phase, pet) in [
             (AgentRunStatus.failed, PrivateLiveActivityProjectionPhase.failed, "failed"),
             (.interrupted, .failed, "failed"),
             (.completed, .completed, "success"),
-            (.cancelled, .completed, "success"),
+            (.cancelled, .failed, "interrupted"),
         ] {
             let recorder = Recorder()
             let sync = coordinator(recorder)
@@ -101,6 +103,36 @@ final class LiveActivityFinalStateTests: XCTestCase {
             XCTAssertEqual(recorder.deliveries.map(\.event), [.start, .end], "\(status)")
             XCTAssertEqual(end?.projection.phase, phase, "\(status)")
             XCTAssertEqual(end?.projection.petState, pet, "\(status)")
+        }
+    }
+
+    // WHY: stopping the last run used to read as "success" with Titio on and as
+    // "Failed" without it, while the local path says "Stopped". The end retry
+    // must not change that either.
+    func testCancelledRunEndsAsStoppedWithoutASuccessIndicator() async {
+        for withTitio in [true, false] {
+            let recorder = Recorder(failFirstEnds: 1)
+            let sync = coordinator(recorder)
+            if withTitio {
+                sync.submitTitio(TitioInboxSnapshot(botID: BotID(), conversationID: BotConversationID(), threadID: AgentThreadID(),
+                    unreadCount: 0, openDecisions: 0, lastPreview: nil, lastAt: nil))
+            }
+            sync.submit(run, cause: .started, now: Date(timeIntervalSince1970: 700))
+            sync.submit(ActiveRunProjection(runs: []), cause: .finished(.cancelled), now: Date(timeIntervalSince1970: 701))
+            await sync.flush()
+            XCTAssertEqual(recorder.deliveries.map(\.event), [.start], "titio=\(withTitio)")
+
+            sync.submitHeartbeat(now: Date(timeIntervalSince1970: 730))
+            await sync.flush()
+
+            let end = recorder.deliveries.last
+            XCTAssertEqual(end?.event, .end, "titio=\(withTitio)")
+            XCTAssertEqual(end?.projection.statusLine, "Stopped", "titio=\(withTitio)")
+            XCTAssertEqual(end?.projection.phase, .failed, "titio=\(withTitio)")
+            XCTAssertNotEqual(end?.projection.petState, "success", "titio=\(withTitio)")
+            if withTitio {
+                XCTAssertEqual(end?.projection.petState, "interrupted", "titio=\(withTitio)")
+            }
         }
     }
 }

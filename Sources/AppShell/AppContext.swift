@@ -97,6 +97,22 @@ public final class AppContext {
         weak var value: AppContext?
     }
 
+    /// Rejects a projection captured before a newer one was already forwarded.
+    /// The coordinator can capture a finish, then a start captures and publishes
+    /// first; without this fence the old empty finish would overwrite the new run.
+    private final class ProjectionOrderGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lastSequence: UInt64 = 0
+
+        func accepts(_ sequence: UInt64) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard sequence >= lastSequence else { return false }
+            lastSequence = sequence
+            return true
+        }
+    }
+
     /// Single source of truth for constructing the `.claude` provider adapter
     /// from the resolved engine, so init and the Settings live-swap can never
     /// diverge. `.cli` is the dependency-minimal default; `.sdk` is the advanced
@@ -851,7 +867,9 @@ public final class AppContext {
             }
         }
         let liveActivitySyncCoordinator = self.liveActivitySyncCoordinator
-        coordinator.onActiveRunProjectionChanged = { [weak contextReference] projection, cause in
+        let projectionOrderGate = ProjectionOrderGate()
+        coordinator.onActiveRunProjectionChanged = { [weak contextReference, projectionOrderGate] projection, cause in
+            guard projectionOrderGate.accepts(projection.sequence) else { return }
             let syncCause: LiveActivitySyncCause
             switch cause {
             case .started:
@@ -1296,9 +1314,17 @@ public final class AppContext {
                         await self?.router?.handOffBotVM(botID: nextWaiting.botID, to: nextWaiting.threadID)
                     }
                 }
-                let kind: RemoteCodeEventKind = status == .completed
-                    ? .agentRunCompleted
-                    : .agentRunFailed
+                let kind: RemoteCodeEventKind
+                switch status {
+                case .completed:
+                    kind = .agentRunCompleted
+                case .cancelled:
+                    // A user stop is not an attention failure: publishing it as
+                    // `agent.run.failed` spent an hourly attention wake slot.
+                    kind = .agentRunCancelled
+                case .failed, .interrupted, .pending, .running:
+                    kind = .agentRunFailed
+                }
                 var failedPayload = agentRunPayload(threadId: tid, runId: rid, status: status)
                 if kind == .agentRunFailed {
                     let storedMessage = status == .failed ? (try? self.runRepo.errorMessage(of: rid)) ?? nil : nil
@@ -1310,13 +1336,15 @@ public final class AppContext {
                     )) { $1 }
                     failedPayload = .object(obj)
                 }
-                if isSideThread {
+                if isSideThread && kind != .agentRunCancelled {
                     // The phone does not list side threads: their finish wakes no
                     // phone, so it takes no slot of the hourly silent-wake budget.
                     MaterialWakeCoordinator.shared.muteTerminalWake(runId: rid.value.uuidString.lowercased())
                 }
                 EventBus.shared.publish(kind: kind, payload: kind == .agentRunFailed ? failedPayload : agentRunPayload(threadId: tid, runId: rid, status: status))
-                EventBus.shared.publish(kind: .agentRunFinished, payload: agentRunPayload(threadId: tid, runId: rid, status: status))
+                let finishedEventSequence = EventBus.shared.publishReturningSequence(
+                    kind: .agentRunFinished, payload: agentRunPayload(threadId: tid, runId: rid, status: status)
+                )
                 // Flush any debounced usage for this run now that the run is done so
                 // the final token batch is never stranded in the accumulator.
                 self.finishPendingProviderUsage(runId: rid)
@@ -1357,7 +1385,8 @@ public final class AppContext {
                         title: chrome?.title,
                         phase: status,
                         isNestedWorker: inputs.isNestedWorker,
-                        finalMessageId: inputs.finalMessageId
+                        finalMessageId: inputs.finalMessageId,
+                        eventSeq: finishedEventSequence
                     ) {
                         let isFailureOrInterrupted = status == .failed || status == .interrupted
                         let isUserStop = status == .cancelled
@@ -1398,7 +1427,7 @@ public final class AppContext {
                             if !isSideThread && status != .completed && !pausedForUser {
                                 Task {
                                     await self.privateNotificationBridge.deliverThreadOutcomeRemote(
-                                        content,
+                                        content.withSound(notificationSettings.notificationSoundEnabled),
                                         phase: status
                                     )
                                 }
@@ -1953,12 +1982,20 @@ public final class AppContext {
         let nested = isNestedAgentWorker(runId: runId, threadId: threadId)
         let chrome = (try? threadRepo.listChrome(ids: [threadId]))?[threadId]
         let notificationSettings = SettingsStore(db: db).load()
+        let hostID = liveActivityHostIdentity.serverId
+        // A profile is forwarded only when this host has exactly one authenticated
+        // binding, so the phone can offer Stop without guessing another device's.
+        let profileID = BotAttentionPushBindingStore(repo: settingsRepo).unique(hostID: hostID)?.profileID
         guard let content = RemoteCodeNotificationContent.userActionNeeded(
             threadId: threadId.value.uuidString,
             workspaceId: chrome?.workspaceId?.value.uuidString,
             threadTitle: chrome?.title,
             actionTitle: facts.legacyActionTitle,
             requestId: requestId,
+            runId: runId.value.uuidString,
+            profileID: profileID,
+            hostID: hostID,
+            bootEpoch: liveActivityHostIdentity.bootEpoch,
             isNestedWorker: nested
         ) else { return }
         if titioNoticeCenter.isEnabled(notificationSettings),
@@ -1970,9 +2007,10 @@ public final class AppContext {
             workspaceId: chrome?.workspaceId?.value.uuidString,
             settings: notificationSettings
         ) else { return }
-        SystemNotifier.shared.post(content, settings: notificationSettings)
+        let audible = content.withSound(notificationSettings.notificationSoundEnabled)
+        SystemNotifier.shared.post(audible, settings: notificationSettings)
         Task {
-            await privateNotificationBridge.deliver(content)
+            await privateNotificationBridge.deliver(audible)
         }
     }
 

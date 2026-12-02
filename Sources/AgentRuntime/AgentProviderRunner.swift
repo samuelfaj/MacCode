@@ -420,6 +420,7 @@ public protocol AgentProviderAdapter: AnyObject {
     func startSession(_ request: AgentRunRequest, onEvent: @escaping @Sendable (AgentRunEvent) -> Void) async throws -> AgentRunHandle
     func sendTurn(_ request: AgentRunRequest, onEvent: @escaping @Sendable (AgentRunEvent) -> Void) async throws -> AgentRunHandle
     func interruptTurn(threadId: AgentThreadID) throws
+    func interruptTurn(threadId: AgentThreadID, ifCurrent runId: AgentRunID) -> Bool
     func respondToRequest(threadId: AgentThreadID, requestId: String, response: AgentProviderRequestResponse) async throws
     func respondToUserInput(threadId: AgentThreadID, requestId: String, text: String) throws
     func respondToUserInput(threadId: AgentThreadID, requestId: String, verbatimText: String, outboundText: String) throws
@@ -440,6 +441,8 @@ public protocol AgentProviderAdapter: AnyObject {
 }
 
 public extension AgentProviderAdapter {
+    func interruptTurn(threadId: AgentThreadID, ifCurrent runId: AgentRunID) -> Bool { false }
+
     var forkSafety: AgentProviderForkSafety { .unsupported }
 
     func forkSafety(threadId: AgentThreadID) -> AgentProviderForkSafety {

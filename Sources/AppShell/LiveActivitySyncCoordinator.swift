@@ -325,6 +325,8 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
 
     private enum Command: @unchecked Sendable {
         case registerToken(PrivatePushTargetRecord)
+        /// The backend now holds this device lane's token version.
+        case laneRegistered(String)
         case projection(ActiveRunProjection, LiveActivitySyncCause, Date)
         /// Pet-surface copy (active ∪ needs-you ∪ completed). Nil ends attention-
         /// only cards; run projection can still keep the activity alive.
@@ -348,6 +350,16 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
     /// forever; retry a few times before surfacing `onDeliveryError`.
     public static let deliveryMaxAttempts: Int = 3
 
+    /// ActivityKit drops an individual card near eight hours, and the iOS owner
+    /// rolls its local mirror at seven. A remotely owned card has no owner-side
+    /// rollover, so the host advertising the work has to close the generation
+    /// before that limit and open its successor.
+    public static let maximumActivityLifetimeSeconds: TimeInterval = 7 * 60 * 60
+
+    /// A registration that fails must recover without waiting for the phone to
+    /// publish the same token version again; retry it a bounded number of times.
+    public static let registrationMaxAttempts: Int = 4
+
     public static func defaultDeliveryRetryDelayNanoseconds(attempt: Int) -> UInt64 {
         // attempt is 0-based after the first failure.
         switch attempt {
@@ -355,6 +367,24 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
         case 1: return 500_000_000
         default: return 1_000_000_000
         }
+    }
+
+    public static func defaultRegistrationRetryDelayNanoseconds(attempt: Int) -> UInt64 {
+        // attempt is 0-based after the first failure.
+        switch attempt {
+        case 0: return 500_000_000
+        case 1: return 1_000_000_000
+        default: return 2_000_000_000
+        }
+    }
+
+    /// One `active-threads` lane per paired device/environment. The host is fixed
+    /// per coordinator, so only these two parts identify a lane here.
+    private static func laneKey(
+        deviceId: String,
+        environment: PrivatePushEnvironment
+    ) -> String {
+        "\(environment.rawValue)|\(deviceId)"
     }
 
     public init(
@@ -370,7 +400,9 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
         onHeartbeatTick: @escaping @Sendable () -> Void = {},
         deliveryMaxAttempts: Int = LiveActivitySyncCoordinator.deliveryMaxAttempts,
         deliveryRetryDelayNanoseconds: @escaping @Sendable (Int) -> UInt64 =
-            LiveActivitySyncCoordinator.defaultDeliveryRetryDelayNanoseconds
+            LiveActivitySyncCoordinator.defaultDeliveryRetryDelayNanoseconds,
+        registrationRetryDelayNanoseconds: @escaping @Sendable (Int) -> UInt64 =
+            LiveActivitySyncCoordinator.defaultRegistrationRetryDelayNanoseconds
     ) {
         let tokenScopeBinder = LiveActivityTokenScopeBinder(
             serverId: serverId,
@@ -380,6 +412,12 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
         )
         self.tokenScopeBinder = tokenScopeBinder
         let maxAttempts = max(1, deliveryMaxAttempts)
+        let maxRegistrationAttempts = max(1, Self.registrationMaxAttempts)
+        let initialLanes = Set(initialTokenTargets.filter {
+            $0.supportsLiveActivityV2 && $0.purpose != .alert && $0.serverId == serverId
+        }.map {
+            Self.laneKey(deviceId: $0.deviceId, environment: $0.environment)
+        })
         var capturedContinuation: AsyncStream<Command>.Continuation?
         let stream = AsyncStream<Command> { capturedContinuation = $0 }
         let commandContinuation = capturedContinuation!
@@ -404,26 +442,36 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
             /// heartbeat, or ended by a later surface/Titio change, must still
             /// show how the run ended, not the cause of the retry.
             var lastFinishedStatus: AgentRunStatus?
+            /// A terminal that has not crossed the backend yet. It keeps the
+            /// identity and content it was built with, and it owns the lane until
+            /// accepted: a new run must become a new generation, never an update
+            /// of the generation that still owes its end.
+            var pendingTerminal: LiveActivitySyncDelivery?
+            /// When this generation's start was accepted; drives the rollover
+            /// that keeps a long run covered past one card's lifetime.
+            var startedAt: Date?
+            var knownLanes = initialLanes
+            /// Lanes whose start for the current generation was accepted.
+            var startedLanes = Set<String>()
+            var registrationTasks: [String: Task<Void, Never>] = [:]
 
             func presentNow() -> Bool {
                 if let titio { return titio.openDecisions > 0 || latest.activeRunCount + runningOutsideAgentCoordinator > 0 }
                 return surface != nil || latest.activeRunCount > 0
             }
 
-            /// Returns true only when `deliver` eventually succeeds. Presence is
-            /// advanced by the caller solely on success so a failed `.end` can
-            /// still be retried by the next natural event or heartbeat.
-            func emit(
+            /// Builds one lifecycle delivery and advances the revision it carries.
+            func build(
                 event: PrivateLiveActivityEvent,
                 cause: LiveActivitySyncCause,
                 keepalive: Bool = false,
                 now: Date
-            ) async -> Bool {
+            ) -> LiveActivitySyncDelivery {
                 stateRevision &+= 1
                 if event == .start {
                     stateRevision = 1
                 }
-                var delivery = Self.delivery(
+                var delivery = LiveActivitySyncCoordinator.delivery(
                     projection: latest,
                     runningOutsideAgentCoordinator: runningOutsideAgentCoordinator,
                     surface: surface,
@@ -442,6 +490,32 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                     delivery.urgency = "keepalive"
                 }
                 if cause == .launchReconciliation { delivery.reconcilesPriorSessions = true }
+                return delivery
+            }
+
+            /// Same generation and idempotency key as this generation's accepted
+            /// start. The backend start slot is keyed by host/boot/generation and
+            /// device, so a device learned mid-run opens its own card while an
+            /// already-started device receives no second one.
+            func startAssertion(now: Date) -> LiveActivitySyncDelivery {
+                LiveActivitySyncCoordinator.delivery(
+                    projection: latest,
+                    runningOutsideAgentCoordinator: runningOutsideAgentCoordinator,
+                    surface: surface,
+                    titio: titio,
+                    cause: .changed,
+                    lastFinishedStatus: lastFinishedStatus,
+                    event: .start,
+                    serverId: serverId,
+                    bootEpoch: bootEpoch,
+                    activityGeneration: activityGeneration,
+                    stateRevision: 1,
+                    now: now
+                )
+            }
+
+            /// Returns true only when `deliver` eventually succeeds.
+            func send(_ delivery: LiveActivitySyncDelivery) async -> Bool {
                 var lastError: Error?
                 for attempt in 0..<maxAttempts {
                     do {
@@ -463,40 +537,142 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                 return false
             }
 
+            /// A start selects the newest push-to-start token per lane, so those
+            /// writes must be durable first. Every other event stays unblocked;
+            /// a slow registration for one device must not stall another device's
+            /// end or update.
+            func awaitPendingRegistrations() async {
+                for task in registrationTasks.values {
+                    await task.value
+                }
+            }
+
             /// Shared start/update/end decision for projection, surface, and
-            /// heartbeat. Heartbeat is no longer present-only: it also retries a
-            /// stranded `.end` when local presence already cleared.
+            /// heartbeat. Heartbeat is not present-only: it retries a stranded
+            /// terminal and a failed start as well.
             func publishLifecycle(cause: LiveActivitySyncCause, heartbeat: Bool = false, now: Date) async {
-                let nowPresent = presentNow()
-                let event: PrivateLiveActivityEvent
-                if !wasPresent, nowPresent {
-                    lastFinishedStatus = nil
-                    activityGeneration &+= 1
-                    tokenScopeBinder.recordGeneration(activityGeneration)
-                    stateRevision = 0
-                    event = .start
-                } else if wasPresent, !nowPresent {
-                    event = .end
-                } else if nowPresent {
-                    event = .update
-                } else {
+                // At most: send a pending terminal, roll, then start/update.
+                for _ in 0..<4 {
+                    if let pending = pendingTerminal {
+                        var terminal = pending
+                        if case .finished = cause, pending.projection.phase == .running {
+                            // The run ended while a rollover end was waiting: the
+                            // card must show the outcome, not the rollover content.
+                            terminal = build(event: .end, cause: cause, now: now)
+                            pendingTerminal = terminal
+                        }
+                        if await send(terminal) {
+                            pendingTerminal = nil
+                            wasPresent = false
+                            startedAt = nil
+                            startedLanes = []
+                        } else {
+                            needsRetry = true
+                            heartbeatScheduler.setActive(true)
+                            return
+                        }
+                    }
+                    let nowPresent = presentNow()
+                    if nowPresent, wasPresent {
+                        if let startedAt,
+                           now.timeIntervalSince(startedAt) >= LiveActivitySyncCoordinator.maximumActivityLifetimeSeconds {
+                            // ActivityKit ends the individual card near its limit;
+                            // close this generation so its successor can open.
+                            pendingTerminal = build(event: .end, cause: cause, now: now)
+                            continue
+                        }
+                        let missingLanes = knownLanes.subtracting(startedLanes)
+                        if !missingLanes.isEmpty {
+                            if await send(startAssertion(now: now)) {
+                                startedLanes.formUnion(missingLanes)
+                            } else {
+                                needsRetry = true
+                            }
+                        }
+                        let delivered = await send(build(
+                            event: .update,
+                            cause: cause,
+                            keepalive: heartbeat && !needsRetry,
+                            now: now
+                        ))
+                        needsRetry = !delivered
+                        heartbeatScheduler.setActive(true)
+                        return
+                    }
+                    if nowPresent {
+                        await awaitPendingRegistrations()
+                        lastFinishedStatus = nil
+                        activityGeneration &+= 1
+                        tokenScopeBinder.recordGeneration(activityGeneration)
+                        stateRevision = 0
+                        startedLanes = []
+                        if await send(build(event: .start, cause: cause, now: now)) {
+                            wasPresent = true
+                            startedAt = now
+                            startedLanes = knownLanes
+                            needsRetry = false
+                        } else {
+                            needsRetry = true
+                        }
+                        heartbeatScheduler.setActive(true)
+                        return
+                    }
+                    if wasPresent {
+                        pendingTerminal = build(event: .end, cause: cause, now: now)
+                        continue
+                    }
+                    needsRetry = false
                     heartbeatScheduler.setActive(false)
                     return
                 }
-                needsRetry = !(await emit(event: event, cause: cause, keepalive: heartbeat && !needsRetry, now: now))
-                if !needsRetry {
-                    wasPresent = nowPresent
-                }
-                heartbeatScheduler.setActive(nowPresent || wasPresent)
             }
 
             for await command in stream {
                 switch command {
                 case .registerToken(let target):
-                    do {
-                        try await registerToken(target)
-                    } catch {
-                        onTokenRegistrationError(error, target)
+                    let lane = LiveActivitySyncCoordinator.laneKey(
+                        deviceId: target.deviceId,
+                        environment: target.environment
+                    )
+                    if target.serverId == serverId {
+                        knownLanes.insert(lane)
+                    }
+                    // Remote registration runs off the mailbox, serialized per
+                    // lane so token versions register in order without holding
+                    // every other device's lifecycle behind them.
+                    let previous = registrationTasks[lane]
+                    registrationTasks[lane] = Task {
+                        await previous?.value
+                        for attempt in 0..<maxRegistrationAttempts {
+                            do {
+                                try await registerToken(target)
+                                commandContinuation.yield(.laneRegistered(lane))
+                                return
+                            } catch {
+                                if attempt + 1 < maxRegistrationAttempts {
+                                    let delay = registrationRetryDelayNanoseconds(attempt)
+                                    if delay > 0 {
+                                        try? await Task.sleep(nanoseconds: delay)
+                                    }
+                                } else {
+                                    onTokenRegistrationError(error, target)
+                                }
+                            }
+                        }
+                    }
+                case .laneRegistered(let lane):
+                    // A start may never overtake a terminal that still owes the lane.
+                    guard pendingTerminal == nil,
+                          wasPresent,
+                          knownLanes.contains(lane),
+                          !startedLanes.contains(lane) else {
+                        continue
+                    }
+                    if await send(startAssertion(now: Date())) {
+                        startedLanes.insert(lane)
+                    } else {
+                        needsRetry = true
+                        heartbeatScheduler.setActive(true)
                     }
                 case .projection(let projection, let cause, let now):
                     latest = projection
@@ -507,12 +683,13 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                         activityGeneration &+= 1
                         tokenScopeBinder.recordGeneration(activityGeneration)
                         stateRevision = 0
-                        // New boot identity: clear local presence regardless of
-                        // whether the corrective end reaches the backend.
-                        _ = await emit(event: .end, cause: cause, now: now)
+                        // The correction is the only evidence the prior card is
+                        // closed. It stays pending until accepted, so a storage or
+                        // targeting failure here is retried instead of lost.
+                        pendingTerminal = build(event: .end, cause: cause, now: now)
                         wasPresent = false
-                        needsRetry = false
-                        heartbeatScheduler.setActive(false)
+                        startedLanes = []
+                        await publishLifecycle(cause: cause, now: now)
                         continue
                     }
                     await publishLifecycle(cause: cause, now: now)
@@ -530,6 +707,9 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                 case .heartbeat(let now):
                     await publishLifecycle(cause: .changed, heartbeat: true, now: now)
                 case .flush(let barrier):
+                    for task in registrationTasks.values {
+                        await task.value
+                    }
                     barrier.resume()
                 }
             }
@@ -595,7 +775,11 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
         // finish, else the newest finish seen (a heartbeat retry carries none).
         let finishedStatus: AgentRunStatus?
         if case .finished(let status) = cause { finishedStatus = status } else { finishedStatus = lastFinishedStatus }
+        // A voluntary stop is terminal but not a success: the v1 terminal
+        // mapping and the iOS local snapshot both read `.cancelled` as
+        // failed/"Stopped" with the interrupted pet, never as completion.
         let finishedFailed = finishedStatus == .failed || finishedStatus == .interrupted
+        let finishedCancelled = finishedStatus == .cancelled
         let title: String
         let statusLine: String
         let preview: String
@@ -610,7 +794,9 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
         // has host-owned runs (Ready for you vs LA split-brain).
         if let titio {
             count = projection.activeRunCount + runningOutsideAgentCoordinator
-            phase = count > 0 || titio.openDecisions > 0 ? .running : finishedFailed ? .failed : .completed
+            phase = count > 0 || titio.openDecisions > 0
+                ? .running
+                : finishedFailed || finishedCancelled ? .failed : .completed
             title = "Titio"
             if titio.openDecisions > 0 {
                 statusLine = titio.openDecisions == 1 ? L("1 question needs you") : L("%1$@ questions need you", titio.openDecisions)
@@ -618,6 +804,9 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
             } else if count > 0 {
                 statusLine = count == 1 ? L("Following 1 run") : L("Following %1$@ runs", count)
                 preview = L("Titio will bring updates here")
+            } else if finishedCancelled {
+                statusLine = L("Stopped")
+                preview = titio.unreadCount > 0 ? L("Open Titio to review") : L("No pending questions or running work")
             } else {
                 statusLine = titio.unreadCount > 0 ? L("%1$@ unread updates", titio.unreadCount) : L("Up to date")
                 preview = titio.unreadCount > 0 ? L("Open Titio to review") : L("No pending questions or running work")
@@ -671,14 +860,14 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
             workspaceId = nil
             runStartDate = nil
             title = "MacCode"
-            statusLine = phase == .completed ? L("Finished") : L("Failed")
+            statusLine = finishedCancelled ? L("Stopped") : phase == .completed ? L("Finished") : L("Failed")
             preview = "MacCode"
         }
         let contentState = PrivateLiveActivityProjectionV2(
             title: title,
             statusLine: statusLine,
             preview: preview,
-            petState: titio.map { $0.openDecisions > 0 ? "question" : count > 0 ? "coding" : phase == .failed ? "failed" : "success" },
+            petState: titio.map { $0.openDecisions > 0 ? "question" : count > 0 ? "coding" : finishedCancelled ? "interrupted" : phase == .failed ? "failed" : "success" },
             titioFocus: event != .end && phase == .running ? titio?.focus : nil,
             phase: phase,
             activeThreadCount: count,

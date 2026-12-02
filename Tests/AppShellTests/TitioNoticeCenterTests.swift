@@ -723,6 +723,47 @@ final class TitioNoticeCenterTests: XCTestCase {
         XCTAssertEqual(row.kind, .gitFailed)
         XCTAssertEqual(row.state, .posted, "a failure is an alert: posted at once")
     }
+
+    func test_unreadableOpenDecisionCountKeepsTheLastSnapshotInsteadOfEndingTheQuestion() async throws {
+        // WHY: inboxState succeeding while openDecisionCount failed used to
+        // publish openDecisions: 0. The host then read the open question as
+        // resolved and could emit an end without confirming it.
+        let f = try makeFixture()
+        f.center.ingest(approval("q1", at: f.scheduler))
+        await f.center.idle()
+        XCTAssertEqual(f.recorder.inbox.last?.openDecisions, 1, "the open decision is counted")
+        let published = f.recorder.inbox.count
+
+        try f.db.performSync { database in
+            try database.execute("DROP TABLE titio_notices;")
+        }
+        f.center.markInboxRead()
+        await f.center.idle()
+
+        XCTAssertGreaterThan(f.recorder.inbox.count, published, "the read state still publishes")
+        XCTAssertEqual(f.recorder.inbox.last?.openDecisions, 1,
+                       "an unreadable count is not a confirmed zero: the open question must stay")
+        XCTAssertEqual(try f.store.conversation(id: f.target.conversationID)?.attentionState, .needsAttention,
+                       "an unknown count must not clear the conversation's needs-attention state")
+    }
+
+    func test_settingsReaderSeesASoundChangeWrittenByAnotherInstance() throws {
+        // WHY: the notice hooks captured one SettingsStore. After its first read
+        // the cache was returned forever, so changing the sound in any other
+        // Settings store never reached the next Titio banner or push.
+        let path = NSTemporaryDirectory() + "titio-settings-" + UUID().uuidString
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: path).run()
+        let reader = TitioNoticeSettingsReader(store: SettingsStore(db: db))
+        let before = reader.current().notificationSoundEnabled
+
+        let other = SettingsStore(db: db)
+        var updated = other.load()
+        updated.notificationSoundEnabled = !before
+        other.save(updated)
+
+        XCTAssertEqual(reader.current().notificationSoundEnabled, !before,
+                       "a save from another SettingsStore must reach the notice hooks when the revision moves")
+    }
 }
 
 /// The §5 hook rules on a real AppContext: which run outcomes and requests

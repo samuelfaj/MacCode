@@ -189,11 +189,14 @@ public struct ActiveRunProjection: Equatable, Sendable {
     }
 
     public let runs: [Run]
+    /// Monotonic capture order assigned under the coordinator lock.
+    public let sequence: UInt64
 
-    public init(runs: [Run]) {
+    public init(runs: [Run], sequence: UInt64 = 0) {
         self.runs = runs.sorted {
             $0.runId.value.uuidString < $1.runId.value.uuidString
         }
+        self.sequence = sequence
     }
 
     public var activeRunCount: Int { runs.count }
@@ -483,6 +486,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     private var providers: [AgentProvider: AgentProviderAdapter]
     private var active: [AgentRunID: AgentRunHandle] = [:]
     private var activeThreads: [AgentThreadID: AgentRunID] = [:]
+    private var activeProjectionSequence: UInt64 = 0
     /// Raw delegation bearers exist only while this coordinator owns the exact
     /// active run. Durable receipts retain only the digest.
     private var activeDelegationCapabilities: [AgentRunID: (threadId: AgentThreadID, capability: String)] = [:]
@@ -1000,7 +1004,10 @@ public final class AgentRunCoordinator: @unchecked Sendable {
                 try providerSessionRepo.markStopped(threadId: session.threadId, status: sessionStatus, at: now)
             }
         }
-        onActiveRunProjectionChanged?(ActiveRunProjection(runs: []), .launchReconciliation)
+        lock.lock()
+    let launchProjection = activeRunProjectionLocked()
+    lock.unlock()
+    onActiveRunProjectionChanged?(launchProjection, .launchReconciliation)
         let task = Task { [weak self] in
             guard let self else { return }
             await self.sweepEphemeralThreadsOnLaunch()
@@ -2328,6 +2335,16 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         lock.unlock()
         markStopRequested(threadId: threadId, runId: nil)
         return nil
+    }
+
+    /// The provider must bind interruption to its current turn, not just its thread.
+    @discardableResult
+    public func stopRun(threadId: AgentThreadID, ifCurrent expectedRunId: AgentRunID) -> Bool {
+        lock.lock()
+        let isCurrent = activeThreads[threadId] == expectedRunId
+        lock.unlock()
+        guard isCurrent, let adapter = try? adapterForThread(threadId) else { return false }
+        return adapter.interruptTurn(threadId: threadId, ifCurrent: expectedRunId)
     }
 
     /// Stop a thread and do not return until the provider has acknowledged a
@@ -5141,10 +5158,11 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     private func activeRunProjectionLocked() -> ActiveRunProjection {
         // User-facing projection (Pet, Live Activity): primary runs only.
         // Delegated bot-peer workers surface in the Subagents panel instead.
-        ActiveRunProjection(runs: activeThreads.compactMap {
+        activeProjectionSequence &+= 1
+        return ActiveRunProjection(runs: activeThreads.compactMap {
             guard delegatedRuns[$0.value] == nil else { return nil }
             return ActiveRunProjection.Run(threadId: $0.key, runId: $0.value)
-        })
+        }, sequence: activeProjectionSequence)
     }
 
     /// Returns true when the thread was relaunch-interrupted and still has a

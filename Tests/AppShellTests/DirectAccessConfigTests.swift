@@ -71,6 +71,22 @@ final class DirectAccessConfigTests: XCTestCase {
             "advertised version must be non-empty so iOS version negotiation has a value")
     }
 
+    func test_retryBackoffBase_doublesAndCapsAtThirtySeconds() {
+        // WHY: the retry counters must reach the projected cap. A schedule that
+        // recomputes from zero on every attempt stays at 1–1.25 s forever.
+        XCTAssertEqual(AppDelegate.retryBackoffBase(attempt: 0), 1)
+        XCTAssertEqual(AppDelegate.retryBackoffBase(attempt: 1), 2)
+        XCTAssertEqual(AppDelegate.retryBackoffBase(attempt: 2), 4)
+        XCTAssertEqual(AppDelegate.retryBackoffBase(attempt: 5), 30, "the base must cap at 30 s, not grow without bound")
+    }
+
+    func test_relayHostKeyRetry_onlyRetriesRecoverableKeychainFailures() {
+        // WHY: a locked Keychain read must re-arm the relay, while a corrupt
+        // stored key is never replaced (that would invalidate every paired pin).
+        XCTAssertTrue(AppDelegate.shouldRetryRelayHostKey(after: RelayHostKeyStoreError.keychain(-25308)))
+        XCTAssertFalse(AppDelegate.shouldRetryRelayHostKey(after: RelayHostKeyStoreError.corrupt))
+    }
+
     // MARK: - T019 / GAP-5: auth provider strong-retention regression
 
     @MainActor

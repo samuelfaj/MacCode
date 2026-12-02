@@ -491,7 +491,7 @@ public final class SettingsViewModel: ObservableObject {
     static func signInFailureMessage(for error: Error) -> String {
         if let apiError = error as? PrivateAccountAPIError {
             switch apiError {
-            case .http(let code):
+            case .http(let code), .httpCoded(let code, _):
                 switch code {
                 case 401, 403: return L("Sign in failed")
                 case 429: return L("Too many attempts, wait a minute")

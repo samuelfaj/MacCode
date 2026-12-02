@@ -318,4 +318,48 @@ final class NotificationDeepLinkRouteTests: XCTestCase {
         XCTAssertNil(AppDelegate.notificationRevealRetryDelay(after: AgentAppSurfaceMessageRevealError.messageNotFound(id), attempt: 2))
         XCTAssertNil(AppDelegate.notificationRevealRetryDelay(after: AgentAppSurfaceMessageRevealError.selectionChanged, attempt: 0))
     }
+
+    /// A superseded reveal is silent; a history read failure is not a deleted message.
+    func test_notificationRevealFailureMessage_silencesSupersededAndSeparatesLoadFailure() {
+        let id = AgentMessageID()
+        XCTAssertNil(AppDelegate.notificationRevealFailureMessage(for: AgentAppSurfaceMessageRevealError.selectionChanged),
+                     "a reveal the user superseded must not raise an alert over the new destination")
+        XCTAssertEqual(AppDelegate.notificationRevealFailureMessage(for: AgentAppSurfaceMessageRevealError.messageNotFound(id)),
+                       L("The message from this notification could not be found."))
+        let loadFailure = AppDelegate.notificationRevealFailureMessage(
+            for: AgentAppSurfaceMessageRevealError.historyLoadFailed("read failed"))
+        XCTAssertEqual(loadFailure, L("Could not load messages: %1$@", "read failed"))
+        XCTAssertNotEqual(loadFailure, L("The message from this notification could not be found."),
+                          "a history read failure must not be reported as a message that no longer exists")
+    }
+
+    func test_openNotificationUserInfo_deletedBotReportsUnavailableDestination() throws {
+        // WHY: openBotsDesk refuses a deleted Bot or missing conversation by
+        // returning false. Only a thrown error used to alert, so the user saw
+        // the app focus with no explanation.
+        let dir = NSTemporaryDirectory() + "RC2NotificationDeletedBot-" + UUID().uuidString
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let context = try AppContext(channel: .debug, appSupportOverride: dir)
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let controller = MainWindowController(context: context, router: router)
+        router.windowController = controller
+        controller.window.isReleasedWhenClosed = false
+        defer { controller.window.close() }
+        let delegate = AppDelegate(channel: .debug, appSupportOverride: dir)
+        delegate.context = context
+        delegate.router = router
+        delegate.windowController = controller
+
+        delegate.openNotificationUserInfo([
+            "botId": UUID().uuidString,
+            "conversationId": UUID().uuidString
+        ])
+
+        XCTAssertEqual(delegate.lastNotificationRouteFailureMessage,
+                       L("This notification's conversation is no longer available."),
+                       "a refused Bot destination must explain itself without exposing any content")
+        XCTAssertNil(router.botsViewModel?.selectedBotID, "a refused route must not select another destination")
+        XCTAssertFalse(controller.window.isVisible)
+    }
 }

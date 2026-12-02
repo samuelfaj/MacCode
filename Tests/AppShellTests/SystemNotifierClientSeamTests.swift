@@ -59,6 +59,7 @@ final class SystemNotifierClientSeamTests: XCTestCase {
         let fake = FakeNotificationCenterClient()
         let notifier = SystemNotifier(notificationCenterClient: fake, allowsNotificationCenterForTesting: true)
         let content = RemoteCodeNotificationContent.titioNotice(identifier: "retry-notice", body: "Ready", userInfo: [:])
+        notifier.setAuthorizedForTesting(false)
         notifier.post(content)
         XCTAssertTrue(fake.addedRequests.isEmpty)
         notifier.setAuthorizedForTesting(true)
@@ -70,6 +71,48 @@ final class SystemNotifierClientSeamTests: XCTestCase {
         notifier.post(content)
         XCTAssertEqual(fake.addedRequests.count, 2)
         XCTAssertEqual(fake.addedRequests.last?.content.title, "Titio")
+    }
+
+    func testPostBeforeTheAuthorizationAnswerIsHeldUntilTheAnswerGrantsIt() {
+        // WHY: bootstrap() requests permission at launch, and a run can finish
+        // before the user answers. Treating that unanswered state as a denial
+        // dropped the first banner and recorded a denial the OS never gave.
+        let fake = FakeNotificationCenterClient()
+        let notifier = SystemNotifier(notificationCenterClient: fake, allowsNotificationCenterForTesting: true)
+        var denied: [String] = []
+        notifier.onDeniedPost = { denied.append($0.identifier) }
+        let content = RemoteCodeNotificationContent.titioNotice(identifier: "held-granted", body: "Ready", userInfo: [:])
+
+        notifier.post(content)
+        XCTAssertTrue(fake.addedRequests.isEmpty)
+        XCTAssertEqual(denied, [], "an unanswered authorization request is not a denial")
+
+        notifier.setAuthorizedForTesting(true)
+        XCTAssertEqual(fake.addedRequests.map(\.identifier), ["held-granted"],
+                       "the held post must be delivered once the answer grants permission")
+        XCTAssertEqual(denied, [])
+    }
+
+    func testPostBeforeTheAuthorizationAnswerIsReportedDeniedOnlyAfterTheAnswerDenies() {
+        // WHY: the denial notice is once per session; firing it on an unanswered
+        // request spends it before the OS says anything.
+        let fake = FakeNotificationCenterClient()
+        let notifier = SystemNotifier(notificationCenterClient: fake, allowsNotificationCenterForTesting: true)
+        var denied: [String] = []
+        let reported = expectation(description: "denied callback")
+        notifier.onDeniedPost = { content in
+            denied.append(content.identifier)
+            reported.fulfill()
+        }
+        let content = RemoteCodeNotificationContent.titioNotice(identifier: "held-denied", body: "Ready", userInfo: [:])
+
+        notifier.post(content)
+        XCTAssertEqual(denied, [], "no denial notice while the answer is outstanding")
+
+        notifier.setAuthorizedForTesting(false)
+        wait(for: [reported], timeout: 1)
+        XCTAssertEqual(denied, ["held-denied"])
+        XCTAssertTrue(fake.addedRequests.isEmpty, "a confirmed denial still posts no banner")
     }
 
     // MARK: - T009: post(_:) routes through the injected client

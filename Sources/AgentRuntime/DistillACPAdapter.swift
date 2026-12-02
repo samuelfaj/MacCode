@@ -896,8 +896,19 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
     }
 
     public func interruptTurn(threadId: AgentThreadID) throws {
+        if !requestInterrupt(threadId: threadId, runId: nil), synchronized({ sessions[threadId] == nil }) {
+            throw AgentProviderAdapterError.sessionNotFound(threadId)
+        }
+    }
+
+    public func interruptTurn(threadId: AgentThreadID, ifCurrent runId: AgentRunID) -> Bool {
+        requestInterrupt(threadId: threadId, runId: runId)
+    }
+
+    private func requestInterrupt(threadId: AgentThreadID, runId: AgentRunID?) -> Bool {
         let captured: (session: Session, generation: UInt64)? = synchronized {
-            guard let session = sessions[threadId] else { return nil }
+            guard let session = sessions[threadId],
+                  runId == nil || session.lastRunId == runId else { return nil }
             let shouldCancel = session.inFlight && !session.cancelRequested
             guard shouldCancel else { return nil }
             session.cancelRequested = true
@@ -905,13 +916,9 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
             armForceKillLocked(session: session, generation: generation)
             return (session, generation)
         }
-        guard let captured else {
-            if synchronized({ sessions[threadId] == nil }) {
-                throw AgentProviderAdapterError.sessionNotFound(threadId)
-            }
-            return
-        }
+        guard let captured else { return false }
         enqueueCancelWrite(session: captured.session, generation: captured.generation)
+        return true
     }
 
     private func armForceKillLocked(session: Session, generation: UInt64) {

@@ -60,6 +60,7 @@ public final class RelayHostClient: @unchecked Sendable {
     public static let statusDidChangeNotification = Notification.Name("rc2RelayHostStatusDidChange")
     /// Failed attempts in a row before the badge turns red instead of yellow.
     static let offlineAfterFailures = 3
+    private static let hostReplacedCloseCode = 4001
     /// A refused subscription will not change on its own within seconds; an
     /// account change or wake retries at once through `accountChanged`/`reconnectNow`.
     static let subscriptionRecheckSeconds: Double = 600
@@ -241,6 +242,7 @@ public final class RelayHostClient: @unchecked Sendable {
             let socket = webSocketFactory(hostRequest)
             lock.lock(); hostSocket = socket; lock.unlock()
             let opened = await serveHost(socket)
+            let closeCode = (socket as? RelayCloseCodeReporting)?.closeCode
             failures = opened ? 0 : failures + 1
             lock.lock(); hostSocket = nil; lock.unlock()
             socket.close(code: 1000)
@@ -259,6 +261,11 @@ public final class RelayHostClient: @unchecked Sendable {
             // the cancelled loop must not mark the new connection as down.
             guard !Task.isCancelled, isRunning() else { break }
             setConnected(false)
+            if closeCode == Self.hostReplacedCloseCode {
+                NSLog("[RC2.Relay] Host registration replaced by another instance; automatic reconnect stopped")
+                publish(.offline)
+                return
+            }
             if upgradeStatus == 403 {
                 publish(.subscriptionRequired)
                 await wait(Self.subscriptionRecheckSeconds * (0.8 + 0.4 * Double.random(in: 0...1)))

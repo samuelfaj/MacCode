@@ -47,12 +47,17 @@ final class PrivateAlertRetryTests: XCTestCase {
         )
     }
 
-    func test_alert_transient503ThenSuccess_deliversWithoutUserAction() async throws {
-        // WHY: a single 503 from the push service must not drop the user's completion alert.
+    func test_alert_transient503IsLeftToTheRevalidatingCaller() async {
+        // WHY: retry belongs to the caller that can revalidate account, pairing
+        // and token; the API must not replay the captured target on its own.
         AlertRetryStubProtocol.reset(statuses: [503, 200])
-        let result = try await send(api())
-        XCTAssertTrue(result.delivered)
-        XCTAssertEqual(AlertRetryStubProtocol.count, 2)
+        do {
+            _ = try await send(api())
+            XCTFail("expected throw")
+        } catch {
+            XCTAssertEqual(error as? PrivateAccountAPIError, .http(503))
+            XCTAssertEqual(AlertRetryStubProtocol.count, 1)
+        }
     }
 
     func test_alert_403FailsImmediately() async {

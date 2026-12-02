@@ -68,17 +68,19 @@ final class AgentRunErrorEventPayloadTests: XCTestCase {
         return (thread.id, run.id)
     }
 
-    /// Collects this run's `agent.run.error` / `agent.run.failed` payloads.
+    /// Collects this run's terminal `agent.run.*` payloads.
     private func capture(runId: AgentRunID, _ body: () -> Void) async throws -> [String: [String: JSONValue]] {
         let rid = runId.value.uuidString.lowercased()
         let lock = NSLock()
         var seen: [String: [String: JSONValue]] = [:]
-        let got = expectation(description: "agent.run.failed published")
+        let got = expectation(description: "agent.run terminal published")
         let sub = EventBus.shared.subscribeFromCurrent { event in
-            guard event.kind == "agent.run.error" || event.kind == "agent.run.failed",
+            guard event.kind == "agent.run.error"
+                || event.kind == "agent.run.failed"
+                || event.kind == "agent.run.cancelled",
                   let payload = event.payload.objectValue, payload["run_id"] == .string(rid) else { return }
             lock.lock(); seen[event.kind] = payload; lock.unlock()
-            if event.kind == "agent.run.failed" { got.fulfill() }
+            if event.kind == "agent.run.failed" || event.kind == "agent.run.cancelled" { got.fulfill() }
         }
         defer { EventBus.shared.unsubscribe(sub.id) }
         body()
@@ -127,7 +129,8 @@ final class AgentRunErrorEventPayloadTests: XCTestCase {
         let cancelled = try await capture(runId: rid2) {
             ctx.coordinator.onRunFinished?(tid2, rid2, .cancelled)
         }
-        XCTAssertEqual(cancelled["agent.run.failed"]?["recovery_action"], .null, "a cancelled run offers no error action")
-        XCTAssertNil(cancelled["agent.run.failed"]?["message"], "a cancel is not shown as an error")
+        XCTAssertNil(cancelled["agent.run.cancelled"]?["recovery_action"], "a cancelled run offers no error action")
+        XCTAssertNil(cancelled["agent.run.cancelled"]?["message"], "a cancel is not shown as an error")
+        XCTAssertNil(cancelled["agent.run.failed"], "a user stop must not publish the attention-bearing failure kind")
     }
 }

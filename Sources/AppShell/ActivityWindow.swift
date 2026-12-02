@@ -503,7 +503,11 @@ final class ActivityViewModel: ObservableObject {
                 self.scheduleRecentlyFinishedExpiry()
                 if let targetID = self.selectedID, self.detail == nil, self.requestedTargetID == targetID {
                     var cursors = Set<String>()
-                    while !self.page.items.contains(where: { $0.id == targetID }), let pageCursor = self.cursor {
+                    // An explicit route under inherited filters reads one page,
+                    // then retries unfiltered below; walking every filtered page
+                    // first made the delay grow with the history.
+                    let mayPageInheritedFilters = !(self.requestedTargetIsExplicit && self.hasActiveFilters)
+                    while mayPageInheritedFilters, !self.page.items.contains(where: { $0.id == targetID }), let pageCursor = self.cursor {
                         guard !Task.isCancelled, self.generation == request, cursors.insert(pageCursor).inserted else { return }
                         var pageParams = Self.listParams(tab: self.tab, search: self.search, outcome: self.outcome, workspaceID: self.workspaceID, since: self.activeSince, recentFinishedSeconds: self.recentFinishedSeconds)
                         pageParams["cursor"] = .string(pageCursor)

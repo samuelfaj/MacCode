@@ -1167,7 +1167,7 @@ public actor TitioNoticeCenter {
     /// Post-commit effects, in the §3 step 4 order.
     private func fanOut(_ result: TitioNoticeFlushResult, message: AgentMessage, bannerText: String, target: TitioInboxTarget, viewing: Bool) async {
         let revision = ((try? messageRepo.bodyRevision(id: message.id)) ?? nil) ?? 1
-        let openDecisions = (try? repo.openDecisionCount()) ?? 0
+        let openDecisions = openDecisionsOrDefault()
         let conversation = persistConversation(target: target, viewing: viewing, openDecisions: openDecisions, at: message.createdAt)
         await hooks.messagePosted(TitioNoticePostedMessage(
             message: message, bodyRevision: revision, target: target, conversation: conversation, isRewrite: false
@@ -1281,6 +1281,22 @@ public actor TitioNoticeCenter {
             titioNoticeLog.error("titio.notice.conversation_update_failed error=\(String(describing: error), privacy: .public)")
         }
         return conversation
+    }
+
+    /// Open-decision count with one retry. Nil means the count is unknown, which
+    /// is not the same as a confirmed zero: publishing zero would tell the host
+    /// an open question was resolved.
+    private func confirmedOpenDecisions() -> Int? {
+        for _ in 0..<2 {
+            if let count = try? repo.openDecisionCount() { return count }
+        }
+        return nil
+    }
+
+    /// Count for state that needs a number (conversation attention): the
+    /// confirmed read, else the last published count, else zero.
+    private func openDecisionsOrDefault() -> Int {
+        confirmedOpenDecisions() ?? snapshotBox.value?.openDecisions ?? 0
     }
 
     private func snapshot(target: TitioInboxTarget, inbox: TitioInboxState, openDecisions: Int) -> TitioInboxSnapshot {
@@ -1684,7 +1700,7 @@ public actor TitioNoticeCenter {
         var resolvedTarget = cachedTarget
         if resolvedTarget == nil { resolvedTarget = await target(language: language) }
         guard let target = resolvedTarget, target.threadID == original.threadId else { return }
-        let openDecisions = (try? repo.openDecisionCount()) ?? 0
+        let openDecisions = openDecisionsOrDefault()
         let conversation = settleAttention(target: target, openDecisions: openDecisions)
         await hooks.messagePosted(TitioNoticePostedMessage(
             message: updated, bodyRevision: revision, target: target, conversation: conversation, isRewrite: true
@@ -1742,7 +1758,7 @@ public actor TitioNoticeCenter {
             state.lastPreview = remaining.map { TitioNoticeCopy.preview(TitioNoticeBlock.visibleText($0.content)) }
             state.lastAt = remaining?.createdAt
         }
-        let openDecisions = (try? repo.openDecisionCount()) ?? 0
+        let openDecisions = openDecisionsOrDefault()
         _ = settleAttention(target: target, openDecisions: openDecisions)
         refreshMirrors()
         await hooks.messagesRemoved(target, [id])
@@ -1792,7 +1808,7 @@ public actor TitioNoticeCenter {
         guard let target = cachedTarget else { return }
         do {
             let inbox = try repo.updateInboxState { $0.unreadCount = 0 }
-            let openDecisions = (try? repo.openDecisionCount()) ?? 0
+            let openDecisions = openDecisionsOrDefault()
             if var conversation = try botStore.conversation(id: target.conversationID) {
                 conversation.unread = false
                 if openDecisions == 0, conversation.attentionState != .working { conversation.attentionState = .none }
@@ -2460,7 +2476,7 @@ public actor TitioNoticeCenter {
                       state.lastAt = createdAt
                   }
               }) else { return }
-        await publishInbox(target: target, fallback: snapshot(target: target, inbox: inbox, openDecisions: (try? repo.openDecisionCount()) ?? 0))
+        await publishInbox(target: target, fallback: snapshot(target: target, inbox: inbox, openDecisions: openDecisionsOrDefault()))
     }
 
     private nonisolated func requestTarget(_ record: TitioNoticeRecord) -> (thread: AgentThreadID, id: String)? {
@@ -2512,8 +2528,8 @@ public actor TitioNoticeCenter {
             } else {
                 armBox.value = nil
             }
-            if let target = cachedTarget {
-                snapshotBox.value = snapshot(target: target, inbox: inbox, openDecisions: (try? repo.openDecisionCount()) ?? 0)
+            if let target = cachedTarget, let openDecisions = confirmedOpenDecisions() ?? snapshotBox.value?.openDecisions {
+                snapshotBox.value = snapshot(target: target, inbox: inbox, openDecisions: openDecisions)
             }
         }
         openCardsBox.value = ((try? repo.openCards()) ?? []).compactMap { row in
@@ -2548,7 +2564,12 @@ public actor TitioNoticeCenter {
     private func publishInbox(target: TitioInboxTarget, fallback: TitioInboxSnapshot?) async {
         let fresh: TitioInboxSnapshot?
         if let inbox = try? repo.inboxState() {
-            fresh = snapshot(target: target, inbox: inbox, openDecisions: (try? repo.openDecisionCount()) ?? 0)
+            // An unreadable count keeps the last published value so an open
+            // question cannot disappear; only a confirmed count may end it.
+            guard let openDecisions = confirmedOpenDecisions()
+                ?? snapshotBox.value?.openDecisions
+                ?? fallback?.openDecisions else { return }
+            fresh = snapshot(target: target, inbox: inbox, openDecisions: openDecisions)
         } else {
             fresh = fallback
         }
