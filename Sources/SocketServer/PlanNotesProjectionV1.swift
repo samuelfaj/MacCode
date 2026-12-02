@@ -13,6 +13,8 @@ import Foundation
 /// `protocol_version` keep the pre-v1 full-string get and full-body CAS save.
 public enum PlanNotesProjectionV1: Sendable {
     public static let protocolVersion = 1
+    /// Test seam: proves the whole-body page/digest work runs off MainActor.
+    nonisolated(unsafe) public static var cpuProbeForTesting: (@Sendable () -> Void)?
     /// Raw UTF-8 ceiling for one page of note text (before JSON escaping).
     public static let maxBytesCeiling = 64 * 1024
     /// Negotiated iOS weak-link/edit safety ceiling. Does not truncate or change
@@ -179,6 +181,7 @@ public enum PlanNotesProjectionV1: Sendable {
 
     /// Compact v1 save success — no notes body, just CAS/size metadata.
     public static func saveResult(notes: String) -> JSONValue {
+        cpuProbeForTesting?()
         let totalBytes = notes.utf8.count
         let digest = contentDigest(of: notes)
         return .object([
@@ -215,6 +218,7 @@ public enum PlanNotesProjectionV1: Sendable {
     /// digest via contiguous UTF-8 hash, and the admitted window is decoded
     /// from a `withUTF8` slice. Multi-MiB notes only allocate the returned page.
     public static func page(notes: String, caps: Caps) throws -> Page {
+        cpuProbeForTesting?()
         let total = notes.utf8.count
         let digest = contentDigest(of: notes)
 

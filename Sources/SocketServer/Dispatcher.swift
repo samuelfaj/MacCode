@@ -14,6 +14,20 @@ public struct AgentActiveRunSnapshot: Sendable, Equatable {
     }
 }
 
+/// Result of a paired-device mark-read write: what changed, so the caller can
+/// publish the same events the synchronous path published.
+public struct AgentThreadReadMark: Sendable, Equatable {
+    public let cleared: Bool
+    public let workspaceId: WorkspaceID?
+    public let viewedRunIDs: [AgentRunID]
+
+    public init(cleared: Bool, workspaceId: WorkspaceID?, viewedRunIDs: [AgentRunID]) {
+        self.cleared = cleared
+        self.workspaceId = workspaceId
+        self.viewedRunIDs = viewedRunIDs
+    }
+}
+
 public struct AgentActiveDelegationSnapshot: Sendable, Equatable {
     public let threadId: AgentThreadID
     public let runId: AgentRunID
@@ -150,6 +164,9 @@ public protocol CommandRouting: AnyObject {
     func activityAcknowledge(params: [String: JSONValue]) async throws -> JSONValue
     /// `scheduled_task.*`: Schedule Tasks for the paired iPhone (capability `agent.scheduled_tasks_v1`).
     func listScheduledTasksRemote() throws -> JSONValue
+    /// `scheduled_task.list` off the main actor: SQLite, per-bot routines,
+    /// settings, and the system-user directory never run on the dispatcher actor.
+    func listScheduledTasksRemoteOffMain() async throws -> JSONValue
     func saveScheduledTaskRemote(params: [String: JSONValue]) async throws -> JSONValue
     func deleteScheduledTaskRemote(id: UUID) throws -> JSONValue
     func enableScheduledTaskRemote(id: UUID, enabled: Bool) async throws -> JSONValue
@@ -261,6 +278,8 @@ public protocol CommandRouting: AnyObject {
     func saveAgentPlan(thread: AgentThreadID, planId: String, planMarkdown: String?, relativePath: String?) throws -> (path: String, relativePath: String)
     /// Per-thread plan notes (mac plan sidebar). Returns "" when none exist.
     func agentPlanNotes(thread: AgentThreadID) throws -> String
+    /// Same body, read off the main actor (paired-device paging).
+    func agentPlanNotesOffMain(thread: AgentThreadID) async throws -> String
     func saveAgentPlanNotes(thread: AgentThreadID, notes: String) throws
     func commandReceipt(method: String, clientRequestId: String) -> JSONValue?
     func recordCommandReceipt(method: String, clientRequestId: String, result: JSONValue)
@@ -291,6 +310,8 @@ public protocol CommandRouting: AnyObject {
         expectedCatalogRevision: Int64?
     ) async throws -> AgentTurnCheckpointPage
     func agentCheckpointDiff(thread: AgentThreadID, checkpointTurnCount: Int, expectedRunID: UUID?, path: String?) throws -> String
+    /// Same diff, read and decoded off the main actor.
+    func agentCheckpointDiffOffMain(thread: AgentThreadID, checkpointTurnCount: Int, expectedRunID: UUID?, path: String?) async throws -> String
     func revertAgentThreadToCheckpoint(thread: AgentThreadID, checkpointTurnCount: Int) async throws -> AgentTurnCheckpointSummary
     func stopAgentRun(thread: AgentThreadID) throws
     /// Fenced stop: acts only while `expectedRunID` is still the thread's run.
@@ -317,6 +338,8 @@ public protocol CommandRouting: AnyObject {
     func setAgentThreadColor(thread: AgentThreadID, color: String) throws -> AgentThread
     func reorderAgentThread(thread: AgentThreadID, position: Int) throws -> [AgentThread]
     func markAgentThreadRead(thread: AgentThreadID) throws
+    /// Mark-read writes off the main actor; events are still published on it.
+    func markAgentThreadReadOffMain(thread: AgentThreadID) async throws -> AgentThreadReadMark
     func listAgentModels(provider: AgentProvider) async -> [AgentModelDescriptor]
     func listAgentProviderSnapshots() async -> [AgentProviderSnapshot]
     func updateAgentProvider(provider: AgentProvider, providerInstanceId: String?) async throws -> JSONValue
@@ -387,6 +410,8 @@ public protocol CommandRouting: AnyObject {
     func privatePushRegistrationIsCurrent(_ probe: PrivatePushRegistrationProbe) -> Bool
     // settings
     func settingsGet(keys: [String]) throws -> [String: String]
+    /// Same values, read off the main actor.
+    func settingsGetOffMain(keys: [String]) async throws -> [String: String]
     func settingsSet(key: String, value: String) throws
     // workspace Files surface
     func filesStateGet(surface: SurfaceID) throws -> JSONValue
@@ -481,6 +506,18 @@ public extension CommandRouting {
     func activitySetViewed(params: [String: JSONValue]) async throws -> JSONValue { throw JSONRPCError.notSupported("agent.activity.viewed.set") }
     func activityAcknowledge(params: [String: JSONValue]) async throws -> JSONValue { throw JSONRPCError.notSupported("agent.activity.acknowledge") }
     func listScheduledTasksRemote() throws -> JSONValue { throw JSONRPCError.notSupported("scheduled_task.list") }
+    func listScheduledTasksRemoteOffMain() async throws -> JSONValue { try listScheduledTasksRemote() }
+    // Hosts that support these off-main variants override them; the synchronous
+    // form keeps non-app conformers (tests) correct without a hop.
+    func agentPlanNotesOffMain(thread: AgentThreadID) async throws -> String { try agentPlanNotes(thread: thread) }
+    func agentCheckpointDiffOffMain(thread: AgentThreadID, checkpointTurnCount: Int, expectedRunID: UUID?, path: String?) async throws -> String {
+        try agentCheckpointDiff(thread: thread, checkpointTurnCount: checkpointTurnCount, expectedRunID: expectedRunID, path: path)
+    }
+    func markAgentThreadReadOffMain(thread: AgentThreadID) async throws -> AgentThreadReadMark {
+        try markAgentThreadRead(thread: thread)
+        return AgentThreadReadMark(cleared: true, workspaceId: nil, viewedRunIDs: [])
+    }
+    func settingsGetOffMain(keys: [String]) async throws -> [String: String] { try settingsGet(keys: keys) }
     func saveScheduledTaskRemote(params: [String: JSONValue]) async throws -> JSONValue { throw JSONRPCError.notSupported("scheduled_task.save") }
     func deleteScheduledTaskRemote(id: UUID) throws -> JSONValue { throw JSONRPCError.notSupported("scheduled_task.delete") }
     func enableScheduledTaskRemote(id: UUID, enabled: Bool) async throws -> JSONValue { throw JSONRPCError.notSupported("scheduled_task.enable") }
@@ -3145,83 +3182,91 @@ public final class JSONRPCDispatcher {
                 case .bool(let value)?: durable = value
                 default: throw JSONRPCError.invalidParams
                 }
-                let result: EventBus.RecentEventsResult
-                var streamGaps: [EventBus.StreamGap] = []
-                if durable {
-                    // Only a cursor whose boot `resume_host_id` +
-                    // `resume_boot_epoch` prove (this boot, or the clean
-                    // previous one) may replay the event log; without them
-                    // the ring serves it or the caller needs a baseline.
-                    let resumeHost: String?
-                    switch params["resume_host_id"] {
-                    case nil: resumeHost = nil
-                    case .string(let value)?: resumeHost = value
-                    default: throw JSONRPCError.invalidParams
-                    }
-                    let resumeEpoch: Int64?
-                    switch params["resume_boot_epoch"] {
-                    case nil: resumeEpoch = nil
-                    case let value?:
-                        guard let epoch = value.intValue else { throw JSONRPCError.invalidParams }
-                        resumeEpoch = Int64(epoch)
-                    }
-                    let identity = eventIdentity.map { ($0.hostId, Int64($0.bootEpoch)) }
-                    // The event-log read uses the read-only connection, off main.
-                    (result, streamGaps) = await Task.detached(priority: .userInitiated) {
-                        let bus = EventBus.shared
-                        guard resumeHost != nil || resumeEpoch != nil, let identity else {
-                            return bus.durableRecentEvents(
+                // Only a cursor whose boot `resume_host_id` +
+                // `resume_boot_epoch` prove (this boot, or the clean
+                // previous one) may replay the event log; without them
+                // the ring serves it or the caller needs a baseline.
+                let resumeHost: String?
+                switch params["resume_host_id"] {
+                case nil: resumeHost = nil
+                case .string(let value)?: resumeHost = value
+                default: throw JSONRPCError.invalidParams
+                }
+                let resumeEpoch: Int64?
+                switch params["resume_boot_epoch"] {
+                case nil: resumeEpoch = nil
+                case let value?:
+                    guard let epoch = value.intValue else { throw JSONRPCError.invalidParams }
+                    resumeEpoch = Int64(epoch)
+                }
+                let identity = eventIdentity.map { (hostId: $0.hostId, bootEpoch: Int64($0.bootEpoch)) }
+                let identityHost = identity?.hostId
+                let identityBootEpoch = identity?.bootEpoch
+                // The durable event-log read and the ring selection/encoded-size
+                // walk both run off MainActor, and so does the per-event envelope
+                // JSON. seq/watermark choices stay inside the same EventBus call.
+                let (lastSeq, truncated, requiresBaseline, arr, streamGaps) = await Task.detached(priority: .userInitiated) {
+                    Self.rowEncodingProbeForTesting?()
+                    let bus = EventBus.shared
+                    let result: EventBus.RecentEventsResult
+                    var gaps: [EventBus.StreamGap] = []
+                    if durable {
+                        // Without resume provenance the ring serves the cursor,
+                        // and no identity means the event log is not reachable.
+                        let accepted: (since: Int64, previousBoot: Bool, eventLog: Bool)?
+                        if (resumeHost != nil || resumeEpoch != nil), let identityHost, let identityBootEpoch {
+                            accepted = DurableReplayContract.acceptedResume(
+                                requestedSinceSequence: sinceSeq,
+                                requestedResumeHost: resumeHost,
+                                requestedResumeBootEpoch: resumeEpoch,
+                                serverId: identityHost,
+                                bootEpoch: identityBootEpoch,
+                                currentSequence: bus.currentSeq,
+                                previousBoot: bus.previousBootReplay
+                            )
+                        } else {
+                            accepted = nil
+                        }
+                        if let accepted {
+                            guard accepted.eventLog else {
+                                // A cursor from another host or an unrecoverable
+                                // boot: nothing after it can be trusted.
+                                let head = bus.currentSeq
+                                result = EventBus.RecentEventsResult(
+                                    lastSeq: head, events: [], truncated: true, requiresBaseline: true
+                                )
+                                let envelopes = result.events.map {
+                                    Self.recentEventEnvelope($0, hostId: identityHost, bootEpoch: identityBootEpoch)
+                                }
+                                return (result.lastSeq, result.truncated, result.requiresBaseline, envelopes, gaps)
+                            }
+                            let replay = bus.durableRecentEvents(
+                                since: accepted.since,
+                                maxBytes: maxBytes,
+                                previousBoot: accepted.previousBoot
+                            )
+                            result = replay.result
+                            gaps = replay.streamGaps
+                        } else {
+                            let replay = bus.durableRecentEvents(
                                 since: sinceSeq, maxBytes: maxBytes, allowEventLog: false
                             )
+                            result = replay.result
+                            gaps = replay.streamGaps
                         }
-                        let accepted = DurableReplayContract.acceptedResume(
-                            requestedSinceSequence: sinceSeq,
-                            requestedResumeHost: resumeHost,
-                            requestedResumeBootEpoch: resumeEpoch,
-                            serverId: identity.0,
-                            bootEpoch: identity.1,
-                            currentSequence: bus.currentSeq,
-                            previousBoot: bus.previousBootReplay
-                        )
-                        guard accepted.eventLog else {
-                            // A cursor from another host or an unrecoverable
-                            // boot: nothing after it can be trusted.
-                            let head = bus.currentSeq
-                            return (EventBus.RecentEventsResult(
-                                lastSeq: head, events: [], truncated: true, requiresBaseline: true
-                            ), [])
-                        }
-                        return bus.durableRecentEvents(
-                            since: accepted.since,
-                            maxBytes: maxBytes,
-                            previousBoot: accepted.previousBoot
-                        )
-                    }.value
-                } else {
-                    result = EventBus.shared.recentEvents(since: sinceSeq, maxBytes: maxBytes)
-                }
-                let arr: [JSONValue] = result.events.map { ev in
-                    var envelope: [String: JSONValue] = [
-                        "seq": .number(Double(ev.seq)),
-                        "kind": .string(ev.kind),
-                        "payload": ev.payload,
-                        "ts": .number(ev.ts),
-                        "treaty_version": .object([
-                            "major": .number(1),
-                            "minor": .number(0),
-                        ]),
-                    ]
-                    if let eventIdentity {
-                        envelope["host_id"] = .string(eventIdentity.hostId)
-                        envelope["boot_epoch"] = .number(Double(eventIdentity.bootEpoch))
+                    } else {
+                        result = bus.recentEvents(since: sinceSeq, maxBytes: maxBytes)
                     }
-                    return .object(envelope)
-                }
+                    let envelopes = result.events.map {
+                        Self.recentEventEnvelope($0, hostId: identityHost, bootEpoch: identityBootEpoch)
+                    }
+                    return (result.lastSeq, result.truncated, result.requiresBaseline, envelopes, gaps)
+                }.value
                 var response: [String: JSONValue] = [
-                    "last_seq": .number(Double(result.lastSeq)),
+                    "last_seq": .number(Double(lastSeq)),
                     "events": .array(arr),
-                    "truncated": .bool(result.truncated),
-                    "requires_baseline": .bool(result.requiresBaseline),
+                    "truncated": .bool(truncated),
+                    "requires_baseline": .bool(requiresBaseline),
                     "treaty_version": .object([
                         "major": .number(1),
                         "minor": .number(0),
@@ -3252,7 +3297,7 @@ public final class JSONRPCDispatcher {
                 } else {
                     keys = ["theme", "remote_access_enabled", "provider.default", "first_run_completed"]
                 }
-                let values = try router.settingsGet(keys: keys)
+                let values = try await router.settingsGetOffMain(keys: keys)
                 return .init(id: id, result: .object(values.mapValues { .string($0) }))
             case "settings.set":
                 guard let key = params["key"]?.stringValue,
@@ -4122,15 +4167,22 @@ public final class JSONRPCDispatcher {
                 let manualActions = router.pendingManualActions(for: threads)
                 // An idle thread's active run is a SQLite query: read them all off-main.
                 let activeRuns = try await router.activeAgentRunsOffMain(threads: threads.map(\.id))
-                return .init(id: id, result: .array(threads.map {
-                    encodeThread(
-                        $0,
-                        lockedThreads: lockedThreads,
-                        pendingManualActions: manualActions,
-                        guestRuntimes: guestRuntimes,
-                        activeRuns: activeRuns
-                    )
-                }))
+                // Router lookups that the row encoder used to make per row are
+                // pre-resolved here; the encoding itself runs detached.
+                let enrichment = Dictionary(uniqueKeysWithValues: threads.map { thread in
+                    (thread.id, ThreadRowEnrichment(
+                        providerLocked: lockedThreads.contains(thread.id),
+                        pendingManualAction: manualActions[thread.id],
+                        guestRuntime: guestRuntimes[thread.id],
+                        activeRun: activeRuns[thread.id],
+                        loops: router.threadLoops(thread: thread.id),
+                        pendingMacExecutionReason: router.pendingMacExecutionReason(thread: thread.id)
+                    ))
+                })
+                let rows = await Task.detached(priority: .userInitiated) {
+                    Self.encodeThreadRows(threads, enrichment: enrichment)
+                }.value
+                return .init(id: id, result: .array(rows))
             case "agent.thread.fork", "host.agent.thread.fork":
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init) else { throw JSONRPCError.invalidParams }
                 let messageID = params["message_id"]?.stringValue
@@ -4318,7 +4370,11 @@ public final class JSONRPCDispatcher {
                 return .init(id: id, result: result)
             case "agent.message.queue.list":
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init) else { throw JSONRPCError.invalidParams }
-                return .init(id: id, result: .array(try await router.listAgentQueuedMessagesOffMain(thread: tid).map(queuedMessagePayload)))
+                let queued = try await router.listAgentQueuedMessagesOffMain(thread: tid)
+                let payload = await Task.detached(priority: .userInitiated) {
+                    Self.queuedMessageArray(queued)
+                }.value
+                return .init(id: id, result: payload)
             case "agent.message.queue.update":
                 guard let qid = params["queued_message_id"]?.stringValue.flatMap(UUID.init).map(AgentQueuedMessageID.init)
                         ?? params["id"]?.stringValue.flatMap(UUID.init).map(AgentQueuedMessageID.init),
@@ -4428,9 +4484,12 @@ public final class JSONRPCDispatcher {
                 // keeps the legacy full-string shape so old clients stay green.
                 // Present-but-invalid must not silently downgrade.
                 let caps = try PlanNotesProjectionV1.parseCaps(params)
-                let notes = try router.agentPlanNotes(thread: tid)
+                let notes = try await router.agentPlanNotesOffMain(thread: tid)
                 if let caps {
-                    let page = try PlanNotesProjectionV1.page(notes: notes, caps: caps)
+                    // Whole-body digest/slice is CPU work; keep it off MainActor.
+                    let page = try await Task.detached(priority: .userInitiated) {
+                        try PlanNotesProjectionV1.page(notes: notes, caps: caps)
+                    }.value
                     return .init(id: id, result: page.json)
                 }
                 return .init(id: id, result: .object(["notes": .string(notes)]))
@@ -4445,20 +4504,27 @@ public final class JSONRPCDispatcher {
                 // wire). Absent version keeps legacy expected_notes full-body CAS.
                 // Present-but-invalid must not silently downgrade.
                 if let saveCaps = try PlanNotesProjectionV1.parseSaveCaps(params) {
-                    let current = try router.agentPlanNotes(thread: tid)
-                    if PlanNotesProjectionV1.contentDigest(of: current) != saveCaps.expectedContentDigest {
+                    let current = try await router.agentPlanNotesOffMain(thread: tid)
+                    // CAS must compare the exact body the write will replace; the
+                    // hash is CPU work, so compute it off MainActor.
+                    let currentDigest = await Task.detached(priority: .userInitiated) {
+                        PlanNotesProjectionV1.contentDigest(of: current)
+                    }.value
+                    if currentDigest != saveCaps.expectedContentDigest {
                         throw DefiniteMutationRejection(PlanNotesProjectionV1.saveDigestMismatchError(
                             currentNotes: current,
                             expectedDigest: saveCaps.expectedContentDigest
                         ))
                     }
                     try router.saveAgentPlanNotes(thread: tid, notes: notes)
-                    let result = PlanNotesProjectionV1.saveResult(notes: notes)
+                    let result = await Task.detached(priority: .userInitiated) {
+                        PlanNotesProjectionV1.saveResult(notes: notes)
+                    }.value
                     recordCommandReceipt(method: req.method, clientRequestId: receiptKey, result: result)
                     return .init(id: id, result: result)
                 }
                 if let expected = params["expected_notes"]?.stringValue,
-                   try router.agentPlanNotes(thread: tid) != expected {
+                   try await router.agentPlanNotesOffMain(thread: tid) != expected {
                     throw DefiniteMutationRejection(JSONRPCError(
                         code: -32009,
                         message: "Plan notes changed on another device.",
@@ -4518,13 +4584,15 @@ public final class JSONRPCDispatcher {
                             ])
                         )
                     }
-                    guard let result = AgentMessageTransport.v1ListResult(
-                        from: budgeted,
-                        maxResponseBytes: maxBodyBytes,
-                        responseID: id,
-                        basePayload: messagePayload,
-                        encodeCursor: v1MessageCursorPayload
-                    ) else {
+                    let result = await Task.detached(priority: .userInitiated) {
+                        Self.v1MessageListResult(
+                            from: budgeted,
+                            maxBodyBytes: maxBodyBytes,
+                            responseID: id,
+                            coder: DispatcherRowEncoder()
+                        )
+                    }.value
+                    guard let result else {
                         throw JSONRPCError(
                             code: -32041,
                             message:
@@ -4553,9 +4621,16 @@ public final class JSONRPCDispatcher {
                         before: messageCursor(from: params["before"]),
                         after: messageCursor(from: params["after"])
                     )
-                    return .init(id: id, result: messagePagePayload(page))
+                    let payload = await Task.detached(priority: .userInitiated) {
+                        Self.messagePagePayload(page)
+                    }.value
+                    return .init(id: id, result: payload)
                 }
-                return .init(id: id, result: .array(try await router.listAgentMessagesOffMain(thread: tid, limit: limit).map(messagePayload)))
+                let rows = try await router.listAgentMessagesOffMain(thread: tid, limit: limit)
+                let payload = await Task.detached(priority: .userInitiated) {
+                    Self.messageArray(rows)
+                }.value
+                return .init(id: id, result: payload)
             case "agent.message.get":
                 guard let mid = params["message_id"]?.stringValue.flatMap(UUID.init).map(AgentMessageID.init) else { throw JSONRPCError.invalidParams }
                 if let responseVersion = params["response_version"] {
@@ -4635,12 +4710,15 @@ public final class JSONRPCDispatcher {
                             )
                         }
                     }
-                    guard let result = AgentMessageTransport.v1GetResult(
-                        chunk: chunk,
-                        maxResponseBytes: maxBytes,
-                        responseID: id,
-                        basePayload: messagePayload
-                    ) else {
+                    let result = await Task.detached(priority: .userInitiated) {
+                        Self.v1MessageGetResult(
+                            chunk: chunk,
+                            maxResponseBytes: maxBytes,
+                            responseID: id,
+                            coder: DispatcherRowEncoder()
+                        )
+                    }.value
+                    guard let result else {
                         throw JSONRPCError.invalidParams
                     }
                     return .init(id: id, result: result)
@@ -4736,7 +4814,7 @@ public final class JSONRPCDispatcher {
             case "agent.activity.acknowledge":
                 return .init(id: id, result: try await router.activityAcknowledge(params: params))
             case "scheduled_task.list":
-                return .init(id: id, result: try router.listScheduledTasksRemote())
+                return .init(id: id, result: try await router.listScheduledTasksRemoteOffMain())
             case "scheduled_task.save":
                 return .init(id: id, result: try await router.saveScheduledTaskRemote(params: params))
             case "scheduled_task.delete":
@@ -4838,14 +4916,7 @@ public final class JSONRPCDispatcher {
                     // it per distinct error row here, then encode and
                     // envelope-bound off MainActor (up to 128 events,
                     // ~log2(N) full-envelope measurements per read).
-                    var runErrorFields: [ReplayedRunErrorKey: [String: JSONValue]] = [:]
-                    for event in snapshot.events {
-                        guard case .error(let message, let recoverable) = event else { continue }
-                        let key = ReplayedRunErrorKey(message: message, recoverable: recoverable)
-                        if runErrorFields[key] == nil {
-                            runErrorFields[key] = router.replayedRunErrorFields(message: message, recoverable: recoverable)
-                        }
-                    }
+                    let runErrorFields = replayedRunErrorFields(for: snapshot.events)
                     let maxBytes = caps.maxBytes
                     let result = await Task.detached(priority: .userInitiated) { [runErrorFields] in
                         Self.threadReadV1Result(
@@ -4871,15 +4942,26 @@ public final class JSONRPCDispatcher {
                         eventRowLimit: eventLimit,
                         maxPayloadBytes: nil
                     )
+                    // Encoding and decoration are pure; keep them off MainActor
+                    // like the v1 path.
+                    let runErrorFields = replayedRunErrorFields(for: snapshot.events)
+                    let encodedEvents = await Task.detached(priority: .userInitiated) {
+                        Self.encodedDecoratedEvents(snapshot.events, runErrorFields: runErrorFields)
+                    }.value
                     var payload: [String: JSONValue] = [
-                        "events": decorateReplayedRunErrors(encode(snapshot.events)),
+                        "events": encodedEvents,
                         "event_watermark": .number(Double(snapshot.eventWatermark)),
                         "events_truncated": .bool(snapshot.sourceHadOlderEvents)
                     ]
                     appendActiveDelegation(to: &payload, thread: tid)
                     return .init(id: id, result: .object(payload))
                 }
-                return .init(id: id, result: decorateReplayedRunErrors(encode(try await router.readAgentThreadEvents(thread: tid))))
+                let events = try await router.readAgentThreadEvents(thread: tid)
+                let runErrorFields = replayedRunErrorFields(for: events)
+                let result = await Task.detached(priority: .userInitiated) {
+                    Self.encodedDecoratedEvents(events, runErrorFields: runErrorFields)
+                }.value
+                return .init(id: id, result: result)
             case "agent.thread.rollback":
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init),
                       let turnId = params["turn_id"]?.stringValue else { throw JSONRPCError.invalidParams }
@@ -4981,7 +5063,7 @@ public final class JSONRPCDispatcher {
                 // malformed cellular request never pays for a full unbounded diff.
                 // Shares GitDiffBoundedResponse with git.diff (one clip algorithm).
                 let caps = try GitDiffBoundedResponse.parseOptInCaps(params)
-                let diff = try router.agentCheckpointDiff(
+                let diff = try await router.agentCheckpointDiffOffMain(
                     thread: tid,
                     checkpointTurnCount: turnCount,
                     expectedRunID: expectedRunID,
@@ -5129,7 +5211,7 @@ public final class JSONRPCDispatcher {
                     return .init(id: id, result: cached)
                 }
                 do {
-                    try router.markAgentThreadRead(thread: tid)
+                    _ = try await router.markAgentThreadReadOffMain(thread: tid)
                 } catch LayoutError.workspaceNotFound {
                     // Missing thread: rejected before unread state changed.
                     throw DefiniteMutationRejection(LayoutError.workspaceNotFound)
@@ -5415,11 +5497,15 @@ public final class JSONRPCDispatcher {
                     defer { try? FileManager.default.removeItem(at: screenshotURL) }
                     let inlineResponse: [String: JSONValue]
                     do {
-                        inlineResponse = try BrowserScreenshotInlineV1.makeResponse(
-                            fileURL: screenshotURL,
-                            requestedMaxBytes: maxBytes,
-                            requestedMaxPixelDimension: maxPixelDimension
-                        )
+                        // 32 MiB decode plus JPEG encode passes and hashing are
+                        // not MainActor work; the temp path is unique per call.
+                        inlineResponse = try await Task.detached(priority: .userInitiated) {
+                            try BrowserScreenshotInlineV1.makeResponse(
+                                fileURL: screenshotURL,
+                                requestedMaxBytes: maxBytes,
+                                requestedMaxPixelDimension: maxPixelDimension
+                            )
+                        }.value
                     } catch {
                         throw JSONRPCError(
                             code: -32013,
@@ -6122,6 +6208,292 @@ public final class JSONRPCDispatcher {
         return result
     }
 
+    /// Test seam: proves row encoding runs on the detached hop.
+    nonisolated(unsafe) public static var rowEncodingProbeForTesting: (@Sendable () -> Void)?
+
+    /// `events.recent` envelope built on the detached replay task.
+    nonisolated static func recentEventEnvelope(
+        _ event: EventBus.Event,
+        hostId: String?,
+        bootEpoch: Int64?
+    ) -> JSONValue {
+        var envelope: [String: JSONValue] = [
+            "seq": .number(Double(event.seq)),
+            "kind": .string(event.kind),
+            "payload": event.payload,
+            "ts": .number(event.ts),
+            "treaty_version": .object([
+                "major": .number(1),
+                "minor": .number(0),
+            ]),
+        ]
+        if let hostId { envelope["host_id"] = .string(hostId) }
+        if let bootEpoch { envelope["boot_epoch"] = .number(Double(bootEpoch)) }
+        return .object(envelope)
+    }
+
+    /// Everything `agent.thread.list` used to read from the router while
+    /// encoding a row, captured on MainActor so the row map can run detached.
+    struct ThreadRowEnrichment: Sendable {
+        let providerLocked: Bool
+        let pendingManualAction: ManualActionSnapshot?
+        let guestRuntime: String?
+        let activeRun: AgentActiveRunSnapshot?
+        let loops: [DistillLoopState]
+        let pendingMacExecutionReason: String?
+    }
+
+    nonisolated static func encodeThreadRows(
+        _ threads: [AgentThread],
+        enrichment: [AgentThreadID: ThreadRowEnrichment]
+    ) -> [JSONValue] {
+        rowEncodingProbeForTesting?()
+        let coder = DispatcherRowEncoder()
+        return threads.map { thread in
+            encodeThreadRow(thread, enrichment: enrichment[thread.id], coder: coder)
+        }
+    }
+
+    /// Batch `encodeThread` off MainActor. Same keys and values as the
+    /// MainActor version, but every router lookup is pre-resolved.
+    nonisolated static func encodeThreadRow(
+        _ thread: AgentThread,
+        enrichment: ThreadRowEnrichment?,
+        coder: DispatcherRowEncoder
+    ) -> JSONValue {
+        guard case .object(var object) = coder.encode(thread) else { return .null }
+        let display = AgentThreadTitle.display(thread.title)
+        object["displayTitle"] = .string(display)
+        object["display_title"] = .string(display)
+        object["model_selection"] = coder.encode(thread.modelSelection)
+        appendModelSelectionFields(thread, to: &object)
+        object["provider_instance_id"] = thread.providerInstanceId.map { .string($0) } ?? .null
+        object["execution_mode"] = .string(thread.executionMode.rawValue)
+        object["base_branch"] = thread.baseBranch.map { .string($0) } ?? .null
+        object["worktree_path"] = thread.worktreePath.map { .string($0) } ?? .null
+        object["interaction_mode"] = .string(thread.effectiveInteractionMode.rawValue)
+        object["interactionMode"] = .string(thread.effectiveInteractionMode.rawValue)
+        object["run_as_user"] = coder.encode(thread.runAsUser)
+        object["runAsUser"] = coder.encode(thread.runAsUser)
+        let locked = enrichment?.providerLocked ?? false
+        object["providerLocked"] = .bool(locked)
+        object["provider_locked"] = .bool(locked)
+        appendRoutingFields(thread.effectiveRoutingConfiguration, coder: coder, to: &object)
+        appendActiveRunFields(enrichment?.activeRun, to: &object)
+        object["pending_manual_action"] = ManualActionWire.pendingRow(enrichment?.pendingManualAction)
+        ThreadActorWire.append(
+            thread: thread,
+            guestRuntime: enrichment?.guestRuntime,
+            pendingMacExecutionReason: enrichment?.pendingMacExecutionReason,
+            to: &object
+        )
+        if let loops = enrichment?.loops, !loops.isEmpty {
+            object["loops"] = coder.encode(loops)
+        }
+        return .object(object)
+    }
+
+    nonisolated static func appendModelSelectionFields(
+        _ thread: AgentThread,
+        to object: inout [String: JSONValue]
+    ) {
+        object["distill_main_effort"] = .string(thread.modelSelection.distillMainEffortSelection?.effort?.rawValue ?? "auto")
+        object["worker_model"] = .string(thread.reasoningModel ?? "")
+        object["worker_effort"] = .string(thread.modelSelection.distillReasoningEffortSelection?.effort?.rawValue ?? "auto")
+        object["distill_ultracode"] = .bool(thread.modelSelection.distillExecutionMode == .ultracode)
+        object["distill_execution_mode"] = .string(thread.modelSelection.distillExecutionMode.rawValue)
+    }
+
+    nonisolated static func appendRoutingFields(
+        _ routing: AgentRoutingConfiguration,
+        coder: DispatcherRowEncoder,
+        to object: inout [String: JSONValue]
+    ) {
+        let manualSelection = coder.encode(routing.manualSelection)
+        let eligibleProviders = JSONValue.array(routing.eligibleProviders.map { .string($0.rawValue) })
+        object["routing"] = .object([
+            "mode": .string(routing.mode.rawValue),
+            "revision": .number(Double(routing.revision)),
+            "manualSelection": manualSelection,
+            "eligibleProviders": eligibleProviders,
+            "policyDigest": .string(routing.policyDigest)
+        ])
+        object["routing_mode"] = .string(routing.mode.rawValue)
+        object["routingMode"] = .string(routing.mode.rawValue)
+        object["routing_revision"] = .number(Double(routing.revision))
+        object["routingRevision"] = .number(Double(routing.revision))
+        object["manual_selection"] = manualSelection
+        object["manualSelection"] = manualSelection
+        object["eligible_providers"] = eligibleProviders
+        object["eligibleProviders"] = eligibleProviders
+        object["policy_digest"] = .string(routing.policyDigest)
+        object["policyDigest"] = .string(routing.policyDigest)
+    }
+
+    nonisolated static func appendActiveRunFields(
+        _ active: AgentActiveRunSnapshot?,
+        to object: inout [String: JSONValue]
+    ) {
+        guard let active else {
+            object["active_run_id"] = .null
+            object["active_run_started_at_ms"] = .null
+            return
+        }
+        object["active_run_id"] = .string(active.runId.value.uuidString)
+        object["active_run_started_at_ms"] = .number(Double(
+            Int64(active.startedAt.timeIntervalSince1970 * 1_000)
+        ))
+        object["status"] = .string(AgentRunStatus.running.rawValue)
+    }
+
+    nonisolated static func messagePayload(
+        _ message: AgentMessage,
+        coder: DispatcherRowEncoder
+    ) -> JSONValue {
+        guard case .object(var object) = coder.encode(message) else { return .null }
+        object["attachments"] = attachmentPayload(message.attachments, coder: coder)
+        return .object(object)
+    }
+
+    nonisolated static func attachmentPayload(
+        _ attachments: [AgentAttachment],
+        coder: DispatcherRowEncoder
+    ) -> JSONValue {
+        .array(attachments.compactMap { AgentAttachmentReference($0).map(coder.encode) })
+    }
+
+    nonisolated static func messageArray(_ messages: [AgentMessage]) -> JSONValue {
+        rowEncodingProbeForTesting?()
+        let coder = DispatcherRowEncoder()
+        return .array(messages.map { messagePayload($0, coder: coder) })
+    }
+
+    nonisolated static func queuedMessagePayload(
+        _ message: AgentQueuedMessage,
+        coder: DispatcherRowEncoder
+    ) -> JSONValue {
+        guard case .object(var object) = coder.encode(message) else { return .null }
+        let formatter = ISO8601DateFormatter()
+        object["id"] = .string(message.id.value.uuidString)
+        object["thread_id"] = .string(message.threadId.value.uuidString)
+        object["threadId"] = .string(message.threadId.value.uuidString)
+        object["interaction_mode"] = .string(message.interactionMode.rawValue)
+        object["interactionMode"] = .string(message.interactionMode.rawValue)
+        object["attachments"] = attachmentPayload(message.attachments, coder: coder)
+        object["position"] = .number(Double(message.position))
+        object["created_at"] = .string(formatter.string(from: message.createdAt))
+        object["updated_at"] = .string(formatter.string(from: message.updatedAt))
+        if let durableState = message.durableState {
+            object["durable_state"] = .string(durableState.rawValue)
+            object["durableState"] = .string(durableState.rawValue)
+        }
+        return .object(object)
+    }
+
+    nonisolated static func queuedMessageArray(_ messages: [AgentQueuedMessage]) -> JSONValue {
+        rowEncodingProbeForTesting?()
+        let coder = DispatcherRowEncoder()
+        return .array(messages.map { queuedMessagePayload($0, coder: coder) })
+    }
+
+    nonisolated static func messagePagePayload(
+        _ page: AgentMessagePage
+    ) -> JSONValue {
+        rowEncodingProbeForTesting?()
+        let coder = DispatcherRowEncoder()
+        let formatter = ISO8601DateFormatter()
+        func cursorPayload(_ cursor: AgentMessageCursor) -> JSONValue {
+            let created = formatter.string(from: cursor.createdAt)
+            return .object([
+                "created_at": .string(created),
+                "createdAt": .string(created),
+                "id": .string(cursor.id.value.uuidString),
+            ])
+        }
+        var object: [String: JSONValue] = [
+            "messages": .array(page.messages.map { messagePayload($0, coder: coder) }),
+            "has_more_older": .bool(page.hasMoreOlder),
+            "hasMoreOlder": .bool(page.hasMoreOlder),
+            "has_more_newer": .bool(page.hasMoreNewer),
+            "hasMoreNewer": .bool(page.hasMoreNewer)
+        ]
+        if let cursor = page.nextBefore {
+            let encoded = cursorPayload(cursor)
+            object["next_before"] = encoded
+            object["nextBefore"] = encoded
+        } else {
+            object["next_before"] = .null
+            object["nextBefore"] = .null
+        }
+        if let cursor = page.nextAfter {
+            let encoded = cursorPayload(cursor)
+            object["next_after"] = encoded
+            object["nextAfter"] = encoded
+        } else {
+            object["next_after"] = .null
+            object["nextAfter"] = .null
+        }
+        return .object(object)
+    }
+
+    nonisolated static func v1MessageCursorPayload(
+        _ cursor: AgentMessageCursor
+    ) -> JSONValue {
+        let formatter = ISO8601DateFormatter()
+        return .object([
+            "created_at": .string(formatter.string(from: cursor.createdAt)),
+            "id": .string(cursor.id.value.uuidString),
+        ])
+    }
+
+    nonisolated static func v1MessageListResult(
+        from budgeted: AgentMessageBodyBudgetResult,
+        maxBodyBytes: Int,
+        responseID: JSONRPCID?,
+        coder: DispatcherRowEncoder
+    ) -> JSONValue? {
+        rowEncodingProbeForTesting?()
+        return AgentMessageTransport.v1ListResult(
+            from: budgeted,
+            maxResponseBytes: maxBodyBytes,
+            responseID: responseID,
+            basePayload: { messagePayload($0, coder: coder) },
+            encodeCursor: { v1MessageCursorPayload($0) }
+        )
+    }
+
+    nonisolated static func v1MessageGetResult(
+        chunk: AgentMessageBodyChunk,
+        maxResponseBytes: Int,
+        responseID: JSONRPCID?,
+        coder: DispatcherRowEncoder
+    ) -> JSONValue? {
+        rowEncodingProbeForTesting?()
+        return AgentMessageTransport.v1GetResult(
+            chunk: chunk,
+            maxResponseBytes: maxResponseBytes,
+            responseID: responseID,
+            basePayload: { messagePayload($0, coder: coder) }
+        )
+    }
+
+    /// `agent.thread.read` legacy events: encode each event and decorate replayed
+    /// run errors, off MainActor. Same objects as `encode(events)` + decorate.
+    nonisolated static func encodedDecoratedEvents(
+        _ events: [AssistantEvent],
+        runErrorFields: [ReplayedRunErrorKey: [String: JSONValue]]
+    ) -> JSONValue {
+        rowEncodingProbeForTesting?()
+        let coder = DispatcherRowEncoder()
+        let decorated = events.map { event -> JSONValue in
+            let value = coder.encode(event)
+            return decorateReplayedRunError(value) { message, recoverable in
+                runErrorFields[ReplayedRunErrorKey(message: message, recoverable: recoverable)] ?? [:]
+            }
+        }
+        return .array(decorated)
+    }
+
     /// agent.thread.read: a replayed `{"error": {message, recoverable}}` row gets
     /// the live event's display `message` and `recovery_action`, so a cold
     /// open or reconnect shows the same action as `agent.run.error`.
@@ -6278,40 +6650,6 @@ public final class JSONRPCDispatcher {
         appendActiveRun(to: &object, thread: thread.id)
         object["pending_manual_action"] = ManualActionWire.pendingRow(router.pendingManualActions(for: [thread])[thread.id])
         appendThreadActor(thread, guestRuntime: router.threadGuestRuntime(thread: thread.id), to: &object)
-        appendLoops(thread.id, to: &object)
-        return .object(object)
-    }
-
-    /// Batch overload used by agent.thread.list (PERF-007): caller pre-fetches
-    /// the locked set and active runs once; no additional query is issued per thread.
-    private func encodeThread(
-        _ thread: AgentThread,
-        lockedThreads: Set<AgentThreadID>,
-        pendingManualActions: [AgentThreadID: ManualActionSnapshot],
-        guestRuntimes: [AgentThreadID: String],
-        activeRuns: [AgentThreadID: AgentActiveRunSnapshot]
-    ) -> JSONValue {
-        guard case .object(var object) = encode(thread) else { return .null }
-        let display = AgentThreadTitle.display(thread.title)
-        object["displayTitle"] = .string(display)
-        object["display_title"] = .string(display)
-        object["model_selection"] = encode(thread.modelSelection)
-        appendFlatModelSelection(thread, to: &object)
-        object["provider_instance_id"] = thread.providerInstanceId.map { .string($0) } ?? .null
-        object["execution_mode"] = .string(thread.executionMode.rawValue)
-        object["base_branch"] = thread.baseBranch.map { .string($0) } ?? .null
-        object["worktree_path"] = thread.worktreePath.map { .string($0) } ?? .null
-        object["interaction_mode"] = .string(thread.effectiveInteractionMode.rawValue)
-        object["interactionMode"] = .string(thread.effectiveInteractionMode.rawValue)
-        object["run_as_user"] = encodeRunAsUser(thread.runAsUser)
-        object["runAsUser"] = encodeRunAsUser(thread.runAsUser)
-        let locked = lockedThreads.contains(thread.id)
-        object["providerLocked"] = .bool(locked)
-        object["provider_locked"] = .bool(locked)
-        appendRouting(thread.effectiveRoutingConfiguration, to: &object)
-        appendActiveRun(activeRuns[thread.id], to: &object)
-        object["pending_manual_action"] = ManualActionWire.pendingRow(pendingManualActions[thread.id])
-        appendThreadActor(thread, guestRuntime: guestRuntimes[thread.id], to: &object)
         appendLoops(thread.id, to: &object)
         return .object(object)
     }
@@ -6833,7 +7171,36 @@ public final class JSONRPCDispatcher {
         object["policyDigest"] = .string(routing.policyDigest)
     }
 
+    /// Distinct replayed run-error rows whose live display fields must decorate
+    /// `agent.thread.read` events. Router reads stay on MainActor.
+    private func replayedRunErrorFields(for events: [AssistantEvent]) -> [ReplayedRunErrorKey: [String: JSONValue]] {
+        var fields: [ReplayedRunErrorKey: [String: JSONValue]] = [:]
+        for event in events {
+            guard case .error(let message, let recoverable) = event else { continue }
+            let key = ReplayedRunErrorKey(message: message, recoverable: recoverable)
+            if fields[key] == nil {
+                fields[key] = router.replayedRunErrorFields(message: message, recoverable: recoverable)
+            }
+        }
+        return fields
+    }
+
     private func providerLocked(_ thread: AgentThread) -> Bool {
         (try? router.agentThreadHasMessages(thread: thread.id)) ?? false
+    }
+}
+
+/// Default-codec pair for row maps that run off MainActor. Never shared across
+/// executors: each detached row map creates its own instance.
+struct DispatcherRowEncoder {
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
+
+    func encode<T: Encodable>(_ value: T) -> JSONValue {
+        guard let data = try? encoder.encode(value),
+              let result = try? decoder.decode(JSONValue.self, from: data) else {
+            return .null
+        }
+        return result
     }
 }
