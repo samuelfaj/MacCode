@@ -204,6 +204,100 @@ final class ResidualPersistenceBenchmarkTests: XCTestCase {
         XCTAssertLessThanOrEqual(counter.rowWrites, 3, "only the receipt rows and the retried row are written")
     }
 
+    /// WHY: a Bot mutation used to hold the one authority lock for its whole
+    /// durable sidecar commit, so a read for another Bot waited on that fsync.
+    /// The commit now runs after the request releases the lock.
+    func test_botRemoteSidecar_commitRunsOutsideTheAuthorityLock() throws {
+        let fixture = try makeSidecarFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.support) }
+        let created = try fixture.authority.dispatch(method: "bot.create", params: [
+            "client_request_id": "sidecar-lock-create", "name": "Lock",
+        ])
+        let botID = try XCTUnwrap(created["bot_id"] as? String)
+
+        let commitEntered = DispatchSemaphore(value: 0)
+        let releaseCommit = DispatchSemaphore(value: 0)
+        fixture.authority.sidecarCommitBarrierForTesting = {
+            commitEntered.signal()
+            _ = releaseCommit.wait(timeout: .now() + 10)
+        }
+        let writeFinished = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = try? fixture.authority.dispatch(method: "bot.set_pinned", params: [
+                "client_request_id": "sidecar-lock-pin", "bot_id": botID, "pinned": true,
+            ])
+            writeFinished.signal()
+        }
+        XCTAssertEqual(
+            commitEntered.wait(timeout: .now() + 5), .success,
+            "the mutation must reach its sidecar commit"
+        )
+        let readStart = DispatchTime.now()
+        let status = try fixture.authority.dispatch(method: "bot.receipt.status", params: [
+            "client_request_id": "sidecar-lock-unknown",
+        ])
+        let readMilliseconds = Double(DispatchTime.now().uptimeNanoseconds &- readStart.uptimeNanoseconds) / 1_000_000
+        XCTAssertEqual(status["status"] as? String, "unknown")
+        XCTAssertLessThan(
+            readMilliseconds, 1_000,
+            "another Bot request must answer while the durable commit is in flight"
+        )
+        releaseCommit.signal()
+        XCTAssertEqual(writeFinished.wait(timeout: .now() + 10), .success)
+        XCTAssertNotNil(
+            try sidecarObject(fixture.db, key: "bot.remote.receipts")["sidecar-lock-pin"],
+            "the deferred commit must still be durable before the mutation answers"
+        )
+    }
+
+    /// WHY: every mutation re-encoded the complete receipts map, so a Bot with
+    /// many answered requests paid for all of them on each new request. Only
+    /// the receipt this commit changed is encoded now.
+    func test_botRemoteSidecar_mutationEncodesOnlyChangedReceipts() throws {
+        let fixture = try makeSidecarFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.support) }
+        let created = try fixture.authority.dispatch(method: "bot.create", params: [
+            "client_request_id": "sidecar-encode-create", "name": "Encode",
+        ])
+        let botID = try XCTUnwrap(created["bot_id"] as? String)
+        XCTAssertEqual(fixture.authority.encodedReceiptCountForTesting, 1, "the first commit encodes its receipt")
+        _ = try fixture.authority.dispatch(method: "bot.set_pinned", params: [
+            "client_request_id": "sidecar-encode-pin", "bot_id": botID, "pinned": true,
+        ])
+        XCTAssertEqual(fixture.authority.encodedReceiptCountForTesting, 1, "the unchanged receipt is not re-encoded")
+        _ = try fixture.authority.dispatch(method: "bot.settings.set", params: [
+            "client_request_id": "sidecar-encode-settings", "key": "memory", "value": true,
+        ])
+        XCTAssertEqual(
+            fixture.authority.encodedReceiptCountForTesting, 1,
+            "each mutation encodes only the receipt it added, not the whole map"
+        )
+        XCTAssertEqual(
+            try sidecarObject(fixture.db, key: "bot.remote.receipts").count, 3,
+            "all three receipts must still be durable"
+        )
+    }
+
+    /// WHY: every mutation used to JSON-encode all 17 sidecar rows, including
+    /// the unbounded receipt-claim map, attention, scheduler runs and routine
+    /// runtime, so a small `bot.settings.set` cost grew with the Bot's whole
+    /// history. A commit must serialize only the rows its mutation touched.
+    func test_botRemoteSidecar_mutationEncodesOnlyChangedRows() throws {
+        let fixture = try makeSidecarFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.support) }
+        _ = try fixture.authority.dispatch(method: "bot.create", params: [
+            "client_request_id": "sidecar-rows-create", "name": "Rows",
+        ])
+        _ = try fixture.authority.dispatch(method: "bot.settings.set", params: [
+            "client_request_id": "sidecar-rows-settings", "key": "memory", "value": true,
+        ])
+        XCTAssertEqual(
+            fixture.authority.encodedSidecarKeysForTesting.sorted(),
+            ["bot.remote.receipt_claims", "bot.remote.receipts"],
+            "a mutation that changes no persisted collection encodes only its receipt rows"
+        )
+    }
+
     private func requireOptIn() throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.environment["RC2_RUN_RESIDUAL_PERSISTENCE_BENCHMARKS"] == "1",

@@ -336,6 +336,42 @@ final class HostConnectionThreadReadBotSplitTests: XCTestCase {
             XCTAssertEqual(error.code, BotRemoteControlAuthority.Error.notFound.code)
         }
     }
+
+    /// WHY: a hook-free Bot mutation used to run its store write and durable
+    /// sidecar commit synchronously on the MainActor, so the desk froze for the
+    /// length of one Bot request. It now answers from the authority's lane.
+    func test_pairedBotMutation_keepsMainActorFreeWhileItsWriteWaits() async throws {
+        let context = try makeContext()
+        let router = makeRouter(context)
+        let (_, bots) = try makeBots(context, router: router, count: 1)
+        let bot = bots[0]
+        _ = try await router.dispatchPairedBotRemote(method: "bot.list", params: [:])
+
+        let held = holdWriter(context.db)
+        // A stuck writer must never hang the test: release it if the probe fails.
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 6) {
+            held.release.signal()
+        }
+        let write = Task { () -> JSONValue in
+            try await router.dispatchPairedBotRemote(method: "bot.set_pinned", params: [
+                "client_request_id": .string("c5-pin-offmain"),
+                "bot_id": .string(self.id(bot)),
+                "pinned": .bool(true),
+            ])
+        }
+        let mainFree = DispatchSemaphore(value: 0)
+        Task { @MainActor in mainFree.signal() }
+        let responsive = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: mainFree.wait(timeout: .now() + 3) == .success)
+            }
+        }
+        held.release.signal()
+        let result = try await write.value
+        held.done.wait()
+        XCTAssertTrue(responsive, "the MainActor must stay free while a Bot mutation waits on SQLite")
+        XCTAssertEqual(result.objectValue?["status"]?.stringValue, "completed")
+    }
 }
 
 private final class LockedFlag: @unchecked Sendable {
