@@ -118,7 +118,44 @@ struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
         self.gateway = gateway
     }
 
+#if DEBUG
+    /// Test seam: sorted-key encodes issued by this writer.
+    nonisolated(unsafe) static var encodeCountForTesting = 0
+    /// Test seam: whether the last encode ran on the main thread.
+    nonisolated(unsafe) static var lastEncodeOnMainThreadForTesting = false
+#endif
+
+    /// Encodes result and event payloads on a utility queue as soon as the
+    /// transaction is built. The delivery-lane closure then runs SQLite only;
+    /// it waits for this work only if the encode is still running.
+    private final class PreparedPayloads: @unchecked Sendable {
+        private let done = DispatchSemaphore(value: 0)
+        private var outcome: Result<(resultJSON: String, payloadJSONs: [String]), Error>!
+
+        func start(result: JSONValue, events: [EventBus.MutationEventIntent]) {
+            let payloads = events.map(\.payload)
+            DispatchQueue.global(qos: .userInitiated).async {
+                self.outcome = Result {
+                    (
+                        try CommandReceiptOffMainWriter.sortedJSON(result),
+                        try payloads.map { try CommandReceiptOffMainWriter.sortedJSON($0) }
+                    )
+                }
+                self.done.signal()
+            }
+        }
+
+        func wait() throws -> (resultJSON: String, payloadJSONs: [String]) {
+            done.wait()
+            return try outcome.get()
+        }
+    }
+
     private static func sortedJSON<T: Encodable>(_ value: T) throws -> String {
+#if DEBUG
+        encodeCountForTesting += 1
+        lastEncodeOnMainThreadForTesting = Thread.isMainThread
+#endif
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard let json = String(data: try encoder.encode(value), encoding: .utf8) else {
@@ -176,15 +213,21 @@ struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
     ) -> @Sendable (Int64) throws -> [EventBus.Event] {
         let box = box
         let gateway = gateway
+        // Encode off the EventBus delivery lane and off the caller: the finalize
+        // closure runs on the delivery lane and a large result or agent payload
+        // must not delay other clients' events. Failures are rethrown from
+        // inside the closure as before.
+        let prepared = PreparedPayloads()
+        prepared.start(result: result, events: events)
         return { minimumEventSequence in
             let signposter = PerfSwitchMetrics.signposter
             let interval = signposter.beginInterval("receipt_finalize", id: signposter.makeSignpostID())
             defer { signposter.endInterval("receipt_finalize", interval) }
-            let resultJSON = try Self.sortedJSON(result)
-            let intents = try events.map { event in
+            let (resultJSON, payloadJSONs) = try prepared.wait()
+            let intents = events.enumerated().map { index, event in
                 CommandReceiptEventIntent(
                     kind: event.kind.rawValue,
-                    payloadJSON: try Self.sortedJSON(event.payload),
+                    payloadJSON: payloadJSONs[index],
                     createdAt: event.createdAt
                 )
             }
@@ -199,7 +242,22 @@ struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
                     minimumEventSequence: minimumEventSequence
                 )
             }
+            // Returned payloads are already in memory as MutationEventIntent
+            // values; match them to the finalized rows by their stored JSON
+            // instead of decoding every payload again on the lane.
+            var payloadByJSON: [String: JSONValue] = [:]
+            for (index, payloadJSON) in payloadJSONs.enumerated() {
+                payloadByJSON[payloadJSON] = events[index].payload
+            }
             return try persisted.map { event in
+                if let payload = payloadByJSON[event.payloadJSON] {
+                    return EventBus.Event(
+                        seq: event.seq,
+                        kind: event.kind,
+                        payload: payload,
+                        ts: event.createdAt.timeIntervalSince1970
+                    )
+                }
                 guard let payloadData = event.payloadJSON.data(using: .utf8),
                       let payload = JSONValue.decode(from: payloadData) else {
                     throw JSONRPCError.internalError
