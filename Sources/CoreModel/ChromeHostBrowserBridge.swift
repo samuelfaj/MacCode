@@ -54,6 +54,7 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
     public typealias CreateDirectory = @Sendable (URL) throws -> Void
     public typealias RemoveFile = @Sendable (URL) throws -> Void
     public typealias Sleep = @Sendable (TimeInterval) -> Void
+    public typealias MakeWatcher = @Sendable (URL) -> (any DirectoryChangeWatching)?
 
     private struct Session {
         let process: any ManagedChromeHostProcess
@@ -68,6 +69,7 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
     private let createDirectory: CreateDirectory
     private let removeFile: RemoveFile
     private let sleep: Sleep
+    private let makeWatcher: MakeWatcher
     private let endpointTimeout: TimeInterval
     private let endpointPollInterval: TimeInterval
     private let navigationTimeout: TimeInterval
@@ -115,6 +117,9 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         sleep: @escaping Sleep = { interval in
             Thread.sleep(forTimeInterval: interval)
         },
+        makeWatcher: @escaping MakeWatcher = { directory in
+            DirectoryChangeWatcher(directory: directory)
+        },
         endpointTimeout: TimeInterval = 5,
         endpointPollInterval: TimeInterval = 0.05,
         navigationTimeout: TimeInterval = 5,
@@ -128,6 +133,7 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         self.createDirectory = createDirectory
         self.removeFile = removeFile
         self.sleep = sleep
+        self.makeWatcher = makeWatcher
         self.endpointTimeout = max(0, endpointTimeout)
         self.endpointPollInterval = max(0, endpointPollInterval)
         self.navigationTimeout = max(0, navigationTimeout)
@@ -383,27 +389,29 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         process: any ManagedChromeHostProcess
     ) -> ChromeDevToolsEndpoint? {
         let interval = endpointPollInterval
-        let attempts = max(0, Int(ceil(endpointTimeout / max(interval, 0.001))))
-        // Chrome publishes DevToolsActivePort once, so wake on that write instead
-        // of sampling the file every interval; the interval stays as the bound.
-        let watcher = interval > 0 ? DirectoryChangeWatcher(directory: activePort.deletingLastPathComponent()) : nil
+        // Chrome writes many profile files before it publishes DevToolsActivePort,
+        // and every directory event wakes the watcher. Re-read on each wake until
+        // the deadline instead of counting wakeups as attempts, or unrelated
+        // profile writes would exhaust the wait before the port file exists.
+        let deadline = Date().addingTimeInterval(endpointTimeout)
+        let watcher = interval > 0 ? makeWatcher(activePort.deletingLastPathComponent()) : nil
         defer { watcher?.cancel() }
-        for attempt in 0...attempts {
+        while true {
             guard process.isRunning else { return nil }
             if let data = readFile(activePort),
                let raw = String(data: data, encoding: .utf8),
                let endpoint = Self.endpoint(fromActivePort: raw) {
                 return endpoint
             }
-            if attempt < attempts, interval > 0 {
-                if let watcher {
-                    _ = watcher.wait(timeout: interval)
-                } else {
-                    sleep(interval)
-                }
+            let remaining = deadline.timeIntervalSinceNow
+            if remaining <= 0 { return nil }
+            let pause = interval > 0 ? min(interval, remaining) : remaining
+            if let watcher {
+                _ = watcher.wait(timeout: pause)
+            } else {
+                sleep(pause)
             }
         }
-        return nil
     }
 
     private func settleNavigation(
@@ -455,6 +463,54 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
             lines.append(line)
         }
         return lines.joined(separator: "\n")
+    }
+}
+
+/// Blocks one waiter until entries inside a directory change, with a bounded
+/// timeout so a missed event can never strand the caller.
+///
+/// Writers in this app replace their result files atomically, which gives the
+/// file a new inode; watching the parent directory keeps working across those
+/// replaces where a watch on the file itself would go dead. Callers keep a
+/// bounded fallback wait so replacing the watcher with a poll is never required
+/// for correctness, only for latency.
+public protocol DirectoryChangeWatching: AnyObject {
+    /// True when the directory changed, false when the timeout elapsed first.
+    func wait(timeout: TimeInterval) -> Bool
+    func cancel()
+}
+
+public final class DirectoryChangeWatcher: DirectoryChangeWatching, @unchecked Sendable {
+    private var source: DispatchSourceFileSystemObject?
+    private let semaphore = DispatchSemaphore(value: 0)
+
+    /// Nil when the directory cannot be opened for watching; callers then use
+    /// their bounded poll.
+    public init?(directory: URL) {
+        let descriptor = open(directory.path, O_EVTONLY)
+        guard descriptor >= 0 else { return nil }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: descriptor,
+            eventMask: [.write, .extend, .rename, .delete],
+            queue: DispatchQueue(label: "io.remotecode.directory-change-watch", qos: .utility)
+        )
+        source.setEventHandler { [semaphore] in semaphore.signal() }
+        source.setCancelHandler { close(descriptor) }
+        source.resume()
+        self.source = source
+    }
+
+    public func wait(timeout: TimeInterval) -> Bool {
+        semaphore.wait(timeout: .now() + max(0, timeout)) == .success
+    }
+
+    public func cancel() {
+        source?.cancel()
+        source = nil
+    }
+
+    deinit {
+        cancel()
     }
 }
 

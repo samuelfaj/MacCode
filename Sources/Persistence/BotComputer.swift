@@ -293,13 +293,23 @@ public struct BotComputerStore: Sendable {
             if let taken = try resultsMailbox.take(BotComputerActionResult.self, id: id, decoder: Self.sharedDecoder) {
                 return taken
             }
-            // Answers written before the per-id layout must still reach their caller.
-            guard var legacy = try loadLegacyResults(),
-                  let index = legacy.firstIndex(where: { $0.id == id }) else { return nil }
-            let value = legacy.remove(at: index)
-            try writeJSONLocked(legacy, to: resultsURL)
-            return value
+            // Answers written before the per-id layout must still reach their
+            // caller. Migrate them once instead of decoding the legacy file on
+            // every poll, which held the flock for the whole wait.
+            try migrateLegacyResultsLocked()
+            return try resultsMailbox.take(BotComputerActionResult.self, id: id, decoder: Self.sharedDecoder)
         }
+    }
+
+    /// Caller holds the store flock and `codecLock`.
+    private func migrateLegacyResultsLocked() throws {
+        guard let legacy = try loadLegacyResults() else { return }
+        let mailbox = resultsMailbox
+        for result in legacy {
+            guard !FileManager.default.fileExists(atPath: mailbox.file(for: result.id).path) else { continue }
+            try mailbox.write(result, id: result.id, encoder: Self.sharedEncoder)
+        }
+        try? FileManager.default.removeItem(at: resultsURL)
     }
 
     /// One file per answer id; a poll reads only the caller's own answer.
@@ -372,13 +382,6 @@ public struct BotComputerStore: Sendable {
         Self.codecLock.lock()
         defer { Self.codecLock.unlock() }
         return try Self.sharedDecoder.decode(type, from: data)
-    }
-
-    /// Caller already holds `codecLock`.
-    private func writeJSONLocked<T: Encodable>(_ value: T, to url: URL) throws {
-        try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
-        let data = try Self.sharedEncoder.encode(value)
-        try data.write(to: url, options: .atomic)
     }
 }
 

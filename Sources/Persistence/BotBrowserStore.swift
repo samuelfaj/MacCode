@@ -217,13 +217,22 @@ public struct BotBrowserStore: Sendable {
         if let taken = try actionResultsMailbox.take(BotBrowserActionResult.self, id: id, decoder: Self.sharedDecoder) {
             return taken
         }
-        // Answers written before the per-id layout must still reach their caller.
-        guard let legacy = try legacyActionResults(),
-              let index = legacy.firstIndex(where: { $0.id == id }) else { return nil }
-        var remaining = legacy
-        let result = remaining.remove(at: index)
-        try writeJSONLocked(remaining, to: actionResultsURL)
-        return result
+        // Answers written before the per-id layout must still reach their
+        // caller. Migrate them once instead of decoding the legacy file on
+        // every poll, which held `codecLock` for the whole wait.
+        try migrateLegacyActionResultsLocked()
+        return try actionResultsMailbox.take(BotBrowserActionResult.self, id: id, decoder: Self.sharedDecoder)
+    }
+
+    /// Caller holds `codecLock`.
+    private func migrateLegacyActionResultsLocked() throws {
+        guard let legacy = try legacyActionResults() else { return }
+        let mailbox = actionResultsMailbox
+        for result in legacy {
+            guard !FileManager.default.fileExists(atPath: mailbox.file(for: result.id).path) else { continue }
+            try mailbox.write(result, id: result.id, encoder: Self.sharedEncoder)
+        }
+        try? FileManager.default.removeItem(at: actionResultsURL)
     }
 
     private var actionResultsMailbox: BotActionResultMailbox {
@@ -303,13 +312,6 @@ public struct BotBrowserStore: Sendable {
         defer { Self.codecLock.unlock() }
         return try Self.sharedDecoder.decode(type, from: data)
     }
-
-    /// Caller already holds `codecLock`.
-    private func writeJSONLocked<T: Encodable>(_ value: T, to url: URL) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let data = try Self.sharedEncoder.encode(value)
-        try data.write(to: url, options: .atomic)
-    }
 }
 
 /// Durable take-once answers for host actions, one file per action id. Shared
@@ -325,6 +327,9 @@ struct BotActionResultMailbox: Sendable {
     /// that already gave up on them.
     var retention: TimeInterval = 10 * 60
     var maxEntries = 32
+    /// The count cap must never unlink an answer that its caller is about to
+    /// poll for; answers younger than this are left for retention to bound.
+    var pruneGrace: TimeInterval = 5
 
     func write<Value: Encodable>(_ value: Value, id: String, encoder: JSONEncoder, now: Date = Date()) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -341,7 +346,7 @@ struct BotActionResultMailbox: Sendable {
         return value
     }
 
-    private func file(for id: String) -> URL {
+    func file(for id: String) -> URL {
         directory.appendingPathComponent("\(id).json", isDirectory: false)
     }
 
@@ -363,8 +368,12 @@ struct BotActionResultMailbox: Sendable {
         }
         guard survivors.count > maxEntries else { return }
         survivors.sort { $0.modified < $1.modified }
-        for entry in survivors.prefix(survivors.count - maxEntries) {
+        var excess = survivors.count - maxEntries
+        for entry in survivors {
+            guard excess > 0 else { break }
+            guard now.timeIntervalSince(entry.modified) >= pruneGrace else { break }
             try? FileManager.default.removeItem(at: entry.url)
+            excess -= 1
         }
     }
 }

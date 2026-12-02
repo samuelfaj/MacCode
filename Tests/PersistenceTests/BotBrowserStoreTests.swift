@@ -360,20 +360,72 @@ final class BotBrowserStoreTests: XCTestCase {
                 BotBrowserActionResult(id: "act-\(index)", botID: "bot", payload: "{}", error: "")
             )
         }
-
-        var retained = 0
-        let legacy = store.rootDirectory.appendingPathComponent("action-results.json")
-        if let data = try? Data(contentsOf: legacy),
-           let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-            retained += rows.count
+        // Age the abandoned answers so the count cap, not the fresh-answer
+        // grace, is what bounds them.
+        let now = Date()
+        let perID = store.actionResultsDirectory
+        for index in 0..<100 {
+            let url = perID.appendingPathComponent("act-\(index).json")
+            try FileManager.default.setAttributes(
+                [.modificationDate: now.addingTimeInterval(-200 + Double(index))],
+                ofItemAtPath: url.path
+            )
         }
-        let perID = store.rootDirectory.appendingPathComponent("BotBrowserActionResults")
-        retained += (try? FileManager.default.contentsOfDirectory(atPath: perID.path).count) ?? 0
+        try store.writeActionResult(
+            BotBrowserActionResult(id: "act-trigger", botID: "bot", payload: "{}", error: "")
+        )
+
+        let retained = (try? FileManager.default.contentsOfDirectory(atPath: perID.path).count) ?? 0
         XCTAssertLessThanOrEqual(retained, 32, "abandoned answers must not accumulate in the mailbox")
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: store.rootDirectory.appendingPathComponent("action-results.json").path
+            ),
+            "answers live in per-id files, not the legacy shared file"
+        )
 
         try store.writeActionResult(BotBrowserActionResult(id: "fresh", botID: "bot", payload: "{}", error: ""))
         XCTAssertEqual(try store.takeActionResult(id: "fresh")?.id, "fresh")
         XCTAssertNil(try store.takeActionResult(id: "fresh"), "taking an answer is still take-once")
+    }
+
+    func test_freshUnreadAnswerSurvivesPrune_becauseWaiterPollsAfterWrite() throws {
+        // WHY: the count cap used to unlink the oldest answer even when a live
+        // caller was about to poll for it.
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("rc-bot-browser-fresh-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = BotBrowserStore(appSupportDirectory: root)
+        for index in 0..<40 {
+            try store.writeActionResult(
+                BotBrowserActionResult(id: "act-\(index)", botID: "bot", payload: "{}", error: "")
+            )
+        }
+
+        XCTAssertEqual(try store.takeActionResult(id: "act-0")?.id, "act-0",
+                       "a fresh answer must survive the count cap until its caller takes it")
+    }
+
+    func test_legacyActionAnswersAreMigratedOnceInsteadOfDecodedOnEveryPoll() throws {
+        // WHY: the legacy fallback decoded the whole action-results.json on
+        // every poll; migrate it once and keep every answer reachable.
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("rc-bot-browser-legacy-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = BotBrowserStore(appSupportDirectory: root)
+        try FileManager.default.createDirectory(at: store.rootDirectory, withIntermediateDirectories: true)
+        let legacyURL = store.rootDirectory.appendingPathComponent("action-results.json")
+        let legacy = [
+            BotBrowserActionResult(id: "legacy-1", botID: "bot", payload: "one", error: ""),
+            BotBrowserActionResult(id: "legacy-2", botID: "bot", payload: "two", error: ""),
+        ]
+        try JSONEncoder().encode(legacy).write(to: legacyURL)
+
+        XCTAssertEqual(try store.takeActionResult(id: "legacy-1")?.payload, "one")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path),
+                       "the legacy mailbox must be migrated once, not decoded on every poll")
+        XCTAssertEqual(try store.takeActionResult(id: "legacy-2")?.payload, "two",
+                       "other legacy answers must stay reachable after migration")
     }
 
     func test_pendingActionDecodesLegacyJSONWithoutURLTitle() throws {

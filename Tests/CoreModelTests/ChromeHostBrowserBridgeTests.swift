@@ -490,6 +490,7 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
         try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
         let activePort = ManagedChromeHostBrowserBridge.activePortFile(appSupport: appSupport)
         let intervalSleeps = CallCounter()
+        let portWrittenAt = DateBox()
         let client = LaneClient(endpoint: endpoint(), blockedBot: nil)
         let bridge = ManagedChromeHostBrowserBridge(
             resolveExecutable: { URL(fileURLWithPath: "/fake/Google Chrome") },
@@ -505,8 +506,16 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
             endpointPollInterval: 0.05
         )
         DispatchQueue.global(qos: .utility).async {
+            // Chrome writes many profile files before the port file; these must
+            // not be counted as consumed launch attempts.
+            for index in 0..<50 {
+                try? Data("profile-file".utf8).write(
+                    to: profile.appendingPathComponent("burst-\(index)")
+                )
+            }
             Thread.sleep(forTimeInterval: 0.2)
             try? Data("9223\n/devtools/browser/test\n".utf8).write(to: activePort, options: .atomic)
+            portWrittenAt.set(Date())
         }
 
         let payload = try bridge.perform(
@@ -518,6 +527,51 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
             intervalSleeps.count, 0,
             "the port-file write must wake the wait instead of a fixed 50 ms sleep"
         )
+        let wakeLatency = try XCTUnwrap(portWrittenAt.value).timeIntervalSinceNow * -1
+        XCTAssertLessThan(
+            wakeLatency, 1.0,
+            "the port-file write must wake the wait well before the 2 s endpoint deadline"
+        )
+    }
+
+    func test_manyDirectoryEventsBeforeThePortFileStillFindTheEndpoint_becauseWakeupsAreNotAttempts() throws {
+        // WHY: Chrome writes many profile files while launching. Counting those
+        // wakeups as attempts exhausted the wait before DevToolsActivePort
+        // existed, failing the first open.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeBurst-\\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: appSupport) }
+        let profile = ManagedChromeHostBrowserBridge.profileDirectory(appSupport: appSupport)
+        try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
+        let activePort = ManagedChromeHostBrowserBridge.activePortFile(appSupport: appSupport)
+        let watcher = BurstWatcher()
+        let client = LaneClient(endpoint: endpoint(), blockedBot: nil)
+        let bridge = ManagedChromeHostBrowserBridge(
+            resolveExecutable: { URL(fileURLWithPath: "/fake/Google Chrome") },
+            launchProcess: { _, _ in FakeProcess() },
+            makeClient: { _ in client },
+            readFile: { url in
+                guard url == activePort else { return nil }
+                // The port file appears only after more unrelated wakeups than
+                // the old attempt budget allowed.
+                return watcher.wakeups >= 150 ? Data("9223\n/devtools/browser/test\n".utf8) : nil
+            },
+            createDirectory: { url in
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            },
+            removeFile: { _ in },
+            sleep: { _ in },
+            makeWatcher: { _ in watcher },
+            endpointTimeout: 5,
+            endpointPollInterval: 0.05
+        )
+
+        let payload = try bridge.perform(
+            botID: BotID(), route: .chromeHost, kind: "state", action: "", ref: "", text: "",
+            url: "", appSupport: appSupport
+        )
+        XCTAssertEqual(payload["url"] as? String, "https://state.test")
+        XCTAssertGreaterThanOrEqual(watcher.wakeups, 150)
     }
 
     private func laneBridge(
@@ -625,6 +679,43 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
 
     private final class LockedClientBox: @unchecked Sendable {
         var client: FakeNativeClient?
+    }
+
+    private final class BurstWatcher: DirectoryChangeWatching, @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+
+        var wakeups: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return count
+        }
+
+        func wait(timeout: TimeInterval) -> Bool {
+            lock.lock()
+            count += 1
+            lock.unlock()
+            return true
+        }
+
+        func cancel() {}
+    }
+
+    private final class DateBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Date?
+
+        var value: Date? {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+
+        func set(_ date: Date) {
+            lock.lock()
+            stored = date
+            lock.unlock()
+        }
     }
 
     private final class CallCounter: @unchecked Sendable {
