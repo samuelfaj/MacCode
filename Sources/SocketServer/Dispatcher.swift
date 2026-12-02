@@ -179,8 +179,8 @@ public protocol CommandRouting: AnyObject {
     func listAgentRunAsUsers() throws -> [AgentRunAsUser]
     func configureAgentThreadExecution(thread: AgentThreadID, executionMode: AgentExecutionMode, baseBranch: String?) throws -> AgentThread
     func prepareAgentThreadForPullRequest(workspace: WorkspaceID, url: String, provider: AgentProvider, model: String, permissionMode: AgentPermissionMode, reasoningEffort: AgentReasoningEffort, serviceTier: AgentServiceTier, modelSelection: AgentModelSelection?, providerInstanceId: String?) throws -> AgentThread
-    func uploadAgentAttachment(workspace: WorkspaceID, filename: String, mimeType: String?, dataBase64: String) throws -> AgentAttachmentUploadResult
-    func importAgentAttachment(workspace: WorkspaceID, relativePath: String) throws -> AgentAttachmentUploadResult
+    func uploadAgentAttachment(workspace: WorkspaceID, filename: String, mimeType: String?, dataBase64: String) async throws -> AgentAttachmentUploadResult
+    func importAgentAttachment(workspace: WorkspaceID, relativePath: String) async throws -> AgentAttachmentUploadResult
     func selectAgentThread(thread: AgentThreadID, surfaceID: SurfaceID?) throws
     func listAgentMessages(thread: AgentThreadID, limit: Int) throws -> [AgentMessage]
     func listAgentMessagesOffMain(thread: AgentThreadID, limit: Int) async throws -> [AgentMessage]
@@ -4236,7 +4236,7 @@ public final class JSONRPCDispatcher {
                 guard let wid = params["workspace_id"]?.stringValue.flatMap(UUID.init).map(WorkspaceID.init),
                       let filename = params["filename"]?.stringValue,
                       let dataBase64 = params["data_base64"]?.stringValue ?? params["dataBase64"]?.stringValue else { throw JSONRPCError.invalidParams }
-                let uploaded = try router.uploadAgentAttachment(workspace: wid, filename: filename, mimeType: params["mime_type"]?.stringValue ?? params["mimeType"]?.stringValue, dataBase64: dataBase64)
+                let uploaded = try await router.uploadAgentAttachment(workspace: wid, filename: filename, mimeType: params["mime_type"]?.stringValue ?? params["mimeType"]?.stringValue, dataBase64: dataBase64)
                 EventBus.shared.publish(kind: .agentAttachmentUploaded, payload: .object([
                     "workspace_id": .string(wid.value.uuidString),
                     "id": .string(uploaded.id),
@@ -4248,7 +4248,7 @@ public final class JSONRPCDispatcher {
             case "agent.attachment.import":
                 guard let wid = params["workspace_id"]?.stringValue.flatMap(UUID.init).map(WorkspaceID.init),
                       let relativePath = params["relative_path"]?.stringValue else { throw JSONRPCError.invalidParams }
-                let imported = try router.importAgentAttachment(workspace: wid, relativePath: relativePath)
+                let imported = try await router.importAgentAttachment(workspace: wid, relativePath: relativePath)
                 EventBus.shared.publish(kind: .agentAttachmentUploaded, payload: .object([
                     "workspace_id": .string(wid.value.uuidString),
                     "id": .string(imported.id),

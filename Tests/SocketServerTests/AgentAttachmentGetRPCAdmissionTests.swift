@@ -1,5 +1,7 @@
 import XCTest
 import RemoteCodeTreaty
+import CoreModel
+import Persistence
 @testable import SocketServer
 
 /// WHY: the iPhone fetches screenshot thumbnails with a read-scoped device
@@ -96,4 +98,45 @@ final class AgentAttachmentGetRPCAdmissionTests: XCTestCase {
         XCTAssertEqual(try AgentAttachmentGetWire.request(from: asked).thumbnailMaxPixels,
                        AgentAttachmentGetWire.defaultThumbnailMaxPixels)
     }
+
+    func test_repeatedThumbnailGetReusesTheEncodedReply() throws {
+        // WHY: a phone scrolling a thread re-requests the same attachment
+        // thumbnail; the verified blob is unchanged, so the JPEG encoding must
+        // not be redone for every request.
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("attachment-get-cache-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AgentAttachmentStore(root: root)
+        let attachment = try store.stage(
+            data: Self.onePixelPNG,
+            displayName: "shot.png",
+            kind: .image,
+            mimeType: "image/png"
+        )
+        let threadID = AgentThreadID()
+        let message = AgentMessage(
+            threadId: threadID,
+            role: .assistant,
+            content: "see shot",
+            attachments: [attachment]
+        )
+        let request = try AgentAttachmentGetWire.request(from: [
+            "thread_id": .string(threadID.value.uuidString),
+            "message_id": .string(message.id.value.uuidString),
+            "attachment_id": .string(try XCTUnwrap(attachment.id)),
+            "thumbnail": .bool(true),
+            "thumbnail_max_pixels": .number(512),
+        ])
+        AgentAttachmentGetWire.responseCache.reset()
+
+        let first = try AgentAttachmentGetWire.load(request, message: message, store: store)
+        let second = try AgentAttachmentGetWire.load(request, message: message, store: store)
+
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(AgentAttachmentGetWire.responseCache.hits, 1)
+    }
+
+    private static let onePixelPNG = Data(
+        base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )!
 }

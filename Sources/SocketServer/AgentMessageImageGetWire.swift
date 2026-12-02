@@ -63,8 +63,22 @@ public enum AgentMessageImageGetWire {
             throw notFound("file")
         }
         guard (attributes[.type] as? FileAttributeType) == .typeRegular else { throw invalid("not_regular_file") }
-        if let size = attributes[.size] as? NSNumber, size.int64Value > maxSourceFileBytes {
+        let sourceSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+        if sourceSize > maxSourceFileBytes {
             throw invalid("too_large")
+        }
+        // The source identity (path, size, mtime) plus the requested long edge
+        // determines the encoded reply; a hit reuses that immutable encoding.
+        let modified = (attributes[.modificationDate] as? Date)?
+            .timeIntervalSince1970 ?? 0
+        let cacheKey = [
+            resolved.path,
+            String(sourceSize),
+            String(modified),
+            String(request.maxPixel),
+        ].joined(separator: "\u{0}")
+        if let cached = responseCache.value(for: cacheKey) {
+            return cached
         }
         guard let imageSource = CGImageSourceCreateWithURL(resolved as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetCount(imageSource) > 0 else {
@@ -73,14 +87,23 @@ public enum AgentMessageImageGetWire {
         guard let encoded = encodeUnderCap(imageSource, maxPixel: request.maxPixel) else {
             throw invalid("not_image")
         }
-        return .object([
+        let value = JSONValue.object([
             "mime": .string(encoded.mime),
             "width": .number(Double(encoded.width)),
             "height": .number(Double(encoded.height)),
             "sha256": .string(SHA256.hash(data: encoded.data).map { String(format: "%02x", $0) }.joined()),
             "data_base64": .string(encoded.data.base64EncodedString()),
         ])
+        responseCache.insert(
+            value,
+            cost: AgentAttachmentGetWire.encodedCost(encoded.data.count),
+            for: cacheKey
+        )
+        return value
     }
+
+    static let responseCache =
+        AttachmentReadCache<JSONValue>(maximumEntries: 64, maximumCost: 32 * 1_024 * 1_024)
 
     /// PNG for images with alpha when it fits, otherwise JPEG; the long edge
     /// shrinks until the bytes fit under `maxBytes`.

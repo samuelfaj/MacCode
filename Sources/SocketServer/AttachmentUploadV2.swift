@@ -145,6 +145,10 @@ public enum AttachmentUploadV2Error: Error, Equatable, CustomStringConvertible {
 private enum AttachmentUploadV2Synchronization {
     private static let registryLock = NSLock()
     private nonisolated(unsafe) static var locks: [String: NSRecursiveLock] = [:]
+    private nonisolated(unsafe) static var uploadStripeLocks: [String: [NSRecursiveLock]] = [:]
+    /// Bounded striped locks used for per-upload serialization that must outlive
+    /// the store's short root-lock sections (chunk staging and finalize).
+    private static let uploadStripeCount = 64
 
     static func withLock<T>(root: URL, _ body: () throws -> T) rethrows -> T {
         let key = root.standardizedFileURL.resolvingSymlinksInPath().path
@@ -161,6 +165,41 @@ private enum AttachmentUploadV2Synchronization {
         lock.lock()
         defer { lock.unlock() }
         return try body()
+    }
+
+    /// Serializes every mutation of one upload id without holding the shared
+    /// root lock across chunk I/O, assembly or attachment staging.
+    static func withUploadLock<T>(
+        root: URL,
+        uploadId: String,
+        _ body: () throws -> T
+    ) rethrows -> T {
+        let key = root.standardizedFileURL.resolvingSymlinksInPath().path
+        let stripes: [NSRecursiveLock]
+        registryLock.lock()
+        if let existing = uploadStripeLocks[key] {
+            stripes = existing
+        } else {
+            let created = (0..<uploadStripeCount).map { _ in NSRecursiveLock() }
+            uploadStripeLocks[key] = created
+            stripes = created
+        }
+        registryLock.unlock()
+        let lock = stripes[uploadStripeIndex(uploadId)]
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+
+    // FNV-1a keeps the stripe stable across processes and launches; Swift's
+    // Hasher is seeded per process and cannot key a durable serialization point.
+    private static func uploadStripeIndex(_ uploadId: String) -> Int {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in uploadId.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x1000_0000_01b3
+        }
+        return Int(hash % UInt64(uploadStripeCount))
     }
 }
 
@@ -205,12 +244,20 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
     // allocated fresh JSONDecoder/JSONEncoder for every manifest, tombstone,
     // and denylist read/write. Public API already serializes per-root via
     // `withLock`, so one pair is safe and avoids per-mutation codec construction.
+    // The committed manifest is the one write made outside that lock, so it
+    // uses its own encoder instead.
     private let decoder = JSONDecoder()
     private let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         return encoder
     }()
+
+    private static func makeManifestEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return encoder
+    }
 
     public convenience init(
         root: URL,
@@ -396,83 +443,128 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
         let owner = try Self.validatedOwnerFingerprint(ownerFingerprint)
         let id = try Self.validatedUploadId(uploadId)
         let digest = try Self.validatedDigest(sha256)
+        let jobDir = jobDirectory(owner: owner, uploadId: id)
 
-        return try withLock {
-            try prepareRoot()
-            try validateExistingOwnerBinding(owner: owner, uploadId: id)
-            if try loadCancellationDenyRecord(owner: owner, uploadId: id) != nil {
-                throw AttachmentUploadV2Error.uploadCancelled
-            }
-            if try loadCancellationTombstone(owner: owner, uploadId: id) != nil {
-                throw AttachmentUploadV2Error.uploadCancelled
-            }
-            guard var manifest = try loadManifest(owner: owner, uploadId: id) else {
-                throw AttachmentUploadV2Error.uploadUnknown
-            }
-            try ensureOwner(manifest, owner: owner)
-            _ = try ensureOwnerBinding(owner: owner, uploadId: id)
-
-            guard let expectedSize = AttachmentUploadV2Policy.expectedChunkByteCount(
-                index: chunkIndex,
-                sizeBytes: manifest.sizeBytes
-            ) else {
-                throw AttachmentUploadV2Error.chunkValidationFailed("index out of range")
-            }
-            guard data.count == expectedSize else {
-                throw AttachmentUploadV2Error.chunkValidationFailed("byte count mismatch")
-            }
-            let actualDigest = Self.digest(data)
-            guard actualDigest == digest else {
-                throw AttachmentUploadV2Error.chunkValidationFailed("digest mismatch")
+        return try AttachmentUploadV2Synchronization.withUploadLock(
+            root: root,
+            uploadId: id
+        ) {
+            // PERF: write and fsync the 512 KiB chunk body before touching the
+            // shared root lock. The non-authoritative snapshot only decides
+            // whether staging is worthwhile; owner, phase, cancellation, size
+            // and digest are re-validated against the manifest under the lock,
+            // and the rename into place still happens there.
+            var staged: StagedChunk?
+            defer { staged?.discard(fileManager: fileManager) }
+            if let snapshot = loadManifestSnapshot(owner: owner, uploadId: id),
+               snapshot.phase == .receiving,
+               let expectedSize = AttachmentUploadV2Policy.expectedChunkByteCount(
+                   index: chunkIndex,
+                   sizeBytes: snapshot.sizeBytes
+               ),
+               data.count == expectedSize {
+                staged = try stageChunk(data, in: jobDir)
             }
 
-            switch manifest.phase {
-            case .cancelled:
-                throw AttachmentUploadV2Error.uploadCancelled
-            case .committed:
-                guard manifest.receivedChunks[String(chunkIndex)] == digest else {
-                    throw AttachmentUploadV2Error.chunkDigestConflict
+            let outcome = try withLock {
+                try prepareRoot()
+                try validateExistingOwnerBinding(owner: owner, uploadId: id)
+                if try loadCancellationDenyRecord(owner: owner, uploadId: id) != nil {
+                    throw AttachmentUploadV2Error.uploadCancelled
                 }
-                try? removeIntermediateFiles(
-                    in: jobDirectory(owner: owner, uploadId: id)
+                if try loadCancellationTombstone(owner: owner, uploadId: id) != nil {
+                    throw AttachmentUploadV2Error.uploadCancelled
+                }
+                guard var manifest = try loadManifest(owner: owner, uploadId: id) else {
+                    throw AttachmentUploadV2Error.uploadUnknown
+                }
+                try ensureOwner(manifest, owner: owner)
+                _ = try ensureOwnerBinding(owner: owner, uploadId: id)
+
+                guard let expectedSize = AttachmentUploadV2Policy.expectedChunkByteCount(
+                    index: chunkIndex,
+                    sizeBytes: manifest.sizeBytes
+                ) else {
+                    throw AttachmentUploadV2Error.chunkValidationFailed("index out of range")
+                }
+                guard data.count == expectedSize else {
+                    throw AttachmentUploadV2Error.chunkValidationFailed("byte count mismatch")
+                }
+                let actualDigest = Self.digest(data)
+                guard actualDigest == digest else {
+                    throw AttachmentUploadV2Error.chunkValidationFailed("digest mismatch")
+                }
+
+                switch manifest.phase {
+                case .cancelled:
+                    throw AttachmentUploadV2Error.uploadCancelled
+                case .committed:
+                    guard manifest.receivedChunks[String(chunkIndex)] == digest else {
+                        throw AttachmentUploadV2Error.chunkDigestConflict
+                    }
+                    try? removeIntermediateFiles(in: jobDir)
+                    return (
+                        manifest: manifest,
+                        needsFinalize: false,
+                        newlyAcceptedChunk: false
+                    )
+                case .receiving:
+                    break
+                }
+
+                let newlyAcceptedChunk: Bool
+                if let prior = manifest.receivedChunks[String(chunkIndex)] {
+                    newlyAcceptedChunk = false
+                    if prior != digest {
+                        throw AttachmentUploadV2Error.chunkDigestConflict
+                    }
+                    // A crash may leave the manifest durable but the atomic chunk
+                    // rename absent. Repair from the verified retry body.
+                    let chunkURL = chunkFileURL(in: jobDir, index: chunkIndex)
+                    if !fileManager.fileExists(atPath: chunkURL.path)
+                        || (try? Self.streamDigest(at: chunkURL)) != digest {
+                        try writeChunk(staged: &staged, data: data, to: chunkURL)
+                    }
+                } else {
+                    newlyAcceptedChunk = true
+                    let chunkURL = chunkFileURL(in: jobDir, index: chunkIndex)
+                    try writeChunk(staged: &staged, data: data, to: chunkURL)
+                    manifest.receivedChunks[String(chunkIndex)] = digest
+                }
+                manifest.updatedAtEpochSeconds = now().timeIntervalSince1970
+                try persistManifest(manifest, in: jobDir)
+
+                let needsFinalize =
+                    manifest.receivedChunks.count == manifest.chunkCount
+                if needsFinalize {
+                    try pruneTerminalJobs(reservingSlotFor: manifest.ownerFingerprint)
+                }
+                return (
+                    manifest: manifest,
+                    needsFinalize: needsFinalize,
+                    newlyAcceptedChunk: newlyAcceptedChunk
                 )
-                return status(from: manifest)
-            case .receiving:
-                break
             }
 
-            let jobDir = jobDirectory(owner: owner, uploadId: id)
-            let newlyAcceptedChunk: Bool
-            if let prior = manifest.receivedChunks[String(chunkIndex)] {
-                newlyAcceptedChunk = false
-                if prior != digest {
-                    throw AttachmentUploadV2Error.chunkDigestConflict
-                }
-                // A crash may leave the manifest durable but the atomic chunk
-                // rename absent. Repair from the verified retry body.
-                let chunkURL = chunkFileURL(in: jobDir, index: chunkIndex)
-                if !fileManager.fileExists(atPath: chunkURL.path)
-                    || (try? Self.streamDigest(at: chunkURL)) != digest {
-                    try persistChunk(data, at: chunkURL)
-                }
-            } else {
-                newlyAcceptedChunk = true
-                let chunkURL = chunkFileURL(in: jobDir, index: chunkIndex)
-                try persistChunk(data, at: chunkURL)
-                manifest.receivedChunks[String(chunkIndex)] = digest
-            }
-            manifest.updatedAtEpochSeconds = now().timeIntervalSince1970
-            try persistManifest(manifest, in: jobDir)
-
-            if manifest.receivedChunks.count == manifest.chunkCount {
-                manifest = try finalize(manifest: manifest, jobDir: jobDir)
+            // PERF: assembly, the 25 MiB hash and attachment staging no longer
+            // hold the root lock. The per-upload stripe still excludes
+            // concurrent PUT/cancel for this id, and the manifest stays
+            // `receiving` until the committed result is durable.
+            if outcome.needsFinalize {
+                let finalized = try finalize(
+                    manifest: outcome.manifest,
+                    jobDir: jobDir
+                )
                 return status(
-                    from: manifest,
-                    newlyAcceptedChunk: newlyAcceptedChunk,
+                    from: finalized,
+                    newlyAcceptedChunk: outcome.newlyAcceptedChunk,
                     newlyCommitted: true
                 )
             }
-            return status(from: manifest, newlyAcceptedChunk: newlyAcceptedChunk)
+            return status(
+                from: outcome.manifest,
+                newlyAcceptedChunk: outcome.newlyAcceptedChunk
+            )
         }
     }
 
@@ -537,36 +629,82 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
         let owner = try Self.validatedOwnerFingerprint(ownerFingerprint)
         let id = try Self.validatedUploadId(uploadId)
         let workspace = try Self.validatedWorkspaceId(workspaceId)
-        return try withLock {
-            try prepareRoot()
-            try validateExistingOwnerBinding(owner: owner, uploadId: id)
-            if let cancellation = try loadCancellationDenyRecord(
-                owner: owner,
-                uploadId: id
-            ) {
-                guard cancellation.workspaceId == workspace else {
-                    throw AttachmentUploadV2Error.metadataConflict
+        // The stripe keeps a cancel from deleting chunk files while the same
+        // upload is being assembled outside the root lock.
+        return try withUploadLock(uploadId: id) {
+            try withLock {
+                try prepareRoot()
+                try validateExistingOwnerBinding(owner: owner, uploadId: id)
+                if let cancellation = try loadCancellationDenyRecord(
+                    owner: owner,
+                    uploadId: id
+                ) {
+                    guard cancellation.workspaceId == workspace else {
+                        throw AttachmentUploadV2Error.metadataConflict
+                    }
+                    return status(
+                        uploadId: id,
+                        from: cancellation
+                    )
                 }
-                return status(
-                    uploadId: id,
-                    from: cancellation
+                let createdOwnerBinding = try ensureOwnerBinding(
+                    owner: owner,
+                    uploadId: id
                 )
-            }
-            let createdOwnerBinding = try ensureOwnerBinding(
-                owner: owner,
-                uploadId: id
-            )
-            if let tombstone = try loadCancellationTombstone(
-                owner: owner,
-                uploadId: id
-            ) {
-                guard tombstone.workspaceId == workspace else {
+                if let tombstone = try loadCancellationTombstone(
+                    owner: owner,
+                    uploadId: id
+                ) {
+                    guard tombstone.workspaceId == workspace else {
+                        throw AttachmentUploadV2Error.metadataConflict
+                    }
+                    return status(from: tombstone)
+                }
+                guard var manifest = try loadManifest(owner: owner, uploadId: id) else {
+                    do {
+                        let cancelledAt = now().timeIntervalSince1970
+                        try persistCancellationDenyRecord(
+                            owner: owner,
+                            uploadId: id,
+                            workspaceId: workspace,
+                            cancelledAtEpochSeconds: cancelledAt
+                        )
+                        try pruneTerminalJobs(reservingSlotFor: owner)
+                        let tombstone = CancellationTombstone(
+                            protocolVersion: AttachmentUploadV2Policy.protocolVersion,
+                            uploadId: id,
+                            ownerFingerprint: owner,
+                            workspaceId: workspace,
+                            updatedAtEpochSeconds: cancelledAt
+                        )
+                        try persistCancellationTombstone(tombstone)
+                        return status(from: tombstone)
+                    } catch {
+                        if createdOwnerBinding {
+                            try rollbackNewUpload(owner: owner, uploadId: id)
+                        }
+                        throw error
+                    }
+                }
+                try ensureOwner(manifest, owner: owner)
+                guard manifest.workspaceId == workspace else {
                     throw AttachmentUploadV2Error.metadataConflict
                 }
-                return status(from: tombstone)
-            }
-            guard var manifest = try loadManifest(owner: owner, uploadId: id) else {
-                do {
+                let jobDir = jobDirectory(owner: owner, uploadId: id)
+                switch manifest.phase {
+                case .committed:
+                    try? removeIntermediateFiles(in: jobDir)
+                    return status(from: manifest)
+                case .cancelled:
+                    try persistCancellationDenyRecord(
+                        owner: owner,
+                        uploadId: id,
+                        workspaceId: workspace,
+                        cancelledAtEpochSeconds: manifest.updatedAtEpochSeconds
+                    )
+                    try? removeIntermediateFiles(in: jobDir)
+                    return status(from: manifest)
+                case .receiving:
                     let cancelledAt = now().timeIntervalSince1970
                     try persistCancellationDenyRecord(
                         owner: owner,
@@ -575,57 +713,15 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
                         cancelledAtEpochSeconds: cancelledAt
                     )
                     try pruneTerminalJobs(reservingSlotFor: owner)
-                    let tombstone = CancellationTombstone(
-                        protocolVersion: AttachmentUploadV2Policy.protocolVersion,
-                        uploadId: id,
-                        ownerFingerprint: owner,
-                        workspaceId: workspace,
-                        updatedAtEpochSeconds: cancelledAt
-                    )
-                    try persistCancellationTombstone(tombstone)
-                    return status(from: tombstone)
-                } catch {
-                    if createdOwnerBinding {
-                        try rollbackNewUpload(owner: owner, uploadId: id)
-                    }
-                    throw error
+                    manifest.phase = .cancelled
+                    manifest.receivedChunks = [:]
+                    manifest.updatedAtEpochSeconds = cancelledAt
+                    // Persist the tombstone before deleting bytes. A crash may leak
+                    // reclaimable chunks, but can never resurrect a cancelled job.
+                    try persistManifest(manifest, in: jobDir)
+                    try? removeIntermediateFiles(in: jobDir)
+                    return status(from: manifest)
                 }
-            }
-            try ensureOwner(manifest, owner: owner)
-            guard manifest.workspaceId == workspace else {
-                throw AttachmentUploadV2Error.metadataConflict
-            }
-            let jobDir = jobDirectory(owner: owner, uploadId: id)
-            switch manifest.phase {
-            case .committed:
-                try? removeIntermediateFiles(in: jobDir)
-                return status(from: manifest)
-            case .cancelled:
-                try persistCancellationDenyRecord(
-                    owner: owner,
-                    uploadId: id,
-                    workspaceId: workspace,
-                    cancelledAtEpochSeconds: manifest.updatedAtEpochSeconds
-                )
-                try? removeIntermediateFiles(in: jobDir)
-                return status(from: manifest)
-            case .receiving:
-                let cancelledAt = now().timeIntervalSince1970
-                try persistCancellationDenyRecord(
-                    owner: owner,
-                    uploadId: id,
-                    workspaceId: workspace,
-                    cancelledAtEpochSeconds: cancelledAt
-                )
-                try pruneTerminalJobs(reservingSlotFor: owner)
-                manifest.phase = .cancelled
-                manifest.receivedChunks = [:]
-                manifest.updatedAtEpochSeconds = cancelledAt
-                // Persist the tombstone before deleting bytes. A crash may leak
-                // reclaimable chunks, but can never resurrect a cancelled job.
-                try persistManifest(manifest, in: jobDir)
-                try? removeIntermediateFiles(in: jobDir)
-                return status(from: manifest)
             }
         }
     }
@@ -633,8 +729,9 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
     // MARK: Finalize
 
     private func finalize(manifest: Manifest, jobDir: URL) throws -> Manifest {
+        // Runs outside the shared root lock under the upload's stripe lock; the
+        // manifest stays `receiving` until the committed result is durable.
         var updated = manifest
-        try pruneTerminalJobs(reservingSlotFor: manifest.ownerFingerprint)
         let assembled = jobDir.appendingPathComponent("assembled.tmp", isDirectory: false)
         defer { try? fileManager.removeItem(at: assembled) }
 
@@ -690,7 +787,9 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
         updated.updatedAtEpochSeconds = now().timeIntervalSince1970
         // Commit the result before reclaiming chunks. If the process dies
         // between these operations, status still returns the durable result.
-        try persistManifest(updated, in: jobDir)
+        // A dedicated encoder keeps this out-of-lock write clear of the shared
+        // decoder/encoder used under the root lock.
+        try persistManifest(updated, in: jobDir, encoder: Self.makeManifestEncoder())
         try? removeIntermediateFiles(in: jobDir)
         return updated
     }
@@ -1252,10 +1351,14 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
         }
     }
 
-    private func persistManifest(_ manifest: Manifest, in jobDir: URL) throws {
+    private func persistManifest(
+        _ manifest: Manifest,
+        in jobDir: URL,
+        encoder: JSONEncoder? = nil
+    ) throws {
         let data: Data
         do {
-            data = try encoder.encode(manifest)
+            data = try (encoder ?? self.encoder).encode(manifest)
         } catch {
             throw AttachmentUploadV2Error.storageFailure("manifest encode failed")
         }
@@ -1305,6 +1408,138 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
         } catch {
             throw AttachmentUploadV2Error.storageFailure("chunk write failed")
         }
+    }
+
+    /// A chunk body that is already written and fsynced, waiting to be renamed
+    /// into its final name under the root lock.
+    private struct StagedChunk {
+        let url: URL
+
+        func discard(fileManager: FileManager) {
+            try? fileManager.removeItem(at: url)
+        }
+    }
+
+    /// Non-authoritative manifest read used only to decide whether staging a
+    /// chunk body is worthwhile. Callers must re-validate under the root lock.
+    /// A local decoder keeps this read clear of the shared one.
+    private func loadManifestSnapshot(
+        owner: String,
+        uploadId: String
+    ) -> Manifest? {
+        let url = manifestURL(in: jobDirectory(owner: owner, uploadId: uploadId))
+        guard fileManager.fileExists(atPath: url.path),
+              let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+            return nil
+        }
+        // Manifests are replaced by atomic rename, so a read sees one complete
+        // revision; identity checks mirror loadManifest.
+        guard let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
+              manifest.protocolVersion == AttachmentUploadV2Policy.protocolVersion,
+              manifest.uploadId == uploadId,
+              manifest.ownerFingerprint == owner else {
+            return nil
+        }
+        return manifest
+    }
+
+    private func stageChunk(_ data: Data, in jobDir: URL) throws -> StagedChunk {
+        let temporary = chunksDirectory(in: jobDir).appendingPathComponent(
+            ".chunk-\(UUID().uuidString.lowercased()).tmp",
+            isDirectory: false
+        )
+        guard fileManager.createFile(
+            atPath: temporary.path,
+            contents: nil,
+            attributes: [.posixPermissions: 0o600]
+        ) else {
+            throw AttachmentUploadV2Error.storageFailure(
+                "durable temporary file creation failed"
+            )
+        }
+        do {
+            let handle: FileHandle
+            do {
+                handle = try FileHandle(forWritingTo: temporary)
+            } catch {
+                throw AttachmentUploadV2Error.storageFailure(
+                    "durable temporary file open failed"
+                )
+            }
+            var handleIsOpen = true
+            defer {
+                if handleIsOpen {
+                    try? handle.close()
+                }
+            }
+            do {
+                try handle.write(contentsOf: data)
+                try fileManager.setAttributes(
+                    [.posixPermissions: 0o600],
+                    ofItemAtPath: temporary.path
+                )
+                try emitDurabilityEvent(kind: .chunk, point: .beforeFileSync)
+                guard Darwin.fsync(handle.fileDescriptor) == 0 else {
+                    throw AttachmentUploadV2Error.storageFailure(
+                        "durable file sync failed"
+                    )
+                }
+                try emitDurabilityEvent(kind: .chunk, point: .fileSynced)
+                try handle.close()
+                handleIsOpen = false
+            } catch let error as AttachmentUploadV2Error {
+                throw error
+            } catch {
+                throw AttachmentUploadV2Error.storageFailure(
+                    "durable temporary file write failed"
+                )
+            }
+            return StagedChunk(url: temporary)
+        } catch {
+            try? fileManager.removeItem(at: temporary)
+            throw error
+        }
+    }
+
+    private func commitStagedChunk(
+        _ staged: StagedChunk,
+        to destination: URL
+    ) throws {
+        try emitDurabilityEvent(kind: .chunk, point: .beforeAtomicRename)
+        let renameResult = staged.url.path.withCString { sourcePath in
+            destination.path.withCString { destinationPath in
+                Darwin.rename(sourcePath, destinationPath)
+            }
+        }
+        guard renameResult == 0 else {
+            throw AttachmentUploadV2Error.storageFailure(
+                "durable atomic rename failed"
+            )
+        }
+        try emitDurabilityEvent(kind: .chunk, point: .atomicRenameCompleted)
+        try synchronizeDirectory(destination.deletingLastPathComponent())
+        try emitDurabilityEvent(kind: .chunk, point: .parentDirectorySynced)
+    }
+
+    private func writeChunk(
+        staged: inout StagedChunk?,
+        data: Data,
+        to destination: URL
+    ) throws {
+        guard let prepared = staged else {
+            try persistChunk(data, at: destination)
+            return
+        }
+        do {
+            try commitStagedChunk(prepared, to: destination)
+        } catch let error as AttachmentUploadV2Error {
+            prepared.discard(fileManager: fileManager)
+            throw error
+        } catch {
+            prepared.discard(fileManager: fileManager)
+            throw AttachmentUploadV2Error.storageFailure("chunk write failed")
+        }
+        staged = nil
     }
 
     /// Writes a replacement in the destination directory, makes its contents
@@ -1736,6 +1971,17 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
 
     private func withLock<T>(_ body: () throws -> T) rethrows -> T {
         try AttachmentUploadV2Synchronization.withLock(root: root, body)
+    }
+
+    private func withUploadLock<T>(
+        uploadId: String,
+        _ body: () throws -> T
+    ) rethrows -> T {
+        try AttachmentUploadV2Synchronization.withUploadLock(
+            root: root,
+            uploadId: uploadId,
+            body
+        )
     }
 
     // MARK: Validation helpers

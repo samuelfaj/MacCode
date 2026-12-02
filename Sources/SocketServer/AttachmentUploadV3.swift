@@ -267,7 +267,7 @@ public final class AttachmentUploadV3Store: @unchecked Sendable {
             request: request
         )
 
-        return try withLock {
+        let status = try withLock {
             try prepareRootAndReconcileManifestTemps(force: true)
             if let existing = try loadManifest(uploadId: id),
                existing != candidate {
@@ -289,11 +289,14 @@ public final class AttachmentUploadV3Store: @unchecked Sendable {
             } else {
                 try removeManifest(uploadId: id)
             }
-            try pruneOrphanedProtectionManifestsBounded(
-                excluding: [id]
-            )
             return status
         }
+        // PERF: the bounded orphan sweep reads up to 128 protection manifests
+        // and a v2 manifest each. It still observes the v2 store's own lock but
+        // no longer holds this root's lock, so other devices' chunk
+        // authorize/PUT/status calls proceed during prepare.
+        try pruneOrphanedProtectionManifestsBounded(excluding: [id])
+        return status
     }
 
     /// Validates the one-time chunk capability, immutable geometry and active
@@ -356,6 +359,63 @@ public final class AttachmentUploadV3Store: @unchecked Sendable {
         sealedData: Data,
         ownerIsActive: (String) -> Bool
     ) throws -> AttachmentUploadV2Status {
+        // PERF: digest checks, nonce check and AES-GCM open run against the
+        // immutable authorized manifest without holding the root lock. The
+        // manifest is immutable for an upload id (prepare rejects any differing
+        // candidate), so only the identity re-check below needs the lock.
+        let request = authorization.manifest.request
+        let chunk = request.chunks[authorization.chunkIndex]
+        guard sealedData.count == chunk.sealedBytes,
+              Self.hexDigest(SHA256.hash(data: sealedData))
+                == chunk.sealedSHA256 else {
+            throw AttachmentUploadV3Error.sealedChunkRejected(
+                "sealed size or digest"
+            )
+        }
+        guard let expectedNonce = Self.strictBase64URLDecode(
+            chunk.nonceBase64URL,
+            expectedBytes: AttachmentUploadV3Policy.nonceBytes
+        ),
+        sealedData.prefix(AttachmentUploadV3Policy.nonceBytes)
+            == expectedNonce else {
+            throw AttachmentUploadV3Error.sealedChunkRejected("nonce")
+        }
+        let masterKey = try Self.decodedKey(request)
+        let aad = try Self.additionalAuthenticatedData(
+            request: request,
+            uploadId: authorization.uploadId,
+            chunk: chunk
+        )
+        let plaintext: Data
+        do {
+            let box = try AES.GCM.SealedBox(combined: sealedData)
+            plaintext = try AES.GCM.open(
+                box,
+                using: Self.derivedChunkKey(
+                    masterKey: masterKey,
+                    serverId: request.serverId,
+                    uploadId: authorization.uploadId,
+                    chunkIndex: authorization.chunkIndex
+                ),
+                authenticating: aad
+            )
+        } catch {
+            throw AttachmentUploadV3Error.sealedChunkRejected(
+                "authentication"
+            )
+        }
+        guard plaintext.count == chunk.plaintextBytes,
+              plaintext.count
+                <= AttachmentUploadV3Policy.plaintextChunkBytes,
+              Self.hexDigest(SHA256.hash(data: plaintext))
+                == chunk.plaintextSHA256 else {
+            throw AttachmentUploadV3Error.sealedChunkRejected(
+                "plaintext size or digest"
+            )
+        }
+
+        // Identity and owner checks stay serialized: a concurrent cancel or
+        // cleanup must be observed before the plaintext chunk is accepted.
         try withLock {
             try prepareRootAndReconcileManifestTemps(force: false)
             guard let current = try loadManifest(
@@ -366,68 +426,29 @@ public final class AttachmentUploadV3Store: @unchecked Sendable {
             guard ownerIsActive(authorization.ownerFingerprint) else {
                 throw AttachmentUploadV3Error.ownerInactive
             }
-            let request = current.request
-            let chunk = request.chunks[authorization.chunkIndex]
-            guard sealedData.count == chunk.sealedBytes,
-                  Self.hexDigest(SHA256.hash(data: sealedData))
-                    == chunk.sealedSHA256 else {
-                throw AttachmentUploadV3Error.sealedChunkRejected(
-                    "sealed size or digest"
-                )
-            }
-            guard let expectedNonce = Self.strictBase64URLDecode(
-                chunk.nonceBase64URL,
-                expectedBytes: AttachmentUploadV3Policy.nonceBytes
-            ),
-            sealedData.prefix(AttachmentUploadV3Policy.nonceBytes)
-                == expectedNonce else {
-                throw AttachmentUploadV3Error.sealedChunkRejected("nonce")
-            }
-            let masterKey = try Self.decodedKey(request)
-            let aad = try Self.additionalAuthenticatedData(
-                request: request,
-                uploadId: authorization.uploadId,
-                chunk: chunk
-            )
-            let plaintext: Data
-            do {
-                let box = try AES.GCM.SealedBox(combined: sealedData)
-                plaintext = try AES.GCM.open(
-                    box,
-                    using: Self.derivedChunkKey(
-                        masterKey: masterKey,
-                        serverId: request.serverId,
-                        uploadId: authorization.uploadId,
-                        chunkIndex: authorization.chunkIndex
-                    ),
-                    authenticating: aad
-                )
-            } catch {
-                throw AttachmentUploadV3Error.sealedChunkRejected(
-                    "authentication"
-                )
-            }
-            guard plaintext.count == chunk.plaintextBytes,
-                  plaintext.count
-                    <= AttachmentUploadV3Policy.plaintextChunkBytes,
-                  Self.hexDigest(SHA256.hash(data: plaintext))
-                    == chunk.plaintextSHA256 else {
-                throw AttachmentUploadV3Error.sealedChunkRejected(
-                    "plaintext size or digest"
-                )
-            }
-            let status = try plaintextStore.putChunk(
-                ownerFingerprint: request.ownerFingerprint,
-                uploadId: authorization.uploadId,
-                chunkIndex: authorization.chunkIndex,
-                data: plaintext,
-                sha256: chunk.plaintextSHA256
-            )
-            if status.phase != .receiving {
+        }
+
+        // The v2 store has its own durable, idempotent acceptance; running it
+        // outside this lock keeps a 512 KiB fsync from blocking other devices.
+        // Cancellation is still authoritative: the v2 tombstone wins.
+        let status = try plaintextStore.putChunk(
+            ownerFingerprint: request.ownerFingerprint,
+            uploadId: authorization.uploadId,
+            chunkIndex: authorization.chunkIndex,
+            data: plaintext,
+            sha256: chunk.plaintextSHA256
+        )
+        if status.phase != .receiving {
+            try withLock {
+                guard let current = try loadManifest(
+                    uploadId: authorization.uploadId
+                ), current == authorization.manifest else {
+                    return
+                }
                 try removeManifest(uploadId: authorization.uploadId)
             }
-            return status
         }
+        return status
     }
 
     public func status(
@@ -838,7 +859,13 @@ public final class AttachmentUploadV3Store: @unchecked Sendable {
         root.appendingPathComponent("\(uploadId).json", isDirectory: false)
     }
 
-    private func loadManifest(uploadId: String) throws -> Manifest? {
+    private func loadManifest(
+        uploadId: String,
+        decoder: JSONDecoder? = nil
+    ) throws -> Manifest? {
+        // A caller running outside `withLock` (the bounded orphan sweep) passes
+        // its own decoder; JSONDecoder is not thread-safe.
+        let decoder = decoder ?? self.decoder
         let url = manifestURL(uploadId: uploadId)
         let descriptor = open(
             url.path,
@@ -983,6 +1010,9 @@ public final class AttachmentUploadV3Store: @unchecked Sendable {
         }
         var visited = 0
         var inspected = 0
+        // Runs after prepare releases the root lock, so it uses a local decoder
+        // and relies on atomic rename/unlink plus the v2 store's own lock.
+        let sweepDecoder = JSONDecoder()
         while visited
                 < AttachmentUploadV3Policy.maximumProtectionEntriesPerSweep,
               inspected
@@ -998,7 +1028,10 @@ public final class AttachmentUploadV3Store: @unchecked Sendable {
             }
             let manifest: Manifest
             do {
-                guard let loaded = try loadManifest(uploadId: uploadId) else {
+                guard let loaded = try loadManifest(
+                    uploadId: uploadId,
+                    decoder: sweepDecoder
+                ) else {
                     continue
                 }
                 manifest = loaded
