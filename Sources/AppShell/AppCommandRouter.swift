@@ -4357,9 +4357,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     /// commit no longer hold the MainActor for the length of the request.
     /// `bot.send`/`stop`/`guest.*`/`routine.run`/`browser.action`/`link.open`
     /// stay on the MainActor: their hooks drive `BotsViewModel`, router layout
-    /// or the synchronous pending-open reconcile.
+    /// or the synchronous pending-open reconcile. `bot.create` stays too: its
+    /// `workspace_id` goes through `onVMWorkspaceExists`, which reads
+    /// `AppContext.state` on the MainActor.
     nonisolated static let pairedBotOffMainWritableMethods: Set<String> = [
-        "bot.create",
         "bot.save",
         "bot.set_pinned",
         "bot.set_hidden",

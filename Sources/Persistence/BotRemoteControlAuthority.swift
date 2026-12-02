@@ -202,6 +202,11 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     /// mutation writes only the rows it changed. Empty at launch: the first
     /// persist writes every row.
     private var persistedSidecarJSON: [String: Data] = [:]
+    /// Bumped by `touchSidecar` on every mutation of the collection behind a
+    /// sidecar key, so a commit re-encodes only keys whose value changed.
+    private var sidecarVersions: [String: Int] = [:]
+    /// The `sidecarVersions` value `persistedSidecarJSON` was committed at.
+    private var persistedSidecarVersions: [String: Int] = [:]
     /// Serial lane for durable sidecar commits. A dispatch enqueues its commit
     /// while it holds the state lock (FIFO keeps lock order) and the queued
     /// work blocks on `SidecarCommit.gate` until that dispatch unlocks, so the
@@ -242,6 +247,28 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         }
     }
 
+    /// Durable sidecar rows, named once so a commit and the mutations that
+    /// invalidate it cannot drift apart.
+    private enum SidecarKey {
+        static let unpublished = "bot.remote.unpublished"
+        static let receipts = "bot.remote.receipts"
+        static let receiptClaims = "bot.remote.receipt_claims"
+        static let attachments = "bot.remote.attachments"
+        static let filesLocation = "bot.remote.files_location"
+        static let files = "bot.remote.file_grants"
+        static let fileGenerations = "bot.remote.file_generations"
+        static let fileCAS = "bot.remote.file_cas"
+        static let fileHosts = "bot.remote.file_hosts"
+        static let browser = "bot.remote.browser_state"
+        static let guest = "bot.remote.guest_state"
+        static let routing = "bot.remote.routing"
+        static let consumedRouting = "bot.remote.routing_consumed"
+        static let selectedConversations = "bot.remote.selected_conversations"
+        static let attention = "bot.remote.attention"
+        static let schedulerRuns = "bot.remote.scheduler_runs"
+        static let routineRuntime = "bot.remote.routine_runtime"
+    }
+
     /// Values a sidecar commit needs, captured under the state lock. The
     /// dictionaries are value types, so the copies share storage until the
     /// authority mutates them again.
@@ -264,6 +291,8 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         let attention: [String: [String: Any]]
         let schedulerRuns: [[String: Any]]
         let routineRuntime: [String: [String: Any]]
+        /// Per-key mutation counters taken at the same moment as the values.
+        let sidecarVersions: [String: Int]
     }
 
     private struct QuarantinedBotState {
@@ -297,6 +326,9 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     /// Receipts the last sidecar commit had to encode; unchanged receipts reuse
     /// their cached fragment.
     private(set) var encodedReceiptCountForTesting = 0
+    /// Sidecar rows the last commit had to encode; an unchanged row is skipped
+    /// without serializing it.
+    private(set) var encodedSidecarKeysForTesting: [String] = []
 #endif
 
     public init(db: SQLiteDB, store: BotStore, settings: SettingsStore, appSupportDirectory: URL) {
@@ -351,6 +383,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
                 current["viewer_path"] = "/vnc.html"
                 current["security"] = Self.guestSecurity
                 guest[botID] = current
+                touchSidecar(SidecarKey.guest)
                 existing["readback"] = current
             } else if readback["force"] is Bool,
                       var current = existing["readback"] as? [String: Any] {
@@ -527,6 +560,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         }
         if let durableQuestion {
             attention[botID] = durableQuestion
+            touchSidecar(SidecarKey.attention)
             persistSidecar()
             return true
         }
@@ -535,6 +569,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         item["detail"] = failed ? "Run failed" : "Run completed"
         item["outcome"] = failed ? "failed" : "completed"
         attention[botID] = canonicalAttentionItem(item)
+        touchSidecar(SidecarKey.attention)
         persistSidecar()
         return true
     }
@@ -612,6 +647,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         runtime["last_execution_at"] = now.timeIntervalSince1970
         runtime["last_result"] = "skipped"
         routineRuntime[routineKey] = runtime
+        touchSidecar(SidecarKey.routineRuntime)
         persistSidecar()
         return run
     }
@@ -622,6 +658,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         var stored = run
         stored["schedule_spec_json"] = nil
         schedulerRuns.append(stored)
+        touchSidecar(SidecarKey.schedulerRuns)
         guard let routineID = run["routine_id"] as? String else { return }
         var excess = schedulerRuns.filter { $0["routine_id"] as? String == routineID }.count
             - Self.schedulerRunHistoryLimit
@@ -684,6 +721,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         runtime["last_error"] = NSNull()
         runtime["last_conversation_id"] = conversationID
         routineRuntime[key] = runtime
+        touchSidecar(SidecarKey.routineRuntime)
         persistSidecar()
     }
 
@@ -706,6 +744,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         for (key, runtime) in routineRuntime
         where !enabledKeys.contains(key) && runtime["next_run_at"] is Double {
             routineRuntime[key]?["next_run_at"] = NSNull()
+            touchSidecar(SidecarKey.routineRuntime)
             changed = true
         }
         var claims: [RoutineFire] = []
@@ -740,6 +779,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             runtime["next_run_at"] = dateValue(due)
             if !NSDictionary(dictionary: runtime).isEqual(to: routineRuntime[key] ?? [:]) {
                 routineRuntime[key] = runtime
+                touchSidecar(SidecarKey.routineRuntime)
                 changed = true
             }
         }
@@ -825,6 +865,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         runtime["last_error"] = error ?? NSNull()
         runtime["last_conversation_id"] = run["conversation_id"] ?? NSNull()
         routineRuntime[routineKey] = runtime
+        touchSidecar(SidecarKey.routineRuntime)
         let automatic = run["automatic"] as? Bool == true
         let notStarted = automatic ? "Scheduled task did not start" : "Task run did not start"
         let item = canonicalAttentionItem([
@@ -843,12 +884,14 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             "source": "routine",
         ], hostID: hostID)
         attention[botID] = item
+        touchSidecar(SidecarKey.attention)
         guard let error else {
             if let previousAttentionID {
                 do {
                     try store.acknowledgeAttention(id: BotAttentionItemID(previousAttentionID), now: now)
                     runtime.removeValue(forKey: "attention_item_id")
                     routineRuntime[routineKey] = runtime
+                    touchSidecar(SidecarKey.routineRuntime)
                 } catch {
                     botRemoteControlLog.error("bot_routine.attention_resolution_failed routine=\(routineKey, privacy: .public) error=\(String(describing: error), privacy: .public)")
                 }
@@ -877,6 +920,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             }
             runtime["attention_item_id"] = attentionID.value.uuidString.lowercased()
             routineRuntime[routineKey] = runtime
+            touchSidecar(SidecarKey.routineRuntime)
             notification = try persistAttentionNotification(item, now: now)
         } catch {
             botRemoteControlLog.error(
@@ -898,6 +942,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             var resolved = item
             resolved["state"] = "none"
             attention[botID] = resolved
+            touchSidecar(SidecarKey.attention)
             changed = true
         }
         for (botID, run) in liveRuns {
@@ -915,6 +960,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             if attention[botID]?["id"] as? String != item["id"] as? String
                 || attention[botID]?["state"] as? String != "needs_attention" {
                 attention[botID] = item
+                touchSidecar(SidecarKey.attention)
                 changed = true
             }
         }
@@ -939,6 +985,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             finished["detail"] = failed ? "Run failed" : "Run completed"
             finished["outcome"] = failed ? "failed" : "completed"
             attention[botID] = canonicalAttentionItem(finished)
+            touchSidecar(SidecarKey.attention)
             changed = true
         }
         if changed { persistSidecar() }
@@ -990,6 +1037,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         }
         guard !NSDictionary(dictionary: attention).isEqual(to: next) else { return }
         attention = next
+        touchSidecar(SidecarKey.attention)
         persistSidecar()
     }
 
@@ -1519,6 +1567,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         } else {
             state = makeStoppedGuestState(botID: botID, hostID: hostID)
             guest[botID] = state
+            touchSidecar(SidecarKey.guest)
             persistSidecar()
         }
         // Live, never stored: control is in-memory and a relaunch hands it back to the bot.
@@ -1570,10 +1619,10 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             let oldReceipts = receipts
             let oldClaims = receiptClaims
             let oldReceiptVersions = receiptVersions
-            let oldPersistedSidecarJSON = sidecarPersistedJSONSnapshot()
             // Earlier requests' sidecar rows must land before this transaction,
             // so an older snapshot can never overwrite its receipt afterwards.
             drainSidecarCommits()
+            let oldPersistedSidecarJSON = sidecarPersistedJSONSnapshot()
             do {
                 return try db.transaction {
                     receipts = oldReceipts
@@ -1618,12 +1667,14 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             )
             receipts[requestID] = failed
             receiptClaims[requestID] = claim
+            touchSidecar(SidecarKey.receiptClaims)
             bumpReceiptVersion(requestID)
             persistSidecar()
             throw error
         }
         receipts[requestID] = result
         receiptClaims[requestID] = claim
+        touchSidecar(SidecarKey.receiptClaims)
         bumpReceiptVersion(requestID)
         persistSidecar()
         return result
@@ -1817,6 +1868,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             now: now
         )
         unpublished.insert(id(bot))
+        touchSidecar(SidecarKey.unpublished)
         return receipt(requestID: requestID, status: .completed, botID: id(bot), readback: try encodeBot(bot, extra: ["unpublished": true, "pre": "UNPUBLISHED_NEW"]))
     }
 
@@ -1847,6 +1899,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             )
         }
         unpublished.remove(botID)
+        touchSidecar(SidecarKey.unpublished)
         let fresh = try store.get(id: bot.id) ?? bot
         return receipt(requestID: requestID, status: .completed, botID: botID, readback: try encodeBot(fresh, extra: ["unpublished": false, "pre": pre]))
     }
@@ -1970,6 +2023,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         selectedConversation.removeValue(forKey: botID)
         routingPref.removeValue(forKey: botID)
         if let routingReceiptID { consumedRoutingReceipts.remove(routingReceiptID) }
+        touchAllSidecarRows()
         return quarantined
     }
 
@@ -1994,6 +2048,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             }
         }
         if let value = state.selectedConversation { selectedConversation[botID] = value }
+        touchAllSidecarRows()
     }
 
     private func setPinned(params: [String: Any], requestID: String, now: Date) throws -> [String: Any] {
@@ -2036,6 +2091,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             routing["bot_id"] = id(copy)
             routing["effective"] = routing
             routingPref[id(copy)] = routing
+            touchSidecar(SidecarKey.routing)
             copiedRouting = routing
         } else {
             copiedRouting = nil
@@ -2176,6 +2232,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             consumeAttachments(attachmentIDs)
             if let routingReceiptID = routing?["routing_receipt_id"] as? String {
                 consumedRoutingReceipts.insert(routingReceiptID)
+                touchSidecar(SidecarKey.consumedRouting)
             }
             let conversationID = requestedConversationID ?? selectedConversation[botID]
             let runID = liveRuns[botID]?["run_id"] as? String ?? ""
@@ -2258,6 +2315,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             ?? selectedConversation[botID]
         if let conversationID {
             selectedConversation[botID] = conversationID
+            touchSidecar(SidecarKey.selectedConversations)
         }
         if authoritativeSend["queued_follow_up"] as? Bool == true {
             return runtimeReceipt(
@@ -2305,8 +2363,10 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             "detail": text,
             "source": "bot",
         ], hostID: string(params, "host_id"))
+        touchSidecar(SidecarKey.attention)
         if let routingReceiptID = routing?["routing_receipt_id"] as? String {
             consumedRoutingReceipts.insert(routingReceiptID)
+            touchSidecar(SidecarKey.consumedRouting)
         }
         return runtimeReceipt(
             requestID: requestID,
@@ -2457,6 +2517,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             "source": "bot",
         ], hostID: string(params, "host_id"))
         attention[botID] = item
+        touchSidecar(SidecarKey.attention)
         let terminal = hadLive || run != nil
         let notification = drained == nil && !liveStop && terminal
             ? try persistAttentionNotification(item, now: now)
@@ -2507,6 +2568,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             let conversation = BotConversation(botID: bot.id, title: title, linkedAgentThreadID: thread.id)
             let pin = try store.createContextualConversation(conversation, newThread: thread, hostID: hostID, context: context, policyRevision: revision)
             selectedConversation[id(bot)] = conversation.id.value.uuidString.lowercased()
+            touchSidecar(SidecarKey.selectedConversations)
             return receipt(requestID: requestID, status: .completed, botID: id(bot), readback: [
                 "conversation_id": conversation.id.value.uuidString.lowercased(), "thread_id": thread.id.value.uuidString.lowercased(),
                 "context_key": pin.context.storageKey, "context_version": pin.contextVersion,
@@ -2516,6 +2578,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         let conversation = BotConversation(botID: bot.id, title: title)
         try store.upsertConversation(conversation)
         selectedConversation[id(bot)] = conversation.id.value.uuidString.lowercased()
+        touchSidecar(SidecarKey.selectedConversations)
         return receipt(requestID: requestID, status: .completed, botID: id(bot), readback: [
             "conversation_id": conversation.id.value.uuidString.lowercased(),
             "title": conversation.title,
@@ -2586,6 +2649,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         }
         let normalizedID = conversation.id.value.uuidString.lowercased()
         selectedConversation[id(bot)] = normalizedID
+        touchSidecar(SidecarKey.selectedConversations)
         return receipt(requestID: requestID, status: .completed, botID: id(bot), readback: [
             "selected_id": normalizedID,
         ])
@@ -2598,6 +2662,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         let bot = try requireBot(params)
         try store.deleteConversations(botID: bot.id)
         selectedConversation[id(bot)] = nil
+        touchSidecar(SidecarKey.selectedConversations)
         return receipt(requestID: requestID, status: .completed, botID: id(bot), readback: ["cleared": true])
     }
 
@@ -2655,6 +2720,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             after: now
         ))
         routineRuntime[routineKey] = runtime
+        touchSidecar(SidecarKey.routineRuntime)
         return receipt(requestID: requestID, status: .completed, botID: id(bot), readback: [
             "routine_id": definition.id.value.uuidString.lowercased(),
             "schedule_spec_json": specJSON,
@@ -2679,6 +2745,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         var runtime = routineRuntime[raw.lowercased()] ?? [:]
         runtime["next_run_at"] = dateValue(nextRunAt)
         routineRuntime[raw.lowercased()] = runtime
+        touchSidecar(SidecarKey.routineRuntime)
         return receipt(requestID: requestID, status: .completed, botID: id(bot), readback: [
             "routine_id": raw.lowercased(),
             "enabled": enabled,
@@ -2838,6 +2905,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         ]
         if let mimeType { grant["mime_type"] = mimeType }
         attachments[grantID] = grant
+        touchSidecar(SidecarKey.attachments)
         return grant
     }
 
@@ -2876,6 +2944,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
               grant["conversation_id"] as? String == conversationID,
               grant["consumed"] as? Bool == false else { throw Error.crossTarget }
         attachments.removeValue(forKey: grantID)
+        touchSidecar(SidecarKey.attachments)
         return receipt(requestID: requestID, status: .completed, botID: id(bot), readback: [
             "removed": true,
             "id": grantID,
@@ -2885,11 +2954,14 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     }
 
     private func consumeAttachments(_ ids: [String]) {
+        var consumed = false
         for id in ids {
             guard var grant = attachments[id] else { continue }
             grant["consumed"] = true
             attachments[id] = grant
+            consumed = true
         }
+        if consumed { touchSidecar(SidecarKey.attachments) }
     }
 
     private func filesMutate(params: [String: Any], requestID: String) throws -> [String: Any] {
@@ -2994,6 +3066,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         revokeFileGrants(botID: botID, root: root)
         let nextGeneration = currentGeneration + 1
         fileGenerations[fileGenerationKey(botID: botID, root: root)] = nextGeneration
+        touchSidecar(SidecarKey.fileGenerations)
         let nextCAS = rotateFileCAS(botID: botID, root: root)
         let nextEntry = op == "delete"
             ? nil
@@ -3117,10 +3190,12 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         if root == "docker_home" { _ = try BotGuestHome.ensure(appSupport: appSupport, botID: try store.guestResourceID(botID: bot.id)) }
         if root != previousRoot {
             fileGenerations[fileGenerationKey(botID: botID, root: previousRoot)] = currentGeneration + 1
+            touchSidecar(SidecarKey.fileGenerations)
             _ = rotateFileCAS(botID: botID, root: previousRoot)
             revokeFileGrants(botID: botID)
         }
         filesLocation[botID] = root
+        touchSidecar(SidecarKey.filesLocation)
         let rootEntry = mintFileGrant(hostID: hostID, botID: botID, root: root, path: "", kind: "root")
         return receipt(requestID: requestID, status: .completed, botID: botID, readback: [
             "bot_id": botID,
@@ -3213,6 +3288,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         persisted["url"] = state["url"]
         persisted["title"] = state["title"]
         browser[botID] = persisted
+        touchSidecar(SidecarKey.browser)
         return receipt(requestID: requestID, status: .completed, botID: botID, readback: state)
     }
 
@@ -3416,6 +3492,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         state["security"] = Self.guestSecurity
         state["embed_html_is_not_runtime"] = true
         guest[botID] = state
+        touchSidecar(SidecarKey.guest)
         return receipt(requestID: requestID, status: receiptStatus, botID: botID, readback: state)
     }
 
@@ -3434,6 +3511,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         }
         if guest[botID] == nil {
             guest[botID] = makeStoppedGuestState(botID: botID, hostID: hostID)
+            touchSidecar(SidecarKey.guest)
         }
         guard var readback = guest[botID], readback["host_id"] as? String == hostID else {
             throw Error.guestConflict
@@ -3555,6 +3633,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             guestRecentFrames[key] = recent
         }
         guest[key] = state
+        touchSidecar(SidecarKey.guest)
         return true
     }
 
@@ -3569,6 +3648,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
               (state["runtime"] as? [String: Any])?["grant_id"] as? String == grantID else { return false }
         invalidateGuestGrant(state: &state, status: "stopped")
         guest[key] = state
+        touchSidecar(SidecarKey.guest)
         persistSidecar()
         return true
     }
@@ -3810,6 +3890,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             }
             state["security"] = Self.guestSecurity
             guest[botID] = state
+            touchSidecar(SidecarKey.guest)
         }
         persistSidecar()
     }
@@ -3851,14 +3932,17 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             (files[key]?["bot_id"] as? String) == botID && (files[key]?["root"] as? String) == "docker_home"
         }
         for key in removed { files[key] = nil }
+        if !removed.isEmpty { touchSidecar(SidecarKey.files) }
         processIssuedFileHandles.subtract(removed)
         let dockerGeneration = fileGeneration(botID: botID, root: "docker_home") + 1
         fileGenerations[fileGenerationKey(botID: botID, root: "docker_home")] = dockerGeneration
+        touchSidecar(SidecarKey.fileGenerations)
         let dockerCAS = rotateFileCAS(botID: botID, root: "docker_home")
         if var guestState = guest[botID] {
             invalidateGuestGrant(state: &guestState, status: "stopped")
             guestState["security"] = Self.guestSecurity
             guest[botID] = guestState
+            touchSidecar(SidecarKey.guest)
         }
         return receipt(
             requestID: requestID,
@@ -4152,6 +4236,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         }
         pref["effective"] = pref
         routingPref[id(bot)] = pref
+        touchSidecar(SidecarKey.routing)
         return receipt(
             requestID: requestID,
             status: .completed,
@@ -4189,6 +4274,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         var cleared = item
         cleared["state"] = "none"
         attention[botID] = cleared
+        touchSidecar(SidecarKey.attention)
         return receipt(requestID: requestID, status: .completed, botID: botID, readback: [
             "state": "none",
             "profile_id": profileID,
@@ -4690,6 +4776,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         if let value = fileCAS[key], !value.isEmpty { return value }
         let value = UUID().uuidString.lowercased()
         fileCAS[key] = value
+        touchSidecar(SidecarKey.fileCAS)
         return value
     }
 
@@ -4697,6 +4784,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     private func rotateFileCAS(botID: String, root: String) -> String {
         let value = UUID().uuidString.lowercased()
         fileCAS[fileGenerationKey(botID: botID, root: root)] = value
+        touchSidecar(SidecarKey.fileCAS)
         return value
     }
 
@@ -4706,6 +4794,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             return root == nil || files[handle]?["root"] as? String == root
         }
         for handle in revoked { files[handle] = nil }
+        if !revoked.isEmpty { touchSidecar(SidecarKey.files) }
         processIssuedFileHandles.subtract(revoked)
     }
 
@@ -4724,7 +4813,10 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         let requested = string(params, "host_id")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let admitted = fileHosts[botID] ?? ""
         guard admitted.isEmpty || requested.isEmpty || admitted == requested else { throw Error.crossTarget }
-        if admitted.isEmpty, !requested.isEmpty { fileHosts[botID] = requested }
+        if admitted.isEmpty, !requested.isEmpty {
+            fileHosts[botID] = requested
+            touchSidecar(SidecarKey.fileHosts)
+        }
         return admitted.isEmpty ? requested : admitted
     }
 
@@ -4758,6 +4850,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             "security": fileSecurity(),
         ]
         files[handle] = entry
+        touchSidecar(SidecarKey.files)
         processIssuedFileHandles.insert(handle)
         return entry
     }
@@ -5221,60 +5314,96 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             selectedConversations: selectedConversation,
             attention: attention,
             schedulerRuns: schedulerRuns,
-            routineRuntime: routineRuntime
+            routineRuntime: routineRuntime,
+            sidecarVersions: sidecarVersions
         )
     }
 
     private func commitSidecar(_ snapshot: SidecarSnapshot, withinTransaction: Bool) -> [String] {
         var failed: [String] = []
         var changed: [(key: String, json: Data)] = []
+        /// Keys this commit looked at, with the version they were captured at.
+        var evaluated: [(key: String, version: Int)] = []
+        var rejected: [String] = []
+#if DEBUG
+        var encodedKeys: [String] = []
+        defer {
+            sidecarStateLock.lock()
+            encodedSidecarKeysForTesting = encodedKeys
+            sidecarStateLock.unlock()
+        }
+#endif
         func wasPersisted(_ key: String, _ json: Data) -> Bool {
             sidecarStateLock.lock()
             defer { sidecarStateLock.unlock() }
             return persistedSidecarJSON[key] == json
         }
-        func save(_ key: String, _ value: Any) {
-            guard JSONSerialization.isValidJSONObject(value),
-                  let json = try? JSONSerialization.data(withJSONObject: value) else {
+        /// A key whose collection has not been touched since its last durable
+        /// commit needs neither encoding nor writing.
+        func isPersistedVersion(_ key: String, _ version: Int) -> Bool {
+            guard !withinTransaction else { return false }
+            sidecarStateLock.lock()
+            defer { sidecarStateLock.unlock() }
+            return persistedSidecarVersions[key] == version && persistedSidecarJSON[key] != nil
+        }
+        func saveEncoded(_ key: String, version: Int, _ encode: () -> Data?) {
+            if isPersistedVersion(key, version) { return }
+            guard let json = encode() else {
                 failed.append(key)
                 return
             }
+#if DEBUG
+            encodedKeys.append(key)
+#endif
+            evaluated.append((key, version))
             if !wasPersisted(key, json) { changed.append((key, json)) }
         }
-        func saveEncoded(_ key: String, _ json: Data?) {
-            guard let json else {
-                failed.append(key)
-                return
+        func save(_ key: String, version: Int, _ value: @autoclosure () -> Any) {
+            saveEncoded(key, version: version) { Self.jsonData(value()) }
+        }
+        /// A transaction can roll back, so only an autocommit records versions.
+        func recordPersistedVersions() {
+            guard !withinTransaction else { return }
+            sidecarStateLock.lock()
+            for entry in evaluated where !rejected.contains(entry.key) {
+                persistedSidecarVersions[entry.key] = entry.version
             }
-            if !wasPersisted(key, json) { changed.append((key, json)) }
+            sidecarStateLock.unlock()
         }
 #if DEBUG
         sidecarCommitBarrierForTesting?()
 #endif
-        save("bot.remote.unpublished", snapshot.unpublished)
-        saveEncoded("bot.remote.receipts", receiptsSidecarJSON(snapshot.receipts, versions: snapshot.receiptVersions))
-        save("bot.remote.receipt_claims", snapshot.receiptClaims)
-        save("bot.remote.attachments", snapshot.attachments)
-        save("bot.remote.files_location", snapshot.filesLocation)
-        save("bot.remote.file_grants", snapshot.files)
-        save("bot.remote.file_generations", snapshot.fileGenerations)
-        save("bot.remote.file_cas", snapshot.fileCAS)
-        save("bot.remote.file_hosts", snapshot.fileHosts)
-        save("bot.remote.browser_state", snapshot.browser)
-        save("bot.remote.guest_state", snapshot.guest.mapValues { state in
-            var projected = state
-            projected["frame"] = nil
-            projected["input"] = nil
-            return projected
-        })
-        save("bot.remote.routing", snapshot.routing)
-        save("bot.remote.routing_consumed", snapshot.consumedRoutingReceipts)
-        save("bot.remote.selected_conversations", snapshot.selectedConversations)
-        save("bot.remote.attention", snapshot.attention)
-        save("bot.remote.scheduler_runs", snapshot.schedulerRuns)
-        save("bot.remote.routine_runtime", snapshot.routineRuntime)
-        guard !changed.isEmpty else { return failed }
-        var rejected: [String] = []
+        let versions = snapshot.sidecarVersions
+        save(SidecarKey.unpublished, version: versions[SidecarKey.unpublished] ?? 0, snapshot.unpublished)
+        saveEncoded(SidecarKey.receipts, version: versions[SidecarKey.receipts] ?? 0) {
+            receiptsSidecarJSON(snapshot.receipts, versions: snapshot.receiptVersions)
+        }
+        save(SidecarKey.receiptClaims, version: versions[SidecarKey.receiptClaims] ?? 0, snapshot.receiptClaims)
+        save(SidecarKey.attachments, version: versions[SidecarKey.attachments] ?? 0, snapshot.attachments)
+        save(SidecarKey.filesLocation, version: versions[SidecarKey.filesLocation] ?? 0, snapshot.filesLocation)
+        save(SidecarKey.files, version: versions[SidecarKey.files] ?? 0, snapshot.files)
+        save(SidecarKey.fileGenerations, version: versions[SidecarKey.fileGenerations] ?? 0, snapshot.fileGenerations)
+        save(SidecarKey.fileCAS, version: versions[SidecarKey.fileCAS] ?? 0, snapshot.fileCAS)
+        save(SidecarKey.fileHosts, version: versions[SidecarKey.fileHosts] ?? 0, snapshot.fileHosts)
+        save(SidecarKey.browser, version: versions[SidecarKey.browser] ?? 0, snapshot.browser)
+        saveEncoded(SidecarKey.guest, version: versions[SidecarKey.guest] ?? 0) {
+            Self.jsonData(snapshot.guest.mapValues { state in
+                var projected = state
+                projected["frame"] = nil
+                projected["input"] = nil
+                return projected
+            })
+        }
+        save(SidecarKey.routing, version: versions[SidecarKey.routing] ?? 0, snapshot.routing)
+        save(SidecarKey.consumedRouting, version: versions[SidecarKey.consumedRouting] ?? 0, snapshot.consumedRoutingReceipts)
+        save(SidecarKey.selectedConversations, version: versions[SidecarKey.selectedConversations] ?? 0, snapshot.selectedConversations)
+        save(SidecarKey.attention, version: versions[SidecarKey.attention] ?? 0, snapshot.attention)
+        save(SidecarKey.schedulerRuns, version: versions[SidecarKey.schedulerRuns] ?? 0, snapshot.schedulerRuns)
+        save(SidecarKey.routineRuntime, version: versions[SidecarKey.routineRuntime] ?? 0, snapshot.routineRuntime)
+        guard !changed.isEmpty else {
+            recordPersistedVersions()
+            return failed
+        }
         do {
             let writeRows = {
                 rejected = []
@@ -5295,7 +5424,10 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         } catch {
             // What reached the database is unknown: write these rows again next time.
             sidecarStateLock.lock()
-            for row in changed { persistedSidecarJSON[row.key] = nil }
+            for row in changed {
+                persistedSidecarJSON[row.key] = nil
+                persistedSidecarVersions[row.key] = nil
+            }
             sidecarStateLock.unlock()
             return failed + changed.map { $0.key }
         }
@@ -5304,6 +5436,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             persistedSidecarJSON[row.key] = row.json
         }
         sidecarStateLock.unlock()
+        recordPersistedVersions()
         return failed + rejected
     }
 
@@ -5368,6 +5501,32 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
 
     private func bumpReceiptVersion(_ requestID: String) {
         receiptVersions[requestID, default: 0] += 1
+        touchSidecar(SidecarKey.receipts)
+    }
+
+    /// Called under the state lock after any mutation of a sidecar collection.
+    /// The next commit encodes only keys whose version moved.
+    private func touchSidecar(_ key: String) {
+        sidecarVersions[key, default: 0] += 1
+    }
+
+    /// Marks every row changed for an operation that edits many of them at once.
+    private func touchAllSidecarRows() {
+        touchSidecar(SidecarKey.unpublished)
+        touchSidecar(SidecarKey.receiptClaims)
+        touchSidecar(SidecarKey.attachments)
+        touchSidecar(SidecarKey.filesLocation)
+        touchSidecar(SidecarKey.files)
+        touchSidecar(SidecarKey.fileGenerations)
+        touchSidecar(SidecarKey.fileCAS)
+        touchSidecar(SidecarKey.fileHosts)
+        touchSidecar(SidecarKey.browser)
+        touchSidecar(SidecarKey.guest)
+        touchSidecar(SidecarKey.routing)
+        touchSidecar(SidecarKey.consumedRouting)
+        touchSidecar(SidecarKey.selectedConversations)
+        touchSidecar(SidecarKey.attention)
+        touchSidecar(SidecarKey.routineRuntime)
     }
 
     private func sidecarPersistedJSONSnapshot() -> [String: Data] {
@@ -5379,6 +5538,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     private func restorePersistedSidecarJSON(_ snapshot: [String: Data]) {
         sidecarStateLock.lock()
         persistedSidecarJSON = snapshot
+        persistedSidecarVersions = [:]
         sidecarStateLock.unlock()
     }
 

@@ -278,6 +278,26 @@ final class ResidualPersistenceBenchmarkTests: XCTestCase {
         )
     }
 
+    /// WHY: every mutation used to JSON-encode all 17 sidecar rows, including
+    /// the unbounded receipt-claim map, attention, scheduler runs and routine
+    /// runtime, so a small `bot.settings.set` cost grew with the Bot's whole
+    /// history. A commit must serialize only the rows its mutation touched.
+    func test_botRemoteSidecar_mutationEncodesOnlyChangedRows() throws {
+        let fixture = try makeSidecarFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.support) }
+        _ = try fixture.authority.dispatch(method: "bot.create", params: [
+            "client_request_id": "sidecar-rows-create", "name": "Rows",
+        ])
+        _ = try fixture.authority.dispatch(method: "bot.settings.set", params: [
+            "client_request_id": "sidecar-rows-settings", "key": "memory", "value": true,
+        ])
+        XCTAssertEqual(
+            fixture.authority.encodedSidecarKeysForTesting.sorted(),
+            ["bot.remote.receipt_claims", "bot.remote.receipts"],
+            "a mutation that changes no persisted collection encodes only its receipt rows"
+        )
+    }
+
     private func requireOptIn() throws {
         try XCTSkipUnless(
             ProcessInfo.processInfo.environment["RC2_RUN_RESIDUAL_PERSISTENCE_BENCHMARKS"] == "1",
