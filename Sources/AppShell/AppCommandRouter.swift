@@ -379,6 +379,7 @@ struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
 /// queue and return only immutable Sendable values to the actor boundary.
 public final class AgentAppReadGateway: @unchecked Sendable {
     public static let queueLabel = "io.remotecode.agent-app-read"
+    public static let writeQueueLabel = "io.remotecode.agent-app-write"
 
     // MARK: - Test probes (executor proof, not latency alone)
 
@@ -401,15 +402,21 @@ public final class AgentAppReadGateway: @unchecked Sendable {
     /// WAL reader. Every gateway method is a pure read, so paired-device
     /// list/page reads never wait on the writer connection's operation gate.
     private let readDB: SQLiteDB
+    /// Writer connection. Writes have their own serial queue so a write lock
+    /// wait never stalls paired-device reads queued behind it.
+    private let writeDB: SQLiteDB
     private let queue: DispatchQueue
+    private let writeQueue: DispatchQueue
     // PERF: listPendingCallbacks allocated JSONDecoder per off-MainActor poll.
     // Gateway work is serial on `queue`, so one instance decoder is safe and
     // avoids per-call codec construction while decode behavior is unchanged.
     private let pendingCallbackDecoder = JSONDecoder()
 
     public init(db: SQLiteDB, readDB: SQLiteDB? = nil) {
+        self.writeDB = db
         self.readDB = readDB ?? db
         self.queue = DispatchQueue(label: Self.queueLabel, qos: .userInitiated)
+        self.writeQueue = DispatchQueue(label: Self.writeQueueLabel, qos: .userInitiated)
     }
 
     public func listThreads(workspaceId: WorkspaceID?, ids: Set<AgentThreadID>? = nil) async throws -> [AgentThread] {
@@ -518,10 +525,29 @@ public final class AgentAppReadGateway: @unchecked Sendable {
     }
 
     private func execute<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await run(on: readDB, queue: queue, work)
+    }
+
+    /// Work that mixes several connections (scheduled-task list reads the
+    /// settings table, bots, routines, and the system directory): the queue hop
+    /// alone keeps it off MainActor without gating it behind one connection.
+    private func executeUnscoped<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await run(on: nil, queue: queue, work)
+    }
+
+    private func executeWrite<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await run(on: writeDB, queue: writeQueue, work)
+    }
+
+    private func run<T: Sendable>(
+        on db: SQLiteDB?,
+        queue: DispatchQueue,
+        _ work: @escaping @Sendable () throws -> T
+    ) async throws -> T {
         let pending = PendingRead()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                enqueue(work, pending: pending, continuation: continuation)
+                enqueue(queue: queue, db: db, work, pending: pending, continuation: continuation)
             }
         } onCancel: {
             pending.cancel()
@@ -532,6 +558,8 @@ public final class AgentAppReadGateway: @unchecked Sendable {
     /// skipped, so superseded refreshes do not delay the reads queued behind them
     /// (the paired device's snapshot waits on this queue too).
     private func enqueue<T: Sendable>(
+        queue: DispatchQueue,
+        db: SQLiteDB?,
         _ work: @escaping @Sendable () throws -> T,
         pending: PendingRead,
         continuation: CheckedContinuation<T, Error>
@@ -555,14 +583,186 @@ public final class AgentAppReadGateway: @unchecked Sendable {
             }
             do {
                 // The queue keeps the work off MainActor; performSync also
-                // takes the read connection's operation gate for the complete
+                // takes the connection's operation gate for the complete
                 // statement/decode sequence and resets its statements after,
                 // so no WAL read snapshot outlives the call.
-                let result = try self.readDB.performSync { _ in try work() }
+                let result: T
+                if let db {
+                    result = try db.performSync { _ in try work() }
+                } else {
+                    result = try work()
+                }
                 continuation.resume(returning: result)
             } catch {
                 continuation.resume(throwing: error)
             }
+        }
+    }
+
+    // MARK: - Paired-device reads/writes that used to run on MainActor
+
+    /// `settings.get`: every key is one SQLite point select.
+    public func settingsValues(keys: [String]) async throws -> [String: String] {
+        try await execute {
+            let repo = SettingsRepository(db: self.readDB)
+            var values: [String: String] = [:]
+            for key in keys {
+                // `titio_language` lives inside the AppSettings blob, not as its own row.
+                if key == TitioLanguageSetting.wireKey {
+                    values[key] = SettingsStore(db: self.readDB).load().titioLanguage
+                    continue
+                }
+                values[key] = (try? repo.get(key)) ?? ""
+            }
+            return values
+        }
+    }
+
+    /// `agent.plan.notes.get`: the whole body comes from the settings table.
+    public func planNotes(threadId: AgentThreadID) async throws -> String {
+        try await execute {
+            try PlanNotesStore(db: self.readDB).load(threadId: threadId)
+        }
+    }
+
+    /// `agent.checkpoint.diff`: full-row read of the diff blobs plus decode.
+    public func checkpointDiff(
+        threadId: AgentThreadID,
+        checkpointTurnCount: Int,
+        expectedRunID: UUID?,
+        path: String?
+    ) async throws -> String {
+        try await execute {
+            guard let checkpoint = try AgentTurnCheckpointRepository(db: self.readDB)
+                .get(threadId: threadId, checkpointTurnCount: checkpointTurnCount) else {
+                if expectedRunID != nil {
+                    throw JSONRPCError(code: -32013, message: "Checkpoint diff is unavailable for the expected run.")
+                }
+                throw LayoutError.workspaceNotFound
+            }
+            if let expectedRunID, checkpoint.runId.value != expectedRunID {
+                throw JSONRPCError(code: -32013, message: "Checkpoint diff is unavailable for the expected run.")
+            }
+            if let path {
+                return checkpoint.fileDiffs.first(where: { $0.path == path })?.patch ?? ""
+            }
+            return checkpoint.diffPatch ?? checkpoint.fileDiffs.map(\.patch).joined(separator: "\n")
+        }
+    }
+
+    /// `agent.thread.mark_read`: unread clear and finished-run viewed state in
+    /// one queued hop, in that order, on the writer connection.
+    public func markThreadRead(threadId: AgentThreadID) async throws -> AgentThreadReadMark {
+        try await executeWrite {
+            guard let result = try AgentThreadRepository(db: self.writeDB)
+                .markReadPreservingActivity(of: threadId) else {
+                throw LayoutError.workspaceNotFound
+            }
+            let viewed = (try? AgentRunResultRepository(db: self.writeDB)
+                .markFinishedRunsViewed(threadId: threadId)) ?? []
+            return AgentThreadReadMark(
+                cleared: result.cleared,
+                workspaceId: result.workspaceId,
+                viewedRunIDs: viewed
+            )
+        }
+    }
+
+    /// `agent.plan.notes.save`: load, CAS compare, save, and the compact
+    /// digest/preview event in one writer transaction. The body compared is the
+    /// body replaced, and no full-body hash runs on MainActor.
+    public func savePlanNotes(
+        threadId: AgentThreadID,
+        notes: String,
+        expectedContentDigest: String?,
+        expectedNotes: String?
+    ) async throws -> AgentPlanNotesSaveOutcome {
+        try await executeWrite {
+            try self.writeDB.transaction {
+                let store = PlanNotesStore(db: self.writeDB)
+                let current = try store.load(threadId: threadId)
+                if let expectedContentDigest {
+                    let currentDigest = PlanNotesProjectionV1.contentDigest(of: current)
+                    guard currentDigest == expectedContentDigest else {
+                        throw DefiniteMutationRejection(PlanNotesProjectionV1.saveDigestMismatchError(
+                            currentDigest: currentDigest,
+                            expectedDigest: expectedContentDigest
+                        ))
+                    }
+                } else if let expectedNotes, current != expectedNotes {
+                    throw DefiniteMutationRejection(JSONRPCError(
+                        code: -32009,
+                        message: "Plan notes changed on another device.",
+                        data: nil
+                    ))
+                }
+                try store.save(notes, threadId: threadId)
+                let digest = PlanNotesProjectionV1.contentDigest(of: notes)
+                return AgentPlanNotesSaveOutcome(
+                    result: expectedContentDigest == nil
+                        ? .bool(true)
+                        : PlanNotesProjectionV1.saveResult(notes: notes, digest: digest),
+                    event: PlanNotesProjectionV1.compactUpdateEvent(
+                        threadId: threadId,
+                        notes: notes,
+                        digest: digest
+                    )
+                )
+            }
+        }
+    }
+
+    public struct ScheduledWorkspaceRow: Sendable {
+        public let id: WorkspaceID
+        public let name: String
+        public let cwd: String
+
+        public init(id: WorkspaceID, name: String, cwd: String) {
+            self.id = id
+            self.name = name
+            self.cwd = cwd
+        }
+    }
+
+    /// `scheduled_task.list`: task rows, per-bot routines, the global flag, and
+    /// the system-user directory all read and encode off the main actor.
+    public func scheduledTasks(
+        workspaces: [ScheduledWorkspaceRow],
+        hostID: String
+    ) async throws -> JSONValue {
+        try await executeUnscoped {
+            let store = ScheduledTaskStore(db: self.readDB)
+            let active = Dictionary(
+                try store.listActiveRuns().map { ($0.taskID, $0.status) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            let names = Dictionary(uniqueKeysWithValues: workspaces.map { ($0.id, $0.name) })
+            let tasks = try store.list().map {
+                ScheduledTaskRemoteWire.encodeTask($0, workspaceName: names[$0.workspaceID], active: active[$0.id])
+            }
+            let botStore = BotStore(db: self.readDB)
+            var routines: [JSONValue] = []
+            for bot in try botStore.list() {
+                let workspaceID = SidebarViewModel.scheduleWorkspace(
+                    for: bot, botStore: botStore, hostID: hostID
+                )
+                routines += try botStore.listRoutines(botID: bot.id).map {
+                    ScheduledTaskRemoteWire.encodeRoutine($0, bot: bot, workspaceID: workspaceID)
+                }
+            }
+            return .object([
+                "tasks": .array(tasks),
+                "bot_tasks": .array(routines),
+                "scheduler_active": .bool(SettingsStore(db: self.readDB).load().scheduledTasksActive),
+                "workspaces": .array(workspaces.map {
+                    .object([
+                        "id": .string($0.id.value.uuidString.lowercased()),
+                        "name": .string($0.name),
+                        "cwd": .string($0.cwd),
+                    ])
+                }),
+                "users": .array(ScheduledSystemUserCatalog.eligibleUsers().map { .string($0.name) }),
+            ])
         }
     }
 }
@@ -1338,7 +1538,12 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                         )
                         agent.viewModel.markThreadRead = { [weak self] threadID in
                             guard let self else { throw LayoutError.workspaceNotFound }
-                            try self.markAgentThreadRead(thread: threadID)
+                            // Selection stays on MainActor; the two writer
+                            // round-trips run on the gateway write queue so a
+                            // paired-device select never blocks RPC/UI.
+                            Task { @MainActor [weak self] in
+                                _ = try? await self?.markAgentThreadReadOffMain(thread: threadID)
+                            }
                         }
                         let queueSubscriptionToken = EventBus.shared.subscribe(
                             since: nil,
@@ -3627,7 +3832,12 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         )
         agent.viewModel.markThreadRead = { [weak self] threadID in
             guard let self else { throw LayoutError.workspaceNotFound }
-            try self.markAgentThreadRead(thread: threadID)
+            // Selection stays on MainActor; the two writer round-trips run on
+            // the gateway write queue so a paired-device select never blocks
+            // RPC/UI.
+            Task { @MainActor [weak self] in
+                _ = try? await self?.markAgentThreadReadOffMain(thread: threadID)
+            }
         }
         // Socket-driven thread mutations (create/rename/delete/read)
         // refresh this already-open surface — fixes the stale-VM gap.
@@ -6732,6 +6942,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         return try PlanNotesStore(db: ctx.db).load(threadId: thread)
     }
 
+    public func agentPlanNotesOffMain(thread: AgentThreadID) async throws -> String {
+        try await agentAppReadGateway.planNotes(threadId: thread)
+    }
+
     public func saveAgentPlanNotes(thread: AgentThreadID, notes: String) throws {
         guard let ctx = context else { throw LayoutError.workspaceNotFound }
         try PlanNotesStore(db: ctx.db).save(notes, threadId: thread)
@@ -6742,6 +6956,29 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             agent.viewModel.applyMirroredPlanNotes(notes, threadId: thread)
         }
         publishAgentPlanNotesUpdated(thread: thread, notes: notes)
+    }
+
+    /// `agent.plan.notes.save` off MainActor: CAS, write and the compact event
+    /// digest/preview share one writer transaction; only surface refresh and
+    /// event publication happen here.
+    public func saveAgentPlanNotesOffMain(
+        thread: AgentThreadID,
+        notes: String,
+        expectedContentDigest: String?,
+        expectedNotes: String?
+    ) async throws -> AgentPlanNotesSaveOutcome {
+        let outcome = try await agentAppReadGateway.savePlanNotes(
+            threadId: thread,
+            notes: notes,
+            expectedContentDigest: expectedContentDigest,
+            expectedNotes: expectedNotes
+        )
+        for s in SurfaceRegistry.shared.all() {
+            guard let agent = s as? AgentAppSurface, agent.viewModel.selectedThreadId == thread else { continue }
+            agent.viewModel.applyMirroredPlanNotes(notes, threadId: thread)
+        }
+        EventBus.shared.publish(kind: .agentPlanNotesUpdated, payload: outcome.event)
+        return outcome
     }
 
     public func sendAgentMessage(thread: AgentThreadID, text: String, provider: AgentProvider?, model: String?, permissionMode: AgentPermissionMode?, reasoningEffort: AgentReasoningEffort?, serviceTier: AgentServiceTier? = nil, interactionMode: AgentInteractionMode? = nil, modelSelection: AgentModelSelection? = nil, providerInstanceId: String? = nil, attachments: [AgentAttachment] = []) async throws -> AgentMessageSendResult {
@@ -8163,25 +8400,30 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 }
             }.value
         }
-        // Legacy: unbounded (or optional count-only) decode path.
-        let sqlLimit = eventRowLimit.map { max(1, $0) + 1 } ?? Int.max
-        return try ctx.coordinator.withMirrorEventSnapshot(threadId: thread, limit: sqlLimit) { loaded in
-            let hadOlder: Bool
-            let events: [AssistantEvent]
-            if let eventRowLimit, loaded.count > eventRowLimit {
-                hadOlder = true
-                events = Array(loaded.suffix(eventRowLimit))
-            } else {
-                hadOlder = false
-                events = loaded
+        // Legacy: unbounded (or optional count-only) decode path. Same detached
+        // hop as v1: the mirror barrier can wait on a long stream flush and the
+        // SQLite decode is not MainActor work.
+        let coordinator = ctx.coordinator
+        return try await Task.detached(priority: .userInitiated) {
+            let sqlLimit = eventRowLimit.map { max(1, $0) + 1 } ?? Int.max
+            return try coordinator.withMirrorEventSnapshot(threadId: thread, limit: sqlLimit) { loaded in
+                let hadOlder: Bool
+                let events: [AssistantEvent]
+                if let eventRowLimit, loaded.count > eventRowLimit {
+                    hadOlder = true
+                    events = Array(loaded.suffix(eventRowLimit))
+                } else {
+                    hadOlder = false
+                    events = loaded
+                }
+                return AgentThreadMirrorSnapshot(
+                    events: events,
+                    eventWatermark: EventBus.shared.currentSeq,
+                    sourceHadOlderEvents: hadOlder,
+                    blockedEvent: nil
+                )
             }
-            return AgentThreadMirrorSnapshot(
-                events: events,
-                eventWatermark: EventBus.shared.currentSeq,
-                sourceHadOlderEvents: hadOlder,
-                blockedEvent: nil
-            )
-        }
+        }.value
     }
 
     public func rollbackAgentThread(thread: AgentThreadID, toTurnId: String) async throws {
@@ -8225,6 +8467,20 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             return checkpoint.fileDiffs.first(where: { $0.path == path })?.patch ?? ""
         }
         return checkpoint.diffPatch ?? checkpoint.fileDiffs.map(\.patch).joined(separator: "\n")
+    }
+
+    public func agentCheckpointDiffOffMain(
+        thread: AgentThreadID,
+        checkpointTurnCount: Int,
+        expectedRunID: UUID?,
+        path: String?
+    ) async throws -> String {
+        try await agentAppReadGateway.checkpointDiff(
+            threadId: thread,
+            checkpointTurnCount: checkpointTurnCount,
+            expectedRunID: expectedRunID,
+            path: path
+        )
     }
 
     public func revertAgentThreadToCheckpoint(thread: AgentThreadID, checkpointTurnCount: Int) async throws -> AgentTurnCheckpointSummary {
@@ -8484,6 +8740,33 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 "reason": .string("viewed")
             ]))
         }
+    }
+
+    /// `agent.thread.mark_read` off the dispatcher actor: both writes run on the
+    /// read gateway's serial queue (unread clear, then finished-run viewed), and
+    /// the same MainActor events publish after them.
+    public func markAgentThreadReadOffMain(thread: AgentThreadID) async throws -> AgentThreadReadMark {
+        let mark = try await agentAppReadGateway.markThreadRead(threadId: thread)
+        if mark.cleared {
+            NSLog(
+                "[AgentOpen] mark_read wrote unread=false thread=%@",
+                String(thread.value.uuidString.prefix(8))
+            )
+            if let wid = mark.workspaceId {
+                AgentWorkspaceRailReloadCoordinator.shared.requestCoalescedReload(workspaceID: wid)
+            }
+            publishAgentThreadRead(thread)
+        }
+        // Seen here is seen in Activity: its finished runs leave Just finished.
+        if !mark.viewedRunIDs.isEmpty {
+            let ids = mark.viewedRunIDs.map { "run:\($0.value.uuidString.lowercased())" }
+            EventBus.shared.publish(kind: .notificationRead, payload: .object([
+                "id": .string("activity:\(ids[0])"),
+                "activity_item_ids": .array(ids.map(JSONValue.string)),
+                "reason": .string("viewed")
+            ]))
+        }
+        return mark
     }
 
     public func listAgentModels(provider: AgentProvider) async -> [AgentModelDescriptor] {
@@ -11008,6 +11291,23 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             values[key] = (try? ctx.settingsRepo.get(key)) ?? ""
         }
         return values
+    }
+
+    public func settingsGetOffMain(keys: [String]) async throws -> [String: String] {
+        try await agentAppReadGateway.settingsValues(keys: keys)
+    }
+
+    /// `scheduled_task.list` off the main actor. Workspace names/cwds are the
+    /// only MainActor state; everything else reads and encodes on the gateway.
+    public func listScheduledTasksRemoteOffMain() async throws -> JSONValue {
+        guard let context else { throw JSONRPCError.internalError }
+        let workspaces = context.state.workspaces.values
+            .sorted { $0.name < $1.name }
+            .map { AgentAppReadGateway.ScheduledWorkspaceRow(id: $0.id, name: $0.name, cwd: $0.cwd) }
+        return try await agentAppReadGateway.scheduledTasks(
+            workspaces: workspaces,
+            hostID: context.liveActivityHostIdentity.serverId
+        )
     }
 
     public func settingsSet(key: String, value: String) throws {

@@ -13,6 +13,11 @@ import Foundation
 /// `protocol_version` keep the pre-v1 full-string get and full-body CAS save.
 public enum PlanNotesProjectionV1: Sendable {
     public static let protocolVersion = 1
+    /// Test seam: proves the whole-body page/digest work runs off MainActor.
+    nonisolated(unsafe) public static var cpuProbeForTesting: (@Sendable () -> Void)?
+    /// Test seam: every whole-body digest is recorded here, including CAS reads
+    /// and the compact save event, so MainActor hashing cannot hide.
+    nonisolated(unsafe) public static var digestProbeForTesting: (@Sendable () -> Void)?
     /// Raw UTF-8 ceiling for one page of note text (before JSON escaping).
     public static let maxBytesCeiling = 64 * 1024
     /// Negotiated iOS weak-link/edit safety ceiling. Does not truncate or change
@@ -179,13 +184,17 @@ public enum PlanNotesProjectionV1: Sendable {
 
     /// Compact v1 save success — no notes body, just CAS/size metadata.
     public static func saveResult(notes: String) -> JSONValue {
-        let totalBytes = notes.utf8.count
-        let digest = contentDigest(of: notes)
+        saveResult(notes: notes, digest: contentDigest(of: notes))
+    }
+
+    /// Same compact result when the caller already hashed the notes body.
+    public static func saveResult(notes: String, digest: String) -> JSONValue {
+        cpuProbeForTesting?()
         return .object([
             "ok": .bool(true),
             "content_digest": .string(digest),
             "revision": .string(digest),
-            "total_bytes": .number(Double(totalBytes)),
+            "total_bytes": .number(Double(notes.utf8.count)),
         ])
     }
 
@@ -194,7 +203,17 @@ public enum PlanNotesProjectionV1: Sendable {
         currentNotes: String,
         expectedDigest: String
     ) -> JSONRPCError {
-        let digest = contentDigest(of: currentNotes)
+        saveDigestMismatchError(
+            currentDigest: contentDigest(of: currentNotes),
+            expectedDigest: expectedDigest
+        )
+    }
+
+    /// Same error when the caller already hashed the current body off MainActor.
+    public static func saveDigestMismatchError(
+        currentDigest digest: String,
+        expectedDigest: String
+    ) -> JSONRPCError {
         return JSONRPCError(
             code: -32009,
             message: "Plan notes changed on another device.",
@@ -215,6 +234,7 @@ public enum PlanNotesProjectionV1: Sendable {
     /// digest via contiguous UTF-8 hash, and the admitted window is decoded
     /// from a `withUTF8` slice. Multi-MiB notes only allocate the returned page.
     public static func page(notes: String, caps: Caps) throws -> Page {
+        cpuProbeForTesting?()
         let total = notes.utf8.count
         let digest = contentDigest(of: notes)
 
@@ -305,8 +325,12 @@ public enum PlanNotesProjectionV1: Sendable {
     /// bounded-head `utf8Prefix` — multi-MiB notes must not allocate a second
     /// full-body copy just to ship a 256-byte preview event.
     public static func compactUpdateEvent(threadId: AgentThreadID, notes: String) -> JSONValue {
+        compactUpdateEvent(threadId: threadId, notes: notes, digest: contentDigest(of: notes))
+    }
+
+    /// Same compact event when the caller already hashed the notes body.
+    public static func compactUpdateEvent(threadId: AgentThreadID, notes: String, digest: String) -> JSONValue {
         let totalBytes = notes.utf8.count
-        let digest = contentDigest(of: notes)
         let preview = utf8Prefix(notes, maxBytes: eventPreviewMaxBytes)
         let previewBytes = preview.utf8.count
         return .object([
@@ -327,6 +351,7 @@ public enum PlanNotesProjectionV1: Sendable {
     /// Hashes contiguous UTF-8 storage without a `Data(text.utf8)` intermediate, and
     /// formats hex with a nibble table instead of per-byte `String(format:)`.
     public static func contentDigest(of notes: String) -> String {
+        digestProbeForTesting?()
         var hasher = SHA256()
         var copy = notes
         copy.withUTF8 { buffer in

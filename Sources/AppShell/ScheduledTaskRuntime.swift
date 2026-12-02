@@ -19,7 +19,14 @@ public struct ScheduledSystemUser: Sendable, Equatable, Identifiable {
 }
 
 public enum ScheduledSystemUserCatalog {
+    /// setpwent/getpwent/getpwnam share process-global storage and are not
+    /// reentrant. Off-main list reads and MainActor UI refreshes must not
+    /// interleave the passwd iterator.
+    private static let directoryLock = NSLock()
+
     public static func eligibleUsers() -> [ScheduledSystemUser] {
+        directoryLock.lock()
+        defer { directoryLock.unlock() }
         var users: [ScheduledSystemUser] = []
         setpwent()
         defer { endpwent() }
@@ -43,6 +50,8 @@ public enum ScheduledSystemUserCatalog {
     }
 
     public static func user(named name: String) -> ScheduledSystemUser? {
+        directoryLock.lock()
+        defer { directoryLock.unlock() }
         guard let pointer = getpwnam(name) else { return nil }
         let entry = pointer.pointee
         guard entry.pw_uid >= 500, entry.pw_uid < UInt32.max - 1,
