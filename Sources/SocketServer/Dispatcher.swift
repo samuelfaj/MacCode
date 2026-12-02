@@ -408,6 +408,7 @@ public protocol CommandRouting: AnyObject {
     func fsWorkspaceRenameOffMain(workspace: WorkspaceID, path: String, newName: String) async throws -> JSONValue
     func fsWorkspaceDeleteOffMain(workspace: WorkspaceID, paths: [String]) async throws -> JSONValue
     func filesOpenTabOffMain(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, path: String) async throws -> SurfaceDescriptor
+    func filesSplitTabOffMain(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, direction: SplitDirection, path: String) async throws -> SurfaceDescriptor
     func filesEditSession(sessionID: String) throws -> JSONValue
     func filesAIComplete(sessionID: String, draftRevision: Int, caretUTF16: Int) async throws -> JSONValue
     func filesEditOpen(surface: SurfaceID, path: String) throws -> JSONValue
@@ -497,6 +498,9 @@ public extension CommandRouting {
     func fsWorkspaceDeleteOffMain(workspace: WorkspaceID, paths: [String]) async throws -> JSONValue { try fsWorkspaceDelete(workspace: workspace, paths: paths) }
     func filesOpenTabOffMain(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, path: String) async throws -> SurfaceDescriptor {
         try filesOpenTab(workspace: workspace, sourceSurface: sourceSurface, paneID: paneID, path: path)
+    }
+    func filesSplitTabOffMain(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, direction: SplitDirection, path: String) async throws -> SurfaceDescriptor {
+        try filesSplitTab(workspace: workspace, sourceSurface: sourceSurface, paneID: paneID, direction: direction, path: path)
     }
     func sshFilesLocalListOffMain(path: String?) async throws -> JSONValue { try sshFilesLocalList(path: path) }
     func projectOpenInEditorOffMain(workspace: WorkspaceID) async throws -> String { try projectOpenInEditor(workspace: workspace) }
@@ -3482,9 +3486,7 @@ public final class JSONRPCDispatcher {
                       let path = params["path"]?.stringValue else { throw JSONRPCError.invalidParams }
                 let sourceSurface = params["surface_id"]?.stringValue.flatMap(UUID.init).map(SurfaceID.init)
                 let pid = params["pane_id"]?.stringValue.flatMap(UUID.init).map(PaneID.init)
-                let surface = try withSuppressedLayoutEvents {
-                    try router.filesSplitTab(workspace: wid, sourceSurface: sourceSurface, paneID: pid, direction: dir, path: path)
-                }
+                let surface = try await router.filesSplitTabOffMain(workspace: wid, sourceSurface: sourceSurface, paneID: pid, direction: dir, path: path)
                 EventBus.shared.publish(kind: .paneSplit, payload: .object([
                     "workspace_id": .string(wid.value.uuidString),
                     "surface": encode(surface)

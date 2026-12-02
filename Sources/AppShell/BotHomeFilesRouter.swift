@@ -3,6 +3,7 @@ import CoreModel
 import Persistence
 import SocketServer
 import Surfaces
+import AgentRuntime
 
 /// FilesSurfaceRouting adapter that points FilesViewModel at a bot home.
 /// Does not register a workspace, so fsWorkspace* cannot edit the advertised cwd.
@@ -45,6 +46,17 @@ final class BotHomeFilesRouter: FilesSurfaceRouting {
     func fsWorkspaceList(workspace: WorkspaceID, path: String?) throws -> JSONValue {
         let listed = try files.list(root: root, path: path)
         return locksBotHomeProjections ? Self.lockProjections(listed) : listed
+    }
+
+    /// The bot-home watcher refresh must not list directories on the MainActor;
+    /// the protocol default would fall back to the synchronous listing.
+    func fsWorkspaceListOffMain(workspace: WorkspaceID, path: String?) async throws -> JSONValue {
+        let root = self.root
+        let locksProjections = self.locksBotHomeProjections
+        let listed = try await ProviderCLIProbe.runOffCooperativePool {
+            Result { try WorkspaceFileService().list(root: root, path: path) }
+        }.get()
+        return locksProjections ? Self.lockProjections(listed) : listed
     }
 
     func filesStateUpdate(

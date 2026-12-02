@@ -31,8 +31,9 @@ final class WorkspaceFileServiceTests: XCTestCase {
                        "Files navigation must return workspace-relative parent paths so macOS and iOS do not navigate by absolute host paths")
     }
 
-    /// PERF: the listing resolves the root canonical path once and reuses each
-    /// entry's resource values; the wire paths must stay byte-identical.
+    /// Wire-compatibility guard for the listing shape: it asserts the same
+    /// workspace-relative paths the per-entry canonicalPath implementation
+    /// produced. It does not measure the resolve-once optimization itself.
     func testListKeepsWorkspaceRelativePathsForNestedEntriesAndSymlinks() throws {
         let nested = root.appendingPathComponent("pkg/src", isDirectory: true)
         try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
@@ -98,6 +99,8 @@ final class WorkspaceFileServiceTests: XCTestCase {
             XCTAssertEqual((error as? JSONRPCError)?.code, -32012,
                            "a save whose draft revision moved must fail with a revision conflict")
         }
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("cas.txt"), encoding: .utf8), "hello",
+                       "a rejected save must never replace the file with the stale draft bytes")
     }
 
     func testReopeningDocumentSharesUnsavedHostDraft() throws {

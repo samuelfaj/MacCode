@@ -181,6 +181,8 @@ extension FilesViewModel {
     /// Re-list loaded directories without losing expansion or selection. `directories` limits the
     /// refresh to those paths (and the root); nil refreshes everything loaded.
     func refreshTree(directories: Set<String>? = nil) {
+        // Invalidate any in-flight off-main pass: this synchronous read is newer.
+        treeRefreshGeneration &+= 1
         let loaded = Set(treeStore.cachedDirectoryPaths)
         let targets = directories.map { $0.intersection(loaded) } ?? loaded
         for path in targets {
@@ -235,13 +237,17 @@ extension FilesViewModel {
         let currentDirectoryPath = currentDirectory
         treeRefreshGeneration &+= 1
         let generation = treeRefreshGeneration
-        Task { @MainActor [weak self] in
+        // Single-flight: cancel the previous pass so a burst of watcher events
+        // cannot pile slow listings on top of each other.
+        treeRefreshTask?.cancel()
+        treeRefreshTask = Task { @MainActor [weak self] in
             var listings: [String: JSONValue?] = [:]
             var pending = targets
             if refreshCurrentDirectory { pending.insert(currentDirectoryPath) }
             let pendingPaths = Array(pending)
             var index = 0
             while index < pendingPaths.count {
+                if Task.isCancelled { return }
                 let chunk = Array(pendingPaths[index..<min(index + 8, pendingPaths.count)])
                 index += 8
                 let batch = await withTaskGroup(of: (String, JSONValue?).self) { group in
@@ -256,12 +262,15 @@ extension FilesViewModel {
                 }
                 for (path, value) in batch { listings[path] = value }
             }
+            if Task.isCancelled { return }
             let alive = await Task.detached(priority: .utility) {
                 expanded.filter { path in
                     FileManager.default.fileExists(atPath: (rootPath as NSString).appendingPathComponent(path))
                 }
             }.value
-            guard let self, generation == self.treeRefreshGeneration else { return }
+            guard let self, !Task.isCancelled,
+                  generation == self.treeRefreshGeneration,
+                  self.currentDirectory == currentDirectoryPath else { return }
             for (path, value) in listings {
                 guard let value else {
                     self.treeStore.invalidate(path: path)
@@ -274,8 +283,11 @@ extension FilesViewModel {
                     self.treeStore.replaceRoots(items)
                 }
             }
-            // Drop expansion for folders that no longer exist.
-            if alive != expanded { self.expandedPaths = alive }
+            // Drop expansion only for folders the snapshot saw disappear; folders
+            // the user expanded while the pass was in flight stay expanded.
+            let dead = expanded.subtracting(alive)
+            let nextExpanded = self.expandedPaths.subtracting(dead)
+            if nextExpanded != self.expandedPaths { self.expandedPaths = nextExpanded }
             self.treeRevision &+= 1
             self.refreshGitStatus()
         }

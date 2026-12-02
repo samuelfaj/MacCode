@@ -1126,7 +1126,9 @@ final class FilesViewModel: ObservableObject {
     weak var editorTextView: CodeEditorTextView?
     var openAISettings: (() -> Void)?
     @Published var inlineSuggestionState: InlineSuggestionState = .idle
-    @Published var currentDirectory = ""
+    @Published var currentDirectory = "" {
+        didSet { treeRefreshGeneration &+= 1 }
+    }
     @Published var entries: [FileEntry] = []
     @Published var selectedEntry: FileEntry?
     /// VS Code-style open file tabs. Explorer activation adds to this list;
@@ -1160,6 +1162,7 @@ final class FilesViewModel: ObservableObject {
     var watcherRefreshTimer: Timer?
     var pendingWatcherDirs: Set<String> = []
     var treeRefreshGeneration = 0
+    var treeRefreshTask: Task<Void, Never>?
     @Published var caretLine = 1
     @Published var caretColumn = 1
     /// Status-bar values read from the edit session on load: "LF"/"CRLF" and the file encoding id.
@@ -1254,6 +1257,8 @@ final class FilesViewModel: ObservableObject {
         fileWatcher = nil
         watcherRefreshTimer?.invalidate()
         watcherRefreshTimer = nil
+        treeRefreshTask?.cancel()
+        treeRefreshTask = nil
         expansionPersistTimer?.invalidate()
         persistExpansionNow()
     }

@@ -2237,11 +2237,17 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     }
 
     public func filesSplitTab(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, direction: SplitDirection, path: String) throws -> SurfaceDescriptor {
-        guard let ctx = context, let ws = ctx.state.workspaces[workspace] else { throw LayoutError.workspaceNotFound }
         let info = try fileTabInfo(workspace: workspace, path: path)
+        return try splitFilesTab(workspace: workspace, sourceSurface: sourceSurface, paneID: paneID, direction: direction, relativePath: info.relativePath)
+    }
+
+    /// Splits the Files tab for an already-resolved path, so the caller can do
+    /// the path resolution off the MainActor.
+    func splitFilesTab(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, direction: SplitDirection, relativePath: String) throws -> SurfaceDescriptor {
+        guard let ctx = context, let ws = ctx.state.workspaces[workspace] else { throw LayoutError.workspaceNotFound }
         let targetPane = paneID ?? sourceSurface.flatMap { paneIDContaining(surface: $0, in: ws.layout) } ?? ws.focusedPaneID ?? ws.layout.paneIDs().first
         guard let targetPane else { throw LayoutError.paneNotFound }
-        let desc = try filesOpenTab(workspace: workspace, sourceSurface: sourceSurface, paneID: targetPane, path: info.relativePath)
+        let desc = try openFilesTab(workspace: workspace, sourceSurface: sourceSurface, paneID: targetPane, relativePath: relativePath)
         try splitFilesSurface(workspace: workspace, paneID: targetPane, surface: desc.id, direction: direction)
         return desc
     }
@@ -10887,23 +10893,33 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     }
 
     public func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) throws -> JSONValue {
-        try WorkspaceFileService().createFile(root: try workspaceCwd(workspace), path: path, content: content)
+        try withWorkspaceFileMutation(workspace) { root in
+            try WorkspaceFileService().createFile(root: root, path: path, content: content)
+        }
     }
 
     public func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) throws -> JSONValue {
-        try WorkspaceFileService().rename(root: try workspaceCwd(workspace), path: path, newName: newName)
+        try withWorkspaceFileMutation(workspace) { root in
+            try WorkspaceFileService().rename(root: root, path: path, newName: newName)
+        }
     }
 
     public func fsWorkspaceDelete(workspace: WorkspaceID, paths: [String]) throws -> JSONValue {
-        try WorkspaceFileService().delete(root: try workspaceCwd(workspace), paths: paths)
+        try withWorkspaceFileMutation(workspace) { root in
+            try WorkspaceFileService().delete(root: root, paths: paths)
+        }
     }
 
     public func fsWorkspaceCreateDirectory(workspace: WorkspaceID, path: String) throws -> JSONValue {
-        try WorkspaceFileService().createDirectory(root: try workspaceCwd(workspace), path: path)
+        try withWorkspaceFileMutation(workspace) { root in
+            try WorkspaceFileService().createDirectory(root: root, path: path)
+        }
     }
 
     public func fsWorkspaceMoveItem(workspace: WorkspaceID, sourcePath: String, destinationDirectoryPath: String) throws -> JSONValue {
-        try WorkspaceFileService().moveItem(root: try workspaceCwd(workspace), sourcePath: sourcePath, destinationDirectoryPath: destinationDirectoryPath)
+        try withWorkspaceFileMutation(workspace) { root in
+            try WorkspaceFileService().moveItem(root: root, sourcePath: sourcePath, destinationDirectoryPath: destinationDirectoryPath)
+        }
     }
 
     // MARK: - Workspace file RPCs off the MainActor
@@ -10924,15 +10940,33 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         return try await ProviderCLIProbe.runOffCooperativePool { body(root) }.get()
     }
 
+    /// Synchronous MainActor mutations take the same per-root gate as the off-main
+    /// RPC variants, so a Mac create/move/rename/delete cannot interleave with an
+    /// in-flight off-main mutation on the same workspace root.
+    private func withWorkspaceFileMutation<T>(
+        _ workspace: WorkspaceID,
+        _ body: (String) throws -> T
+    ) throws -> T {
+        let root = try workspaceFileRoot(workspace)
+        WorkspaceFileMutationGate.shared.acquireBlocking(root)
+        defer { WorkspaceFileMutationGate.shared.release(root) }
+        return try body(root)
+    }
+
     /// Mutations keep the dispatcher's per-workspace ordering through the gate.
+    /// The gate is released on the worker thread: a MainActor UI mutation may be
+    /// blocked in `acquireBlocking`, so the release must not need the MainActor.
     private func runWorkspaceFileMutation<T: Sendable>(
         _ workspace: WorkspaceID,
         _ body: @escaping @Sendable (String) -> Result<T, Error>
     ) async throws -> T {
         let root = try workspaceFileRoot(workspace)
         await WorkspaceFileMutationGate.shared.acquire(root)
-        let result = await ProviderCLIProbe.runOffCooperativePool { body(root) }
-        await WorkspaceFileMutationGate.shared.release(root)
+        let result = await ProviderCLIProbe.runOffCooperativePool {
+            let result = body(root)
+            WorkspaceFileMutationGate.shared.release(root)
+            return result
+        }
         return try result.get()
     }
 
@@ -10979,6 +11013,16 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         }.get()
         return try withSuppressedLayoutEvents {
             try openFilesTab(workspace: workspace, sourceSurface: sourceSurface, paneID: paneID, relativePath: relativePath)
+        }
+    }
+
+    public func filesSplitTabOffMain(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, direction: SplitDirection, path: String) async throws -> SurfaceDescriptor {
+        let root = try workspaceFileRoot(workspace)
+        let relativePath = try await ProviderCLIProbe.runOffCooperativePool {
+            Result { try WorkspaceFileService().relativePathOfExistingFile(root: root, path: path) }
+        }.get()
+        return try withSuppressedLayoutEvents {
+            try splitFilesTab(workspace: workspace, sourceSurface: sourceSurface, paneID: paneID, direction: direction, relativePath: relativePath)
         }
     }
 

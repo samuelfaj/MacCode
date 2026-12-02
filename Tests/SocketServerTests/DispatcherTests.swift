@@ -6634,7 +6634,7 @@ final class WorkspaceFileMutationGateTests: XCTestCase {
                     probe.enter()
                     try? await Task.sleep(nanoseconds: 20_000_000)
                     probe.exit()
-                    await gate.release("/workspace")
+                    gate.release("/workspace")
                 }
             }
         }
@@ -6654,11 +6654,32 @@ final class WorkspaceFileMutationGateTests: XCTestCase {
                     probe.enter()
                     try? await Task.sleep(nanoseconds: 100_000_000)
                     probe.exit()
-                    await gate.release(root)
+                    gate.release(root)
                 }
             }
         }
 
         XCTAssertEqual(probe.peakConcurrency, 2, "the gate keys on the workspace root, not globally")
+    }
+
+    /// A synchronous MainActor UI mutation must wait for an in-flight off-main
+    /// mutation on the same root; they share one gate.
+    func test_blockingAcquireWaitsForAsyncHolder() async {
+        let gate = WorkspaceFileMutationGate()
+        let probe = OverlapProbe()
+        await gate.acquire("/workspace")
+        let blockedAcquireFinished = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            gate.acquireBlocking("/workspace")
+            probe.enter()
+            gate.release("/workspace")
+            probe.exit()
+            blockedAcquireFinished.signal()
+        }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(probe.peakConcurrency, 0, "a blocking acquire must wait for the async holder")
+        gate.release("/workspace")
+        XCTAssertEqual(blockedAcquireFinished.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(probe.peakConcurrency, 1, "the blocking holder runs only after the async holder released")
     }
 }

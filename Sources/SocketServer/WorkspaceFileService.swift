@@ -660,9 +660,8 @@ public final class FileEditSessionStore: @unchecked Sendable {
             throw JSONRPCError(code: -32602, message: "edit session not found", data: .string(sessionID))
         }
         guard session.draftRevision == baseDraftRevision else {
-            let payload = sessionJSON(session, includeContent: true)
             lock.unlock()
-            throw JSONRPCError(code: -32012, message: "draft revision conflict", data: .object(payload))
+            throw JSONRPCError(code: -32012, message: "draft revision conflict", data: .object(sessionJSON(session, includeContent: true)))
         }
         guard let range = Range(NSRange(location: rangeLocation, length: rangeLength), in: session.draftText) else {
             lock.unlock()
@@ -673,19 +672,23 @@ public final class FileEditSessionStore: @unchecked Sendable {
         session.dirty = true
         session.activeWriterDevice = deviceID
         sessions[sessionID] = session
+        lock.unlock()
+        // Encode the payload — including the full draft — outside the store lock so
+        // other edit sessions are not blocked on JSON serialization.
         let payload = sessionJSON(session, includeContent: true, patch: [
             "range_utf16": .object(["location": .number(Double(rangeLocation)), "length": .number(Double(rangeLength))]),
             "replacement": .string(replacement)
         ], updatedBy: deviceID)
-        lock.unlock()
         EventBus.shared.publish(kind: .filesEditPatchApplied, payload: .object(payload))
         return .object(payload)
     }
 
     public func save(sessionID: String) throws -> JSONValue {
-        // The disk read, hash, encode and atomic write run with the store lock
-        // released: holding it made every other edit session — and, because the
-        // router calls save on the MainActor, every request — wait on disk I/O.
+        // The disk read, hash and encode run with the store lock released: holding
+        // it made every other edit session wait on disk I/O. The atomic write stays
+        // inside the lock and after revalidating the snapshot, so a patch, a
+        // competing save or a discard that lands mid-save is rejected before any
+        // stale bytes reach the file.
         lock.lock()
         guard let snapshot = sessions[sessionID] else {
             lock.unlock()
@@ -694,6 +697,30 @@ public final class FileEditSessionStore: @unchecked Sendable {
         let saveHook = onSaveDiskWorkForTests
         lock.unlock()
 
+        // Disk writes serialize with off-main workspace mutations (rename/delete/
+        // create) on the same root, which used to be ordered by the MainActor.
+        // Release before publishing so event delivery never runs under the gate.
+        let mutationKey = (snapshot.root as NSString).standardizingPath
+        WorkspaceFileMutationGate.shared.acquireBlocking(mutationKey)
+        let payload: [String: JSONValue]
+        do {
+            payload = try performSave(snapshot: snapshot, sessionID: sessionID, saveHook: saveHook)
+        } catch {
+            WorkspaceFileMutationGate.shared.release(mutationKey)
+            throw error
+        }
+        WorkspaceFileMutationGate.shared.release(mutationKey)
+        EventBus.shared.publish(kind: .filesEditSaved, payload: .object(payload))
+        return .object(payload)
+    }
+
+    /// Runs the disk read, validation and atomic write for `save` under the
+    /// per-root mutation gate. Returns the committed session's payload.
+    private func performSave(
+        snapshot: Session,
+        sessionID: String,
+        saveHook: (@Sendable () -> Void)?
+    ) throws -> [String: JSONValue] {
         saveHook?()
         let currentData = try readEditableFileData(path: snapshot.path)
         guard hash(currentData) == snapshot.baseHash else {
@@ -702,7 +729,6 @@ public final class FileEditSessionStore: @unchecked Sendable {
             throw JSONRPCError(code: -32013, message: "disk changed", data: .object(payload))
         }
         let data = encodeText(snapshot.draftText, encoding: snapshot.encoding)
-        try atomicWrite(data, to: URL(fileURLWithPath: snapshot.path))
         let writtenHash = hash(data)
 
         lock.lock()
@@ -710,46 +736,78 @@ public final class FileEditSessionStore: @unchecked Sendable {
             lock.unlock()
             throw JSONRPCError(code: -32602, message: "edit session not found", data: .string(sessionID))
         }
-        // Revalidate the revision and base hash we saved before committing: a
-        // patch or a competing save may have landed while the lock was open.
+        // Revalidate and write in one critical section: a patch or a competing
+        // save that landed during the disk work must fail before the write.
         guard session.draftRevision == snapshot.draftRevision, session.baseHash == snapshot.baseHash else {
-            let payload = sessionJSON(session, includeContent: true)
             lock.unlock()
-            throw JSONRPCError(code: -32012, message: "draft revision conflict", data: .object(payload))
-        }
-        session.baseHash = writtenHash
-        session.baseModifiedAt = (try? FileManager.default.attributesOfItem(atPath: session.path)[.modificationDate]) as? Date
-        session.dirty = false
-        sessions[sessionID] = session
-        let payload = sessionJSON(session, includeContent: true).merging(["disk_hash": .string("sha256:\(session.baseHash)")]) { _, new in new }
-        lock.unlock()
-        EventBus.shared.publish(kind: .filesEditSaved, payload: .object(payload))
-        return .object(payload)
-    }
-
-    public func discard(sessionID: String) throws -> JSONValue {
-        lock.lock()
-        guard var session = sessions[sessionID] else {
-            lock.unlock()
-            throw JSONRPCError(code: -32602, message: "edit session not found", data: .string(sessionID))
+            let fresh = sessionJSON(session, includeContent: true)
+            throw JSONRPCError(code: -32012, message: "draft revision conflict", data: .object(fresh))
         }
         do {
-            let data = try readEditableFileData(path: session.path)
-            let decoded = try decodeText(data)
-            session.draftText = decoded.text
-            session.encoding = decoded.encoding
-            session.baseHash = hash(data)
-            session.draftRevision += 1
-            session.dirty = false
-            sessions[sessionID] = session
-            let payload = sessionJSON(session, includeContent: true)
-            lock.unlock()
-            EventBus.shared.publish(kind: .filesEditDiscarded, payload: .object(payload))
-            return .object(payload)
+            try atomicWrite(data, to: URL(fileURLWithPath: session.path))
         } catch {
             lock.unlock()
             throw error
         }
+        session.baseHash = writtenHash
+        session.dirty = false
+        sessions[sessionID] = session
+        lock.unlock()
+
+        // Stat and encode outside the lock; both are too slow to hold every other
+        // edit session's requests behind them.
+        let modifiedAt = (try? FileManager.default.attributesOfItem(atPath: session.path)[.modificationDate]) as? Date
+        if let modifiedAt {
+            lock.lock()
+            if var latest = sessions[sessionID], latest.baseHash == session.baseHash, latest.draftRevision == session.draftRevision {
+                latest.baseModifiedAt = modifiedAt
+                sessions[sessionID] = latest
+            }
+            lock.unlock()
+        }
+        let payload = sessionJSON(session, includeContent: true).merging(["disk_hash": .string("sha256:\(session.baseHash)")]) { _, new in new }
+        return payload
+    }
+
+    public func discard(sessionID: String) throws -> JSONValue {
+        // Read and decode outside the store lock; other edit sessions must not
+        // wait on disk for a discard. Reacquire and confirm the draft did not move
+        // while the disk was read, retrying once, before committing.
+        for attempt in 0..<2 {
+            lock.lock()
+            guard let session = sessions[sessionID] else {
+                lock.unlock()
+                throw JSONRPCError(code: -32602, message: "edit session not found", data: .string(sessionID))
+            }
+            let path = session.path
+            let revision = session.draftRevision
+            lock.unlock()
+
+            let data = try readEditableFileData(path: path)
+            let decoded = try decodeText(data)
+
+            lock.lock()
+            guard var latest = sessions[sessionID] else {
+                lock.unlock()
+                throw JSONRPCError(code: -32602, message: "edit session not found", data: .string(sessionID))
+            }
+            if latest.draftRevision != revision, attempt == 0 {
+                lock.unlock()
+                continue
+            }
+            latest.draftText = decoded.text
+            latest.encoding = decoded.encoding
+            latest.baseHash = hash(data)
+            latest.draftRevision += 1
+            latest.dirty = false
+            sessions[sessionID] = latest
+            lock.unlock()
+
+            let payload = sessionJSON(latest, includeContent: true)
+            EventBus.shared.publish(kind: .filesEditDiscarded, payload: .object(payload))
+            return .object(payload)
+        }
+        throw JSONRPCError(code: -32602, message: "edit session not found", data: .string(sessionID))
     }
 
     public func close(sessionID: String) throws -> JSONValue {
@@ -768,6 +826,7 @@ public final class FileEditSessionStore: @unchecked Sendable {
         lock.lock()
         let session = sessions[sessionID]
         lock.unlock()
+        // Encode the draft outside the lock; a large draft must not block writes.
         return session.map { .object(sessionJSON($0, includeContent: true)) }
     }
 
@@ -1001,29 +1060,75 @@ private func atomicWrite(_ data: Data, to url: URL) throws {
 /// run off the main actor. Two creates/renames/deletes against the same root used
 /// to be ordered by the MainActor dispatcher; this keeps that order without
 /// keeping disk I/O on the actor. Reads never take the gate.
-public actor WorkspaceFileMutationGate {
+///
+/// Both the off-main RPC path (async `acquire`) and synchronous MainActor UI
+/// mutations (`acquireBlocking`) share one lock, so a Mac create/move/rename/save
+/// cannot interleave with an off-main RPC rename/delete on the same root.
+public final class WorkspaceFileMutationGate: @unchecked Sendable {
     public static let shared = WorkspaceFileMutationGate()
 
+    private enum Waiter {
+        case continuation(CheckedContinuation<Void, Never>)
+        case semaphore(DispatchSemaphore)
+    }
+
+    private let lock = NSLock()
     private var busy: Set<String> = []
-    private var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+    private var waiters: [String: [Waiter]] = [:]
 
     public init() {}
 
     public func acquire(_ key: String) async {
-        if busy.contains(key) {
-            await withCheckedContinuation { waiters[key, default: []].append($0) }
-        } else {
+        lock.lock()
+        if !busy.contains(key) {
             busy.insert(key)
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            // The key may have been released between the two acquisitions.
+            if !busy.contains(key) {
+                busy.insert(key)
+                lock.unlock()
+                continuation.resume()
+            } else {
+                waiters[key, default: []].append(.continuation(continuation))
+                lock.unlock()
+            }
         }
     }
 
+    /// Synchronous acquisition for MainActor UI mutations. Blocks the caller until
+    /// the root is free, then returns ownership of the key to it.
+    public func acquireBlocking(_ key: String) {
+        lock.lock()
+        if !busy.contains(key) {
+            busy.insert(key)
+            lock.unlock()
+            return
+        }
+        let semaphore = DispatchSemaphore(value: 0)
+        waiters[key, default: []].append(.semaphore(semaphore))
+        lock.unlock()
+        semaphore.wait()
+    }
+
     public func release(_ key: String) {
+        lock.lock()
         if var queue = waiters[key], !queue.isEmpty {
             let next = queue.removeFirst()
             waiters[key] = queue.isEmpty ? nil : queue
-            next.resume()
+            lock.unlock()
+            // Ownership moves to the next waiter; `busy` stays set for this key.
+            switch next {
+            case .continuation(let continuation): continuation.resume()
+            case .semaphore(let semaphore): semaphore.signal()
+            }
         } else {
             busy.remove(key)
+            lock.unlock()
         }
     }
 }
