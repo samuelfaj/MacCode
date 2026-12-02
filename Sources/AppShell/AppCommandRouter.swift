@@ -232,18 +232,42 @@ public final class AgentAppReadGateway: @unchecked Sendable {
 
     nonisolated(unsafe) public static var readWillRunForTesting: (() -> Void)?
     nonisolated(unsafe) public static var readDelayNanosecondsForTesting: UInt64 = 0
-    nonisolated(unsafe) public static private(set) var readCallCountForTesting = 0
-    nonisolated(unsafe) public static private(set) var readOnMainActorCountForTesting = 0
-    nonisolated(unsafe) public static private(set) var readOffMainActorCountForTesting = 0
-    nonisolated(unsafe) public static private(set) var readSkippedCancelledCountForTesting = 0
+    // Lanes run concurrently, so counters are read/written under `probeLock`.
+    private static let probeLock = NSLock()
+    nonisolated(unsafe) private static var probeReadCallCount = 0
+    nonisolated(unsafe) private static var probeReadOnMainActorCount = 0
+    nonisolated(unsafe) private static var probeReadOffMainActorCount = 0
+    nonisolated(unsafe) private static var probeReadSkippedCancelledCount = 0
+
+    public static var readCallCountForTesting: Int {
+        probeLock.lock(); defer { probeLock.unlock() }
+        return probeReadCallCount
+    }
+
+    public static var readOnMainActorCountForTesting: Int {
+        probeLock.lock(); defer { probeLock.unlock() }
+        return probeReadOnMainActorCount
+    }
+
+    public static var readOffMainActorCountForTesting: Int {
+        probeLock.lock(); defer { probeLock.unlock() }
+        return probeReadOffMainActorCount
+    }
+
+    public static var readSkippedCancelledCountForTesting: Int {
+        probeLock.lock(); defer { probeLock.unlock() }
+        return probeReadSkippedCancelledCount
+    }
 
     public static func resetExecutionProbesForTesting() {
         readWillRunForTesting = nil
         readDelayNanosecondsForTesting = 0
-        readCallCountForTesting = 0
-        readOnMainActorCountForTesting = 0
-        readOffMainActorCountForTesting = 0
-        readSkippedCancelledCountForTesting = 0
+        probeLock.lock()
+        probeReadCallCount = 0
+        probeReadOnMainActorCount = 0
+        probeReadOffMainActorCount = 0
+        probeReadSkippedCancelledCount = 0
+        probeLock.unlock()
     }
 
     /// One serial lane: its own queue, its own read-only connection, and its own
@@ -275,6 +299,10 @@ public final class AgentAppReadGateway: @unchecked Sendable {
         self.approvalsLane = Lane(label: Self.approvalsQueueLabel, db: reader.makeReadOnlyPeer())
         self.activityLane = Lane(label: Self.activityQueueLabel, db: reader.makeReadOnlyPeer())
     }
+
+    /// Reader the activity lane runs on. ActivityService reads take it so an
+    /// activity scan does not fall back to the shared `readDB`.
+    var activityReadDB: SQLiteDB { activityLane.db }
 
     public func listThreads(workspaceId: WorkspaceID?, ids: Set<AgentThreadID>? = nil) async throws -> [AgentThread] {
         try await execute(on: threadsLane) { db in
@@ -406,16 +434,20 @@ public final class AgentAppReadGateway: @unchecked Sendable {
     ) {
         lane.queue.async {
             guard !pending.isCancelled else {
-                Self.readSkippedCancelledCountForTesting += 1
+                Self.probeLock.lock()
+                Self.probeReadSkippedCancelledCount += 1
+                Self.probeLock.unlock()
                 continuation.resume(throwing: CancellationError())
                 return
             }
-            Self.readCallCountForTesting += 1
+            Self.probeLock.lock()
+            Self.probeReadCallCount += 1
             if Thread.isMainThread {
-                Self.readOnMainActorCountForTesting += 1
+                Self.probeReadOnMainActorCount += 1
             } else {
-                Self.readOffMainActorCountForTesting += 1
+                Self.probeReadOffMainActorCount += 1
             }
+            Self.probeLock.unlock()
             Self.readWillRunForTesting?()
             let delay = Self.readDelayNanosecondsForTesting
             if delay > 0 {
@@ -10532,19 +10564,22 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
 
     public func activityListOffMain(params: [String: JSONValue]) async throws -> JSONValue {
         guard let context else { throw JSONRPCError.internalError }
-        return try await agentAppReadGateway.listActivity(service: ActivityService(context: context), params: params)
+        let service = ActivityService(context: context, readDB: agentAppReadGateway.activityReadDB)
+        return try await agentAppReadGateway.listActivity(service: service, params: params)
     }
 
     func activityCountsOffMain() async throws -> HostActivityCounts {
         guard let context else { throw JSONRPCError.internalError }
-        return try await agentAppReadGateway.activityCounts(service: ActivityService(context: context))
+        return try await agentAppReadGateway.activityCounts(
+            service: ActivityService(context: context, readDB: agentAppReadGateway.activityReadDB)
+        )
     }
 
     /// The full projection takes seconds on large histories; on the main actor it
     /// froze the app and every RPC behind it. The service snapshots main-actor
     /// state here and the projection runs on the read gateway queue.
     private func observeActivityChangesOffMain(_ context: AppContext) {
-        let service = ActivityService(context: context)
+        let service = ActivityService(context: context, readDB: agentAppReadGateway.activityReadDB)
         let gateway = agentAppReadGateway
         Task.detached(priority: .utility) { _ = try? await gateway.activityCounts(service: service) }
     }

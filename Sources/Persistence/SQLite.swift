@@ -1,6 +1,12 @@
 import Foundation
 import CoreModel
 import SQLite3
+import os
+
+private let sqliteReadPeerLog = Logger(
+    subsystem: "io.remotecode.persistence",
+    category: "read-peer"
+)
 
 protocol SQLiteDBOwnedMaintenance: AnyObject {
     func cancel()
@@ -189,9 +195,36 @@ public final class SQLiteDB {
     /// connection while this statement backs off.
     var busyRetrySleepForTesting: ((UInt64) -> Void)?
 
-    func withSerializedOperation<T>(_ block: () throws -> T) rethrows -> T {
+    // Per-thread count of `operationLock` holds on this connection. `operationLock`
+    // is recursive, so an inner unlock only drops the inner hold; the retry loop
+    // needs this to know whether it owns the outermost gate (and may therefore
+    // sleep outside it) or is nested in a wider performSync/transaction.
+    private let gateDepthKey = "RemoteCode.SQLiteDB.gateDepth.\(UUID().uuidString)"
+
+    private func acquireOperationGate() {
         operationLock.lock()
-        defer { operationLock.unlock() }
+        let thread = Thread.current.threadDictionary
+        thread[gateDepthKey] = (thread[gateDepthKey] as? Int ?? 0) + 1
+    }
+
+    private func releaseOperationGate() {
+        let thread = Thread.current.threadDictionary
+        let depth = (thread[gateDepthKey] as? Int ?? 1) - 1
+        if depth > 0 {
+            thread[gateDepthKey] = depth
+        } else {
+            thread.removeObject(forKey: gateDepthKey)
+        }
+        operationLock.unlock()
+    }
+
+    private var operationGateDepthOnCurrentThread: Int {
+        (Thread.current.threadDictionary[gateDepthKey] as? Int) ?? 0
+    }
+
+    func withSerializedOperation<T>(_ block: () throws -> T) rethrows -> T {
+        acquireOperationGate()
+        defer { releaseOperationGate() }
         return try block()
     }
 
@@ -220,13 +253,15 @@ public final class SQLiteDB {
 
     /// Runs one statement sequence with bounded transient-lock retry.
     ///
-    /// Each attempt takes the connection gate for exactly that attempt, so the
-    /// backoff sleep between attempts happens **outside** the gate. A contended
-    /// statement no longer parks every other repository on this connection for
-    /// its whole retry budget. A sequence that already owns the gate (an open
-    /// transaction, or a wider `performSync` block) keeps it across the sleep:
-    /// those callers own serialization and must never unwind mid-sequence.
-    fileprivate func withSerializedStatementRetry<T>(_ attempt: () throws -> T) throws -> T {
+    /// Each attempt takes the connection gate for exactly that attempt, so for
+    /// the outermost operation the backoff sleep happens **outside** the gate. A
+    /// nested operation (inside a wider `performSync`, transaction, or
+    /// readTransaction) must not sleep: its inner unlock only drops one recursive
+    /// hold, so the outer owner would keep every other repository parked for the
+    /// whole backoff. Nested helpers therefore rethrow the transient failure and
+    /// the outermost owner retries its whole unit.
+    fileprivate func withSerializedStatementRetry<T>(_ attempt: () throws -> T) rethrows -> T {
+        let ownsOutermostGate = operationGateDepthOnCurrentThread == 0
         let maxAttempts = max(1, busyRetryMaxAttemptsForTesting ?? BusyRetryDefaults.maxAttempts)
         let maxSleep = busyRetryMaxSleepNanosecondsForTesting ?? BusyRetryDefaults.maxSleepNanoseconds
         var attempts = 0
@@ -249,7 +284,7 @@ public final class SQLiteDB {
                 }
             } catch {
                 let transient = (error as? SQLiteError)?.isTransientLockContention ?? false
-                guard transient, !inTransaction else { throw error }
+                guard transient, !inTransaction, ownsOutermostGate else { throw error }
                 let budgetLeft = slept < maxSleep
                 guard attempts < maxAttempts, budgetLeft else { throw error }
 
@@ -466,7 +501,11 @@ public final class SQLiteDB {
 
     public func performSync<T>(_ block: (SQLiteDB) throws -> T) rethrows -> T {
         try measureCallerWaitIfOnMain {
-            try withSerializedOperation {
+            // The whole block is the retry unit. Nested statement/transaction
+            // helpers rethrow transient locks instead of sleeping while this gate
+            // is held, so a BUSY inside `performSync { transaction { … } }` backs
+            // off outside the gate and re-runs the serialized block.
+            try withSerializedStatementRetry {
                 if DispatchQueue.getSpecific(key: Self.queueKey) != nil {
                     return try block(self)
                 }
@@ -607,7 +646,16 @@ public final class SQLiteDB {
     /// second connection; callers share the only one (still correct, just serial).
     public func makeReadOnlyPeer() -> SQLiteDB {
         guard path != ":memory:" else { return self }
-        return (try? SQLiteDB(path: path, readonly: true)) ?? self
+        do {
+            return try SQLiteDB(path: path, readonly: true)
+        } catch {
+            // Falling back keeps reads correct but silently serializes them on
+            // the caller's connection, so the lost isolation must be observable.
+            sqliteReadPeerLog.error(
+                "read-only peer open failed path=\(self.path, privacy: .public) error=\(String(describing: error), privacy: .public)"
+            )
+            return self
+        }
     }
 
     public func lastErrorMessage() -> String {

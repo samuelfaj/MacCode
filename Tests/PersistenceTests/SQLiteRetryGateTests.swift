@@ -61,4 +61,57 @@ final class SQLiteRetryGateTests: XCTestCase {
         XCTAssertTrue(try stmt.step())
         XCTAssertEqual(stmt.columnText(0), "ok")
     }
+
+    /// WHY: the app's real writers run `performSync { transaction { … } }` and the
+    /// event log and command receipts depend on that retry. Nested helpers cannot
+    /// sleep — the enclosing performSync still holds the recursive gate — so the
+    /// retry must move to the performSync boundary or those writers park every
+    /// other repository for the whole backoff exactly as before.
+    func test_backoffInsidePerformSyncTransactionDoesNotHoldTheConnectionGate() throws {
+        let db = try makeDB()
+        db.injectedResultCodesForTesting = [SQLITE_BUSY]
+        db.busyRetryMaxAttemptsForTesting = 4
+        db.busyRetryMaxSleepNanosecondsForTesting = 2_000_000_000
+
+        let sleeping = DispatchSemaphore(value: 0)
+        let releaseSleep = DispatchSemaphore(value: 0)
+        db.busyRetrySleepForTesting = { _ in
+            db.busyRetrySleepForTesting = nil
+            sleeping.signal()
+            _ = releaseSleep.wait(timeout: .now() + 10)
+        }
+
+        var writeError: Error?
+        let writeDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try db.performSync { database in
+                    try database.transaction {
+                        try database.execute("INSERT INTO t(id, v) VALUES (2, 'tx');")
+                    }
+                }
+            } catch { writeError = error }
+            writeDone.signal()
+        }
+
+        XCTAssertEqual(sleeping.wait(timeout: .now() + 5), .success,
+                       "the injected BUSY inside the transaction must drive a retry at the performSync boundary")
+
+        let gateFree = expectation(description: "connection gate free during nested backoff")
+        DispatchQueue.global(qos: .userInitiated).async {
+            db.performSync { _ in }
+            gateFree.fulfill()
+        }
+        let waitResult = XCTWaiter.wait(for: [gateFree], timeout: 2)
+
+        releaseSleep.signal()
+        XCTAssertEqual(writeDone.wait(timeout: .now() + 5), .success)
+        XCTAssertNil(writeError)
+        XCTAssertEqual(waitResult, .completed,
+                       "a retry inside performSync { transaction } must back off outside the gate")
+
+        let stmt = try db.prepare("SELECT v FROM t WHERE id = 2;")
+        XCTAssertTrue(try stmt.step())
+        XCTAssertEqual(stmt.columnText(0), "tx")
+    }
 }

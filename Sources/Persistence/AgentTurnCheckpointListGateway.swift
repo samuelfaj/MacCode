@@ -76,16 +76,35 @@ public final class AgentTurnCheckpointListGateway: @unchecked Sendable {
     nonisolated(unsafe) public static var queryWillRunForTesting: (() -> Void)?
     /// Extra sleep on the list queue (nanoseconds). MainActor heartbeat tests use this.
     nonisolated(unsafe) public static var queryDelayNanosecondsForTesting: UInt64 = 0
-    nonisolated(unsafe) public static private(set) var queryCallCountForTesting: Int = 0
-    nonisolated(unsafe) public static private(set) var queryOnMainActorCountForTesting: Int = 0
-    nonisolated(unsafe) public static private(set) var queryOffMainActorCountForTesting: Int = 0
+    // Metadata and full-row lanes run concurrently, so counters use `probeLock`.
+    private static let probeLock = NSLock()
+    nonisolated(unsafe) private static var probeQueryCallCount = 0
+    nonisolated(unsafe) private static var probeQueryOnMainActorCount = 0
+    nonisolated(unsafe) private static var probeQueryOffMainActorCount = 0
+
+    public static var queryCallCountForTesting: Int {
+        probeLock.lock(); defer { probeLock.unlock() }
+        return probeQueryCallCount
+    }
+
+    public static var queryOnMainActorCountForTesting: Int {
+        probeLock.lock(); defer { probeLock.unlock() }
+        return probeQueryOnMainActorCount
+    }
+
+    public static var queryOffMainActorCountForTesting: Int {
+        probeLock.lock(); defer { probeLock.unlock() }
+        return probeQueryOffMainActorCount
+    }
 
     public static func resetExecutionProbesForTesting() {
         queryWillRunForTesting = nil
         queryDelayNanosecondsForTesting = 0
-        queryCallCountForTesting = 0
-        queryOnMainActorCountForTesting = 0
-        queryOffMainActorCountForTesting = 0
+        probeLock.lock()
+        probeQueryCallCount = 0
+        probeQueryOnMainActorCount = 0
+        probeQueryOffMainActorCount = 0
+        probeLock.unlock()
     }
 
     public init(db: SQLiteDB, readDB: SQLiteDB? = nil) {
@@ -167,11 +186,13 @@ public final class AgentTurnCheckpointListGateway: @unchecked Sendable {
     }
 
     private static func recordQueryExecutorForTesting() {
-        queryCallCountForTesting += 1
+        probeLock.lock()
+        probeQueryCallCount += 1
         if Thread.isMainThread {
-            queryOnMainActorCountForTesting += 1
+            probeQueryOnMainActorCount += 1
         } else {
-            queryOffMainActorCountForTesting += 1
+            probeQueryOffMainActorCount += 1
         }
+        probeLock.unlock()
     }
 }
