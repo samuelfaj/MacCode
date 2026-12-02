@@ -22,6 +22,17 @@ public enum AgentMessageImageGetWire {
         public let messageID: AgentMessageID
         public let ref: String
         public let maxPixel: Int
+
+        /// Identity for in-flight coalescing: identical params describe the
+        /// same request and can share one load.
+        var coalescingKey: String {
+            [
+                threadID.value.uuidString,
+                messageID.value.uuidString,
+                ref,
+                String(maxPixel),
+            ].joined(separator: "\u{0}")
+        }
     }
 
     /// Validates params before any lookup. Missing or mistyped fields are -32602.
@@ -45,6 +56,18 @@ public enum AgentMessageImageGetWire {
     /// Reads, downsamples and encodes the image `request.ref` names. `message`
     /// is nil when it does not exist. Blocking file and image work: call it off
     /// the main actor.
+    public static func loadCoalesced(
+        _ request: Request,
+        message: AgentMessage?,
+        homeDirectory: String = NSHomeDirectory()
+    ) async throws -> JSONValue {
+        try await inFlightLoads.value(for: request.coalescingKey) {
+            try await Task.detached(priority: .userInitiated) {
+                try load(request, message: message, homeDirectory: homeDirectory)
+            }.value
+        }
+    }
+
     public static func load(
         _ request: Request,
         message: AgentMessage?,
@@ -104,6 +127,8 @@ public enum AgentMessageImageGetWire {
 
     static let responseCache =
         AttachmentReadCache<JSONValue>(maximumEntries: 64, maximumCost: 32 * 1_024 * 1_024)
+
+    static let inFlightLoads = AttachmentInFlightLoads()
 
     /// PNG for images with alpha when it fits, otherwise JPEG; the long edge
     /// shrinks until the bytes fit under `maxBytes`.

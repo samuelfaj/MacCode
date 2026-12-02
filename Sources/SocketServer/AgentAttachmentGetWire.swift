@@ -28,6 +28,18 @@ public enum AgentAttachmentGetWire {
         /// nil: the original bytes; otherwise a JPEG whose long edge is at most this.
         public let thumbnailMaxPixels: Int?
         public let maxBytes: Int
+
+        /// Identity for in-flight coalescing: identical params describe the
+        /// same request and can share one load.
+        var coalescingKey: String {
+            [
+                threadID.value.uuidString,
+                messageID.value.uuidString,
+                attachmentID.lowercased(),
+                thumbnailMaxPixels.map(String.init) ?? "full",
+                String(maxBytes),
+            ].joined(separator: "\u{0}")
+        }
     }
 
     /// Validates params before any lookup. Missing or mistyped fields are -32602.
@@ -67,6 +79,18 @@ public enum AgentAttachmentGetWire {
     /// thread, the attachment must be on that message, and its bytes must be
     /// a blob inside `store` that still matches its recorded digest and size.
     /// Blocking file and image work: call it off the main actor.
+    public static func loadCoalesced(
+        _ request: Request,
+        message: AgentMessage?,
+        store: AgentAttachmentStore
+    ) async throws -> JSONValue {
+        try await inFlightLoads.value(for: request.coalescingKey) {
+            try await Task.detached(priority: .userInitiated) {
+                try load(request, message: message, store: store)
+            }.value
+        }
+    }
+
     public static func load(
         _ request: Request,
         message: AgentMessage?,
@@ -95,6 +119,8 @@ public enum AgentAttachmentGetWire {
         // The digest and size above are verified on every request. The cached
         // value is the immutable encoding of those same verified bytes for the
         // same response parameters, so a hit cannot describe different data.
+        // The key includes the message identity because the reply echoes it; a
+        // forked thread reuses the same attachment on a different message.
         let cacheKey = responseCacheKey(reference: reference, request: request)
         if let cached = responseCache.value(for: cacheKey) {
             return cached
@@ -144,13 +170,16 @@ public enum AgentAttachmentGetWire {
         return value
     }
 
-    /// Params that change the response: the verified blob identity, the
-    /// attachment metadata the reply echoes, the thumbnail size and the cap.
+    /// Params that change the response: the message the reply names, the
+    /// verified blob identity, the attachment metadata the reply echoes, the
+    /// thumbnail size and the cap.
     private static func responseCacheKey(
         reference: AgentAttachmentReference,
         request: Request
     ) -> String {
         [
+            request.threadID.value.uuidString,
+            request.messageID.value.uuidString,
             reference.sha256,
             String(reference.sizeBytes),
             reference.id,
@@ -169,6 +198,8 @@ public enum AgentAttachmentGetWire {
 
     static let responseCache =
         AttachmentReadCache<JSONValue>(maximumEntries: 64, maximumCost: 32 * 1_024 * 1_024)
+
+    static let inFlightLoads = AttachmentInFlightLoads()
 
     static func tooLarge(dataSizeBytes: Int, request: Request) -> JSONRPCError {
         JSONRPCError(
@@ -310,6 +341,38 @@ final class AttachmentReadCache<Value>: @unchecked Sendable {
         recency.removeAll()
         totalCost = 0
         hitCount = 0
+        lock.unlock()
+    }
+}
+
+/// Collapses concurrent identical loads into one running task, so a burst of
+/// the same attachment/image request reads, hashes and encodes once. The entry
+/// is removed when its task finishes; later requests start a fresh load.
+final class AttachmentInFlightLoads: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tasks: [String: Task<JSONValue, Error>] = [:]
+
+    func value(
+        for key: String,
+        _ operation: @escaping @Sendable () async throws -> JSONValue
+    ) async throws -> JSONValue {
+        lock.lock()
+        if let existing = tasks[key] {
+            lock.unlock()
+            return try await existing.value
+        }
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
+            defer { self?.remove(key) }
+            return try await operation()
+        }
+        tasks[key] = task
+        lock.unlock()
+        return try await task.value
+    }
+
+    private func remove(_ key: String) {
+        lock.lock()
+        tasks[key] = nil
         lock.unlock()
     }
 }

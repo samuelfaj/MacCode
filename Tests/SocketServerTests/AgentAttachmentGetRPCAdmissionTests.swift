@@ -136,6 +136,57 @@ final class AgentAttachmentGetRPCAdmissionTests: XCTestCase {
         XCTAssertEqual(AgentAttachmentGetWire.responseCache.hits, 1)
     }
 
+    func test_sameAttachmentOnAForkedMessageEchoesItsOwnIdentity() throws {
+        // WHY: forking a thread copies the source message's attachment value.
+        // The reply cache is keyed by blob identity, so a hit must not replay
+        // the source message's thread_id/message_id on the forked message.
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("attachment-get-fork-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AgentAttachmentStore(root: root)
+        let attachment = try store.stage(
+            data: Self.onePixelPNG,
+            displayName: "shot.png",
+            kind: .image,
+            mimeType: "image/png"
+        )
+        let attachmentID = try XCTUnwrap(attachment.id)
+        let sourceThread = AgentThreadID()
+        let sourceMessage = AgentMessage(
+            threadId: sourceThread,
+            role: .assistant,
+            content: "see shot",
+            attachments: [attachment]
+        )
+        let forkedThread = AgentThreadID()
+        let forkedMessage = AgentMessage(
+            threadId: forkedThread,
+            role: .assistant,
+            content: "see shot",
+            attachments: [attachment]
+        )
+        let sourceRequest = try AgentAttachmentGetWire.request(from: [
+            "thread_id": .string(sourceThread.value.uuidString),
+            "message_id": .string(sourceMessage.id.value.uuidString),
+            "attachment_id": .string(attachmentID),
+            "thumbnail": .bool(true),
+        ])
+        let forkedRequest = try AgentAttachmentGetWire.request(from: [
+            "thread_id": .string(forkedThread.value.uuidString),
+            "message_id": .string(forkedMessage.id.value.uuidString),
+            "attachment_id": .string(attachmentID),
+            "thumbnail": .bool(true),
+        ])
+        AgentAttachmentGetWire.responseCache.reset()
+
+        let sourceReply = try AgentAttachmentGetWire.load(sourceRequest, message: sourceMessage, store: store)
+        let forkedReply = try AgentAttachmentGetWire.load(forkedRequest, message: forkedMessage, store: store)
+
+        XCTAssertEqual(sourceReply.objectValue?["thread_id"]?.stringValue, sourceThread.value.uuidString)
+        XCTAssertEqual(forkedReply.objectValue?["thread_id"]?.stringValue, forkedThread.value.uuidString)
+        XCTAssertEqual(forkedReply.objectValue?["message_id"]?.stringValue, forkedMessage.id.value.uuidString)
+    }
+
     private static let onePixelPNG = Data(
         base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
     )!

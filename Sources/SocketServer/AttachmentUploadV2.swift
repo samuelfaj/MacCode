@@ -462,8 +462,19 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
                    index: chunkIndex,
                    sizeBytes: snapshot.sizeBytes
                ),
-               data.count == expectedSize {
-                staged = try stageChunk(data, in: jobDir)
+               data.count == expectedSize,
+               // An already-accepted identical chunk needs no new write; the
+               // under-lock path re-reads the existing file and repairs it only
+               // when the atomic rename is missing after a crash.
+               snapshot.receivedChunks[String(chunkIndex)] != digest {
+                // Best-effort pre-checks so a cancelled upload or a different
+                // owner does not write and fsync a discarded chunk body. The
+                // authoritative checks still run under the root lock.
+                try validateExistingOwnerBinding(owner: owner, uploadId: id)
+                if try loadCancellationDenyRecord(owner: owner, uploadId: id) == nil,
+                   try loadCancellationTombstone(owner: owner, uploadId: id) == nil {
+                    staged = try stageChunk(data, in: jobDir)
+                }
             }
 
             let outcome = try withLock {
