@@ -1313,6 +1313,10 @@ final class SchemaMigrationMatrixTests: XCTestCase {
             ["agent_threads", "agent_messages", "agent_runs"].contains { detail.hasPrefix("SCAN \($0)") }
         }
         XCTAssertEqual(scans, [], "conversation subqueries must search agent rows by index, plan: \(details)")
+        for index in ["idx_agent_threads_id_nocase", "idx_agent_messages_thread_nocase", "idx_agent_runs_thread_nocase"] {
+            XCTAssertTrue(details.contains { $0.hasPrefix("SEARCH") && $0.contains(index) },
+                          "\(index) must serve the NOCASE lookups, plan: \(details)")
+        }
     }
 
     func test_v62MaintenanceQueryPlanUsesPartialUpdatedAtIndex() throws {
