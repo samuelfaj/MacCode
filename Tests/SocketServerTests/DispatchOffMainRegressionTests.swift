@@ -83,16 +83,17 @@ final class DispatchOffMainRegressionTests: XCTestCase {
         XCTAssertEqual(ranOnMainThread.value, false, "system.ping must not answer from the MainActor")
     }
 
-    /// WHY: attachment and image getters are pure reads. A thumbnail batch must
-    /// overlap them instead of summing per-item latency behind a serial loop.
-    func test_orderedBatchRunsMoreThanFourAttachmentReadsAtOnce() async {
+    /// WHY: attachment and image getters are pure reads, but each can hold
+    /// 25 MiB plus an image re-encode. They overlap with a small dedicated
+    /// ceiling so a thumbnail grid does not pin hundreds of MiB at once.
+    func test_orderedBatchBoundsPayloadReadsConcurrency() async {
         let meter = Meter()
         let methods = Array(repeating: "agent.attachment.get", count: 9)
         let values = await JSONRPCDispatcher.orderedBatch(methods) { await meter.measure($0) }
-        XCTAssertEqual(values.count, 9)
+        XCTAssertEqual(values, Array(0..<9))
         let peak = await meter.peak
-        XCTAssertGreaterThan(peak, 4, "the old fixed cap of 4 serialized the remainder of the batch")
-        XCTAssertLessThanOrEqual(peak, JSONRPCDispatcher.maxConcurrentBatchReads)
+        XCTAssertGreaterThan(peak, 1, "payload reads still overlap instead of summing latency")
+        XCTAssertLessThanOrEqual(peak, JSONRPCDispatcher.maxConcurrentPayloadBatchReads)
     }
 
     /// WHY: checkpoint list/diff are batch-admitted reads; a legacy checkpoint
@@ -214,6 +215,79 @@ final class DispatchOffMainRegressionTests: XCTestCase {
 
         XCTAssertEqual(replay.result, first.result, "the replay returns the recorded result")
         XCTAssertEqual(router.durableReceiptLookups, 0, "a hot replay must not read the durable receipt store")
+    }
+
+    /// WHY: a cold durable receipt read is the fallback for a replay whose
+    /// volatile entry is gone. It must not block the MainActor on SQLite.
+    func test_gitCommitColdReplayReadsReceiptThroughOffMainWriter() async {
+        let router = ReceiptOffMainRouter()
+        router.writer.receiptResult = .object(["ok": .bool(true)])
+        let dispatcher = JSONRPCDispatcher(router: router)
+
+        let response = await dispatcher.dispatch(JSONRPCRequest(
+            jsonrpc: "2.0",
+            id: .number(1),
+            method: "git.commit",
+            params: [
+                "workspace_id": .string(UUID().uuidString),
+                "message": .string("replayed"),
+                "client_request_id": .string("commit-cold"),
+            ]
+        ))
+
+        XCTAssertEqual(response.result?.objectValue?["ok"], .bool(true))
+        XCTAssertEqual(router.writer.receiptCallCount, 1)
+        XCTAssertEqual(router.syncReceiptCallCount, 0, "the durable receipt read must not run synchronously on MainActor")
+    }
+
+    /// WHY: two workspaces on one repository (or a subdirectory of it) share
+    /// one index, so mutations must serialize on the repository key, not the
+    /// workspace id.
+    func test_gitMutationsSerializeAcrossWorkspacesInOneRepository() async throws {
+        let router = RepoKeyRouter()
+        let dispatcher = JSONRPCDispatcher(router: router)
+        let gate = Gate()
+        let events = Box<[String]>([])
+        let firstWorkspace = WorkspaceID()
+        let secondWorkspace = WorkspaceID()
+        let otherRepoWorkspace = WorkspaceID()
+        router.keys[firstWorkspace] = "repo:/one"
+        router.keys[secondWorkspace] = "repo:/one"
+        router.keys[otherRepoWorkspace] = "repo:/two"
+
+        let first = Task { @MainActor in
+            try await dispatcher.serializedGitMutation(workspace: firstWorkspace) {
+                events.value.append("first-start")
+                await gate.wait()
+                events.value.append("first-end")
+                return JSONRPCResponse(id: nil, result: .string("first"))
+            }
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let sameRepo = Task { @MainActor in
+            try await dispatcher.serializedGitMutation(workspace: secondWorkspace) {
+                events.value.append("same-repo")
+                return JSONRPCResponse(id: nil, result: .string("same"))
+            }
+        }
+        let otherRepo = Task { @MainActor in
+            try await dispatcher.serializedGitMutation(workspace: otherRepoWorkspace) {
+                events.value.append("other-repo")
+                return JSONRPCResponse(id: nil, result: .string("other"))
+            }
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(
+            events.value,
+            ["first-start", "other-repo"],
+            "another repository proceeds; the shared repository waits"
+        )
+
+        await gate.open()
+        _ = try await first.value
+        _ = try await sameRepo.value
+        _ = try await otherRepo.value
+        XCTAssertEqual(events.value, ["first-start", "other-repo", "first-end", "same-repo"])
     }
 
     /// WHY: git index locks are per repository. A gated push in one workspace
@@ -348,6 +422,8 @@ private final class OffMainReceiptWriter: CommandReceiptOffMainWriting, @uncheck
     private let lock = NSLock()
     private var storedStatusResult: CommandReceiptStatusResult = .absent
     private var statusCalls = 0
+    private var storedReceiptResult: JSONValue?
+    private var receiptCalls = 0
 
     var statusResult: CommandReceiptStatusResult {
         get { lock.lock(); defer { lock.unlock() }; return storedStatusResult }
@@ -357,6 +433,24 @@ private final class OffMainReceiptWriter: CommandReceiptOffMainWriting, @uncheck
     var statusCallCount: Int {
         lock.lock(); defer { lock.unlock() }
         return statusCalls
+    }
+
+    var receiptResult: JSONValue? {
+        get { lock.lock(); defer { lock.unlock() }; return storedReceiptResult }
+        set { lock.lock(); storedReceiptResult = newValue; lock.unlock() }
+    }
+
+    var receiptCallCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return receiptCalls
+    }
+
+    func receipt(method: String, clientRequestId: String) async -> JSONValue? {
+        lock.lock()
+        receiptCalls += 1
+        let value = storedReceiptResult
+        lock.unlock()
+        return value
     }
 
     func claim(
@@ -407,9 +501,15 @@ private final class OffMainReceiptWriter: CommandReceiptOffMainWriting, @uncheck
 private final class ReceiptOffMainRouter: FakeRouter, CommandReceiptStateRouting {
     let writer = OffMainReceiptWriter()
     private(set) var syncStatusCallCount = 0
+    private(set) var syncReceiptCallCount = 0
     private(set) var claimCallCount = 0
 
     var commandReceiptOffMainWriter: (any CommandReceiptOffMainWriting)? { writer }
+
+    override func commandReceipt(method: String, clientRequestId: String) -> JSONValue? {
+        syncReceiptCallCount += 1
+        return super.commandReceipt(method: method, clientRequestId: clientRequestId)
+    }
 
     func claimCommandReceipt(
         method: String,
@@ -462,6 +562,15 @@ private final class ReceiptOffMainRouter: FakeRouter, CommandReceiptStateRouting
     ) throws -> CommandReceiptStatusResult {
         syncStatusCallCount += 1
         return writer.statusResult
+    }
+}
+
+@MainActor
+private final class RepoKeyRouter: FakeRouter, GitMutationRepositoryRouting {
+    var keys: [WorkspaceID: String] = [:]
+
+    func gitMutationRepositoryKey(workspace: WorkspaceID) async -> String {
+        keys[workspace] ?? "workspace:\(workspace.value.uuidString)"
     }
 }
 

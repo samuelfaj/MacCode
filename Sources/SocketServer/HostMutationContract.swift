@@ -1030,6 +1030,16 @@ extension CommandReceiptStateRouting {
     public var commandReceiptOffMainWriter: (any CommandReceiptOffMainWriting)? { nil }
 }
 
+/// Resolves the repository key that serializes git mutations.
+///
+/// Worktrees and subdirectories of one repository share the same
+/// git common dir, so they must share one mutation tail; a workspace
+/// outside git falls back to its own id.
+@MainActor
+public protocol GitMutationRepositoryRouting {
+    func gitMutationRepositoryKey(workspace: WorkspaceID) async -> String
+}
+
 /// Durable receipt store that is safe to use off MainActor (C6).
 ///
 /// `claim` and `commit` resume when their transaction has landed.
@@ -1058,6 +1068,11 @@ public protocol CommandReceiptOffMainWriting: Sendable {
         clientRequestId: String,
         ownerFingerprint: String
     ) async throws -> CommandReceiptStatusResult
+    /// Durable receipt for a replayed legacy mutation. Async so the SQLite
+    /// read runs on the receipt queue instead of blocking the dispatcher's
+    /// MainActor, and so it stays ordered behind any earlier claim/commit on
+    /// that same queue.
+    func receipt(method: String, clientRequestId: String) async -> JSONValue?
     func finalizeTransaction(
         method: String,
         clientRequestId: String,

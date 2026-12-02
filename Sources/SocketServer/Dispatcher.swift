@@ -988,9 +988,14 @@ private final class ConnectionSnapshotSharedRead {
 
 /// The dispatcher is `@MainActor` because layout, surface, browser and agent
 /// handlers mutate UI-owned state. Work that must not run there is pushed off
-/// explicitly: durable receipt claim/commit/status (`CommandReceiptOffMainWriting`),
+/// explicitly: durable receipt claim/commit/status/read (`CommandReceiptOffMainWriting`),
 /// mutation params hashing, git processes, independent batch reads and the
 /// nonisolated acknowledgement fast path (`pureAcknowledgement`).
+///
+/// Handlers that still require the MainActor (no nonisolated route yet):
+/// `settings.get`, `events.recent`, `scheduled_task.list`, and every layout,
+/// surface, browser, agent and Bot mutation that touches router or UI state.
+/// Their work is not parallel-safe with the UI and stays on this actor.
 @MainActor
 public final class JSONRPCDispatcher {
     let router: CommandRouting
@@ -1475,21 +1480,32 @@ public final class JSONRPCDispatcher {
         activeConnectionSnapshotRead = nil
     }
 
-    /// Git mutations run one at a time in arrival order per workspace: commit is
-    /// two processes (`add -A`, `commit`), and a retried commit/push must find
-    /// the first request's receipt. Index locks are per repository, so different
-    /// workspaces keep independent tails and one repo's slow push cannot hold
-    /// another repo's commit.
+    /// Git mutations run one at a time in arrival order per repository: commit
+    /// is two processes (`add -A`, `commit`), and a retried commit/push must
+    /// find the first request's receipt. Index locks are per repository, so
+    /// workspaces that resolve to different repositories keep independent tails
+    /// and one repo's slow push cannot hold another repo's commit.
     private final class GitMutationTail {
         var task: Task<Void, Never>?
     }
-    private static var gitMutationTails: [WorkspaceID: GitMutationTail] = [:]
+    private static var gitMutationTails: [String: GitMutationTail] = [:]
+
+    /// Repository key: the shared git common dir when the workspace is inside a
+    /// checkout, otherwise the workspace id. Two workspaces on the same repo
+    /// (or a subdirectory of it) therefore share one arrival-order chain.
+    private func gitMutationKey(for workspace: WorkspaceID) async -> String {
+        if let repoRouter = router as? GitMutationRepositoryRouting {
+            return await repoRouter.gitMutationRepositoryKey(workspace: workspace)
+        }
+        return "workspace:\(workspace.value.uuidString)"
+    }
 
     func serializedGitMutation(
         workspace: WorkspaceID,
         _ body: @escaping @MainActor () async throws -> JSONRPCResponse
     ) async throws -> JSONRPCResponse {
-        let previous = Self.gitMutationTails[workspace]?.task
+        let key = await gitMutationKey(for: workspace)
+        let previous = Self.gitMutationTails[key]?.task
         let task = Task { @MainActor in
             await previous?.value
             return try await body()
@@ -1497,15 +1513,15 @@ public final class JSONRPCDispatcher {
         let slot = GitMutationTail()
         slot.task = Task { @MainActor in
             _ = try? await task.value
-            if Self.gitMutationTails[workspace] === slot {
-                Self.gitMutationTails.removeValue(forKey: workspace)
+            if Self.gitMutationTails[key] === slot {
+                Self.gitMutationTails.removeValue(forKey: key)
             }
         }
-        Self.gitMutationTails[workspace] = slot
+        Self.gitMutationTails[key] = slot
         return try await task.value
     }
 
-    private func commandReceipt(method: String, params: [String: JSONValue]) -> (String, JSONValue)? {
+    private func commandReceipt(method: String, params: [String: JSONValue]) async -> (String, JSONValue)? {
         guard !Self.centralMutationExecution else { return nil }
         guard let receiptKey = params["client_request_id"]?.stringValue else { return nil }
         // Hot retry path: the in-memory mirror answers first so a replayed
@@ -1513,10 +1529,20 @@ public final class JSONRPCDispatcher {
         if let cached = volatileCommandReceipts.value(for: "\(method):\(receiptKey)") {
             return (receiptKey, cached)
         }
-        if let durable = router.commandReceipt(method: method, clientRequestId: receiptKey) {
+        if let durable = await storedCommandReceipt(method: method, clientRequestId: receiptKey) {
             return (receiptKey, durable)
         }
         return nil
+    }
+
+    /// Durable receipt read. Routers with the off-main writer read SQLite on
+    /// the receipt queue; only routers without one fall back to the
+    /// synchronous read on the MainActor.
+    private func storedCommandReceipt(method: String, clientRequestId: String) async -> JSONValue? {
+        if let writer = (router as? CommandReceiptStateRouting)?.commandReceiptOffMainWriter {
+            return await writer.receipt(method: method, clientRequestId: clientRequestId)
+        }
+        return router.commandReceipt(method: method, clientRequestId: clientRequestId)
     }
 
     private func recordCommandReceipt(method: String, clientRequestId: String?, result: JSONValue) {
@@ -1990,9 +2016,10 @@ public final class JSONRPCDispatcher {
         }
     }
 
-    /// `admittedTitioThread` is set only by `rc_host_batch` for the thread it
-    /// already proved is Titio, so items skip that one duplicate store lookup.
-    /// Per-item run and permission admission still runs for every call.
+    /// `admittedTitioThread` is set only by `rc_host_batch` for the concurrent
+    /// read items of the thread it already proved is Titio, so they skip that
+    /// one duplicate store lookup. Mutations never inherit it, and per-item run
+    /// and permission admission still runs for every call.
     private func dispatchManagedHostUnix(
         _ req: JSONRPCRequest,
         admittedTitioThread: AgentThreadID? = nil
@@ -2194,7 +2221,7 @@ public final class JSONRPCDispatcher {
                 pendingReads = []
                 let responses = await Self.concurrentlyIndexed(
                     count: batch.count,
-                    limit: Self.maxConcurrentBatchReads
+                    limit: Self.batchReadLimit(for: batch.map { $0.request.params?["method"]?.stringValue ?? "" })
                 ) { [self, batch] offset in
                     await self.dispatchManagedHostUnix(
                         batch[offset].request,
@@ -2222,8 +2249,10 @@ public final class JSONRPCDispatcher {
                     }
                     continue
                 } else {
+                    // Mutations never inherit the batch's Titio proof: an earlier
+                    // item may have renamed or unlinked the bot.
                     await flushReads()
-                    response = await dispatchManagedHostUnix(request, admittedTitioThread: thread)
+                    response = await dispatchManagedHostUnix(request)
                 }
                 appendResult(index, response)
             }
@@ -2992,7 +3021,7 @@ public final class JSONRPCDispatcher {
             }
         }
         if includeCommittedResult, status == .committed {
-            guard let committed = router.commandReceipt(
+            guard let committed = await storedCommandReceipt(
                 method: method,
                 clientRequestId: clientRequestId
             ) else {
@@ -3418,7 +3447,7 @@ public final class JSONRPCDispatcher {
                 // UX-010: idempotent connect — a retried request must not
                 // open a duplicate SSH surface.
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let pid: PaneID? = params["pane_id"]?.stringValue.flatMap(UUID.init).map(PaneID.init)
@@ -3639,7 +3668,7 @@ public final class JSONRPCDispatcher {
                 // UX-010: idempotent create — a retried request over a flaky
                 // mobile link must not produce a duplicate workspace.
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let name = params["name"]?.stringValue ?? "workspace"
@@ -3729,7 +3758,7 @@ public final class JSONRPCDispatcher {
                 // UX-010: idempotent create — a retried request must not
                 // produce a duplicate surface/pane.
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let pid: PaneID? = params["pane_id"]?.stringValue.flatMap(UUID.init).map(PaneID.init)
@@ -4396,7 +4425,7 @@ public final class JSONRPCDispatcher {
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init),
                       let text = params["text"]?.stringValue else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let modelSelection = try modelSelection(from: params)
@@ -4448,7 +4477,7 @@ public final class JSONRPCDispatcher {
                         ?? params["id"]?.stringValue.flatMap(UUID.init).map(AgentQueuedMessageID.init),
                       let text = params["text"]?.stringValue else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let updated = try await router.updateAgentQueuedMessage(id: qid, text: text, attachments: try agentAttachments(from: params["attachments"]))
@@ -4459,7 +4488,7 @@ public final class JSONRPCDispatcher {
                 guard let qid = params["queued_message_id"]?.stringValue.flatMap(UUID.init).map(AgentQueuedMessageID.init)
                         ?? params["id"]?.stringValue.flatMap(UUID.init).map(AgentQueuedMessageID.init) else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let cancelled = try router.cancelAgentQueuedMessage(id: qid)
@@ -4470,7 +4499,7 @@ public final class JSONRPCDispatcher {
                 guard let qid = params["queued_message_id"]?.stringValue.flatMap(UUID.init).map(AgentQueuedMessageID.init)
                         ?? params["id"]?.stringValue.flatMap(UUID.init).map(AgentQueuedMessageID.init) else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let forced = try await router.forceAgentQueuedMessageNow(id: qid)
@@ -4483,7 +4512,7 @@ public final class JSONRPCDispatcher {
                         ?? params["id"]?.stringValue.flatMap(UUID.init).map(AgentQueuedMessageID.init),
                       let position = params["position"]?.intValue else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 try router.reorderAgentQueuedMessage(thread: tid, id: qid, position: position)
@@ -4494,7 +4523,7 @@ public final class JSONRPCDispatcher {
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init),
                       let planId = params["plan_id"]?.stringValue else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let modelSelection = try modelSelection(from: params)
@@ -4531,7 +4560,7 @@ public final class JSONRPCDispatcher {
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init),
                       let planId = params["plan_id"]?.stringValue else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let saved = try router.saveAgentPlan(
@@ -4562,7 +4591,7 @@ public final class JSONRPCDispatcher {
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init),
                       let notes = params["notes"]?.stringValue else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 // Opt-in protocol_version 1: digest CAS (no full prior body on the
@@ -4776,7 +4805,7 @@ public final class JSONRPCDispatcher {
             case "agent.run.stop":
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init) else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 try router.stopAgentRun(thread: tid)
@@ -4789,7 +4818,7 @@ public final class JSONRPCDispatcher {
                     throw JSONRPCError.invalidParams
                 }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let stopped = try router.stopAgentRunIfCurrent(thread: tid, expectedRunID: expected)
@@ -4803,7 +4832,7 @@ public final class JSONRPCDispatcher {
             case "agent.run.continue":
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init) else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let continuedRunId = try await router.continueAgentRun(thread: tid)
@@ -4815,7 +4844,7 @@ public final class JSONRPCDispatcher {
                       let requestId = params["request_id"]?.stringValue,
                       let decision = params["decision"]?.stringValue else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let response: AgentProviderRequestResponse
@@ -4835,7 +4864,7 @@ public final class JSONRPCDispatcher {
                       let requestId = params["request_id"]?.stringValue,
                       let text = params["text"]?.stringValue else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 try await router.respondAgentUserInput(thread: tid, requestId: requestId, text: text)
@@ -4888,7 +4917,7 @@ public final class JSONRPCDispatcher {
                     throw JSONRPCError.invalidParams
                 }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let outcome = try await router.resolveManualAction(
@@ -4919,7 +4948,7 @@ public final class JSONRPCDispatcher {
                       let actor = ThreadActorWire.parseActor(params["actor"]) else { throw JSONRPCError.invalidParams }
                 let target = params["execution_target"]?.stringValue.flatMap(ExecutionTarget.init(rawValue:))
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let t = try await router.setAgentThreadActor(thread: tid, actor: actor, executionTarget: target)
@@ -4930,7 +4959,7 @@ public final class JSONRPCDispatcher {
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init),
                       let approve = params["approve"]?.boolValue else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let outcome = try await router.resolveMacExecutionRemote(thread: tid, approve: approve)
@@ -5008,7 +5037,7 @@ public final class JSONRPCDispatcher {
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init),
                       let turnId = params["turn_id"]?.stringValue else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 try await router.rollbackAgentThread(thread: tid, toTurnId: turnId)
@@ -5127,7 +5156,7 @@ public final class JSONRPCDispatcher {
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init),
                       let turnCount = (params["turn_count"] ?? params["checkpoint_turn_count"])?.intValue else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let checkpoint = try await router.revertAgentThreadToCheckpoint(thread: tid, checkpointTurnCount: turnCount)
@@ -5143,7 +5172,7 @@ public final class JSONRPCDispatcher {
             case "agent.thread.delete":
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init) else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 try await router.deleteAgentThread(thread: tid)
@@ -5155,7 +5184,7 @@ public final class JSONRPCDispatcher {
                 let tids = values.compactMap { $0.stringValue.flatMap(UUID.init).map(AgentThreadID.init) }
                 guard !tids.isEmpty else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 try await router.deleteAgentThreads(tids)
@@ -5166,7 +5195,7 @@ public final class JSONRPCDispatcher {
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init),
                       let title = params["title"]?.stringValue else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let t = try router.renameAgentThread(thread: tid, title: title)
@@ -5178,7 +5207,7 @@ public final class JSONRPCDispatcher {
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init),
                       let taskId = params["task_id"]?.stringValue, !taskId.isEmpty else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let deleted = try await router.stopThreadLoop(thread: tid, taskId: taskId)
@@ -5189,7 +5218,7 @@ public final class JSONRPCDispatcher {
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init),
                       let pinned = params["pinned"]?.boolValue else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let t = try router.setAgentThreadPinned(thread: tid, pinned: pinned)
@@ -5214,7 +5243,7 @@ public final class JSONRPCDispatcher {
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init),
                       let color = params["color"]?.stringValue else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let t = try router.setAgentThreadColor(thread: tid, color: color)
@@ -5232,7 +5261,7 @@ public final class JSONRPCDispatcher {
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init) else { throw JSONRPCError.invalidParams }
                 let pos = params["position"]?.intValue ?? 0
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 let list = try router.reorderAgentThread(thread: tid, position: pos)
@@ -5249,7 +5278,7 @@ public final class JSONRPCDispatcher {
             case "agent.thread.mark_read":
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init) else { throw JSONRPCError.invalidParams }
                 let receiptKey = params["client_request_id"]?.stringValue
-                if let (_, cached) = commandReceipt(method: req.method, params: params) {
+                if let (_, cached) = await commandReceipt(method: req.method, params: params) {
                     return .init(id: id, result: cached)
                 }
                 do {
@@ -5301,7 +5330,7 @@ public final class JSONRPCDispatcher {
                     // UX-010: idempotent commit — a retried request over a flaky
                     // link must not double-commit.
                     let receiptKey = receiptParams["client_request_id"]?.stringValue
-                    if let (_, cached) = commandReceipt(method: method, params: receiptParams) {
+                    if let (_, cached) = await commandReceipt(method: method, params: receiptParams) {
                         return .init(id: id, result: cached)
                     }
                     let r = try await router.gitCommit(workspace: wid, message: message)
@@ -5340,7 +5369,7 @@ public final class JSONRPCDispatcher {
                     // UX-010: idempotent push — a retried request must not push
                     // twice.
                     let receiptKey = receiptParams["client_request_id"]?.stringValue
-                    if let (_, cached) = commandReceipt(method: method, params: receiptParams) {
+                    if let (_, cached) = await commandReceipt(method: method, params: receiptParams) {
                         return .init(id: id, result: cached)
                     }
                     let destination = try withSuppressedLayoutEvents {
@@ -6032,6 +6061,20 @@ public final class JSONRPCDispatcher {
     /// the old fixed 4 so the whole read-only set actually overlaps.
     nonisolated static let maxConcurrentBatchReads = 8
 
+    /// Payload-returning reads each hold up to 25 MiB plus a base64/ImageIO
+    /// re-encode, so a batch that touches one keeps a smaller in-flight ceiling.
+    nonisolated static let maxConcurrentPayloadBatchReads = 2
+    nonisolated private static let payloadReadMethods: Set<String> = [
+        "agent.attachment.get", "agent.message.image.get",
+    ]
+
+    /// In-flight ceiling for a batch of independent reads.
+    nonisolated static func batchReadLimit(for methods: [String]) -> Int {
+        methods.contains(where: payloadReadMethods.contains)
+            ? maxConcurrentPayloadBatchReads
+            : maxConcurrentBatchReads
+    }
+
     nonisolated static func orderedBatch<Value: Sendable>(_ methods: [String],
         perform: @escaping @Sendable (Int) async -> Value) async -> [Value] {
         guard methods.count > 1, methods.allSatisfy(independentReads.contains) else {
@@ -6041,7 +6084,7 @@ public final class JSONRPCDispatcher {
         }
         return await concurrentlyIndexed(
             count: methods.count,
-            limit: maxConcurrentBatchReads,
+            limit: batchReadLimit(for: methods),
             perform: perform
         )
     }
