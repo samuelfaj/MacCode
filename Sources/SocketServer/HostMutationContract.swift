@@ -883,8 +883,32 @@ public enum HostMutationContract {
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return encoder
     }()
+    /// Hashing runs here, not on the caller's actor: the dispatcher is
+    /// `@MainActor` and a large params payload (attachment base64, patch) must
+    /// not encode and SHA-256 on the main thread. One serial queue keeps the
+    /// shared encoder safe and the digest bytes unchanged.
+    private static let paramsHashQueue = DispatchQueue(
+        label: "io.remotecode.host-mutation-params-hash",
+        qos: .userInitiated
+    )
+    /// Test probe: proves the digest was computed off the caller's actor.
+    nonisolated(unsafe) public static var paramsHashWillRunForTesting: (() -> Void)?
 
     public static func paramsHash(
+        method: String,
+        _ params: [String: JSONValue]
+    ) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            paramsHashQueue.async {
+                paramsHashWillRunForTesting?()
+                continuation.resume(with: Result { try paramsHashSync(method: method, params) })
+            }
+        }
+    }
+
+    /// Byte-identical digest contract: `rc-command-v1`, method, then the
+    /// sorted-key, unescaped-slash encoding of the business params.
+    static func paramsHashSync(
         method: String,
         _ params: [String: JSONValue]
     ) throws -> String {
@@ -1006,6 +1030,16 @@ extension CommandReceiptStateRouting {
     public var commandReceiptOffMainWriter: (any CommandReceiptOffMainWriting)? { nil }
 }
 
+/// Resolves the repository key that serializes git mutations.
+///
+/// Worktrees and subdirectories of one repository share the same
+/// git common dir, so they must share one mutation tail; a workspace
+/// outside git falls back to its own id.
+@MainActor
+public protocol GitMutationRepositoryRouting {
+    func gitMutationRepositoryKey(workspace: WorkspaceID) async -> String
+}
+
 /// Durable receipt store that is safe to use off MainActor (C6).
 ///
 /// `claim` and `commit` resume when their transaction has landed.
@@ -1027,6 +1061,19 @@ public protocol CommandReceiptOffMainWriting: Sendable {
         paramsHash: String,
         result: JSONValue
     ) async throws
+    /// Receipt status polled by clients. Async so the SQLite lookup runs on the
+    /// receipt queue instead of blocking the dispatcher's MainActor, and so it
+    /// stays ordered behind any earlier claim/commit on that same queue.
+    func status(
+        method: String,
+        clientRequestId: String,
+        ownerFingerprint: String
+    ) async throws -> CommandReceiptStatusResult
+    /// Durable receipt for a replayed legacy mutation. Async so the SQLite
+    /// read runs on the receipt queue instead of blocking the dispatcher's
+    /// MainActor, and so it stays ordered behind any earlier claim/commit on
+    /// that same queue.
+    func receipt(method: String, clientRequestId: String) async -> JSONValue?
     func prepareFinalizeTransaction(
         method: String,
         clientRequestId: String,

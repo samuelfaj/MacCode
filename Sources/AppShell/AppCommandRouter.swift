@@ -217,6 +217,30 @@ struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
         }
     }
 
+    func status(
+        method: String,
+        clientRequestId: String,
+        ownerFingerprint: String
+    ) async throws -> CommandReceiptStatusResult {
+        let box = box
+        return try await gateway.perform {
+            try box.repo.status(
+                method: method,
+                clientRequestId: clientRequestId,
+                ownerFingerprint: ownerFingerprint
+            )
+        }
+    }
+
+    func receipt(method: String, clientRequestId: String) async -> JSONValue? {
+        let box = box
+        return (try? await gateway.perform { () -> JSONValue? in
+            guard let json = try box.repo.get(method: method, clientRequestId: clientRequestId),
+                  let data = json.data(using: .utf8) else { return nil }
+            return JSONValue.decode(from: data)
+        }) ?? nil
+    }
+
     func commit(
         method: String,
         clientRequestId: String,
@@ -12158,4 +12182,17 @@ private struct PairedBotReadRequest: @unchecked Sendable {
 private enum PairedBotReadOutcome: @unchecked Sendable {
     case value([String: Any])
     case failure(Error)
+}
+
+/// Git mutations serialize per repository, not per window: two workspaces can
+/// share one index (same repository, or a subdirectory of it).
+extension AppCommandRouter: GitMutationRepositoryRouting {
+    public func gitMutationRepositoryKey(workspace: WorkspaceID) async -> String {
+        let workspaceKey = "workspace:\(workspace.value.uuidString)"
+        guard let cwd = try? workspaceCwd(workspace) else { return workspaceKey }
+        return await ProviderCLIProbe.runOffCooperativePool { () -> String in
+            guard let identity = GitDiff.repoIdentity(in: cwd) else { return workspaceKey }
+            return "repo:\(identity.gitCommonDir)"
+        }
+    }
 }

@@ -4123,7 +4123,7 @@ final class DispatcherTests: XCTestCase {
         let peak = await concurrent.peak
         XCTAssertEqual(values, Array(0..<9))
         XCTAssertGreaterThan(peak, 1)
-        XCTAssertLessThanOrEqual(peak, 4)
+        XCTAssertLessThanOrEqual(peak, JSONRPCDispatcher.maxConcurrentBatchReads)
         let serial = Meter()
         let sequence = await JSONRPCDispatcher.orderedBatch(["sync.snapshot.begin", "sync.snapshot.commit"]) { await serial.process($0) }
         let serialPeak = await serial.peak
