@@ -3049,7 +3049,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             appRouterLog.error("terminal.restart.blocked surface=\(surfaceID.value.uuidString, privacy: .public) reason=spawn_prepare_failed")
             return false
         }
-        guard initialPreparedRuntime.suspendIfOwnedAndAlive() else {
+        guard await initialPreparedRuntime.suspendIfOwnedAndAliveAsync() else {
             appRouterLog.error("terminal.restart.blocked surface=\(surfaceID.value.uuidString, privacy: .public) reason=prepared_child_not_alive")
             return false
         }
@@ -3136,11 +3136,16 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 )
                 preparedWorkspaceID = current.workspaceID
                 preparedCwd = currentCwd
-                if let candidateRuntime = preparedRuntime,
-                   !candidateRuntime.suspendIfOwnedAndAlive() {
-                    await discardPreparedRuntime(candidateRuntime)
-                    preparedRuntime = nil
-                    recoveryAttempt += 1
+                if let candidateRuntime = preparedRuntime {
+                    guard await candidateRuntime.suspendIfOwnedAndAliveAsync() else {
+                        await discardPreparedRuntime(candidateRuntime)
+                        preparedRuntime = nil
+                        recoveryAttempt += 1
+                        continue
+                    }
+                    // The await releases the MainActor; close/move/rename may
+                    // have landed. Re-read registry and layout at loop top
+                    // before the stale `current`/`oldRuntime` are used.
                     continue
                 }
             }

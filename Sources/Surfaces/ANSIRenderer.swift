@@ -104,8 +104,14 @@ public final class ANSIRenderer {
     /// and only rebuilt when output actually changed (PERF-004).
     private var contentVersion: UInt64 = 0
     private var cachedSnapshot: (version: UInt64, value: NSAttributedString)?
+    private var cachedPlainSnapshot: (version: UInt64, value: String)?
     private var cachedANSIWithScrollback: (version: UInt64, value: String)?
     private var cachedANSIViewport: (version: UInt64, value: String)?
+    private var cachedANSILines: (version: UInt64, value: [ANSILine])?
+
+    /// Number of attributed snapshots built so far. Read paths must use
+    /// `plainSnapshot()`; tests assert they never trigger this build.
+    private(set) var attributedSnapshotBuildCount = 0
 
     private var basicColors: [NSColor]
     private var brightColors: [NSColor]
@@ -542,40 +548,73 @@ public final class ANSIRenderer {
         return value
     }
 
+    /// Plain-text twin of `snapshot()` for read-only callers (surface.read_text,
+    /// iOS mirrors, text export) that only need the characters. Building the
+    /// attributed string allocates one attribute dictionary per cell, which a
+    /// MainActor read must not pay for a transcript nobody renders.
+    public func plainSnapshot() -> String {
+        if let cachedPlainSnapshot, cachedPlainSnapshot.version == contentVersion {
+            return cachedPlainSnapshot.value
+        }
+        let value = buildPlainSnapshot()
+        cachedPlainSnapshot = (contentVersion, value)
+        return value
+    }
+
+    /// Row layout shared by the attributed and plain snapshot builders so both
+    /// emit the same characters in the same order.
+    private func renderedRowLayout() -> (
+        totalRows: Int,
+        scrollbackRows: Int,
+        cursorRenderedRow: Int
+    ) {
+        let useScrollback = !usesAlternateScreen
+        let sbCount = useScrollback ? scrollbackCount : 0
+        let cursorRenderedRow = usesAlternateScreen ? cursorRow : sbCount + cursorRow
+        return (sbCount + grid.count, sbCount, cursorRenderedRow)
+    }
+
+    private func renderedRow(at index: Int, scrollbackRows: Int) -> [Cell] {
+        if index < scrollbackRows {
+            return _scrollbackRing[rowAt: (_scrollbackRing.headSlot + index) % _scrollbackRing.capacity]
+        }
+        return grid[index - scrollbackRows]
+    }
+
+    /// Last column rendered for a row: trailing blank cells are trimmed, and the
+    /// cursor row keeps its caret visible even past the last non-blank cell.
+    private func renderedEndColumn(row: [Cell], index: Int, cursorRenderedRow: Int) -> Int {
+        var endCol = row.count - 1
+        while endCol >= 0, row[endCol].ch == " " && row[endCol].bg == NSColor.clear { endCol -= 1 }
+        if showCursor, cursorVisible, index == cursorRenderedRow {
+            endCol = max(endCol, min(cursorCol, cols - 1))
+        }
+        return endCol
+    }
+
     private func buildSnapshot() -> NSAttributedString {
+        attributedSnapshotBuildCount &+= 1
         let out = NSMutableAttributedString()
         let font = DS.NS.terminalFont()
         let boldFont = DS.NS.terminalFont(weight: .bold)
-        let curRow = cursorRow
         let curCol = min(cursorCol, cols - 1)
-        let useScrollback = !usesAlternateScreen
-        let sbCount = useScrollback ? scrollbackCount : 0
-        let totalRows = sbCount + grid.count
-        let cursorRenderedRow = usesAlternateScreen ? curRow : sbCount + curRow
-        // Row accessor avoids materialising the 10k-row scrollback ring into
-        // a temporary [[Cell]] (`scrollback + grid` allocated the whole array
-        // on every uncached repaint).
-        func row(at i: Int) -> [Cell] {
-            if i < sbCount {
-                return _scrollbackRing[rowAt: (_scrollbackRing.headSlot + i) % _scrollbackRing.capacity]
-            }
-            return grid[i - sbCount]
-        }
-        for i in 0..<totalRows {
-            let row = row(at: i)
-            // Trim trailing empties to keep lines tidy.
-            var endCol = row.count - 1
-            while endCol >= 0, row[endCol].ch == " " && row[endCol].bg == NSColor.clear { endCol -= 1 }
-            // Always render up to (and including) the cursor on its row
-            // so a caret at end-of-line / on a blank line still shows.
-            if showCursor, cursorVisible, i == cursorRenderedRow { endCol = max(endCol, curCol) }
+        let layout = renderedRowLayout()
+        for i in 0..<layout.totalRows {
+            let row = renderedRow(at: i, scrollbackRows: layout.scrollbackRows)
+            let endCol = renderedEndColumn(
+                row: row,
+                index: i,
+                cursorRenderedRow: layout.cursorRenderedRow
+            )
             if endCol < 0 {
-                if i < totalRows - 1 { out.append(NSAttributedString(string: "\n")) }
+                if i < layout.totalRows - 1 { out.append(NSAttributedString(string: "\n")) }
                 continue
             }
             for c in 0...endCol {
                 let cell = row[c]
-                let isCursor = showCursor && cursorVisible && i == cursorRenderedRow && c == curCol
+                let isCursor = showCursor && cursorVisible
+                    && i == layout.cursorRenderedRow
+                    && c == curCol
                 var fg = cell.fg
                 var bg = cell.bg
                 if isCursor {
@@ -591,7 +630,28 @@ public final class ANSIRenderer {
                 }
                 out.append(NSAttributedString(string: String(cell.ch), attributes: attrs))
             }
-            if i < totalRows - 1 { out.append(NSAttributedString(string: "\n")) }
+            if i < layout.totalRows - 1 { out.append(NSAttributedString(string: "\n")) }
+        }
+        return out
+    }
+
+    private func buildPlainSnapshot() -> String {
+        let layout = renderedRowLayout()
+        var out = ""
+        out.reserveCapacity(layout.totalRows * (cols + 1))
+        for i in 0..<layout.totalRows {
+            let row = renderedRow(at: i, scrollbackRows: layout.scrollbackRows)
+            let endCol = renderedEndColumn(
+                row: row,
+                index: i,
+                cursorRenderedRow: layout.cursorRenderedRow
+            )
+            if endCol >= 0 {
+                for c in 0...endCol {
+                    out.append(row[c].ch)
+                }
+            }
+            if i < layout.totalRows - 1 { out.append("\n") }
         }
         return out
     }
@@ -601,64 +661,84 @@ public final class ANSIRenderer {
             if let cachedANSIWithScrollback, cachedANSIWithScrollback.version == contentVersion {
                 return cachedANSIWithScrollback.value
             }
-            let value = buildANSISnapshot(includeScrollback: true)
-            cachedANSIWithScrollback = (contentVersion, value)
-            return value
+            let built = buildANSISnapshot(includeScrollback: true)
+            cachedANSIWithScrollback = (contentVersion, built.string)
+            cachedANSILines = (contentVersion, built.lines)
+            return built.string
         }
         if let cachedANSIViewport, cachedANSIViewport.version == contentVersion {
             return cachedANSIViewport.value
         }
-        let value = buildANSISnapshot(includeScrollback: false)
+        let value = buildANSISnapshot(includeScrollback: false).string
         cachedANSIViewport = (contentVersion, value)
         return value
     }
 
-    private func buildANSISnapshot(includeScrollback: Bool) -> String {
+    /// One rendered transcript row: its styled text plus the plain text used to
+    /// match it against a Ghostty viewport line.
+    struct ANSILine: Sendable {
+        var ansi: String
+        let plainKey: String
+    }
+
+    private func buildANSISnapshot(
+        includeScrollback: Bool
+    ) -> (string: String, lines: [ANSILine]) {
         let useScrollback = includeScrollback && !usesAlternateScreen
         let sbCount = useScrollback ? scrollbackCount : 0
         let totalRows = sbCount + grid.count
-        func row(at i: Int) -> [Cell] {
-            if i < sbCount {
-                return _scrollbackRing[rowAt: (_scrollbackRing.headSlot + i) % _scrollbackRing.capacity]
-            }
-            return grid[i - sbCount]
-        }
         var out = ""
+        var lines: [ANSILine] = []
+        if includeScrollback { lines.reserveCapacity(totalRows) }
         var currentStyle: ANSIStyle?
         for i in 0..<totalRows {
-            let row = row(at: i)
+            let row = renderedRow(at: i, scrollbackRows: sbCount)
             var endCol = row.count - 1
             while endCol >= 0, row[endCol].ch == " " && row[endCol].bg == NSColor.clear { endCol -= 1 }
+            var ansiLine = ""
+            var plainLine = ""
             if endCol >= 0 {
                 for c in 0...endCol {
                     let cell = row[c]
                     let style = ANSIStyle(cell: cell, isCursor: false)
                     if style != currentStyle {
                         out += style.sequence
+                        if includeScrollback { ansiLine += style.sequence }
                         currentStyle = style
                     }
                     out.append(cell.ch)
+                    if includeScrollback {
+                        ansiLine.append(cell.ch)
+                        plainLine.append(cell.ch)
+                    }
                 }
+            }
+            if includeScrollback {
+                lines.append(ANSILine(
+                    ansi: ansiLine,
+                    plainKey: Self.normalizeVisibleLine(plainLine)
+                ))
             }
             if i < totalRows - 1 {
                 out.append("\n")
             }
         }
         if currentStyle != nil {
-            out += "\u{001B}[0m"
+            let reset = "\u{001B}[0m"
+            out += reset
+            // `components(separatedBy: "\n")` of the full transcript carries the
+            // trailing reset on its last line; keep the line index identical.
+            if includeScrollback, !lines.isEmpty {
+                lines[lines.count - 1].ansi += reset
+            }
         }
-        return out
+        return (out, lines)
     }
 
     public func ansiSnapshot(matchingVisibleText visibleText: String) -> String {
-        let full = ansiSnapshot(includeScrollback: true)
-        let ansiLines = full.components(separatedBy: "\n")
-        let plainLines = ansiLines.map(Self.strippingANSIControls)
         var latestStyledLineByText: [String: String] = [:]
-        for (plain, ansi) in zip(plainLines, ansiLines) {
-            let key = Self.normalizeVisibleLine(plain)
-            guard !key.isEmpty else { continue }
-            latestStyledLineByText[key] = ansi
+        for line in styledTranscriptLines() where !line.plainKey.isEmpty {
+            latestStyledLineByText[line.plainKey] = line.ansi
         }
 
         let matched = visibleText
@@ -672,43 +752,23 @@ public final class ANSIRenderer {
         return matched.contains("\u{001B}") ? matched + "\u{001B}[0m" : matched
     }
 
+    /// Transcript rows (including scrollback) with the ANSI string that was
+    /// already built for them, so a mirror poll never re-splits and re-strips
+    /// the whole transcript.
+    private func styledTranscriptLines() -> [ANSILine] {
+        if let cachedANSILines, cachedANSILines.version == contentVersion {
+            return cachedANSILines.value
+        }
+        _ = ansiSnapshot(includeScrollback: true)
+        return cachedANSILines?.value ?? []
+    }
+
     private static func normalizeVisibleLine(_ line: String) -> String {
         var normalized = line
         while normalized.last == " " {
             normalized.removeLast()
         }
         return normalized
-    }
-
-    private static func strippingANSIControls(_ line: String) -> String {
-        var output = ""
-        var index = line.startIndex
-        while index < line.endIndex {
-            if line[index] == "\u{001B}" {
-                let next = line.index(after: index)
-                guard next < line.endIndex, line[next] == "[" else {
-                    index = next
-                    continue
-                }
-                var scan = line.index(after: next)
-                while scan < line.endIndex {
-                    let scalar = line[scan].unicodeScalars.first?.value ?? 0
-                    let after = line.index(after: scan)
-                    if scalar >= 0x40 && scalar <= 0x7E {
-                        index = after
-                        break
-                    }
-                    scan = after
-                    if scan == line.endIndex {
-                        index = scan
-                    }
-                }
-            } else {
-                output.append(line[index])
-                index = line.index(after: index)
-            }
-        }
-        return output
     }
 
     private struct ANSIStyle: Equatable {

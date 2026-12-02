@@ -4025,7 +4025,7 @@ public final class JSONRPCDispatcher {
                     // Any later live frame receives a greater sequence, so an iOS client
                     // can reject this body if the RPC response loses the race with newer
                     // output instead of overwriting the newer viewport with stale text.
-                    SurfaceOutputBus.shared.flushNow(sid)
+                    await SurfaceOutputBus.shared.flushNowAsync(sid)
                     let snapshotSequence = SurfaceOutputBus.shared.currentSequence(sid)
                     let snapshot = try terminalRouter.readTextSnapshot(surface: sid)
                     guard var fields = snapshot.objectValue else {
@@ -4055,7 +4055,7 @@ public final class JSONRPCDispatcher {
                 // serializes its pending write and DB read at this boundary; if
                 // the bounded read times out/throws, the outer error response has
                 // neither text nor sequence and therefore cannot overwrite iOS.
-                SurfaceOutputBus.shared.flushNow(sid)
+                await SurfaceOutputBus.shared.flushNowAsync(sid)
                 let capturedSequence = SurfaceOutputBus.shared.currentSequence(sid)
                 let window = try await router.readTerminalHistory(
                     surface: sid,
