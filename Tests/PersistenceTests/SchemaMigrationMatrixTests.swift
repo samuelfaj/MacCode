@@ -536,9 +536,10 @@ final class SchemaMigrationMatrixTests: XCTestCase {
             102,
             103,
             104,
-            105
+            105,
+            106
         ])
-        XCTAssertEqual(Schema.currentVersion, 105)
+        XCTAssertEqual(Schema.currentVersion, 106)
         XCTAssertFalse(
             Schema.steps.contains { (63...66).contains($0.version) },
             "schema versions 63-66 are retired and must never be reused"
@@ -565,7 +566,7 @@ final class SchemaMigrationMatrixTests: XCTestCase {
 
         try Schema.migrateSteps(db, Schema.steps)
         XCTAssertEqual(try maxVersion(db), Schema.currentVersion)
-        XCTAssertEqual(Schema.currentVersion, 105)
+        XCTAssertEqual(Schema.currentVersion, 106)
         XCTAssertEqual(try rowCount(db, table: "agent_run_results"), 0,
                        "v91 creates empty result projection without unsafe historical backfill")
 
@@ -648,9 +649,9 @@ final class SchemaMigrationMatrixTests: XCTestCase {
             Schema.steps.filter { $0.version == 71 }.count, 1,
             "HEAD/origin production last published step is 71"
         )
-        XCTAssertEqual(Schema.currentVersion, 105)
+        XCTAssertEqual(Schema.currentVersion, 106)
         XCTAssertEqual(
-            Schema.steps.filter { $0.version > 71 }.map(\.version), [72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105],
+            Schema.steps.filter { $0.version > 71 }.map(\.version), [72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106],
             "v72 remains the first unpublished C10 step; v73 admits winner rcs1; v74 owns context-slot receipts; v75 owns Bot context receipts; v76 owns Bot routine schedule spec; v77 owns nullable agent_runs.terminal_reason; v78 deduplicates savings retries; v79 preserves host attestations outside rolling replay; v80 owns Bot queued follow-ups; v81 indexes running thread IDs; v82 indexes audit_log(action, id); v83 indexes agent_threads(workspace_id, updated_at DESC, id DESC) for the rail list; v84 adds agent_threads.reasoning_model; v85 adds scheduled-task model fields; v86 adds thread actor/execution target; v87 adds thread guest_runtime; v88 adds Bot teams and group conversations; v89 adds bot_conversation_routing; v90 adds thread parent/fork + is_ephemeral; v91 adds agent_run_results; v92 adds Bot reply style columns; v93 adds the Titio notice ledger; v94-v102 add Bot contexts, delegations, restore holds, relay keys, Bot sort order, scheduled-task run options, virtual machines and Titio observations"
         )
         let v72 = try XCTUnwrap(Schema.steps.first { $0.version == 72 })
@@ -1289,6 +1290,33 @@ final class SchemaMigrationMatrixTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(interBatchMilliseconds, 200,
                                     "successful batches must not spin in a tight loop")
         print("FORK_INTENT_MAINTENANCE_FAIRNESS foreground_ms=\(String(format: "%.3f", foregroundMilliseconds)) inter_batch_ms=\(String(format: "%.3f", interBatchMilliseconds)) backlog_rows=1000 batch_limit=\(AgentThreadRepository.terminalForkIntentCleanupBatchSize)")
+    }
+
+    /// WHY: every Bot conversation read (paired iPhone `bot.conversation.list`,
+    /// sidebar, Activity, attention) runs `BotStore.conversationSelect`, whose
+    /// per-row subqueries match `linked_agent_thread_id` (stored lowercase)
+    /// against agent rows (stored uppercase) with COLLATE NOCASE. A BINARY
+    /// index cannot serve that, so each conversation scanned agent_threads,
+    /// agent_messages and agent_runs: 48 ms for one Bot's 531 conversations and
+    /// 174 ms for all Bots on a real database, on the main thread.
+    func test_v106ConversationSelectLooksUpAgentRowsByIndex() throws {
+        let db = try SQLiteDB(path: ":memory:")
+        try Schema.migrate(db)
+        let plan = try db.prepare("EXPLAIN QUERY PLAN " + BotStore.conversationSelect
+            + " WHERE bot_id = ? AND group_id IS NULL AND hidden = 0 ORDER BY updated_at DESC;")
+        try plan.bind(1, "bot")
+        var details: [String] = []
+        while try plan.step() {
+            if let detail = plan.columnText(3) { details.append(detail) }
+        }
+        let scans = details.filter { detail in
+            ["agent_threads", "agent_messages", "agent_runs"].contains { detail.hasPrefix("SCAN \($0)") }
+        }
+        XCTAssertEqual(scans, [], "conversation subqueries must search agent rows by index, plan: \(details)")
+        for index in ["idx_agent_threads_id_nocase", "idx_agent_messages_thread_nocase", "idx_agent_runs_thread_nocase"] {
+            XCTAssertTrue(details.contains { $0.hasPrefix("SEARCH") && $0.contains(index) },
+                          "\(index) must serve the NOCASE lookups, plan: \(details)")
+        }
     }
 
     func test_v62MaintenanceQueryPlanUsesPartialUpdatedAtIndex() throws {

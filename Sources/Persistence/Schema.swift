@@ -85,7 +85,11 @@ public enum Schema {
     static let hiddenParallelTasksSchemaVersion = 104
     /// v105 adds per-run repo identity and the files each run edited (concurrent-work awareness).
     static let agentRunFileTouchesSchemaVersion = 105
-    public static let currentVersion: Int = agentRunFileTouchesSchemaVersion
+    /// v106 indexes thread ids case-insensitively. Bot conversations store the
+    /// linked thread id lowercased and agent rows store it uppercased, so every
+    /// lookup compares with COLLATE NOCASE, which the BINARY indexes cannot serve.
+    static let threadIDNocaseIndexesSchemaVersion = 106
+    public static let currentVersion: Int = threadIDNocaseIndexesSchemaVersion
 
     /// SQL body for the named checkpoint-list migration (relocatable by version).
     public static let checkpointListMigrationSQL: String = """
@@ -2025,6 +2029,11 @@ public enum Schema {
             PRIMARY KEY (run_id, path, kind)
         );
         CREATE INDEX IF NOT EXISTS idx_run_file_touches_thread ON agent_run_file_touches(thread_id);
+        """),
+        SchemaStep(threadIDNocaseIndexesSchemaVersion, """
+        CREATE INDEX IF NOT EXISTS idx_agent_threads_id_nocase ON agent_threads(id COLLATE NOCASE);
+        CREATE INDEX IF NOT EXISTS idx_agent_messages_thread_nocase ON agent_messages(thread_id COLLATE NOCASE);
+        CREATE INDEX IF NOT EXISTS idx_agent_runs_thread_nocase ON agent_runs(thread_id COLLATE NOCASE);
         """),
     ]
 
