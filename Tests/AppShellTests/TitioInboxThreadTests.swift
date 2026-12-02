@@ -69,12 +69,49 @@ final class TitioInboxThreadTests: XCTestCase {
         XCTAssertEqual(try context.botStore.listConversations(botID: bot.id).count, 1, "no duplicate inbox")
     }
 
-    func test_deletedInboxIsRecreatedWithTheLanguageTitle() throws {
-        // WHY: the user may delete the conversation; the next notice must still land.
+    func test_clearAllDeleteAndThreadDeletion_neverRemoveTheNotificationsInbox() async throws {
+        // WHY: the user asked that nothing, Clear All included, can delete
+        // Titio's Notifications thread: it is where every notice lands and
+        // where the user answers them. Clear All removes every other thread.
+        let (context, router, vm) = try makeFixture()
+        defer { withExtendedLifetime(vm) {} } // router.botsViewModel is weak
+        let inbox = try XCTUnwrap(router.resolveTitioInbox(language: .en))
+        let bot = try XCTUnwrap(context.botStore.get(id: inbox.botID))
+        let other = BotConversation(botID: bot.id, title: "Scratch")
+        try context.botStore.upsertConversation(other)
+        try openInbox(vm, router: router, target: inbox)
+
+        vm.clearAllDeskThreads()
+
+        XCTAssertEqual(try context.botStore.listConversations(botID: bot.id).map(\.id), [inbox.conversationID],
+                       "Clear All removes every other thread and keeps the inbox")
+        XCTAssertEqual(vm.conversations.map(\.id), [inbox.conversationID], "the desk still lists it")
+        XCTAssertEqual(vm.selectedConversation?.id, inbox.conversationID, "and keeps it open")
+        XCTAssertNotNil(try context.threadRepo.get(id: inbox.threadID))
+
+        XCTAssertThrowsError(try context.botStore.deleteConversation(id: inbox.conversationID))
+        do {
+            try await router.deleteAgentThread(thread: inbox.threadID)
+            XCTFail("the inbox thread must not be deletable")
+        } catch {}
+        try await router.deleteAgentThreads([inbox.threadID])
+        XCTAssertNotNil(try context.threadRepo.get(id: inbox.threadID), "a bulk delete skips it")
+        XCTAssertNotNil(try context.botStore.conversation(id: inbox.conversationID))
+        XCTAssertEqual(try router.resolveTitioInbox(language: .pt), inbox, "the same inbox, never a new one")
+    }
+
+    func test_anInboxRowLostAnywayIsRecreatedWithTheLanguageTitle() throws {
+        // WHY: should the row still disappear (an older build, a damaged
+        // database), the next notice must land in a new inbox.
         let (context, router, vm) = try makeFixture()
         defer { withExtendedLifetime(vm) {} } // router.botsViewModel is weak
         let first = try XCTUnwrap(router.resolveTitioInbox(language: .en))
-        try context.botStore.deleteConversations(botID: first.botID)
+        try context.db.performSync { database in
+            let statement = try database.prepare("DELETE FROM bot_conversations WHERE id = ?;")
+            defer { statement.reset() }
+            try statement.bind(1, first.conversationID.value.uuidString.lowercased())
+            _ = try statement.step()
+        }
         let recreated = try XCTUnwrap(router.resolveTitioInbox(language: .pt))
         XCTAssertNotEqual(recreated.conversationID, first.conversationID)
         XCTAssertEqual(try context.botStore.conversation(id: recreated.conversationID)?.title, "Notificações")

@@ -2,6 +2,10 @@ import Foundation
 import CoreModel
 import os
 
+extension BotStore {
+    public static var titioInboxKeptMessage: String { L("Titio's Notifications thread cannot be deleted.") }
+}
+
 public enum BotStoreError: Error, Equatable, CustomStringConvertible, LocalizedError {
     case notFound
     case invalidRow(String)
@@ -986,13 +990,49 @@ public final class BotStore: @unchecked Sendable {
         }
     }
 
+    /// Titio's Notifications conversation (`titio_inbox_state`): no Clear
+    /// All, delete or paired client may remove it.
+    static let keepsTitioInbox = """
+        lower(id) NOT IN (SELECT lower(conversation_id) FROM titio_inbox_state WHERE conversation_id IS NOT NULL)
+        """
+
+    /// Whether `id` is Titio's Notifications conversation.
+    public func isTitioInbox(_ id: BotConversationID) throws -> Bool {
+        try db.performSync { database in
+            let statement = try database.prepare(
+                "SELECT 1 FROM titio_inbox_state WHERE lower(conversation_id) = ? LIMIT 1;"
+            )
+            defer { statement.reset() }
+            try statement.bind(1, id.value.uuidString.lowercased())
+            return try statement.step()
+        }
+    }
+
+    /// The thread Titio's Notifications conversation shows, if it has one.
+    public func titioInboxThreadID() throws -> AgentThreadID? {
+        try db.performSync { database in
+            let statement = try database.prepare("""
+                SELECT c.linked_agent_thread_id FROM bot_conversations c
+                JOIN titio_inbox_state s ON lower(c.id) = lower(s.conversation_id)
+                WHERE c.linked_agent_thread_id IS NOT NULL LIMIT 1;
+                """)
+            defer { statement.reset() }
+            guard try statement.step(), let raw = statement.columnText(0), let uuid = UUID(uuidString: raw) else {
+                return nil
+            }
+            return AgentThreadID(uuid)
+        }
+    }
+
     /// Clears the bot's desk conversations. Group member conversations stay:
-    /// their group participants still point at them.
+    /// their group participants still point at them. Titio's Notifications
+    /// conversation stays too.
     public func deleteConversations(botID: BotID) throws {
         let deskThreads: [AgentThreadID] = try db.performSync { database in
             let linked = try database.prepare("""
                 SELECT linked_agent_thread_id FROM bot_conversations
-                WHERE bot_id = ? AND group_id IS NULL AND linked_agent_thread_id IS NOT NULL;
+                WHERE bot_id = ? AND group_id IS NULL AND linked_agent_thread_id IS NOT NULL
+                  AND \(Self.keepsTitioInbox);
                 """)
             defer { linked.reset() }
             try linked.bind(1, botID.value.uuidString.lowercased())
@@ -1003,7 +1043,9 @@ public final class BotStore: @unchecked Sendable {
                 }
             }
             linked.reset()
-            let statement = try database.prepare("DELETE FROM bot_conversations WHERE bot_id = ? AND group_id IS NULL;")
+            let statement = try database.prepare(
+                "DELETE FROM bot_conversations WHERE bot_id = ? AND group_id IS NULL AND \(Self.keepsTitioInbox);"
+            )
             defer { statement.reset() }
             try statement.bind(1, botID.value.uuidString.lowercased())
             _ = try statement.step()
@@ -1042,6 +1084,7 @@ public final class BotStore: @unchecked Sendable {
     /// Removes one conversation row (routing and context rows cascade). The
     /// linked thread is the caller's to delete.
     public func deleteConversation(id: BotConversationID) throws {
+        guard try !isTitioInbox(id) else { throw BotStoreError.invalidInput(Self.titioInboxKeptMessage) }
         let threadID = try conversation(id: id)?.linkedAgentThreadID
         try db.performSync { database in
             let statement = try database.prepare("DELETE FROM bot_conversations WHERE id = ?;")

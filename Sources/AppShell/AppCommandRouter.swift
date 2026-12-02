@@ -4425,7 +4425,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             throw JSONRPCError.invalidParams
         }
         guard conversationID != vm.titioInboxConversationID else {
-            throw JSONRPCError(code: -32602, message: "Titio's Notifications thread cannot be changed.")
+            throw JSONRPCError(code: -32602, message: L("Titio's Notifications thread cannot be changed."))
         }
         var readback: [String: JSONValue] = ["conversation_id": .string(conversationID.value.uuidString.lowercased())]
         switch method {
@@ -8204,6 +8204,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
 
     public func deleteAgentThread(thread: AgentThreadID) async throws {
         guard let ctx = context else { throw LayoutError.workspaceNotFound }
+        guard try ctx.botStore.titioInboxThreadID() != thread else {
+            throw JSONRPCError(code: -32602, message: BotStore.titioInboxKeptMessage)
+        }
         let handoffDeletion = ctx.botPeerHandoffAuthority.beginDeletion(threadIDs: [thread])
         var didDeleteSource = false
         defer {
@@ -8224,6 +8227,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
 
     public func deleteAgentThreads(_ threads: [AgentThreadID]) async throws {
         guard let ctx = context else { throw LayoutError.workspaceNotFound }
+        // A bulk delete removes the rest and keeps Titio's Notifications thread.
+        let inbox = try ctx.botStore.titioInboxThreadID()
+        let threads = threads.filter { $0 != inbox }
+        guard !threads.isEmpty else { return }
         let handoffDeletion = ctx.botPeerHandoffAuthority.beginDeletion(threadIDs: Set(threads))
         var didDeleteSource = false
         defer {

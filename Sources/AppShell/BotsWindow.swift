@@ -6062,12 +6062,15 @@ public final class BotsViewModel: ObservableObject {
 
     public func clearAllDeskThreads() {
         guard let bot = selectedBot else { return }
-        for threadID in conversations.compactMap(\.linkedAgentThreadID) {
+        // Titio's Notifications conversation is never cleared (the store keeps it too).
+        let kept = conversations.filter { $0.id == titioInboxConversationID }
+        let cleared = conversations.filter { $0.id != titioInboxConversationID }
+        for threadID in cleared.compactMap(\.linkedAgentThreadID) {
             clearDeskObservedEvents(threadID: threadID)
             settledTerminalRunIDByThread[threadID] = nil
         }
         let handoffDeletion = context.botPeerHandoffAuthority.beginDeletion(originBotID: bot.id)
-        if deskRunIsLive {
+        if deskRunIsLive, !kept.contains(where: { $0.id == selectedConversation?.id }) {
             stopDeskRun()
         }
         do {
@@ -6079,25 +6082,27 @@ public final class BotsViewModel: ObservableObject {
         }
         _ = context.botPeerHandoffAuthority.commitDeletion(handoffDeletion)
         // The stored routes are deleted with their conversations (cascade).
-        for conversation in conversations {
+        for conversation in cleared {
             deskRoutingByConversation[conversation.id] = nil
         }
-        for conversation in conversations {
+        for conversation in cleared {
             messagesByConversation[conversation.id] = nil
         }
-        conversations = []
-        selectedConversation = nil
-        selectedConversationByBot[bot.id] = nil
+        conversations = kept
+        if let selected = selectedConversation, !kept.contains(where: { $0.id == selected.id }) {
+            selectedConversation = nil
+            selectedConversationByBot[bot.id] = nil
+            messagesByBot[bot.id] = []
+            messagesConversationIDByBot[bot.id] = nil
+            deskMessages = []
+        }
         lastStartedConversationByBot[bot.id] = nil
-        messagesByBot[bot.id] = []
-        messagesConversationIDByBot[bot.id] = nil
-        deskMessages = []
         deskThreadSearchQuery = ""
         attentionItems.removeAll {
-            $0.botID == bot.id && $0.conversationID != nil
+            $0.botID == bot.id && $0.conversationID != nil && $0.conversationID != titioInboxConversationID
         }
         rememberStudioSupport(for: bot.id)
-        applyAttentionState(for: bot.id, conversations: [])
+        applyAttentionState(for: bot.id, conversations: kept)
         Self.publishDestAttentionChanged()
         deskTimelineRejoinToken &+= 1
     }

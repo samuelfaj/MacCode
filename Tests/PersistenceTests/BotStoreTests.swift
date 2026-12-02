@@ -255,6 +255,27 @@ final class BotStoreTests: XCTestCase {
         XCTAssertEqual(try store.listConversations(botID: quinn.id).map(\.title), ["Inbox"])
     }
 
+    func test_titiosNotificationsInbox_survivesClearAllAndDelete() throws {
+        // WHY: every notice lands in Titio's Notifications conversation and the
+        // user answers there; Clear All, a delete and a paired client's
+        // clear_all all reach these two calls, so they keep it.
+        let titio = try store.create(name: "Titio", title: "Assistant", description: "", provider: .distill)
+        let inbox = BotConversation(botID: titio.id, title: "Notifications")
+        try store.upsertConversation(inbox)
+        try store.upsertConversation(BotConversation(botID: titio.id, title: "Scratch"))
+        try TitioNoticeRepository(db: db).updateInboxState {
+            $0.conversationID = inbox.id.value.uuidString.uppercased()
+        }
+        XCTAssertTrue(try store.isTitioInbox(inbox.id), "the stored id is compared without case")
+
+        try store.deleteConversations(botID: titio.id)
+        XCTAssertEqual(try store.listConversations(botID: titio.id).map(\.id), [inbox.id])
+        XCTAssertThrowsError(try store.deleteConversation(id: inbox.id)) { error in
+            XCTAssertEqual(error as? BotStoreError, .invalidInput(BotStore.titioInboxKeptMessage))
+        }
+        XCTAssertNotNil(try store.conversation(id: inbox.id))
+    }
+
     func test_listAttentionHidesDeletedConversationItems_becauseAnErasedThreadCannotNeedTheUser() throws {
         // WHY: conversation-scoped Attention rows are retained as history,
         // but Clear All removes the thread that could make them actionable.
