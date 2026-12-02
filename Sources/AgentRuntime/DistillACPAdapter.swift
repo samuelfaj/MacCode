@@ -161,6 +161,8 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         var reasoningModelEffortSelection: AgentEffortSelection?
         /// Last confirmed mode; a loaded session's persisted mode is unknown until bound. Fresh sessions start in Auto.
         var executionMode: DistillExecutionMode? = .auto
+        /// The mode the session runs in now: Auto's latest pick or the fixed mode (Distill's raw value).
+        var effectiveExecutionMode: String?
         /// True when open advertised a selectable `reasoning_effort` config option.
         let advertisesReasoningEffortConfig: Bool
         /// Thought-level ids from the open-result config option (and live model catalog).
@@ -1582,6 +1584,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                 onEvent: onEvent
             )
             if loadExisting { session.executionMode = nil }
+            session.effectiveExecutionMode = opened.executionMode
             session.holdsThreadStartedUntilPromptAccepted = freshSession != nil
             client.notificationHandler = { [weak self, weak session] method, params in
                 guard let self, let session else { return }
@@ -1875,7 +1878,11 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                         sessionId: session.providerThreadId,
                         mode: wantedMode
                     )
-                    synchronized { session.executionMode = applied }
+                    synchronized {
+                        session.executionMode = applied
+                        // Auto keeps the mode it last picked until its next pick.
+                        if applied != .auto { session.effectiveExecutionMode = applied.rawValue }
+                    }
                 } catch DistillACPError.rpcError(let code, let message, _, _) where wantedMode == .auto && code == -32602 {
                     // Distill <= 2.0.54 rejects "auto"; reset a previously set mode to Normal, then record Auto so later turns do not retry.
                     distillAcpLog.info("Distill peer rejected Auto execution mode: \(message, privacy: .public)")
@@ -1926,6 +1933,14 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
             synchronized {
                 session.turnPermissionMode = request.permissionMode
                 session.turnIsPlanReview = request.interactionMode == .plan
+            }
+            // Each run's status line starts empty; Distill only reports a mode when Auto changes it.
+            if let mode = synchronized({ session.effectiveExecutionMode }) {
+                emit(Self.runtimeEvent(method: Self.executionModeChangedMethod, payload: [
+                    "sessionId": session.providerThreadId,
+                    "mode": mode,
+                    "choice": synchronized { session.executionMode?.rawValue ?? DistillExecutionMode.auto.rawValue },
+                ]), session: session)
             }
             let acceptance = PromptAcceptanceGate()
             beforePromptWriteForTesting?()
@@ -2037,6 +2052,12 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                     method: method,
                     params: params
                 )
+                if resolvedMethod.hasSuffix(Self.executionModeChangedMethod),
+                   let payload = resolvedPayload as? [String: Any],
+                   payload["sessionId"] as? String == session.providerThreadId,
+                   let mode = payload["mode"] as? String {
+                    synchronized { session.effectiveExecutionMode = mode }
+                }
                 if let failure = ACPRPCErrorPayload.promptCompleteFailure(
                     method: resolvedMethod,
                     payload: resolvedPayload,
@@ -2939,6 +2960,9 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         }
         finishTurn(session: session, status: status)
     }
+
+    /// Distill's notice that Auto picked a mode (`{sessionId, mode, choice, reason}`).
+    static let executionModeChangedMethod = "x.ai/session/execution_mode/changed"
 
     private func emit(_ event: AssistantEvent, session: Session) {
         lock.lock()

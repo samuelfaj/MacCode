@@ -1321,7 +1321,7 @@ public struct AgentChatWorkingStatusStrip: View {
                             hold: hold
                         ))
                         .accessibilityIdentifier("agent.workingStatus")
-                        if let line = subagentLine {
+                        if let line = subagentLine(now: timeline.date) {
                             Text(line)
                                 .font(DS.Font.caption)
                                 .foregroundColor(DS.Palette.textTertiary)
@@ -1410,9 +1410,20 @@ public struct AgentChatWorkingStatusStrip: View {
     }
 
     /// "<newest active subagent> · <its latest tool call> · +N more", so a quiet main agent reads as delegating.
-    private var subagentLine: String? {
+    /// The newest subagent, like the Distill TUI's worker row:
+    /// "General · updated 1s ago · deepseek-v4.1-flash-eco (max) · auto → ultracode · Read file".
+    private func subagentLine(now: Date) -> String? {
         guard let newest = activeSubagents.max(by: { $0.admittedAt < $1.admittedAt }) else { return nil }
         var parts = [newest.displayName]
+        let live = newest.runId.flatMap { run in
+            distill?.subagents.last { $0.isActive && UUID(uuidString: $0.childSessionId ?? $0.id) == run.value }
+        }
+        if let live {
+            let quiet = DistillLoopPresentation.compactDuration(max(0, Int(now.timeIntervalSince(live.receivedAt))))
+            parts.append(L("updated %1$@ ago", quiet))
+            if let model = DistillLiveStatus.modelEffortLabel(model: live.model, effort: live.effort) { parts.append(model) }
+        }
+        if let mode = distill?.executionModeText { parts.append(mode) }
         if let tool = newest.runId.flatMap({ subagentActivity[$0] }) { parts.append(tool) }
         if activeSubagents.count > 1 { parts.append(L("+%1$@ more", activeSubagents.count - 1)) }
         return parts.joined(separator: " · ")
@@ -1436,6 +1447,9 @@ public struct AgentChatWorkingStatusStrip: View {
         } ?? base)
         if let meta = distill.modelEffortText {
             line = line + Text(L(" · %1$@", meta)).foregroundColor(DS.Palette.success)
+        }
+        if let mode = distill.executionModeText {
+            line = line + Text(L(" · %1$@", mode))
         }
         return line
     }

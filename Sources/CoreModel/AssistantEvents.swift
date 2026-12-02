@@ -780,6 +780,7 @@ public struct ProviderRuntimeEvent: Codable, Sendable, Equatable, Identifiable {
     public static func isLiveStatusCarrier(method: String) -> Bool {
         method == "_remotecode/operation" || method == "remotecode/guest_stage"
             || method == "x.ai/session_notification" || method == "x.ai/session/update"
+            || method == "x.ai/session/execution_mode/changed" || method == "_x.ai/session/execution_mode/changed"
             || method == "_x.ai/session_notification" || method == "_x.ai/session/update"
             || liveStatusCarrierKindPrefixes.contains(where: { method.hasPrefix($0) })
     }

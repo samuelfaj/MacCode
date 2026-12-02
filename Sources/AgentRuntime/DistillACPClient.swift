@@ -497,6 +497,9 @@ struct DistillACPSessionOpenResult {
     var appliedMainModelId: String? = nil
     /// Set only after the session actor confirms the Worker model and its effort policy.
     var appliedReasoningModelEffortSelection: AgentEffortSelection? = nil
+    /// The mode the session runs in now (`_meta.executionMode`): Auto's
+    /// current pick, or the fixed mode. Older peers omit it.
+    var executionMode: String? = nil
 
     /// Live catalog efforts for one model; the static policy only knows a few ids.
     func catalogEfforts(for modelId: String?) -> [AgentReasoningEffort] {
@@ -2174,7 +2177,8 @@ public final class DistillACPClient: @unchecked Sendable {
             ),
             availableModes: availableModes,
             currentModeId: modeState?["currentModeId"] as? String,
-            configOptions: configOptions
+            configOptions: configOptions,
+            executionMode: (result["_meta"] as? JSONObject)?["executionMode"] as? String
         )
     }
 

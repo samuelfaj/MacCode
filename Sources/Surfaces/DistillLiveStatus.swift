@@ -122,6 +122,10 @@ public struct DistillLiveStatus: Equatable, Sendable {
     public var mainCompactingSince: Date?
     public var model: String?
     public var effort: String?
+    /// The mode the session runs in (Distill's raw value: normal, ultrafast, ultracode, ultrasave).
+    public var executionMode: String?
+    /// `auto` when Distill picks the mode per request, else the fixed choice.
+    public var executionModeChoice: String?
     public var subagents: [Subagent] = []
     public var goal: Goal?
     public var scheduledTasks: [ScheduledTask] = []
@@ -170,6 +174,21 @@ public struct DistillLiveStatus: Equatable, Sendable {
         return text.isEmpty ? nil : text
     }
 
+    /// "auto → ultracode" while Auto picks the mode, "ultracode" when it is fixed.
+    public var executionModeText: String? {
+        guard let mode = executionMode?.lowercased(), !mode.isEmpty else { return nil }
+        let choice = executionModeChoice?.lowercased()
+        return choice == nil || choice == "auto" ? "auto → \(mode)" : mode
+    }
+
+    /// "deepseek-v4.1-flash-eco (max)": a subagent's model and effort, as the Distill TUI shows them.
+    public static func modelEffortLabel(model: String?, effort: String?) -> String? {
+        guard let model, !model.isEmpty else { return nil }
+        let name = model.split(separator: "/").last.map(String.init) ?? model
+        guard let effort, !effort.isEmpty else { return name }
+        return effort.hasPrefix("auto") ? "\(name) \(effort)" : "\(name) (\(effort))"
+    }
+
     /// Latest tool call per running subagent, keyed like the native Subagents
     /// receipt (`child_session_id`, else `subagent_id`, as a run UUID).
     /// Everything Distill reported about one child, keyed like `activityByChildRun`.
@@ -208,7 +227,7 @@ public struct DistillLiveStatus: Equatable, Sendable {
     }
 
     public var isEmpty: Bool {
-        headline == nil && modelEffortText == nil && subagents.isEmpty
+        headline == nil && modelEffortText == nil && executionMode == nil && subagents.isEmpty
             && goal == nil && scheduledTasks.isEmpty
     }
 
@@ -276,6 +295,12 @@ public struct DistillLiveStatus: Equatable, Sendable {
             operation = Operation(id: id, sequence: sequence, revision: revision, label: label,
                 stalled: payload["stalled"] as? Bool ?? false, lastProgressAt: lastProgress,
                 phaseStartedAt: receivedAt.addingTimeInterval(-elapsed / 1000))
+            return
+        }
+        if method.hasSuffix("x.ai/session/execution_mode/changed") {
+            guard let mode = Self.string(payload["mode"]) else { return }
+            executionMode = mode
+            executionModeChoice = Self.string(payload["choice"]) ?? executionModeChoice
             return
         }
         if method == DistillGuestStage.runtimeMethod {

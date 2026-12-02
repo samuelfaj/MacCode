@@ -5,6 +5,31 @@ import CoreModel
 
 final class DistillLiveStatusTests: XCTestCase {
 
+    func test_theModeAndTheWorkersModelReadLikeTheDistillTUI() {
+        // WHY: the status line named only the main model, so a turn whose
+        // subagents ran on the worker looked as if the worker was never used,
+        // and Auto's mode was invisible.
+        var status = DistillLiveStatus()
+        XCTAssertNil(status.executionModeText)
+        status.apply(method: "x.ai/session/execution_mode/changed",
+                     payloadJSON: #"{"sessionId":"s","mode":"ultracode","choice":"auto","reason":"plan then fan out"}"#)
+        XCTAssertEqual(status.executionModeText, "auto → ultracode")
+        XCTAssertFalse(status.isEmpty)
+        status.apply(method: "_x.ai/session/execution_mode/changed",
+                     payloadJSON: #"{"sessionId":"s","mode":"ultrasave","choice":"ultrasave"}"#)
+        XCTAssertEqual(status.executionModeText, "ultrasave", "a fixed mode has no arrow")
+        status.apply(method: "x.ai/session/execution_mode/changed", payloadJSON: #"{"sessionId":"s"}"#)
+        XCTAssertEqual(status.executionModeText, "ultrasave", "a notice without a mode changes nothing")
+
+        status.apply(method: "x.ai/session_notification", payloadJSON: #"{"sessionId":"s","update":{"sessionUpdate":"subagent_progress","subagent_id":"w1","active_model":"openrouter/deepseek-v4.1-flash-eco","active_reasoning_effort":"max"}}"#)
+        let worker = status.subagents.first
+        XCTAssertEqual(DistillLiveStatus.modelEffortLabel(model: worker?.model, effort: worker?.effort),
+                       "deepseek-v4.1-flash-eco (max)")
+        XCTAssertEqual(DistillLiveStatus.modelEffortLabel(model: "claude-opus-5-5", effort: "auto (high)"),
+                       "claude-opus-5-5 auto (high)")
+        XCTAssertNil(DistillLiveStatus.modelEffortLabel(model: nil, effort: "max"))
+    }
+
     func test_guestRecoveryIsVisibleOverThePreviousProviderOperation() {
         var status = DistillLiveStatus()
         let start = Date(timeIntervalSince1970: 1_000)

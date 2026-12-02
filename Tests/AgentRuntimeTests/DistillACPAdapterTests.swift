@@ -990,6 +990,35 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
         XCTAssertEqual(try legacyUltracodeSets(requestsURL), [], "the legacy endpoint is only a fallback")
     }
 
+    func test_everyRunReportsTheModeTheSessionRunsIn_soTheStatusLineCanShowAutoArrowMode() async throws {
+        // WHY: Distill reports Auto's pick only when it changes, and each run's
+        // status line starts empty, so the Distill TUI's "auto → ultracode"
+        // needs the mode the session already runs in at every run start.
+        let root = try makeTempRoot("distill-acp-mode-report")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (harness, _) = try writeWorkerHarness(
+            root: root, initializeCapabilities: "{}", workerResult: "{}",
+            sessionOpenJSON: #"{"_meta":{"executionMode":"ultracode","executionModeChoice":"auto"}}"#
+        )
+        let adapter = DistillACPAdapter(binaryNameOverride: harness.path)
+        defer { adapter.stopAll() }
+        let threadID = AgentThreadID()
+        func request(_ mode: DistillExecutionMode, providerThreadId: String? = nil) -> AgentRunRequest {
+            AgentRunRequest(threadId: threadID, provider: .distill, model: "grok-4.6", cwd: root.path, prompt: "Go",
+                            providerThreadId: providerThreadId, distillExecutionMode: mode)
+        }
+        let first = DistillACPAdapterEventBox()
+        _ = try await adapter.startSession(request(.auto)) { first.append($0) }
+        let session = try await first.waitForFinish().providerThreadId
+        XCTAssertEqual(first.executionModeReports, [["mode": "ultracode", "choice": "auto"]])
+
+        let second = DistillACPAdapterEventBox()
+        _ = try await adapter.sendTurn(request(.ultrasave, providerThreadId: session)) { second.append($0) }
+        _ = try await second.waitForFinish()
+        XCTAssertEqual(second.executionModeReports, [["mode": "ultrasave", "choice": "ultrasave"]],
+                       "a fixed mode is the mode the session runs in")
+    }
+
     func test_ultrasaveOnFreshSessionIsSentBeforePrompt() async throws {
         let root = try makeTempRoot("distill-acp-mode-first")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -2067,6 +2096,17 @@ private final class DistillACPAdapterEventBox: @unchecked Sendable {
         return values.compactMap { event in
             guard case .event(.contextCompaction(let summary)) = event else { return nil }
             return .some(summary)
+        }
+    }
+
+    var executionModeReports: [[String: String]] {
+        lock.lock(); defer { lock.unlock() }
+        return values.compactMap { event in
+            guard case .event(.providerRuntime(let runtime)) = event,
+                  runtime.method == "x.ai/session/execution_mode/changed",
+                  let data = runtime.payloadJSON.data(using: .utf8),
+                  let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+            return ["mode": payload["mode"] as? String ?? "", "choice": payload["choice"] as? String ?? ""]
         }
     }
 
