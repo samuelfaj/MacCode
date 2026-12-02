@@ -202,6 +202,69 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     /// mutation writes only the rows it changed. Empty at launch: the first
     /// persist writes every row.
     private var persistedSidecarJSON: [String: Data] = [:]
+    /// Serial lane for durable sidecar commits. A dispatch enqueues its commit
+    /// while it holds the state lock (FIFO keeps lock order) and the queued
+    /// work blocks on `SidecarCommit.gate` until that dispatch unlocks, so the
+    /// SQLite commit never runs inside another Bot request's critical section.
+    private let sidecarQueue = DispatchQueue(label: "io.remotecode.bot-sidecar", qos: .userInitiated)
+    /// Serial lane for paired-Bot mutations that touch no MainActor-owned state.
+    private let workQueue = DispatchQueue(label: "io.remotecode.bot-remote-control", qos: .userInitiated)
+    /// Guards `persistedSidecarJSON` and the receipt fragment cache: the sidecar
+    /// lane updates them while a rollback under the state lock restores them.
+    private let sidecarStateLock = NSLock()
+    /// Encoded `"request_id":{…}` fragments for the receipts row, so a commit
+    /// encodes only the receipts that changed instead of the whole map.
+    private var encodedReceiptFragments: [String: Data] = [:]
+    private var encodedReceiptVersions: [String: Int] = [:]
+    /// Bumped every time a receipt is stored, so the fragment cache above can
+    /// tell which receipts changed.
+    private var receiptVersions: [String: Int] = [:]
+    /// Non-nil while `dispatch` runs: the sidecar commits it captured under the
+    /// lock wait here until the unlock.
+    private var deferredSidecarCommits: [SidecarCommit]?
+
+    /// One durable sidecar commit, run on `sidecarQueue`. `gate` opens when the
+    /// dispatch that captured its snapshot releases the state lock.
+    private final class SidecarCommit {
+        private let gate = DispatchSemaphore(value: 0)
+        private let done = DispatchSemaphore(value: 0)
+        private var failedKeys: [String] = []
+
+        func openGate() { gate.signal() }
+        func run(_ body: () -> [String]) {
+            gate.wait()
+            failedKeys = body()
+            done.signal()
+        }
+        func wait() -> [String] {
+            done.wait()
+            return failedKeys
+        }
+    }
+
+    /// Values a sidecar commit needs, captured under the state lock. The
+    /// dictionaries are value types, so the copies share storage until the
+    /// authority mutates them again.
+    private struct SidecarSnapshot {
+        let unpublished: [String]
+        let receipts: [String: [String: Any]]
+        let receiptVersions: [String: Int]
+        let receiptClaims: [String: [String: String]]
+        let attachments: [String: [String: Any]]
+        let filesLocation: [String: String]
+        let files: [String: [String: Any]]
+        let fileGenerations: [String: Int]
+        let fileCAS: [String: String]
+        let fileHosts: [String: String]
+        let browser: [String: [String: Any]]
+        let guest: [String: [String: Any]]
+        let routing: [String: [String: Any]]
+        let consumedRoutingReceipts: [String]
+        let selectedConversations: [String: String]
+        let attention: [String: [String: Any]]
+        let schedulerRuns: [[String: Any]]
+        let routineRuntime: [String: [String: Any]]
+    }
 
     private struct QuarantinedBotState {
         let wasUnpublished: Bool
@@ -227,6 +290,13 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     func isFileHandleExecutableForTesting(_ handle: String) -> Bool {
         processIssuedFileHandles.contains(handle)
     }
+
+    /// Runs at the start of a sidecar commit, after the state lock is released.
+    /// A test uses it to prove another Bot request is not waiting on the write.
+    var sidecarCommitBarrierForTesting: (() -> Void)?
+    /// Receipts the last sidecar commit had to encode; unchanged receipts reuse
+    /// their cached fragment.
+    private(set) var encodedReceiptCountForTesting = 0
 #endif
 
     public init(db: SQLiteDB, store: BotStore, settings: SettingsStore, appSupportDirectory: URL) {
@@ -291,13 +361,49 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             }
         }
         receipts[requestID] = existing
+        bumpReceiptVersion(requestID)
         persistSidecar()
         return existing
     }
 
+    /// Runs one paired-Bot request. The state lock serializes the request; its
+    /// sidecar commit is queued under that lock and waits for the unlock, so a
+    /// durable write for one Bot never runs inside every other Bot request.
     public func dispatch(method: String, params: [String: Any], now: Date = Date()) throws -> [String: Any] {
         lock.lock()
-        defer { lock.unlock() }
+        deferredSidecarCommits = []
+        do {
+            let result = try dispatchLocked(method: method, params: params, now: now)
+            let commits = deferredSidecarCommits ?? []
+            deferredSidecarCommits = nil
+            lock.unlock()
+            commitSidecarOffLock(commits)
+            return result
+        } catch {
+            let commits = deferredSidecarCommits ?? []
+            deferredSidecarCommits = nil
+            lock.unlock()
+            commitSidecarOffLock(commits)
+            throw error
+        }
+    }
+
+    /// A paired-Bot mutation whose hooks touch no MainActor-owned state runs on
+    /// this serial lane, so its store write and durable sidecar commit no longer
+    /// occupy the MainActor for the length of the request. FIFO keeps order.
+    public func dispatchOffMain(method: String, params: [String: Any], now: Date = Date()) async throws -> [String: Any] {
+        try await withCheckedThrowingContinuation { continuation in
+            workQueue.async {
+                do {
+                    continuation.resume(returning: try self.dispatch(method: method, params: params, now: now))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private func dispatchLocked(method: String, params: [String: Any], now: Date) throws -> [String: Any] {
         if method.hasPrefix("bot.") == false {
             throw Error.invalidParams
         }
@@ -1463,12 +1569,18 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         if name == "conversation.enqueue" {
             let oldReceipts = receipts
             let oldClaims = receiptClaims
-            let oldPersistedSidecarJSON = persistedSidecarJSON
+            let oldReceiptVersions = receiptVersions
+            let oldPersistedSidecarJSON = sidecarPersistedJSONSnapshot()
+            // Earlier requests' sidecar rows must land before this transaction,
+            // so an older snapshot can never overwrite its receipt afterwards.
+            drainSidecarCommits()
             do {
                 return try db.transaction {
                     receipts = oldReceipts
                     receiptClaims = oldClaims
-                    persistedSidecarJSON = oldPersistedSidecarJSON
+                    receiptVersions = oldReceiptVersions
+                    restorePersistedSidecarJSON(oldPersistedSidecarJSON)
+                    clearReceiptFragmentCache()
                     guard let context = parseContext(params),
                           let (hostID, botID) = contextIdentity(params),
                           let revision = integer(params["policy_revision"]), revision > 0,
@@ -1478,13 +1590,16 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
                     let result = try perform(name: name, params: params, requestID: requestID, now: now)
                     receipts[requestID] = result
                     receiptClaims[requestID] = claim
+                    bumpReceiptVersion(requestID)
                     guard persistSidecar(withinTransaction: true).isEmpty else { throw Error.invalidParams }
                     return result
                 }
             } catch {
                 receipts = oldReceipts
                 receiptClaims = oldClaims
-                persistedSidecarJSON = oldPersistedSidecarJSON
+                receiptVersions = oldReceiptVersions
+                restorePersistedSidecarJSON(oldPersistedSidecarJSON)
+                clearReceiptFragmentCache()
                 throw error
             }
         }
@@ -1503,11 +1618,13 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             )
             receipts[requestID] = failed
             receiptClaims[requestID] = claim
+            bumpReceiptVersion(requestID)
             persistSidecar()
             throw error
         }
         receipts[requestID] = result
         receiptClaims[requestID] = claim
+        bumpReceiptVersion(requestID)
         persistSidecar()
         return result
     }
@@ -1794,7 +1911,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         } catch {
             residuals.append("guest_home")
         }
-        residuals.append(contentsOf: persistSidecar().map { "sidecar:\($0)" })
+        residuals.append(contentsOf: persistSidecarInline().map { "sidecar:\($0)" })
         residuals.sort()
 
         var readback: [String: Any] = [
@@ -4846,6 +4963,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         if let data = loadData("bot.remote.receipts"),
            let decoded = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] {
             receipts = decoded
+            receiptVersions = decoded.mapValues { _ in 1 }
         }
         if let data = loadData("bot.remote.receipt_claims"),
            let decoded = try? JSONSerialization.jsonObject(with: data) as? [String: [String: String]] {
@@ -5039,40 +5157,122 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     /// committed them, in one transaction: one durable commit per mutation
     /// instead of one per key. Returns the keys that were not written; those
     /// stay out of `persistedSidecarJSON`, so the next persist writes them again.
+    ///
+    /// `dispatch` defers the commit: the snapshot and the queued job are taken
+    /// under the state lock, and the SQLite write waits for the unlock, so no
+    /// other Bot request ever waits behind an fsync.
     @discardableResult
     private func persistSidecar(withinTransaction: Bool = false) -> [String] {
+        let snapshot = captureSidecarSnapshot()
+        if withinTransaction {
+            return commitSidecar(snapshot, withinTransaction: true)
+        }
+        let commit = SidecarCommit()
+        sidecarQueue.async { [weak self] in
+            commit.run { [weak self] in self?.commitSidecar(snapshot, withinTransaction: false) ?? [] }
+        }
+        if deferredSidecarCommits != nil {
+            deferredSidecarCommits?.append(commit)
+            return []
+        }
+        commit.openGate()
+        return commit.wait()
+    }
+
+    private func commitSidecarOffLock(_ commits: [SidecarCommit]) {
+        guard !commits.isEmpty else { return }
+        for commit in commits { commit.openGate() }
+        for commit in commits { _ = commit.wait() }
+    }
+
+    /// A delete reports a failed sidecar row in its receipt, so it commits
+    /// inline and gets the real result.
+    private func persistSidecarInline() -> [String] {
+        guard deferredSidecarCommits?.isEmpty ?? true else { return persistSidecar() }
+        sidecarQueue.sync {}
+        return commitSidecar(captureSidecarSnapshot(), withinTransaction: false)
+    }
+
+    /// Waits for commits already queued by earlier requests. A caller that has
+    /// a deferred commit of its own must not call this: its gate opens only
+    /// after it unlocks.
+    private func drainSidecarCommits() {
+        guard deferredSidecarCommits?.isEmpty ?? true else { return }
+        sidecarQueue.sync {}
+    }
+
+    /// Captures what a commit needs while the state lock is held.
+    private func captureSidecarSnapshot() -> SidecarSnapshot {
+        SidecarSnapshot(
+            unpublished: Array(unpublished).sorted(),
+            receipts: receipts,
+            receiptVersions: receiptVersions,
+            receiptClaims: receiptClaims,
+            attachments: attachments,
+            filesLocation: filesLocation,
+            files: files,
+            fileGenerations: fileGenerations,
+            fileCAS: fileCAS,
+            fileHosts: fileHosts,
+            browser: browser,
+            guest: guest,
+            routing: routingPref,
+            consumedRoutingReceipts: Array(consumedRoutingReceipts).sorted(),
+            selectedConversations: selectedConversation,
+            attention: attention,
+            schedulerRuns: schedulerRuns,
+            routineRuntime: routineRuntime
+        )
+    }
+
+    private func commitSidecar(_ snapshot: SidecarSnapshot, withinTransaction: Bool) -> [String] {
         var failed: [String] = []
         var changed: [(key: String, json: Data)] = []
+        func wasPersisted(_ key: String, _ json: Data) -> Bool {
+            sidecarStateLock.lock()
+            defer { sidecarStateLock.unlock() }
+            return persistedSidecarJSON[key] == json
+        }
         func save(_ key: String, _ value: Any) {
             guard JSONSerialization.isValidJSONObject(value),
                   let json = try? JSONSerialization.data(withJSONObject: value) else {
                 failed.append(key)
                 return
             }
-            if persistedSidecarJSON[key] != json { changed.append((key, json)) }
+            if !wasPersisted(key, json) { changed.append((key, json)) }
         }
-        save("bot.remote.unpublished", Array(unpublished).sorted())
-        save("bot.remote.receipts", persistentReceiptSnapshot())
-        save("bot.remote.receipt_claims", receiptClaims)
-        save("bot.remote.attachments", attachments)
-        save("bot.remote.files_location", filesLocation)
-        save("bot.remote.file_grants", files)
-        save("bot.remote.file_generations", fileGenerations)
-        save("bot.remote.file_cas", fileCAS)
-        save("bot.remote.file_hosts", fileHosts)
-        save("bot.remote.browser_state", browser)
-        save("bot.remote.guest_state", guest.mapValues { state in
+        func saveEncoded(_ key: String, _ json: Data?) {
+            guard let json else {
+                failed.append(key)
+                return
+            }
+            if !wasPersisted(key, json) { changed.append((key, json)) }
+        }
+#if DEBUG
+        sidecarCommitBarrierForTesting?()
+#endif
+        save("bot.remote.unpublished", snapshot.unpublished)
+        saveEncoded("bot.remote.receipts", receiptsSidecarJSON(snapshot.receipts, versions: snapshot.receiptVersions))
+        save("bot.remote.receipt_claims", snapshot.receiptClaims)
+        save("bot.remote.attachments", snapshot.attachments)
+        save("bot.remote.files_location", snapshot.filesLocation)
+        save("bot.remote.file_grants", snapshot.files)
+        save("bot.remote.file_generations", snapshot.fileGenerations)
+        save("bot.remote.file_cas", snapshot.fileCAS)
+        save("bot.remote.file_hosts", snapshot.fileHosts)
+        save("bot.remote.browser_state", snapshot.browser)
+        save("bot.remote.guest_state", snapshot.guest.mapValues { state in
             var projected = state
             projected["frame"] = nil
             projected["input"] = nil
             return projected
         })
-        save("bot.remote.routing", routingPref)
-        save("bot.remote.routing_consumed", Array(consumedRoutingReceipts).sorted())
-        save("bot.remote.selected_conversations", selectedConversation)
-        save("bot.remote.attention", attention)
-        save("bot.remote.scheduler_runs", schedulerRuns)
-        save("bot.remote.routine_runtime", routineRuntime)
+        save("bot.remote.routing", snapshot.routing)
+        save("bot.remote.routing_consumed", snapshot.consumedRoutingReceipts)
+        save("bot.remote.selected_conversations", snapshot.selectedConversations)
+        save("bot.remote.attention", snapshot.attention)
+        save("bot.remote.scheduler_runs", snapshot.schedulerRuns)
+        save("bot.remote.routine_runtime", snapshot.routineRuntime)
         guard !changed.isEmpty else { return failed }
         var rejected: [String] = []
         do {
@@ -5094,46 +5294,130 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             }
         } catch {
             // What reached the database is unknown: write these rows again next time.
+            sidecarStateLock.lock()
             for row in changed { persistedSidecarJSON[row.key] = nil }
+            sidecarStateLock.unlock()
             return failed + changed.map { $0.key }
         }
+        sidecarStateLock.lock()
         for row in changed where !rejected.contains(row.key) {
             persistedSidecarJSON[row.key] = row.json
         }
+        sidecarStateLock.unlock()
         return failed + rejected
+    }
+
+    /// The receipts sidecar row. Receipts that did not change since the last
+    /// commit reuse their encoded fragment, so one mutation encodes its own
+    /// receipt instead of every receipt the Bot ever answered.
+    private func receiptsSidecarJSON(
+        _ receipts: [String: [String: Any]],
+        versions: [String: Int]
+    ) -> Data? {
+        sidecarStateLock.lock()
+        var fragments = encodedReceiptFragments
+        var fragmentVersions = encodedReceiptVersions
+        sidecarStateLock.unlock()
+        var encoded = 0
+        var ordered: [Data] = []
+        ordered.reserveCapacity(receipts.count)
+        for requestID in receipts.keys.sorted() {
+            guard let receipt = receipts[requestID] else { continue }
+            let version = versions[requestID] ?? 0
+            if let fragment = fragments[requestID], fragmentVersions[requestID] == version {
+                ordered.append(fragment)
+                continue
+            }
+            guard let key = Self.jsonStringData(requestID),
+                  let value = Self.jsonData(Self.persistentReceiptProjection(receipt)) else {
+                return nil
+            }
+            let fragment = key + Data([0x3A]) + value
+            fragments[requestID] = fragment
+            fragmentVersions[requestID] = version
+            ordered.append(fragment)
+            encoded += 1
+        }
+        fragments = fragments.filter { receipts[$0.key] != nil }
+        fragmentVersions = fragmentVersions.filter { receipts[$0.key] != nil }
+        sidecarStateLock.lock()
+        encodedReceiptFragments = fragments
+        encodedReceiptVersions = fragmentVersions
+#if DEBUG
+        encodedReceiptCountForTesting = encoded
+#endif
+        sidecarStateLock.unlock()
+        var data = Data([0x7B]) // {
+        for (index, fragment) in ordered.enumerated() {
+            if index > 0 { data.append(0x2C) } // ,
+            data.append(fragment)
+        }
+        data.append(0x7D) // }
+        return data
+    }
+
+    private static func jsonData(_ value: Any) -> Data? {
+        guard JSONSerialization.isValidJSONObject(value) else { return nil }
+        return try? JSONSerialization.data(withJSONObject: value)
+    }
+
+    /// The quoted JSON form of a receipt key: request ids are client text.
+    private static func jsonStringData(_ value: String) -> Data? {
+        try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
+    }
+
+    private func bumpReceiptVersion(_ requestID: String) {
+        receiptVersions[requestID, default: 0] += 1
+    }
+
+    private func sidecarPersistedJSONSnapshot() -> [String: Data] {
+        sidecarStateLock.lock()
+        defer { sidecarStateLock.unlock() }
+        return persistedSidecarJSON
+    }
+
+    private func restorePersistedSidecarJSON(_ snapshot: [String: Data]) {
+        sidecarStateLock.lock()
+        persistedSidecarJSON = snapshot
+        sidecarStateLock.unlock()
+    }
+
+    private func clearReceiptFragmentCache() {
+        sidecarStateLock.lock()
+        encodedReceiptFragments = [:]
+        encodedReceiptVersions = [:]
+        sidecarStateLock.unlock()
     }
 
     /// Frame bytes stay available to the live receipt/state read path, but are
     /// never accumulated in SQLite. A receipt replay after process loss keeps
     /// its at-most-once identity while requiring a fresh host-issued grant.
-    private func persistentReceiptSnapshot() -> [String: [String: Any]] {
-        receipts.mapValues { receipt in
-            guard var readback = receipt["readback"] as? [String: Any],
-                  readback["task_catalog"] != nil,
-                  readback["viewer_path"] as? String == "/vnc.html" else { return receipt }
-            var projectedReceipt = receipt
-            readback["frame"] = nil
-            readback["input"] = nil
-            if let runtime = readback["runtime"] as? [String: Any] {
-                let generation = runtime["grant_generation"] as? Int
-                    ?? readback["grant_generation"] as? Int
-                    ?? 0
-                readback["runtime"] = nil
-                readback["status"] = "reconnect_required"
-                readback["grant_generation"] = generation + 1
-                readback["grant_invalidated"] = true
-                readback["recovery"] = [
-                    "method": "bot.guest.state",
-                    "requires_new_start_grant": true,
-                ]
-                if receipt["status"] as? String == Status.accepted.rawValue {
-                    projectedReceipt["status"] = Status.unknown.rawValue
-                }
+    private static func persistentReceiptProjection(_ receipt: [String: Any]) -> [String: Any] {
+        guard var readback = receipt["readback"] as? [String: Any],
+              readback["task_catalog"] != nil,
+              readback["viewer_path"] as? String == "/vnc.html" else { return receipt }
+        var projectedReceipt = receipt
+        readback["frame"] = nil
+        readback["input"] = nil
+        if let runtime = readback["runtime"] as? [String: Any] {
+            let generation = runtime["grant_generation"] as? Int
+                ?? readback["grant_generation"] as? Int
+                ?? 0
+            readback["runtime"] = nil
+            readback["status"] = "reconnect_required"
+            readback["grant_generation"] = generation + 1
+            readback["grant_invalidated"] = true
+            readback["recovery"] = [
+                "method": "bot.guest.state",
+                "requires_new_start_grant": true,
+            ]
+            if receipt["status"] as? String == Status.accepted.rawValue {
+                projectedReceipt["status"] = Status.unknown.rawValue
             }
-            readback["security"] = Self.guestSecurity
-            projectedReceipt["readback"] = readback
-            return projectedReceipt
         }
+        readback["security"] = Self.guestSecurity
+        projectedReceipt["readback"] = readback
+        return projectedReceipt
     }
 
     private func loadData(_ key: String) -> Data? {

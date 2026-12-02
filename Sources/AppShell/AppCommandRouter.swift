@@ -4352,6 +4352,46 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         "bot.notice.read",
         "bot.notice.clear",
     ]
+    /// Mutations whose authority hooks touch no MainActor-owned state. They run
+    /// on the authority's serial lane, so their store write and durable sidecar
+    /// commit no longer hold the MainActor for the length of the request.
+    /// `bot.send`/`stop`/`guest.*`/`routine.run`/`browser.action`/`link.open`
+    /// stay on the MainActor: their hooks drive `BotsViewModel`, router layout
+    /// or the synchronous pending-open reconcile.
+    nonisolated static let pairedBotOffMainWritableMethods: Set<String> = [
+        "bot.create",
+        "bot.save",
+        "bot.set_pinned",
+        "bot.set_hidden",
+        "bot.reorder",
+        "bot.duplicate",
+        "bot.settings.set",
+        "bot.queue.remove",
+        "bot.queue.update",
+        "bot.queue.reorder",
+        "bot.conversation.create",
+        "bot.conversation.select",
+        "bot.conversation.clear_all",
+        "bot.routine.create",
+        "bot.routine.update",
+        "bot.routine.enable",
+        "bot.routine.delete",
+        "bot.attachment.stage",
+        "bot.attachment.remove",
+        "bot.files.mutate",
+        "bot.files.location.set",
+        "bot.notify.set",
+        "bot.verbosity.set",
+        "bot.caveman.set",
+        "bot.factory_reset",
+        "bot.desktop.set",
+        "bot.avatar.set",
+        "bot.handle.set",
+        "bot.soul.set",
+        "bot.attention.ack",
+        "bot.peer.ask",
+        "bot.self_config",
+    ]
     nonisolated static let pairedBotMainActorReadMethods: Set<String> = [
         "bot.attention.list",
         "bot.conversation.list",
@@ -4492,6 +4532,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
            Self.pairedBotOffMainReadMethods.contains(method) || Self.pairedBotOffMainMutationMethods.contains(method) {
             return try await dispatchPairedBotRead(authority: authority, method: method, params: foundation)
         }
+        if Self.pairedBotOffMainWritableMethods.contains(method) {
+            return try await dispatchPairedBotMutation(authority: authority, method: method, params: foundation)
+        }
         do {
             if observesGuest {
                 let observed = try await pairedGuestObserveCoordinator(authority).state(params: foundation)
@@ -4588,6 +4631,32 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             throw JSONRPCError(code: error.code, message: error.message)
         case .failure(let error):
             throw error
+        }
+    }
+
+    /// A mutation from `pairedBotOffMainWritableMethods`: the authority runs it
+    /// on its serial lane, so the MainActor stays free while SQLite and the
+    /// durable sidecar commit finish. The error contract matches the
+    /// MainActor write path: a failed receipt answers instead of a JSON-RPC error.
+    private func dispatchPairedBotMutation(
+        authority: BotRemoteControlAuthority,
+        method: String,
+        params: [String: Any]
+    ) async throws -> JSONValue {
+        do {
+            let result = try await authority.dispatchOffMain(method: method, params: params)
+            reloadPairedBotQueue(params: params)
+            return JSONValue.from(result)
+        } catch let error as BotRemoteControlAuthority.Error {
+            if let requestID = params["client_request_id"] as? String,
+               let failed = try? authority.dispatch(
+                   method: "bot.receipt.status",
+                   params: ["client_request_id": requestID]
+               ),
+               failed["status"] as? String == BotRemoteControlAuthority.Status.failed.rawValue {
+                return JSONValue.from(failed)
+            }
+            throw JSONRPCError(code: error.code, message: error.message)
         }
     }
 
