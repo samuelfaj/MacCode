@@ -147,6 +147,21 @@ struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
         }
     }
 
+    func status(
+        method: String,
+        clientRequestId: String,
+        ownerFingerprint: String
+    ) async throws -> CommandReceiptStatusResult {
+        let box = box
+        return try await gateway.perform {
+            try box.repo.status(
+                method: method,
+                clientRequestId: clientRequestId,
+                ownerFingerprint: ownerFingerprint
+            )
+        }
+    }
+
     func commit(
         method: String,
         clientRequestId: String,

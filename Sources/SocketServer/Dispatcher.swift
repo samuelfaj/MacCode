@@ -986,6 +986,11 @@ private final class ConnectionSnapshotSharedRead {
     }
 }
 
+/// The dispatcher is `@MainActor` because layout, surface, browser and agent
+/// handlers mutate UI-owned state. Work that must not run there is pushed off
+/// explicitly: durable receipt claim/commit/status (`CommandReceiptOffMainWriting`),
+/// mutation params hashing, git processes, independent batch reads and the
+/// nonisolated acknowledgement fast path (`pureAcknowledgement`).
 @MainActor
 public final class JSONRPCDispatcher {
     let router: CommandRouting
@@ -1014,7 +1019,7 @@ public final class JSONRPCDispatcher {
     /// Private provider methods are admitted only after the Unix entry point
     /// authenticates the exact live run bearer. HTTP, WebSocket, local IPC,
     /// and nested batches must not reach these aliases.
-    @TaskLocal private static var managedProviderSocketAuthenticated = false
+    @TaskLocal private nonisolated static var managedProviderSocketAuthenticated = false
     private nonisolated static let managedProviderSocketMethods =
         RemoteCodeHostCatalog.rpcMethods.union([
             "bot.peer.list", "bot.peer.ask", "bot.peer.self_config", "bot.peer.status", "bot.peer.cancel",
@@ -1470,32 +1475,46 @@ public final class JSONRPCDispatcher {
         activeConnectionSnapshotRead = nil
     }
 
-    /// Git mutations run one at a time in arrival order across every
-    /// dispatcher (the Unix socket and HTTP each own one): commit is two
-    /// processes (`add -A`, `commit`), and a retried commit/push must find
-    /// the first request's receipt.
-    private static var gitMutationTail: Task<Void, Never>?
+    /// Git mutations run one at a time in arrival order per workspace: commit is
+    /// two processes (`add -A`, `commit`), and a retried commit/push must find
+    /// the first request's receipt. Index locks are per repository, so different
+    /// workspaces keep independent tails and one repo's slow push cannot hold
+    /// another repo's commit.
+    private final class GitMutationTail {
+        var task: Task<Void, Never>?
+    }
+    private static var gitMutationTails: [WorkspaceID: GitMutationTail] = [:]
 
-    private func serializedGitMutation(
+    func serializedGitMutation(
+        workspace: WorkspaceID,
         _ body: @escaping @MainActor () async throws -> JSONRPCResponse
     ) async throws -> JSONRPCResponse {
-        let previous = Self.gitMutationTail
+        let previous = Self.gitMutationTails[workspace]?.task
         let task = Task { @MainActor in
             await previous?.value
             return try await body()
         }
-        Self.gitMutationTail = Task { _ = try? await task.value }
+        let slot = GitMutationTail()
+        slot.task = Task { @MainActor in
+            _ = try? await task.value
+            if Self.gitMutationTails[workspace] === slot {
+                Self.gitMutationTails.removeValue(forKey: workspace)
+            }
+        }
+        Self.gitMutationTails[workspace] = slot
         return try await task.value
     }
 
     private func commandReceipt(method: String, params: [String: JSONValue]) -> (String, JSONValue)? {
         guard !Self.centralMutationExecution else { return nil }
         guard let receiptKey = params["client_request_id"]?.stringValue else { return nil }
-        if let durable = router.commandReceipt(method: method, clientRequestId: receiptKey) {
-            return (receiptKey, durable)
-        }
+        // Hot retry path: the in-memory mirror answers first so a replayed
+        // mutation never waits on a durable receipt read.
         if let cached = volatileCommandReceipts.value(for: "\(method):\(receiptKey)") {
             return (receiptKey, cached)
+        }
+        if let durable = router.commandReceipt(method: method, clientRequestId: receiptKey) {
+            return (receiptKey, durable)
         }
         return nil
     }
@@ -1915,6 +1934,40 @@ public final class JSONRPCDispatcher {
         }
     }
 
+    /// Test probe: proves the acknowledgement ran without entering the MainActor.
+    /// Called on the executor that will build the reply.
+    nonisolated(unsafe) public static var pureAcknowledgementWillRunForTesting: (() -> Void)?
+
+    nonisolated static func pingResult() -> JSONValue {
+        .object(["pong": .bool(true), "ts": .number(Date().timeIntervalSince1970)])
+    }
+
+    nonisolated static func identifyResult() -> JSONValue {
+        .object([
+            "app": .string("remotecode"),
+            "pid": .number(Double(ProcessInfo.processInfo.processIdentifier))
+        ])
+    }
+
+    /// Methods that read no router, UI or receipt state. They answer on the
+    /// caller's executor so a cheap acknowledgement never queues behind a slow
+    /// main-thread handler. Same payloads as the `dispatchCore` switch.
+    nonisolated static func pureAcknowledgement(
+        _ method: String,
+        id: JSONRPCID?
+    ) -> JSONRPCResponse? {
+        switch method {
+        case "system.ping":
+            pureAcknowledgementWillRunForTesting?()
+            return .init(id: id, result: pingResult())
+        case "system.identify":
+            pureAcknowledgementWillRunForTesting?()
+            return .init(id: id, result: identifyResult())
+        default:
+            return nil
+        }
+    }
+
     /// Local same-user IPC entry point. This path intentionally shares the
     /// AppCommandRouter domain handlers without fabricating remote transport
     /// identity or durable transport receipts. Network servers must call the
@@ -1923,19 +1976,27 @@ public final class JSONRPCDispatcher {
     /// Explicit checkpoint-list v1 is HTTP-only; production Unix tags transport
     /// via `dispatchUnixSocket`. Unit tests keep the default `.localTest`
     /// transport so local harnesses can exercise v1 without HTTP framing.
-    public func dispatchLocalIPC(_ req: JSONRPCRequest) async -> JSONRPCResponse {
-        await dispatchCore(req)
+    public nonisolated func dispatchLocalIPC(_ req: JSONRPCRequest) async -> JSONRPCResponse {
+        if let acknowledgement = Self.pureAcknowledgement(req.method, id: req.id) { return acknowledgement }
+        return await dispatchCore(req)
     }
 
     /// Production Unix-domain socket entry. Legacy checkpoint list retains
     /// prior behavior; explicit response_version 1 is refused before work.
-    public func dispatchUnixSocket(_ req: JSONRPCRequest) async -> JSONRPCResponse {
-        await Self.$rpcWireTransport.withValue(.unix) {
-            await dispatchManagedHostUnix(req)
+    public nonisolated func dispatchUnixSocket(_ req: JSONRPCRequest) async -> JSONRPCResponse {
+        if let acknowledgement = Self.pureAcknowledgement(req.method, id: req.id) { return acknowledgement }
+        return await Self.$rpcWireTransport.withValue(.unix) {
+            await self.dispatchManagedHostUnix(req)
         }
     }
 
-    private func dispatchManagedHostUnix(_ req: JSONRPCRequest) async -> JSONRPCResponse {
+    /// `admittedTitioThread` is set only by `rc_host_batch` for the thread it
+    /// already proved is Titio, so items skip that one duplicate store lookup.
+    /// Per-item run and permission admission still runs for every call.
+    private func dispatchManagedHostUnix(
+        _ req: JSONRPCRequest,
+        admittedTitioThread: AgentThreadID? = nil
+    ) async -> JSONRPCResponse {
         let params = req.params ?? [:]
         if req.method == "bot.context.grant" || req.method == "bot.context.revoke" {
             return .init(id: req.id, error: JSONRPCError(code: -32098, message: "Bot context grants require an authenticated paired connection or native UI."))
@@ -1983,7 +2044,7 @@ public final class JSONRPCDispatcher {
             return .init(id: req.id, error: Self.mapDomainError(error, method: req.method))
         }
         if req.method == RemoteCodeHostCatalog.hostCallRPC {
-            return await dispatchTitioHostCall(req)
+            return await dispatchTitioHostCall(req, admittedTitioThread: admittedTitioThread)
         }
         if req.method == RemoteCodeHostCatalog.hostBatchRPC {
             return await dispatchTitioHostBatch(req)
@@ -1999,7 +2060,7 @@ public final class JSONRPCDispatcher {
                     return .init(id: req.id, error: Self.mapDomainError(error, method: req.method))
                 }
                 if isPeerReceiptStatus {
-                    return commandReceiptStatus(
+                    return await commandReceiptStatus(
                         req,
                         context: context,
                         allowedMethods: Self.managedPeerReceiptMethods,
@@ -2107,16 +2168,11 @@ public final class JSONRPCDispatcher {
                 child["client_request_id"] = .string(operation)
                 requests.append(.init(jsonrpc: "2.0", id: .number(index), method: RemoteCodeHostCatalog.hostCallRPC, params: child))
             }
-            var results: [JSONValue] = []
-            for (index, request) in requests.enumerated() {
-                // Reauthenticate every step: a previous action may stop this run
-                // or revoke its permission. Never inherit an earlier admission.
-                let response: JSONRPCResponse
-                if Task.isCancelled {
-                    response = .init(id: request.id, error: JSONRPCError(code: -32800, message: "Batch cancelled before this call started."))
-                } else {
-                    response = await dispatchManagedHostUnix(request)
-                }
+            var results: [JSONValue?] = Array(repeating: nil, count: requests.count)
+            var pendingReads: [(index: Int, request: JSONRPCRequest)] = []
+
+            func appendResult(_ index: Int, _ response: JSONRPCResponse) {
+                let request = requests[index]
                 var result: [String: JSONValue] = [
                     "index": .number(Double(index)),
                     "method": request.params?["method"] ?? .null,
@@ -2124,9 +2180,55 @@ public final class JSONRPCDispatcher {
                 ]
                 if let error = response.error { result["error"] = encode(error) }
                 else { result["result"] = response.result ?? .null }
-                results.append(.object(result))
+                results[index] = .object(result)
             }
-            return .init(id: req.id, result: .object(["results": .array(results)]))
+
+            func cancelledResponse(_ request: JSONRPCRequest) -> JSONRPCResponse {
+                .init(id: request.id, error: JSONRPCError(code: -32800, message: "Batch cancelled before this call started."))
+            }
+
+            // Reads without side effects overlap; results keep request order.
+            func flushReads() async {
+                guard !pendingReads.isEmpty else { return }
+                let batch = pendingReads
+                pendingReads = []
+                let responses = await Self.concurrentlyIndexed(
+                    count: batch.count,
+                    limit: Self.maxConcurrentBatchReads
+                ) { [self, batch] offset in
+                    await self.dispatchManagedHostUnix(
+                        batch[offset].request,
+                        admittedTitioThread: thread
+                    )
+                }
+                for (offset, item) in batch.enumerated() {
+                    appendResult(item.index, responses[offset])
+                }
+            }
+
+            for (index, request) in requests.enumerated() {
+                // Reauthenticate every step: a previous action may stop this run
+                // or revoke its permission. Never inherit an earlier admission.
+                // A mutation is a barrier, so every read still observes the
+                // earlier mutations in stated order.
+                let response: JSONRPCResponse
+                if Task.isCancelled {
+                    await flushReads()
+                    response = cancelledResponse(request)
+                } else if Self.independentReads.contains(request.params?["method"]?.stringValue ?? "") {
+                    pendingReads.append((index, request))
+                    if pendingReads.count >= Self.maxConcurrentBatchReads {
+                        await flushReads()
+                    }
+                    continue
+                } else {
+                    await flushReads()
+                    response = await dispatchManagedHostUnix(request, admittedTitioThread: thread)
+                }
+                appendResult(index, response)
+            }
+            await flushReads()
+            return .init(id: req.id, result: .object(["results": .array(results.map { $0 ?? .null })]))
         } catch let error as JSONRPCError {
             return .init(id: req.id, error: error)
         } catch {
@@ -2137,7 +2239,10 @@ public final class JSONRPCDispatcher {
     /// `host.call` lets Titio run any RemoteCode RPC the app UI or a paired
     /// device can, through the same paired-device mutation path (receipts, host
     /// binding, events). Mutations require fullAccess; known reads do not.
-    private func dispatchTitioHostCall(_ req: JSONRPCRequest) async -> JSONRPCResponse {
+    private func dispatchTitioHostCall(
+        _ req: JSONRPCRequest,
+        admittedTitioThread: AgentThreadID? = nil
+    ) async -> JSONRPCResponse {
         let params = req.params ?? [:]
         guard let threadUUID = params["thread_id"]?.stringValue.flatMap(UUID.init),
               let runUUID = params["run_id"]?.stringValue.flatMap(UUID.init),
@@ -2147,8 +2252,10 @@ public final class JSONRPCDispatcher {
         }
         let threadID = AgentThreadID(threadUUID)
         do {
-            guard try router.managedHostCallerIsTitio(threadID: threadID) else {
-                return .init(id: req.id, error: JSONRPCError(code: -32098, message: "rc_host_call is available only to Titio."))
+            if admittedTitioThread != threadID {
+                guard try router.managedHostCallerIsTitio(threadID: threadID) else {
+                    return .init(id: req.id, error: JSONRPCError(code: -32098, message: "rc_host_call is available only to Titio."))
+                }
             }
             guard Self.titioHostCallAdmits(method) else {
                 return .init(id: req.id, error: JSONRPCError(code: -32602, message: "rc_host_call cannot run \(method)."))
@@ -2267,32 +2374,34 @@ public final class JSONRPCDispatcher {
     }
 
     /// Production HTTP JSON-RPC entry (legacy + explicit v1 checkpoint list).
-    public func dispatchHTTP(
+    public nonisolated func dispatchHTTP(
         _ req: JSONRPCRequest,
         mutationContext: MutationRequestContext?
     ) async -> JSONRPCResponse {
-        await Self.$rpcWireTransport.withValue(.http) {
-            await dispatch(req, mutationContext: mutationContext)
+        if let acknowledgement = Self.pureAcknowledgement(req.method, id: req.id) { return acknowledgement }
+        return await Self.$rpcWireTransport.withValue(.http) {
+            await self.dispatch(req, mutationContext: mutationContext)
         }
     }
 
     /// Backward-compatible local/test entry point. Production TCP/HTTP code
     /// must never use this context-free overload.
-    public func dispatch(_ req: JSONRPCRequest) async -> JSONRPCResponse {
+    public nonisolated func dispatch(_ req: JSONRPCRequest) async -> JSONRPCResponse {
         await dispatchLocalIPC(req)
     }
 
-    public func dispatch(
+    public nonisolated func dispatch(
         _ req: JSONRPCRequest,
         mutationContext: MutationRequestContext?
     ) async -> JSONRPCResponse {
+        if let acknowledgement = Self.pureAcknowledgement(req.method, id: req.id) { return acknowledgement }
         if Self.managedProviderSocketMethods.contains(req.method),
            !Self.managedProviderSocketAuthenticated {
             return .init(id: req.id, error: .methodNotFound)
         }
         guard let mutationContext else { return await dispatchCore(req) }
         if req.method == "command.receipt.status" {
-            return commandReceiptStatus(
+            return await commandReceiptStatus(
                 req,
                 context: mutationContext,
                 allowedMethods: Self.hostMutationMethods
@@ -2352,7 +2461,7 @@ public final class JSONRPCDispatcher {
         }
         let paramsHash: String
         do {
-            paramsHash = try HostMutationContract.paramsHash(method: req.method, params)
+            paramsHash = try await HostMutationContract.paramsHash(method: req.method, params)
         } catch {
             return .init(id: req.id, error: .invalidParams)
         }
@@ -2408,7 +2517,7 @@ public final class JSONRPCDispatcher {
         // receipt already exists so committed/unknown/in-progress replay paths
         // remain unchanged.
         if req.method == "workspace.select",
-           let domainRejection = workspaceSelectAbsenceRejectionBeforeClaim(
+           let domainRejection = await workspaceSelectAbsenceRejectionBeforeClaim(
             id: req.id,
             businessParams: businessParams,
             clientRequestId: clientRequestId,
@@ -2743,15 +2852,25 @@ public final class JSONRPCDispatcher {
         businessParams: [String: JSONValue],
         clientRequestId: String,
         ownerFingerprint: String
-    ) -> JSONRPCResponse? {
-        if let receiptRouter = router as? CommandReceiptStateRouting,
-           let status = try? receiptRouter.commandReceiptStatus(
-            method: "workspace.select",
-            clientRequestId: clientRequestId,
-            ownerFingerprint: ownerFingerprint
-           ),
-           status != .absent {
-            return nil
+    ) async -> JSONRPCResponse? {
+        if let receiptRouter = router as? CommandReceiptStateRouting {
+            let status: CommandReceiptStatusResult?
+            if let writer = receiptRouter.commandReceiptOffMainWriter {
+                status = try? await writer.status(
+                    method: "workspace.select",
+                    clientRequestId: clientRequestId,
+                    ownerFingerprint: ownerFingerprint
+                )
+            } else {
+                status = try? receiptRouter.commandReceiptStatus(
+                    method: "workspace.select",
+                    clientRequestId: clientRequestId,
+                    ownerFingerprint: ownerFingerprint
+                )
+            }
+            if let status, status != .absent {
+                return nil
+            }
         }
         guard let wid = businessParams["id"]?.stringValue
             .flatMap(UUID.init)
@@ -2803,7 +2922,7 @@ public final class JSONRPCDispatcher {
         allowedMethods: Set<String>,
         includeCommittedResult: Bool = false,
         peerIdentity: [String: JSONValue]? = nil
-    ) -> JSONRPCResponse {
+    ) async -> JSONRPCResponse {
         let params = req.params ?? [:]
         guard let clientRequestId = mutationIdentity(params: params, context: context),
               let method = params["method"]?.stringValue,
@@ -2813,11 +2932,19 @@ public final class JSONRPCDispatcher {
         }
         let status: CommandReceiptStatusResult
         do {
-            status = try receiptRouter.commandReceiptStatus(
-                method: method,
-                clientRequestId: clientRequestId,
-                ownerFingerprint: context.ownerFingerprint
-            )
+            if let writer = receiptRouter.commandReceiptOffMainWriter {
+                status = try await writer.status(
+                    method: method,
+                    clientRequestId: clientRequestId,
+                    ownerFingerprint: context.ownerFingerprint
+                )
+            } else {
+                status = try receiptRouter.commandReceiptStatus(
+                    method: method,
+                    clientRequestId: clientRequestId,
+                    ownerFingerprint: context.ownerFingerprint
+                )
+            }
         } catch {
             return receiptFailure(
                 id: req.id,
@@ -3034,7 +3161,7 @@ public final class JSONRPCDispatcher {
                 }
                 return .init(id: id, result: .array(results))
             case "system.ping":
-                return .init(id: id, result: .object(["pong": .bool(true), "ts": .number(Date().timeIntervalSince1970)]))
+                return .init(id: id, result: Self.pingResult())
             case ClientPerfReport.method:
                 // Paired phones only: HTTP/WS carry the bearer-verified identity;
                 // local IPC and the Unix socket have none. Writes only the log.
@@ -3129,10 +3256,7 @@ public final class JSONRPCDispatcher {
                     "git": .object(["read_only": .bool(false)])
                 ]))
             case "system.identify":
-                return .init(id: id, result: .object([
-                    "app": .string("remotecode"),
-                    "pid": .number(Double(ProcessInfo.processInfo.processIdentifier))
-                ]))
+                return .init(id: id, result: Self.identifyResult())
             case "events.recent":
                 let sinceSeq = params["since_seq"]?.intValue.map(Int64.init) ?? 0
                 let maxBytes = params["max_bytes"]?.intValue
@@ -5155,7 +5279,7 @@ public final class JSONRPCDispatcher {
             case "git.checkout":
                 guard let wid = params["workspace_id"]?.stringValue.flatMap(UUID.init).map(WorkspaceID.init),
                       let branch = params["branch"]?.stringValue else { throw JSONRPCError.invalidParams }
-                return try await serializedGitMutation { [self] in
+                return try await serializedGitMutation(workspace: wid) { [self] in
                     let r = try await router.gitCheckout(workspace: wid, branch: branch)
                     EventBus.shared.publish(kind: .gitCheckout, payload: .object(["workspace_id": .string(wid.value.uuidString), "branch": .string(branch), "ok": .bool(r.ok)]))
                     return .init(id: id, result: encode(r))
@@ -5163,7 +5287,7 @@ public final class JSONRPCDispatcher {
             case "git.create_branch":
                 guard let wid = params["workspace_id"]?.stringValue.flatMap(UUID.init).map(WorkspaceID.init),
                       let name = params["name"]?.stringValue else { throw JSONRPCError.invalidParams }
-                return try await serializedGitMutation { [self] in
+                return try await serializedGitMutation(workspace: wid) { [self] in
                     let r = try await router.gitCreateBranch(workspace: wid, name: name)
                     EventBus.shared.publish(kind: .gitBranchCreated, payload: .object(["workspace_id": .string(wid.value.uuidString), "name": .string(name), "ok": .bool(r.ok)]))
                     return .init(id: id, result: encode(r))
@@ -5173,7 +5297,7 @@ public final class JSONRPCDispatcher {
                       let message = params["message"]?.stringValue else { throw JSONRPCError.invalidParams }
                 let method = req.method
                 let receiptParams = params
-                return try await serializedGitMutation { [self] in
+                return try await serializedGitMutation(workspace: wid) { [self] in
                     // UX-010: idempotent commit — a retried request over a flaky
                     // link must not double-commit.
                     let receiptKey = receiptParams["client_request_id"]?.stringValue
@@ -5212,7 +5336,7 @@ public final class JSONRPCDispatcher {
                 guard let wid = params["workspace_id"]?.stringValue.flatMap(UUID.init).map(WorkspaceID.init) else { throw JSONRPCError.invalidParams }
                 let method = req.method
                 let receiptParams = params
-                return try await serializedGitMutation { [self] in
+                return try await serializedGitMutation(workspace: wid) { [self] in
                     // UX-010: idempotent push — a retried request must not push
                     // twice.
                     let receiptKey = receiptParams["client_request_id"]?.stringValue
@@ -5235,7 +5359,7 @@ public final class JSONRPCDispatcher {
             case "git.fetch", "git.pull":
                 guard let wid = params["workspace_id"]?.stringValue.flatMap(UUID.init).map(WorkspaceID.init) else { throw JSONRPCError.invalidParams }
                 let pull = req.method == "git.pull"
-                return try await serializedGitMutation { [self] in
+                return try await serializedGitMutation(workspace: wid) { [self] in
                     let r = pull
                         ? try await router.gitPull(workspace: wid)
                         : try await router.gitFetch(workspace: wid)
@@ -5255,7 +5379,7 @@ public final class JSONRPCDispatcher {
             case "git.deliver":
                 guard let wid = params["workspace_id"]?.stringValue.flatMap(UUID.init).map(WorkspaceID.init) else { throw JSONRPCError.invalidParams }
                 let copy = gitDeliveryCopy(from: params)
-                return try await serializedGitMutation { [self] in
+                return try await serializedGitMutation(workspace: wid) { [self] in
                     let destination = try withSuppressedLayoutEvents {
                         try router.ensureGitSurface(workspace: wid)
                     }
@@ -5891,11 +6015,22 @@ public final class JSONRPCDispatcher {
     ]
 
     // Snapshot sessions, file grants, nested containers and receipt reads remain ordered.
-    private nonisolated static let independentReads: Set<String> = [
-        "system.ping", "system.capabilities", "workspace.list", "agent.thread.list", "agent.message.list",
-        "agent.message.get", "agent.message.queue.list", "agent.pending_callbacks.list", "agent.plan.notes.get",
-        "agent.account.usage.get", "notification.list", "bot.list", "bot.get", "bot.context.list"
+    private nonisolated static let orderedBatchMethods: Set<String> = [
+        "rpc.batch",
+        "sync.snapshot", "sync.snapshot.begin", "sync.snapshot.chunk", "sync.snapshot.commit",
+        "mirror.snapshot",
+        "command.receipt.status", "bot.receipt.status", "bot.peer.receipt.status",
+        "ssh.files.local.list", "ssh.files.remote.list",
     ]
+
+    /// Every vetted read-only method except the ordered sessions above runs
+    /// concurrently; results are still assembled by request index.
+    private nonisolated static let independentReads: Set<String> =
+        readOnlyBatchMethods.subtracting(orderedBatchMethods)
+
+    /// In-flight ceiling for independent reads. Scales with the batch instead of
+    /// the old fixed 4 so the whole read-only set actually overlaps.
+    nonisolated static let maxConcurrentBatchReads = 8
 
     nonisolated static func orderedBatch<Value: Sendable>(_ methods: [String],
         perform: @escaping @Sendable (Int) async -> Value) async -> [Value] {
@@ -5904,17 +6039,33 @@ public final class JSONRPCDispatcher {
             for index in methods.indices { ordered.append(await perform(index)) }
             return ordered
         }
+        return await concurrentlyIndexed(
+            count: methods.count,
+            limit: maxConcurrentBatchReads,
+            perform: perform
+        )
+    }
+
+    /// Runs `perform` for `0..<count` with at most `limit` in flight and returns
+    /// the values in index order.
+    nonisolated static func concurrentlyIndexed<Value: Sendable>(
+        count: Int,
+        limit: Int,
+        perform: @escaping @Sendable (Int) async -> Value
+    ) async -> [Value] {
+        guard count > 0 else { return [] }
+        let cap = max(1, min(limit, count))
         return await withTaskGroup(of: (Int, Value).self) { group in
-            var results = [Value?](repeating: nil, count: methods.count)
+            var results = [Value?](repeating: nil, count: count)
             var next = 0
-            while next < min(4, methods.count) {
+            while next < cap {
                 let index = next
                 group.addTask { (index, await perform(index)) }
                 next += 1
             }
             for await (index, value) in group {
                 results[index] = value
-                if next < methods.count {
+                if next < count {
                     let index = next
                     group.addTask { (index, await perform(index)) }
                     next += 1
