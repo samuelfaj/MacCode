@@ -46,6 +46,9 @@ final class FsWorkspaceChangedContractTests: XCTestCase {
             }
         }
         try await work()
+        // Production fans subscriber callbacks out on the bus's own lane; drain
+        // it so the capture includes what this body published.
+        EventBus.shared.flushFanout()
         EventBus.shared.unsubscribe(id)
         return captured
     }

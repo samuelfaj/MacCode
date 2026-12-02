@@ -736,6 +736,34 @@ struct KnownConnectionEventFrame: Equatable, Sendable {
     let connectionId: String
     let hostId: String
     let bootEpoch: UInt64
+    /// Exact wire size, walked once here instead of on every admission check.
+    /// Batcher and outbound-queue admission run on the EventBus fan-out lane
+    /// once per subscriber per event and must not re-walk the payload.
+    let encodedByteCount: Int
+
+    init(
+        event: EventBus.KnownEvent,
+        connectionId: String,
+        hostId: String,
+        bootEpoch: UInt64
+    ) {
+        self.event = event
+        self.connectionId = connectionId
+        self.hostId = hostId
+        self.bootEpoch = bootEpoch
+        self.encodedByteCount = ConnectionEventFrame(
+            protocolVersion: ConnectionTransportFrame.protocolVersion,
+            type: "event",
+            connectionId: connectionId,
+            hostId: hostId,
+            bootEpoch: bootEpoch,
+            sequence: event.seq,
+            eventId: "\(bootEpoch):\(event.seq)",
+            occurredAtEpochMs: Int64(event.ts * 1_000),
+            kind: event.kind.rawValue,
+            payload: .object(event.payload)
+        ).encodedByteCount
+    }
 
     var wireFrame: ConnectionEventFrame {
         ConnectionEventFrame(
@@ -751,8 +779,6 @@ struct KnownConnectionEventFrame: Equatable, Sendable {
             payload: .object(event.payload)
         )
     }
-
-    var encodedByteCount: Int { wireFrame.encodedByteCount }
 
     func replacingPayload(_ payload: [String: JSONValue]) -> KnownConnectionEventFrame {
         KnownConnectionEventFrame(
@@ -805,10 +831,47 @@ enum ConnectionTransportFrame: Equatable, Sendable {
         pattern: #"[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+"#
     )
     // PERF: WS heartbeats/events and client frames encode/decode continuously.
-    // Reuse codecs under a short lock (JSONEncoder/JSONDecoder are not thread-safe).
-    private static let codecLock = NSLock()
-    private static let sharedEncoder = JSONEncoder()
+    // Decoding keeps one shared decoder under a lock (JSONDecoder is not
+    // thread-safe). Encoding is per-thread so a large event encoded for one
+    // connection cannot block another connection's frames.
+    private static let decoderLock = NSLock()
     private static let sharedDecoder = JSONDecoder()
+    private static let encoderThreadKey = "io.remotecode.ConnectionTransportFrame.encoder"
+
+    private final class FrameEncoderBox: @unchecked Sendable {
+        let encoder = JSONEncoder()
+    }
+
+    private static func frameEncoder() -> JSONEncoder {
+        if let box = Thread.current.threadDictionary[encoderThreadKey] as? FrameEncoderBox {
+            return box.encoder
+        }
+        let box = FrameEncoderBox()
+        Thread.current.threadDictionary[encoderThreadKey] = box
+        return box.encoder
+    }
+
+#if DEBUG
+    /// Test seam: runs once at the start of the next encode of a frame for the
+    /// listed connection, so a concurrent encode for another connection cannot
+    /// consume it.
+    nonisolated(unsafe) static var encodeProbeForTesting: (connectionId: String, run: () -> Void)?
+
+    /// Connection this frame belongs to.
+    var connectionIdForTesting: String {
+        switch self {
+        case .welcome(let frame): return frame.connectionId
+        case .heartbeat(let frame): return frame.connectionId
+        case .closing(let frame): return frame.connectionId
+        case .error(let frame): return frame.connectionId
+        case .event(let frame): return frame.connectionId
+        case .baselineRequired(let frame): return frame.connectionId
+        case .snapshot(let frame): return frame.connectionId
+        case .streamGap(let frame): return frame.connectionId
+        case .replayComplete(let frame): return frame.connectionId
+        }
+    }
+#endif
 
     case welcome(ConnectionWelcomeFrame)
     case heartbeat(ConnectionHeartbeatFrame)
@@ -822,19 +885,24 @@ enum ConnectionTransportFrame: Equatable, Sendable {
     case replayComplete(ConnectionReplayCompleteFrame)
 
     func encoded() throws -> Data {
-        Self.codecLock.lock()
-        defer { Self.codecLock.unlock() }
+#if DEBUG
+        if let probe = Self.encodeProbeForTesting, probe.connectionId == connectionIdForTesting {
+            Self.encodeProbeForTesting = nil
+            probe.run()
+        }
+#endif
+        let encoder = Self.frameEncoder()
         let data: Data
         switch self {
-        case .welcome(let frame): try Self.validate(frame); data = try Self.sharedEncoder.encode(frame)
-        case .heartbeat(let frame): try Self.validate(frame); data = try Self.sharedEncoder.encode(frame)
-        case .closing(let frame): try Self.validate(frame); data = try Self.sharedEncoder.encode(frame)
-        case .error(let frame): try Self.validate(frame); data = try Self.sharedEncoder.encode(frame)
-        case .event(let frame): try Self.validate(frame); data = try Self.sharedEncoder.encode(frame)
-        case .baselineRequired(let frame): try Self.validate(frame); data = try Self.sharedEncoder.encode(frame)
-        case .snapshot(let frame): try Self.validate(frame); data = try Self.sharedEncoder.encode(frame)
-        case .streamGap(let frame): try Self.validate(frame); data = try Self.sharedEncoder.encode(frame)
-        case .replayComplete(let frame): try Self.validate(frame); data = try Self.sharedEncoder.encode(frame)
+        case .welcome(let frame): try Self.validate(frame); data = try encoder.encode(frame)
+        case .heartbeat(let frame): try Self.validate(frame); data = try encoder.encode(frame)
+        case .closing(let frame): try Self.validate(frame); data = try encoder.encode(frame)
+        case .error(let frame): try Self.validate(frame); data = try encoder.encode(frame)
+        case .event(let frame): try Self.validate(frame); data = try encoder.encode(frame)
+        case .baselineRequired(let frame): try Self.validate(frame); data = try encoder.encode(frame)
+        case .snapshot(let frame): try Self.validate(frame); data = try encoder.encode(frame)
+        case .streamGap(let frame): try Self.validate(frame); data = try encoder.encode(frame)
+        case .replayComplete(let frame): try Self.validate(frame); data = try encoder.encode(frame)
         }
         guard data.count <= Self.maximumEncodedBytes else {
             throw ConnectionProtocolFailure.frameTooLarge
@@ -937,8 +1005,8 @@ enum ConnectionTransportFrame: Equatable, Sendable {
             throw ConnectionProtocolFailure.invalidFrame
         }
 
-        codecLock.lock()
-        defer { codecLock.unlock() }
+        decoderLock.lock()
+        defer { decoderLock.unlock() }
         do {
             switch type {
             case "welcome":

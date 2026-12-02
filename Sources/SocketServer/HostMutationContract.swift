@@ -1009,9 +1009,10 @@ extension CommandReceiptStateRouting {
 /// Durable receipt store that is safe to use off MainActor (C6).
 ///
 /// `claim` and `commit` resume when their transaction has landed.
-/// `finalizeTransaction` only builds the receipt + event transaction; the
-/// caller hands it to `EventBus.enqueuePersistedCommit`, which runs it exactly
-/// once on the delivery lane with the reserved sequence floor.
+/// `prepareFinalizeTransaction` encodes the result and event payloads before it
+/// returns and only builds the receipt + event transaction; the caller hands
+/// that to `EventBus.enqueuePersistedCommit`, which runs it exactly once on the
+/// delivery lane with the reserved sequence floor.
 public protocol CommandReceiptOffMainWriting: Sendable {
     func claim(
         method: String,
@@ -1026,12 +1027,12 @@ public protocol CommandReceiptOffMainWriting: Sendable {
         paramsHash: String,
         result: JSONValue
     ) async throws
-    func finalizeTransaction(
+    func prepareFinalizeTransaction(
         method: String,
         clientRequestId: String,
         ownerFingerprint: String,
         paramsHash: String,
         result: JSONValue,
         events: [EventBus.MutationEventIntent]
-    ) -> @Sendable (_ minimumEventSequence: Int64) throws -> [EventBus.Event]
+    ) async throws -> @Sendable (_ minimumEventSequence: Int64) throws -> [EventBus.Event]
 }
