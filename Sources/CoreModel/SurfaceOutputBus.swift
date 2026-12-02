@@ -137,6 +137,24 @@ public final class SurfaceOutputBus: @unchecked Sendable {
         }
     }
 
+    /// Asynchronous `flushNow` for callers that share an executor with the rest
+    /// of the app (the MainActor RPC dispatcher). The flush, the sink's base64
+    /// encode and the EventBus fanout run on the bus queue; the caller resumes
+    /// only after the frame was published, so a `currentSequence` read taken
+    /// after the await still observes the flush's ordering.
+    public func flushNowAsync(_ surfaceId: SurfaceID) async {
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            flush(surfaceId)
+            return
+        }
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.flush(surfaceId)
+                continuation.resume()
+            }
+        }
+    }
+
     private func scheduleFlush() {
         guard !flushScheduled else { return }
         flushScheduled = true
