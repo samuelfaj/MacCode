@@ -2694,11 +2694,16 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 )
                 preparedWorkspaceID = current.workspaceID
                 preparedCwd = currentCwd
-                if let candidateRuntime = preparedRuntime,
-                   !(await candidateRuntime.suspendIfOwnedAndAliveAsync()) {
-                    await discardPreparedRuntime(candidateRuntime)
-                    preparedRuntime = nil
-                    recoveryAttempt += 1
+                if let candidateRuntime = preparedRuntime {
+                    guard await candidateRuntime.suspendIfOwnedAndAliveAsync() else {
+                        await discardPreparedRuntime(candidateRuntime)
+                        preparedRuntime = nil
+                        recoveryAttempt += 1
+                        continue
+                    }
+                    // The await releases the MainActor; close/move/rename may
+                    // have landed. Re-read registry and layout at loop top
+                    // before the stale `current`/`oldRuntime` are used.
                     continue
                 }
             }

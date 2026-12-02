@@ -666,7 +666,9 @@ enum TerminalPTYProcessRuntime {
         var nextStopRetry = DispatchTime.now().uptimeNanoseconds + 10_000_000
         while DispatchTime.now().uptimeNanoseconds < deadline {
             let outcome: ChildSuspensionResult? = childReapQueue.sync {
-                if case .snapshot(_, let status) = readProcessStatus(pid), status == UInt32(SSTOP) {
+                if case .snapshot(let parentPID, let status) = readProcessStatus(pid),
+                   parentPID == UInt32(getpid()),
+                   status == UInt32(SSTOP) {
                     return .suspended
                 }
 
@@ -705,8 +707,9 @@ enum TerminalPTYProcessRuntime {
                 if now >= nextStopRetry {
                     // Signal generation can precede observable delivery. Reassert
                     // it at a low bounded cadence until the owned child is proven
-                    // stopped; the WNOWAIT proof keeps this PID unreusable, and
-                    // this block observed no ECHILD above.
+                    // stopped. The snapshot above must report this process as
+                    // parent, and this block observed no ECHILD, so a reused PID
+                    // cannot receive the signal.
                     guard Darwin.kill(pid, SIGSTOP) == 0 else { return .failed }
                     nextStopRetry = now + 10_000_000
                 }
