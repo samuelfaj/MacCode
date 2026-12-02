@@ -39,6 +39,9 @@ public struct WorkspaceFileService: Sendable {
         guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDir), isDir.boolValue else {
             throw JSONRPCError(code: -32602, message: "not a directory", data: .string(directory.path))
         }
+        // The root's canonical path is resolved once per listing; each entry's
+        // canonical path rides along with the resource values it already fetches.
+        let rootCanonical = canonicalPath(rootURL)
         // Prefer name-only listing that skips stat on network-mount children of a
         // local parent (home workspaces + OrbStack NFS must not force TCC prompts).
         let listed = try HostSafeDirectoryListing.list(path: directory.path)
@@ -48,9 +51,13 @@ public struct WorkspaceFileService: Sendable {
             if !entry.isNetworkVolume {
                 values = try? child.resourceValues(forKeys: [
                     .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey,
+                    .canonicalPathKey,
                 ])
             }
-            return (entry.isDirectory, entry.name, .object(entryJSON(root: rootURL, url: child, values: values)))
+            return (entry.isDirectory, entry.name, .object(entryJSON(
+                root: rootURL, rootCanonical: rootCanonical, url: child,
+                urlCanonical: values?.canonicalPath ?? entry.path, values: values
+            )))
         }
         .sorted { lhs, rhs in
             if lhs.0 != rhs.0 { return lhs.0 && !rhs.0 }
@@ -60,7 +67,7 @@ public struct WorkspaceFileService: Sendable {
         return .object([
             "root": .string(rootURL.path),
             "path": .string(directory.path),
-            "relative_path": .string(relativePath(root: rootURL, url: directory)),
+            "relative_path": .string(relativePath(root: rootURL, rootCanonical: rootCanonical, url: directory)),
             "parent_path": parentPath(root: rootURL, url: directory).map { .string($0) } ?? .null,
             "entries": .array(entries)
         ])
@@ -266,6 +273,18 @@ public struct WorkspaceFileService: Sendable {
         try resolve(root: safeRoot(root), path: path, mustExist: mustExist).path
     }
 
+    /// Resolve an existing file's relative path without opening or reading it.
+    /// Opening a tab only needs the path and title, not the bytes.
+    public func relativePathOfExistingFile(root: String, path: String) throws -> String {
+        let rootURL = try safeRoot(root)
+        let file = try resolve(root: rootURL, path: path, mustExist: true)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: file.path, isDirectory: &isDir), !isDir.boolValue else {
+            throw JSONRPCError(code: -32602, message: "not a file", data: .string(file.path))
+        }
+        return relativePath(root: rootURL, url: file)
+    }
+
     private func classify(root: URL, path: String) throws -> FileIdentity {
         let file = try resolve(root: root, path: path, mustExist: true)
         let fm = FileManager.default
@@ -430,7 +449,13 @@ public struct WorkspaceFileService: Sendable {
         )
     }
 
-    private func entryJSON(root: URL, url: URL, values: URLResourceValues? = nil) -> [String: JSONValue] {
+    private func entryJSON(
+        root: URL,
+        rootCanonical: String? = nil,
+        url: URL,
+        urlCanonical: String? = nil,
+        values: URLResourceValues? = nil
+    ) -> [String: JSONValue] {
         let resourceValues: URLResourceValues?
         if let values {
             resourceValues = values
@@ -463,7 +488,7 @@ public struct WorkspaceFileService: Sendable {
         return [
             "name": .string(url.lastPathComponent),
             "path": .string(url.path),
-            "relative_path": .string(relativePath(root: root, url: url)),
+            "relative_path": .string(relativePath(root: root, rootCanonical: rootCanonical, url: url, urlCanonical: urlCanonical ?? resourceValues?.canonicalPath)),
             "type": .string(isDirectory ? "directory" : "file"),
             "ext": .string(ext),
             "size": .number(Double(identity.size)),
@@ -480,17 +505,18 @@ public struct WorkspaceFileService: Sendable {
         return try handle.read(upToCount: WorkspaceFileLimits.sampleBytes) ?? Data()
     }
 
-    private func relativePath(root: URL, url: URL) -> String {
-        let rootPath = canonicalPath(root)
-        let urlPath = canonicalPath(url)
+    private func relativePath(root: URL, rootCanonical: String? = nil, url: URL, urlCanonical: String? = nil) -> String {
+        let rootPath = rootCanonical ?? canonicalPath(root)
+        let urlPath = urlCanonical ?? canonicalPath(url)
         guard urlPath != rootPath else { return "" }
         guard urlPath.hasPrefix(rootPath + "/") else { return String(url.path.dropFirst(root.path.count + 1)) }
         return String(urlPath.dropFirst(rootPath.count + 1))
     }
 
     private func parentPath(root: URL, url: URL) -> String? {
-        guard canonicalPath(url) != canonicalPath(root) else { return nil }
-        return relativePath(root: root, url: url.deletingLastPathComponent())
+        let rootCanonical = canonicalPath(root)
+        guard canonicalPath(url) != rootCanonical else { return nil }
+        return relativePath(root: root, rootCanonical: rootCanonical, url: url.deletingLastPathComponent())
     }
 
     private func canonicalPath(_ url: URL) -> String {
@@ -565,6 +591,17 @@ public final class FileEditSessionStore: @unchecked Sendable {
     public func setClockForTests(_ clock: @escaping @Sendable () -> Date) {
         lock.lock(); defer { lock.unlock() }
         self.clock = clock
+    }
+
+    /// Test seam: runs after `save` snapshots the session and before it touches
+    /// the disk, while the store lock is released. Must not be set in production.
+    public var onSaveDiskWorkForTests: (@Sendable () -> Void)?
+
+    /// Test seam: whether the store lock is held right now, without blocking.
+    public func isLockHeldForTests() -> Bool {
+        guard lock.try() else { return true }
+        lock.unlock()
+        return false
     }
 
     private func currentTime() -> Date {
@@ -646,30 +683,45 @@ public final class FileEditSessionStore: @unchecked Sendable {
     }
 
     public func save(sessionID: String) throws -> JSONValue {
+        // The disk read, hash, encode and atomic write run with the store lock
+        // released: holding it made every other edit session — and, because the
+        // router calls save on the MainActor, every request — wait on disk I/O.
         lock.lock()
-        var lockHeld = true
-        defer {
-            if lockHeld { lock.unlock() }
-        }
-        guard var session = sessions[sessionID] else {
+        guard let snapshot = sessions[sessionID] else {
+            lock.unlock()
             throw JSONRPCError(code: -32602, message: "edit session not found", data: .string(sessionID))
         }
-        let currentData = try readEditableFileData(path: session.path)
-        guard hash(currentData) == session.baseHash else {
-            let payload = sessionJSON(session, includeContent: true)
-            lockHeld = false
-            lock.unlock()
+        let saveHook = onSaveDiskWorkForTests
+        lock.unlock()
+
+        saveHook?()
+        let currentData = try readEditableFileData(path: snapshot.path)
+        guard hash(currentData) == snapshot.baseHash else {
+            let payload = sessionJSON(snapshot, includeContent: true)
             EventBus.shared.publish(kind: .filesEditConflict, payload: .object(payload.merging(["reason": .string("disk_changed")]) { _, new in new }))
             throw JSONRPCError(code: -32013, message: "disk changed", data: .object(payload))
         }
-        let data = encodeText(session.draftText, encoding: session.encoding)
-        try atomicWrite(data, to: URL(fileURLWithPath: session.path))
-        session.baseHash = hash(data)
+        let data = encodeText(snapshot.draftText, encoding: snapshot.encoding)
+        try atomicWrite(data, to: URL(fileURLWithPath: snapshot.path))
+        let writtenHash = hash(data)
+
+        lock.lock()
+        guard var session = sessions[sessionID] else {
+            lock.unlock()
+            throw JSONRPCError(code: -32602, message: "edit session not found", data: .string(sessionID))
+        }
+        // Revalidate the revision and base hash we saved before committing: a
+        // patch or a competing save may have landed while the lock was open.
+        guard session.draftRevision == snapshot.draftRevision, session.baseHash == snapshot.baseHash else {
+            let payload = sessionJSON(session, includeContent: true)
+            lock.unlock()
+            throw JSONRPCError(code: -32012, message: "draft revision conflict", data: .object(payload))
+        }
+        session.baseHash = writtenHash
         session.baseModifiedAt = (try? FileManager.default.attributesOfItem(atPath: session.path)[.modificationDate]) as? Date
         session.dirty = false
         sessions[sessionID] = session
         let payload = sessionJSON(session, includeContent: true).merging(["disk_hash": .string("sha256:\(session.baseHash)")]) { _, new in new }
-        lockHeld = false
         lock.unlock()
         EventBus.shared.publish(kind: .filesEditSaved, payload: .object(payload))
         return .object(payload)
@@ -943,4 +995,35 @@ private func atomicWrite(_ data: Data, to url: URL) throws {
     let tmp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
     try data.write(to: tmp, options: .atomic)
     _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
+}
+
+/// Serializes mutating workspace-file requests per workspace root now that they
+/// run off the main actor. Two creates/renames/deletes against the same root used
+/// to be ordered by the MainActor dispatcher; this keeps that order without
+/// keeping disk I/O on the actor. Reads never take the gate.
+public actor WorkspaceFileMutationGate {
+    public static let shared = WorkspaceFileMutationGate()
+
+    private var busy: Set<String> = []
+    private var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+
+    public init() {}
+
+    public func acquire(_ key: String) async {
+        if busy.contains(key) {
+            await withCheckedContinuation { waiters[key, default: []].append($0) }
+        } else {
+            busy.insert(key)
+        }
+    }
+
+    public func release(_ key: String) {
+        if var queue = waiters[key], !queue.isEmpty {
+            let next = queue.removeFirst()
+            waiters[key] = queue.isEmpty ? nil : queue
+            next.resume()
+        } else {
+            busy.remove(key)
+        }
+    }
 }

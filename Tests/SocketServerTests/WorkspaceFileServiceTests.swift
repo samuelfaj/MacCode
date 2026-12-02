@@ -31,6 +31,75 @@ final class WorkspaceFileServiceTests: XCTestCase {
                        "Files navigation must return workspace-relative parent paths so macOS and iOS do not navigate by absolute host paths")
     }
 
+    /// PERF: the listing resolves the root canonical path once and reuses each
+    /// entry's resource values; the wire paths must stay byte-identical.
+    func testListKeepsWorkspaceRelativePathsForNestedEntriesAndSymlinks() throws {
+        let nested = root.appendingPathComponent("pkg/src", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try "x".write(to: nested.appendingPathComponent("main.swift"), atomically: true, encoding: .utf8)
+        let outside = FileManager.default.temporaryDirectory
+            .appendingPathComponent("outside-\(UUID().uuidString).txt")
+        try "y".write(to: outside, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: outside) }
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("link.txt"),
+            withDestinationURL: outside
+        )
+
+        let listing = try service.list(root: root.path, path: nil)
+        let rels = try XCTUnwrap(listing.objectValue?["entries"]?.arrayValue).compactMap {
+            $0.objectValue?["relative_path"]?.stringValue
+        }
+        XCTAssertTrue(rels.contains("pkg"))
+        XCTAssertTrue(rels.contains("link.txt"), "a symlink row keeps its workspace-relative path")
+
+        let nestedListing = try service.list(root: root.path, path: "pkg/src")
+        XCTAssertEqual(nestedListing.objectValue?["relative_path"]?.stringValue, "pkg/src")
+        XCTAssertEqual(nestedListing.objectValue?["parent_path"]?.stringValue, "pkg")
+        let nestedEntries = try XCTUnwrap(nestedListing.objectValue?["entries"]?.arrayValue)
+        XCTAssertEqual(nestedEntries.first?.objectValue?["relative_path"]?.stringValue, "pkg/src/main.swift")
+    }
+
+    /// PERF: `save` used to hold the store lock across the file read, hash and
+    /// atomic write, so every other edit session waited on disk I/O.
+    func testSaveReleasesStoreLockBeforeTouchingDisk() throws {
+        try "hello".write(to: root.appendingPathComponent("lock.txt"), atomically: true, encoding: .utf8)
+        let store = FileEditSessionStore.shared
+        let surface = SurfaceID(), workspace = WorkspaceID()
+        let opened = try store.open(surfaceID: surface, workspaceID: workspace, root: root.path, path: "lock.txt")
+        let id = try XCTUnwrap(opened.objectValue?["session_id"]?.stringValue)
+        _ = try store.applyPatch(sessionID: id, baseDraftRevision: 1, rangeLocation: 0, rangeLength: 0, replacement: "x", deviceID: nil)
+        defer { store.onSaveDiskWorkForTests = nil }
+
+        final class Probe: @unchecked Sendable { var lockHeld = true }
+        let probe = Probe()
+        store.onSaveDiskWorkForTests = { [store] in probe.lockHeld = store.isLockHeldForTests() }
+        _ = try store.save(sessionID: id)
+
+        XCTAssertFalse(probe.lockHeld, "save must release the session lock before reading/hashing/writing")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("lock.txt"), encoding: .utf8), "xhello")
+    }
+
+    /// A draft that changed while `save` was doing disk work must be reported as
+    /// a conflict instead of being committed over the newer revision.
+    func testSaveRejectsDraftChangedWhileDiskWorkRan() throws {
+        try "hello".write(to: root.appendingPathComponent("cas.txt"), atomically: true, encoding: .utf8)
+        let store = FileEditSessionStore.shared
+        let surface = SurfaceID(), workspace = WorkspaceID()
+        let opened = try store.open(surfaceID: surface, workspaceID: workspace, root: root.path, path: "cas.txt")
+        let id = try XCTUnwrap(opened.objectValue?["session_id"]?.stringValue)
+        _ = try store.applyPatch(sessionID: id, baseDraftRevision: 1, rangeLocation: 0, rangeLength: 0, replacement: "a", deviceID: nil)
+        defer { store.onSaveDiskWorkForTests = nil }
+
+        store.onSaveDiskWorkForTests = { [store] in
+            _ = try? store.applyPatch(sessionID: id, baseDraftRevision: 2, rangeLocation: 0, rangeLength: 0, replacement: "b", deviceID: nil)
+        }
+        XCTAssertThrowsError(try store.save(sessionID: id)) { error in
+            XCTAssertEqual((error as? JSONRPCError)?.code, -32012,
+                           "a save whose draft revision moved must fail with a revision conflict")
+        }
+    }
+
     func testReopeningDocumentSharesUnsavedHostDraft() throws {
         try "let value = 1".write(to: root.appendingPathComponent("a.swift"), atomically: true, encoding: .utf8)
         let store = FileEditSessionStore.shared
