@@ -679,7 +679,7 @@ final class BotBrowserPlaywrightBridgeTests: XCTestCase {
         for _ in 0..<(BotBrowserSerialLanes.maximumLanes * 4) {
             lanes.sync(key: BotID().value.uuidString) {}
         }
-        XCTAssertGreaterThanOrEqual(lanes.laneCount, 1)
+        XCTAssertTrue(lanes.retainsLane(for: busy), "a busy lane must survive idle-lane eviction")
         let secondCallEntered = LockedFlag()
         DispatchQueue.global(qos: .utility).async {
             lanes.sync(key: busy) { secondCallEntered.value = true }

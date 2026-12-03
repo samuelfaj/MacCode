@@ -356,6 +356,9 @@ final class BotBrowserSerialLanes: @unchecked Sendable {
     /// Test seam: how many lanes the registry currently retains.
     var laneCount: Int { lock.withLock { lanes.count } }
 
+    /// Test seam: whether the registry still holds a lane for `key`.
+    func retainsLane(for key: String) -> Bool { lock.withLock { lanes[key] != nil } }
+
     func sync<T>(key: String, _ body: () throws -> T) rethrows -> T {
         let queue = begin(key: key)
         defer { end(key: key) }

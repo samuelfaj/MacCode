@@ -4813,8 +4813,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     /// `workspace_id` goes through `onVMWorkspaceExists`, which reads
     /// `AppContext.state` on the MainActor.
     /// Hooks must not touch MainActor-owned state: a write here runs on the
-    /// authority's lane, not on the MainActor. Both paths take the authority's
-    /// mutation turn, so a request keeps its arrival order across them.
+    /// authority's lane, not on the MainActor. Both paths, and the MainActor-only
+    /// paired mutations (`bot.conversation.*`, teams and groups), claim the
+    /// authority's mutation turn synchronously before they suspend, so a request
+    /// keeps its arrival order across executors.
     nonisolated static let pairedBotOffMainWritableMethods: Set<String> = [
         "bot.save",
         "bot.set_pinned",
@@ -4960,13 +4962,22 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                     data: .object(["domain": .string("bot_group"), "kind": .string("runtime_unavailable")])
                 ))
             }
-            return try await ctx.botTeamGroupService.dispatchRemote(method: method, params: params)
+            if BotTeamGroupService.readMethods.contains(method) {
+                return try await ctx.botTeamGroupService.dispatchRemote(method: method, params: params)
+            }
+            return try await withPairedBotMutationTurn {
+                try await ctx.botTeamGroupService.dispatchRemote(method: method, params: params)
+            }
         }
         if method == "bot.conversation.fork" {
-            return try await forkPairedBotConversation(params: params)
+            return try await withPairedBotMutationTurn {
+                try await forkPairedBotConversation(params: params)
+            }
         }
         if ["bot.conversation.set_pinned", "bot.conversation.rename", "bot.conversation.delete"].contains(method) {
-            return try await mutatePairedBotConversation(method: method, params: params)
+            return try await withPairedBotMutationTurn {
+                try await mutatePairedBotConversation(method: method, params: params)
+            }
         }
         let authority = try pairedBotAuthority()
         var foundation = Self.foundationObject(params)
@@ -5103,8 +5114,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         method: String,
         params: [String: Any]
     ) async throws -> JSONValue {
+        let ticket = authority.claimMutationTurn()
+        defer { authority.endMutationTurn() }
         do {
-            let result = try await authority.dispatchOffMain(method: method, params: params)
+            let result = try await authority.dispatchOffMain(turn: ticket, method: method, params: params)
             reloadPairedBotQueue(params: params)
             return JSONValue.from(result)
         } catch let error as BotRemoteControlAuthority.Error {
@@ -5128,9 +5141,23 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         method: String,
         params: [String: Any]
     ) async throws -> [String: Any] {
-        await authority.beginMutationTurn()
+        let ticket = authority.claimMutationTurn()
         defer { authority.endMutationTurn() }
+        if let ticket { await ticket.wait() }
         return try authority.dispatch(method: method, params: params)
+    }
+
+    /// Runs a paired-Bot mutation that stays on the MainActor under the same
+    /// arrival-order turn. The claim is synchronous, before the first
+    /// suspension, so registration order matches the order requests arrived.
+    private func withPairedBotMutationTurn<T>(
+        _ body: () async throws -> T
+    ) async throws -> T {
+        let authority = try pairedBotAuthority()
+        let ticket = authority.claimMutationTurn()
+        defer { authority.endMutationTurn() }
+        if let ticket { await ticket.wait() }
+        return try await body()
     }
 
     private func enrichPairedBotAssistant(params: [String: Any], result: [String: Any]) -> [String: Any] {

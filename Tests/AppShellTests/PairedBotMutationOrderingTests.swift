@@ -75,7 +75,7 @@ final class PairedBotMutationOrderingTests: XCTestCase {
         let authority = try XCTUnwrap(f.router.botRoutineAuthority)
 
         // The turn an earlier off-main write would hold while it is queued.
-        await authority.beginMutationTurn()
+        XCTAssertNil(authority.claimMutationTurn(), "a free turn is taken synchronously")
         var sendFinished = false
         var sendError: Error?
         let send = Task { @MainActor in
@@ -98,5 +98,37 @@ final class PairedBotMutationOrderingTests: XCTestCase {
         await send.value
         XCTAssertTrue(sendFinished)
         XCTAssertNil(sendError)
+    }
+
+    /// WHY: `bot.conversation.rename` and `bot.conversation.delete` run on the
+    /// MainActor but must not overtake a `bot.save`/`bot.conversation.select`
+    /// that arrived first and is still queued on the off-main lane.
+    func test_conversationRenameWaitsForAMutationTurnHeldByAnEarlierWrite() async throws {
+        let f = try makeFixture()
+        let bot = try f.vm.create(name: "Piper", title: "Scout")
+        var conversation = BotConversation(botID: bot.id, title: "Old title")
+        try f.context.botStore.upsertConversation(conversation)
+        conversation = try XCTUnwrap(try f.context.botStore.conversation(id: conversation.id))
+        let authority = try XCTUnwrap(f.router.botRoutineAuthority)
+
+        XCTAssertNil(authority.claimMutationTurn(), "a free turn is taken synchronously")
+        var renameFinished = false
+        let rename = Task { @MainActor in
+            defer { renameFinished = true }
+            _ = try await f.router.dispatchPairedBotRemote(method: "bot.conversation.rename", params: [
+                "client_request_id": .string("order-rename"),
+                "host_id": .string("paired-host"),
+                "bot_id": .string(bot.id.value.uuidString.lowercased()),
+                "conversation_id": .string(conversation.id.value.uuidString.lowercased()),
+                "title": .string("New title"),
+            ])
+        }
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertFalse(renameFinished, "bot.conversation.rename must wait behind the earlier paired mutation")
+
+        authority.endMutationTurn()
+        try await rename.value
+        XCTAssertTrue(renameFinished)
+        XCTAssertEqual(try f.context.botStore.conversation(id: conversation.id)?.title, "New title")
     }
 }
