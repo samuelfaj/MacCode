@@ -771,9 +771,9 @@ public final class AppContext {
             },
             onDeliveryError: { error, delivery in
                 NSLog("Live Activity durable acceptance failed key=\(delivery.idempotencyKey): \(error)")
-            }
-        ) { delivery in
-            let targets = try privateNotificationBridge.acceptanceTargets(for: delivery)
+            },
+            targets: { try privateNotificationBridge.acceptanceTargets(for: $0) }
+        ) { delivery, targets in
             try LiveActivityIdentityStore.persistActivityGeneration(
                 delivery.activityGeneration,
                 settings: settingsRepo

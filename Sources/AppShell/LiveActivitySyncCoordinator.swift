@@ -318,7 +318,8 @@ private final class LiveActivityHeartbeatScheduler: @unchecked Sendable {
 /// Callers submit synchronously from coordinator callbacks; no per-event
 /// unstructured Task can reorder start/update/end.
 public final class LiveActivitySyncCoordinator: @unchecked Sendable {
-    public typealias Delivery = @Sendable (LiveActivitySyncDelivery) async throws -> Void
+    public typealias Targets = @Sendable (LiveActivitySyncDelivery) throws -> [LiveActivityAcceptanceTarget]
+    public typealias Delivery = @Sendable (LiveActivitySyncDelivery, [LiveActivityAcceptanceTarget]) async throws -> Void
     public typealias DeliveryError = @Sendable (Error, LiveActivitySyncDelivery) -> Void
     public typealias TokenRegistration = @Sendable (PrivatePushTargetRecord) async throws -> Void
     public typealias TokenRegistrationError = @Sendable (Error, PrivatePushTargetRecord) -> Void
@@ -396,6 +397,7 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
         registerToken: @escaping TokenRegistration = { _ in },
         onTokenRegistrationError: @escaping TokenRegistrationError = { _, _ in },
         onDeliveryError: @escaping DeliveryError = { _, _ in },
+        targets: @escaping Targets,
         deliver: @escaping Delivery,
         heartbeatIntervalNanoseconds: UInt64 = LiveActivitySyncCoordinator.heartbeatIntervalNanoseconds,
         onHeartbeatTick: @escaping @Sendable () -> Void = {},
@@ -417,7 +419,7 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
         let initialLanes = Set(initialTokenTargets.filter {
             $0.supportsLiveActivityV2 && $0.purpose != .alert && $0.serverId == serverId
         }.map {
-            Self.laneKey(deviceId: $0.deviceId, environment: $0.environment)
+            LiveActivityAcceptanceTarget.v2($0).recipientLane
         })
         var capturedContinuation: AsyncStream<Command>.Continuation?
         let stream = AsyncStream<Command> { capturedContinuation = $0 }
@@ -451,7 +453,6 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
             /// When this generation's start was accepted; drives the rollover
             /// that keeps a long run covered past one card's lifetime.
             var startedAt: Date?
-            var knownLanes = initialLanes
             /// Lanes whose start for the current generation was accepted.
             var startedLanes = Set<String>()
             var registrationTasks: [String: Task<Void, Never>] = [:]
@@ -515,13 +516,28 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                 )
             }
 
-            /// Returns true only when `deliver` eventually succeeds.
-            func send(_ delivery: LiveActivitySyncDelivery) async -> Bool {
+            /// Only recipients durably accepted for this delivery own its transition.
+            func send(_ delivery: LiveActivitySyncDelivery, only lanes: Set<String>? = nil) async -> Set<String>? {
                 var lastError: Error?
                 for attempt in 0..<maxAttempts {
                     do {
-                        try await deliver(delivery)
-                        return true
+                        var candidates = try targets(delivery)
+                        if delivery.event == .update {
+                            let missing = Set(candidates.map(\.recipientLane)).subtracting(startedLanes)
+                            if !missing.isEmpty {
+                                let stamp = Date(timeIntervalSince1970: delivery.projection.updatedAt)
+                                if let accepted = await send(startAssertion(now: stamp), only: missing) {
+                                    startedLanes.formUnion(accepted)
+                                }
+                                candidates = try targets(delivery)
+                            }
+                        }
+                        let recipients = delivery.event == .update ? startedLanes : lanes
+                        let selected = candidates.filter { recipients?.contains($0.recipientLane) ?? true }
+                        if selected.isEmpty, delivery.event == .start, lanes != nil { return [] }
+                        guard !selected.isEmpty else { throw PrivateAccountAPIError.invalidResponse }
+                        try await deliver(delivery, selected)
+                        return Set(selected.map(\.recipientLane))
                     } catch {
                         lastError = error
                         if attempt + 1 < maxAttempts {
@@ -535,7 +551,7 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                 if let lastError {
                     onDeliveryError(lastError, delivery)
                 }
-                return false
+                return nil
             }
 
             /// A start selects the newest push-to-start token per lane, so those
@@ -562,7 +578,7 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                             terminal = build(event: .end, cause: cause, now: now)
                             pendingTerminal = terminal
                         }
-                        if await send(terminal) {
+                        if await send(terminal, only: terminal.reconcilesPriorSessions == true ? nil : startedLanes) != nil {
                             pendingTerminal = nil
                             wasPresent = false
                             startedAt = nil
@@ -582,21 +598,13 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                             pendingTerminal = build(event: .end, cause: cause, now: now)
                             continue
                         }
-                        let missingLanes = knownLanes.subtracting(startedLanes)
-                        if !missingLanes.isEmpty {
-                            if await send(startAssertion(now: now)) {
-                                startedLanes.formUnion(missingLanes)
-                            } else {
-                                needsRetry = true
-                            }
-                        }
                         let delivered = await send(build(
                             event: .update,
                             cause: cause,
                             keepalive: heartbeat && !needsRetry,
                             now: now
                         ))
-                        needsRetry = !delivered
+                        needsRetry = delivered == nil
                         heartbeatScheduler.setActive(true)
                         return
                     }
@@ -607,10 +615,10 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                         tokenScopeBinder.recordGeneration(activityGeneration)
                         stateRevision = 0
                         startedLanes = []
-                        if await send(build(event: .start, cause: cause, now: now)) {
+                        if let accepted = await send(build(event: .start, cause: cause, now: now)) {
                             wasPresent = true
                             startedAt = now
-                            startedLanes = knownLanes
+                            startedLanes = accepted
                             needsRetry = false
                         } else {
                             needsRetry = true
@@ -635,9 +643,8 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                         deviceId: target.deviceId,
                         environment: target.environment
                     )
-                    if target.serverId == serverId {
-                        knownLanes.insert(lane)
-                    }
+                    guard target.serverId == serverId, target.supportsLiveActivityV2, target.purpose != .alert else { continue }
+                    let recipient = LiveActivityAcceptanceTarget.v2(target).recipientLane
                     // Remote registration runs off the mailbox, serialized per
                     // lane so token versions register in order without holding
                     // every other device's lifecycle behind them.
@@ -647,7 +654,7 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                         for attempt in 0..<maxRegistrationAttempts {
                             do {
                                 try await registerToken(target)
-                                commandContinuation.yield(.laneRegistered(lane))
+                                commandContinuation.yield(.laneRegistered(recipient))
                                 return
                             } catch {
                                 if attempt + 1 < maxRegistrationAttempts {
@@ -665,12 +672,11 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                     // A start may never overtake a terminal that still owes the lane.
                     guard pendingTerminal == nil,
                           wasPresent,
-                          knownLanes.contains(lane),
                           !startedLanes.contains(lane) else {
                         continue
                     }
-                    if await send(startAssertion(now: Date())) {
-                        startedLanes.insert(lane)
+                    if let accepted = await send(startAssertion(now: Date()), only: [lane]) {
+                        startedLanes.formUnion(accepted)
                     } else {
                         needsRetry = true
                         heartbeatScheduler.setActive(true)
@@ -681,7 +687,7 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                     if cause == .launchReconciliation {
                         surface = nil
                         lastFinishedStatus = nil
-                        if activityGeneration == 0, knownLanes.isEmpty, !hasLegacyActivityTarget {
+                        if activityGeneration == 0, initialLanes.isEmpty, !hasLegacyActivityTarget {
                             // No prior generation or activity target exists to correct.
                             await publishLifecycle(cause: .changed, now: now)
                             continue

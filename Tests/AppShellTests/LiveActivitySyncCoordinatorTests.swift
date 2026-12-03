@@ -30,7 +30,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
     func testTitioInboxOwnsRunningPendingAndEndProjection() async {
         let recorder = DeliveryRecorder()
         let sync = LiveActivitySyncCoordinator(serverId: "host", bootEpoch: 1, initialActivityGeneration: 0,
-            deliver: { await recorder.append($0) }, heartbeatIntervalNanoseconds: 60_000_000_000_000)
+            targets: macLiveFixtureTargets, deliver: { delivery, _ in await recorder.append(delivery) }, heartbeatIntervalNanoseconds: 60_000_000_000_000)
         var inbox = TitioInboxSnapshot(botID: BotID(), conversationID: BotConversationID(), threadID: AgentThreadID(),
             unreadCount: 1, openDecisions: 1, lastPreview: "secret question", lastAt: Date())
         inbox.focus = TitioLiveActivityFocus(botId: inbox.botID.description, conversationId: inbox.conversationID.description,
@@ -58,7 +58,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
     func testTitioKeepsOperationOnlyWorkLiveAcrossAgentBoundaries() async {
         let recorder = DeliveryRecorder()
         let sync = LiveActivitySyncCoordinator(serverId: "host", bootEpoch: 1,
-            deliver: { await recorder.append($0) }, heartbeatIntervalNanoseconds: 60_000_000_000_000)
+            targets: macLiveFixtureTargets, deliver: { delivery, _ in await recorder.append(delivery) }, heartbeatIntervalNanoseconds: 60_000_000_000_000)
         sync.submitTitio(TitioInboxSnapshot(botID: BotID(), conversationID: BotConversationID(), threadID: AgentThreadID(),
             unreadCount: 0, openDecisions: 0, lastPreview: nil, lastAt: nil))
         sync.submitRunningOutsideAgentCoordinator(2)
@@ -79,7 +79,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
             serverId: "server-1",
             bootEpoch: 12,
             initialActivityGeneration: 40,
-            deliver: { delivery in await recorder.append(delivery) },
+            targets: macLiveFixtureTargets, deliver: { delivery, _ in await recorder.append(delivery) },
             heartbeatIntervalNanoseconds: 60_000_000_000_000 // effectively disabled for this unit test
         )
         let first = ("10000000-0000-0000-0000-000000000001", "20000000-0000-0000-0000-000000000002")
@@ -122,7 +122,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
     func testMacWireLifecyclePreservesSessionFromStartThroughAttentionAndEnd() async throws {
         let recorder = DeliveryRecorder()
         let sync = LiveActivitySyncCoordinator(serverId: "probe-host", bootEpoch: 9, initialActivityGeneration: 0,
-            deliver: { await recorder.append($0) }, heartbeatIntervalNanoseconds: 60_000_000_000_000)
+            targets: macLiveFixtureTargets, deliver: { delivery, _ in await recorder.append(delivery) }, heartbeatIntervalNanoseconds: 60_000_000_000_000)
         let date = Date()
         let run = ("10000000-0000-0000-0000-000000000001", "20000000-0000-0000-0000-000000000001")
         sync.submit(active([run]), cause: .started, now: date)
@@ -147,7 +147,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         let recorder = DeliveryRecorder()
         let sync = LiveActivitySyncCoordinator(
             serverId: "server-1", bootEpoch: 7, initialActivityGeneration: 2,
-            deliver: { delivery in await recorder.append(delivery) },
+            targets: macLiveFixtureTargets, deliver: { delivery, _ in await recorder.append(delivery) },
             heartbeatIntervalNanoseconds: 60_000_000_000_000
         )
         let run = ("10000000-0000-0000-0000-000000000001", "20000000-0000-0000-0000-000000000001")
@@ -168,7 +168,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         let sync = LiveActivitySyncCoordinator(
             serverId: "server-idle",
             bootEpoch: 1,
-            deliver: { _ in },
+            targets: macLiveFixtureTargets, deliver: { _, _ in },
             heartbeatIntervalNanoseconds: 2_000_000,
             onHeartbeatTick: { ticks.increment() }
         )
@@ -186,7 +186,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         let sync = LiveActivitySyncCoordinator(
             serverId: "server-lifecycle",
             bootEpoch: 1,
-            deliver: { delivery in await recorder.append(delivery) },
+            targets: macLiveFixtureTargets, deliver: { delivery, _ in await recorder.append(delivery) },
             heartbeatIntervalNanoseconds: 5_000_000,
             onHeartbeatTick: { ticks.increment() }
         )
@@ -230,7 +230,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         let sync = LiveActivitySyncCoordinator(
             serverId: "server-end-retry",
             bootEpoch: 1,
-            deliver: { delivery in
+            targets: macLiveFixtureTargets, deliver: { delivery, _ in
                 if delivery.event == .end, endAttempts.increment() <= 3 {
                     throw OutboxTestError.persistence
                 }
@@ -269,7 +269,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         let sync = LiveActivitySyncCoordinator(
             serverId: "server-start-abandoned",
             bootEpoch: 1,
-            deliver: { _ in
+            targets: macLiveFixtureTargets, deliver: { _, _ in
                 attempts.increment()
                 throw OutboxTestError.persistence
             },
@@ -304,7 +304,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         let sync = LiveActivitySyncCoordinator(
             serverId: "server-start-retry",
             bootEpoch: 1,
-            deliver: { delivery in
+            targets: macLiveFixtureTargets, deliver: { delivery, _ in
                 if attempts.increment() <= 3 { throw OutboxTestError.persistence }
                 await recorder.append(delivery)
             },
@@ -341,7 +341,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         let sync = LiveActivitySyncCoordinator(
             serverId: "server-race",
             bootEpoch: 1,
-            deliver: { delivery in await recorder.append(delivery) },
+            targets: macLiveFixtureTargets, deliver: { delivery, _ in await recorder.append(delivery) },
             heartbeatIntervalNanoseconds: 5_000_000,
             onHeartbeatTick: { ticks.increment() }
         )
@@ -366,7 +366,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         var sync: LiveActivitySyncCoordinator? = LiveActivitySyncCoordinator(
             serverId: "server-deinit",
             bootEpoch: 1,
-            deliver: { _ in },
+            targets: macLiveFixtureTargets, deliver: { _, _ in },
             heartbeatIntervalNanoseconds: 5_000_000,
             onHeartbeatTick: { ticks.increment() }
         )
@@ -415,7 +415,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         let recorder = DeliveryRecorder()
         let ticks = DeliveryAttemptCounter()
         let sync = LiveActivitySyncCoordinator(serverId: "host", bootEpoch: 1,
-            deliver: { await recorder.append($0) }, heartbeatIntervalNanoseconds: 2_000_000,
+            targets: macLiveFixtureTargets, deliver: { delivery, _ in await recorder.append(delivery) }, heartbeatIntervalNanoseconds: 2_000_000,
             onHeartbeatTick: { ticks.increment() })
         sync.submit(active([]), cause: .launchReconciliation)
         await sync.flush()
@@ -432,7 +432,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         let recorder = DeliveryRecorder()
         let sync = LiveActivitySyncCoordinator(
             serverId: "server-1", bootEpoch: 9, initialActivityGeneration: 5,
-            deliver: { delivery in await recorder.append(delivery) },
+            targets: macLiveFixtureTargets, deliver: { delivery, _ in await recorder.append(delivery) },
             heartbeatIntervalNanoseconds: 60_000_000_000_000
         )
         sync.submit(active([]), cause: .launchReconciliation, now: Date(timeIntervalSince1970: 300))
@@ -467,7 +467,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
             serverId: "server-1",
             bootEpoch: 2,
             registerToken: { target in recorder.append("register:\(target.token)") },
-            deliver: { delivery in recorder.append("deliver:\(delivery.event.rawValue)") },
+            targets: macLiveFixtureTargets, deliver: { delivery, _ in recorder.append("deliver:\(delivery.event.rawValue)") },
             heartbeatIntervalNanoseconds: 60_000_000_000_000
         )
         let old = PrivatePushTargetRecord(
@@ -880,7 +880,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
             bootEpoch: 9,
             initialActivityGeneration: 4,
             registerToken: { registrations.append($0) },
-            deliver: { _ in },
+            targets: macLiveFixtureTargets, deliver: { _, _ in },
             heartbeatIntervalNanoseconds: 60_000_000_000_000
         )
         let run = ("10000000-0000-0000-0000-000000000001", "20000000-0000-0000-0000-000000000001")
@@ -913,7 +913,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
     func testLateOldActivityTokenRetainsOldOwnershipAfterNewGeneration() async throws {
         let sync = LiveActivitySyncCoordinator(
             serverId: "server-1", bootEpoch: 9, initialActivityGeneration: 4,
-            registerToken: { _ in }, deliver: { _ in },
+            registerToken: { _ in }, targets: macLiveFixtureTargets, deliver: { _, _ in },
             heartbeatIntervalNanoseconds: 60_000_000_000_000
         )
         let run = ("10000000-0000-0000-0000-000000000001", "20000000-0000-0000-0000-000000000001")
@@ -957,7 +957,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
             serverId: "server-1",
             bootEpoch: 3,
             onDeliveryError: { error, delivery in errors.append(error, delivery: delivery) },
-            deliver: { _ in
+            targets: macLiveFixtureTargets, deliver: { _, _ in
                 attempts.increment()
                 throw OutboxTestError.persistence
             },
@@ -984,7 +984,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
             serverId: "server-1",
             bootEpoch: 4,
             onDeliveryError: { error, delivery in errors.append(error, delivery: delivery) },
-            deliver: { delivery in
+            targets: macLiveFixtureTargets, deliver: { delivery, _ in
                 let n = attempts.increment()
                 if n < 3 { throw OutboxTestError.persistence }
                 await recorder.append(delivery)
@@ -1013,7 +1013,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         let sync = LiveActivitySyncCoordinator(
             serverId: "server-1",
             bootEpoch: 5,
-            deliver: { delivery in
+            targets: macLiveFixtureTargets, deliver: { delivery, _ in
                 // Fail only the first end attempt's whole retry budget; later ends succeed.
                 if delivery.event == .end, attempts.increment() <= 3 {
                     throw OutboxTestError.persistence
@@ -1049,7 +1049,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         let sync = LiveActivitySyncCoordinator(
             serverId: "server-1",
             bootEpoch: 6,
-            deliver: { delivery in
+            targets: macLiveFixtureTargets, deliver: { delivery, _ in
                 let n = attempts.increment()
                 // Exhaust first start's retry budget; allow later deliveries.
                 if n <= 3 { throw OutboxTestError.persistence }
@@ -2498,16 +2498,49 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
                           "a material change not yet delivered keeps priority 10")
     }
 
+    func testMacLiveAlertCannotConsumeAnotherRecipientsStartReceipt() async throws {
+        let a = PrivatePushTargetRecord(deviceId: "a", serverId: "host", purpose: .pushToStart,
+            environment: .sandbox, token: "a", contractVersion: 2, capabilities: ["live_activity_v2"])
+        let b = PrivatePushTargetRecord(deviceId: "b", serverId: "host", purpose: .pushToStart,
+            environment: .sandbox, token: "b", contractVersion: 2, capabilities: ["live_activity_v2"])
+        let alert = PrivatePushTargetRecord(deviceId: "b", serverId: "host", purpose: .alert,
+            environment: .sandbox, token: "alert", contractVersion: 2, capabilities: ["live_activity_v2"])
+        let selected = TargetRegistrationRecorder()
+        selected.append(a)
+        let accepted = OrderedSyncRecorder()
+        let sync = LiveActivitySyncCoordinator(serverId: "host", bootEpoch: 2,
+            initialTokenTargets: [a, b], registerToken: { target in
+                if target.purpose == .pushToStart { selected.append(target) }
+            }, targets: { _ in selected.targets.map(LiveActivityAcceptanceTarget.v2) },
+            deliver: { delivery, targets in
+                for case .v2(let target) in targets {
+                    accepted.append("\(delivery.activityGeneration):\(delivery.event.rawValue):\(target.deviceId)")
+                }
+            }, heartbeatIntervalNanoseconds: 60_000_000_000)
+        sync.submit(active([(UUID().uuidString, UUID().uuidString)]), cause: .started)
+        try sync.submitTokenRegistration(alert)
+        await sync.flush()
+        await sync.flush()
+        XCTAssertEqual(accepted.events, ["1:start:a"])
+        try sync.submitTokenRegistration(b)
+        await sync.flush()
+        await sync.flush()
+        sync.submitHeartbeat()
+        await sync.flush()
+        XCTAssertEqual(accepted.events, ["1:start:a", "1:start:b", "1:update:a", "1:update:b"])
+    }
+
     func testSecondDeviceLearnedMidRunGetsTheSameGenerationStart() async throws {
         // WHY: a device learned after the start only had update work, so it could
         // spend the whole run without a card. The re-assert repeats the same
         // backend start slot per device: B opens one, A never gets a second card.
         let recorder = DeliveryRecorder()
+        let registered = TargetRegistrationRecorder()
         let sync = LiveActivitySyncCoordinator(
             serverId: "server-1",
             bootEpoch: 2,
-            registerToken: { _ in },
-            deliver: { delivery in await recorder.append(delivery) },
+            registerToken: { registered.append($0) },
+            targets: { _ in registered.targets.map(LiveActivityAcceptanceTarget.v2) }, deliver: { delivery, _ in await recorder.append(delivery) },
             heartbeatIntervalNanoseconds: 60_000_000_000_000
         )
         let run = ("10000000-0000-0000-0000-000000000001", "20000000-0000-0000-0000-000000000001")
@@ -2553,7 +2586,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         let sync = LiveActivitySyncCoordinator(
             serverId: "server-1",
             bootEpoch: 3,
-            deliver: { delivery in
+            targets: macLiveFixtureTargets, deliver: { delivery, _ in
                 if delivery.event == .end, endAttempts.count < 3 {
                     _ = endAttempts.increment()
                     throw OutboxTestError.responseLost
@@ -2594,7 +2627,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         let sync = LiveActivitySyncCoordinator(
             serverId: "server-1",
             bootEpoch: 4,
-            deliver: { delivery in await recorder.append(delivery) },
+            targets: macLiveFixtureTargets, deliver: { delivery, _ in await recorder.append(delivery) },
             heartbeatIntervalNanoseconds: 60_000_000_000_000
         )
         let run = ("10000000-0000-0000-0000-000000000001", "20000000-0000-0000-0000-000000000001")
@@ -2628,7 +2661,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
             serverId: "server-1",
             bootEpoch: 5,
             initialActivityGeneration: 5,
-            deliver: { delivery in
+            targets: macLiveFixtureTargets, deliver: { delivery, _ in
                 if delivery.event == .end, attempts.count < 3 {
                     _ = attempts.increment()
                     throw OutboxTestError.persistence
@@ -2670,7 +2703,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
                 _ = attempts.increment()
                 registrations.append(target)
             },
-            deliver: { _ in },
+            targets: macLiveFixtureTargets, deliver: { _, _ in },
             heartbeatIntervalNanoseconds: 60_000_000_000_000,
             registrationRetryDelayNanoseconds: { _ in 0 }
         )
@@ -2701,7 +2734,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
                     await gate.waitForRelease()
                 }
             },
-            deliver: { delivery in await recorder.append(delivery) },
+            targets: macLiveFixtureTargets, deliver: { delivery, _ in await recorder.append(delivery) },
             heartbeatIntervalNanoseconds: 60_000_000_000_000
         )
         let run = ("10000000-0000-0000-0000-000000000001", "20000000-0000-0000-0000-000000000001")
@@ -2761,7 +2794,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
             let coordinator = LiveActivitySyncCoordinator(
                 serverId: "server-benchmark-\(index)",
                 bootEpoch: 1,
-                deliver: { _ in },
+                targets: macLiveFixtureTargets, deliver: { _, _ in },
                 heartbeatIntervalNanoseconds: 2_000_000,
                 onHeartbeatTick: { ticks.increment() }
             )
@@ -2837,6 +2870,12 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
             capabilities: ["live_activity_v2"]
         ))
     }
+}
+
+let macLiveFixtureTargets: LiveActivitySyncCoordinator.Targets = { delivery in
+    [.v2(PrivatePushTargetRecord(deviceId: "device-a", serverId: delivery.projection.hostId,
+                                 purpose: .pushToStart, environment: .sandbox, token: "start-a",
+                                 contractVersion: 2, capabilities: ["live_activity_v2"]))]
 }
 
 private final class HTTPRequestRecorder: @unchecked Sendable {

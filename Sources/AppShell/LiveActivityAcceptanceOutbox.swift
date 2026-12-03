@@ -104,6 +104,14 @@ public enum LiveActivityAcceptanceTarget: Codable, Equatable, Sendable {
         }
     }
 
+    /// Start receipts cannot transfer across accounts or a replaced pairing.
+    var recipientLane: String {
+        switch self {
+        case .v2(let target): return Self.identity([laneIdentity, target.accountID ?? "", target.pairingOwner ?? ""])
+        case .legacy(let target): return Self.identity([laneIdentity, target.accountID ?? "", target.pairingOwner ?? ""])
+        }
+    }
+
     private static func identity(_ parts: [String]) -> String {
         parts.map { "\($0.utf8.count):\($0)" }.joined(separator: "|")
     }
