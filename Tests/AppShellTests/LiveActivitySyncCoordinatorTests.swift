@@ -428,6 +428,26 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(recorder.deliveries.first?.event, .start)
     }
 
+    func testMacLiveTargetlessOldGenerationParksWithoutAcknowledgingEnd() async throws {
+        let targets = TargetRegistrationRecorder()
+        let sent = OrderedSyncRecorder()
+        let ticks = DeliveryAttemptCounter()
+        let sync = LiveActivitySyncCoordinator(serverId: "host", bootEpoch: 3, initialActivityGeneration: 4,
+            registerToken: { targets.append($0) }, targets: { _ in targets.targets.map(LiveActivityAcceptanceTarget.v2) },
+            deliver: { delivery, _ in sent.append("\(delivery.activityGeneration):\(delivery.event.rawValue)") },
+            heartbeatIntervalNanoseconds: 2_000_000, onHeartbeatTick: { ticks.increment() })
+        sync.submit(active([]), cause: .launchReconciliation)
+        await sync.flush()
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(ticks.count, 0)
+        XCTAssertEqual(sent.events, [])
+        try sync.submitTokenRegistration(.init(deviceId: "a", serverId: "host", purpose: .pushToStart,
+            environment: .sandbox, token: "a", contractVersion: 2, capabilities: ["live_activity_v2"]))
+        await sync.flush()
+        await sync.flush()
+        XCTAssertEqual(sent.events, ["5:end"], "no synthetic success while the target was absent")
+    }
+
     func testLaunchReconciliationEmitsEmptyCorrection() async {
         let recorder = DeliveryRecorder()
         let sync = LiveActivitySyncCoordinator(

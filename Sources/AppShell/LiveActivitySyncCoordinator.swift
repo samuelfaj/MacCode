@@ -548,7 +548,7 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                         }
                         let recipients = delivery.event == .update ? startedLanes : lanes
                         let selected = candidates.filter { recipients?.contains($0.recipientLane) ?? true }
-                        if selected.isEmpty, delivery.event == .start, lanes != nil { return [] }
+                        if selected.isEmpty, delivery.reconcilesPriorSessions == true || (delivery.event == .start && lanes != nil) { return [] }
                         guard !selected.isEmpty else { throw PrivateAccountAPIError.invalidResponse }
                         do {
                             try await deliver(delivery, selected)
@@ -593,7 +593,13 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                             terminal = build(event: .end, cause: cause, now: now)
                             pendingTerminal = terminal
                         }
-                        if await send(terminal, only: terminal.reconcilesPriorSessions == true ? nil : startedLanes) != nil {
+                        if let accepted = await send(terminal, only: terminal.reconcilesPriorSessions == true ? nil : startedLanes) {
+                            guard !accepted.isEmpty else {
+                                // Keep the correction until a recipient appears, without polling an idle host.
+                                needsRetry = true
+                                heartbeatScheduler.setActive(presentNow())
+                                return
+                            }
                             pendingTerminal = nil
                             wasPresent = false
                             startedAt = nil
@@ -692,6 +698,10 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                 case .registrationFailed(let target, let receipt):
                     if receipt.isCurrent() { failedRegistrations[LiveActivityStartRegistrations.slot(target)] = (target, receipt) }
                 case .laneRegistered(let lane):
+                    if pendingTerminal?.reconcilesPriorSessions == true || (!wasPresent && presentNow()) {
+                        await publishLifecycle(cause: .changed, now: Date())
+                        continue
+                    }
                     // A start may never overtake a terminal that still owes the lane.
                     guard pendingTerminal == nil,
                           wasPresent,

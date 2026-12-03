@@ -784,9 +784,23 @@ public final class AppContext {
                 NSLog("Live Activity token registration failed device=\(target.deviceId): \(error)")
             },
             onDeliveryError: { error, delivery in
-                NSLog("Live Activity durable acceptance failed key=\(delivery.idempotencyKey): \(error)")
+                if case LiveActivityAcceptanceOutboxError.transitionNotDurable(let lost) = error {
+                    NSLog("Live Activity durable acceptance failed key=\(delivery.idempotencyKey) missing=\(lost.count)")
+                } else {
+                    NSLog("Live Activity durable acceptance failed key=\(delivery.idempotencyKey): \(error)")
+                }
             },
-            targets: { try privateNotificationBridge.acceptanceTargets(for: $0) }
+            targets: { delivery in
+                do { return try privateNotificationBridge.acceptanceTargets(for: delivery) }
+                catch PrivateAccountAPIError.invalidResponse where delivery.reconcilesPriorSessions == true {
+                    // Older builds persisted a generation even on never-paired installations.
+                    guard try privatePushTargetStore.records().isEmpty, try settingsRepo.pairedDevices().isEmpty,
+                          try privatePushTargetStore.liveActivityLegacyTargets(hostID: delivery.projection.hostId).isEmpty else {
+                        throw PrivateAccountAPIError.invalidResponse
+                    }
+                    return []
+                }
+            }
         ) { delivery, targets in
             try LiveActivityIdentityStore.persistActivityGeneration(
                 delivery.activityGeneration,
