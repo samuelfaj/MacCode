@@ -291,6 +291,7 @@ public protocol CommandRouting: AnyObject {
     func listHostActivity(params: [String: JSONValue]) async throws -> JSONValue
     func delegateHostBot(bot: String, text: String, conversationID: BotConversationID?, callerThread: AgentThreadID, callerRun: AgentRunID) async throws -> JSONValue
     func runNextHostScheduledTask(workspace: String, taskID: UUID?) throws -> JSONValue
+    func scheduleOnceHostTask(callerThread: AgentThreadID, clientRequestID: String?, request: HostScheduleOnceRequest) async throws -> JSONValue
     func captureHostBrowserToChat(callerThread: AgentThreadID, surface: SurfaceID?, reason: String) throws -> JSONValue
     func postChatImages(callerThread: AgentThreadID, paths: [String], caption: String?) throws -> JSONValue
     func createHostBotSkill(botID: BotID, skillID: String, body: String?, callerRun: AgentRunID, callerThread: AgentThreadID) throws -> JSONValue
@@ -543,6 +544,7 @@ public extension CommandRouting {
     func activityList(params: [String: JSONValue]) throws -> JSONValue { throw JSONRPCError.notSupported("agent.activity.list") }
     func captureHostBrowserToChat(callerThread: AgentThreadID, surface: SurfaceID?, reason: String) throws -> JSONValue { throw JSONRPCError.notSupported("host.browser.screenshot") }
     func postChatImages(callerThread: AgentThreadID, paths: [String], caption: String?) throws -> JSONValue { throw JSONRPCError.notSupported("host.chat.image") }
+    func scheduleOnceHostTask(callerThread: AgentThreadID, clientRequestID: String?, request: HostScheduleOnceRequest) async throws -> JSONValue { throw JSONRPCError.notSupported("host.scheduled_task.schedule_once") }
     func activityListOffMain(params: [String: JSONValue]) async throws -> JSONValue { try activityList(params: params) }
     func fsWorkspaceListOffMain(workspace: WorkspaceID, path: String?) async throws -> JSONValue { try fsWorkspaceList(workspace: workspace, path: path) }
     func fsWorkspaceReadOffMain(workspace: WorkspaceID, path: String, maxBytes: Int?) async throws -> JSONValue { try fsWorkspaceRead(workspace: workspace, path: path, maxBytes: maxBytes) }
@@ -1236,6 +1238,7 @@ public final class JSONRPCDispatcher {
         "host.bot.skill.create",
         "host.bot.delegate",
         "host.scheduled_task.run_next",
+        "host.scheduled_task.schedule_once",
         "host.browser.screenshot",
         "host.chat.image",
         "bot.create",
@@ -4373,6 +4376,21 @@ public final class JSONRPCDispatcher {
                     taskID = nil
                 }
                 return .init(id: id, result: try router.runNextHostScheduledTask(workspace: workspace, taskID: taskID))
+            case "host.scheduled_task.schedule_once":
+                guard let threadID = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init) else {
+                    throw DefiniteMutationRejection(JSONRPCError.invalidParams)
+                }
+                let request: HostScheduleOnceRequest
+                do {
+                    request = try HostScheduleOnceRequest(params: params, now: Date())
+                } catch let error as JSONRPCError {
+                    throw DefiniteMutationRejection(error)
+                }
+                return .init(id: id, result: try await router.scheduleOnceHostTask(
+                    callerThread: threadID,
+                    clientRequestID: params["client_request_id"]?.stringValue,
+                    request: request
+                ))
             case "host.bot.thread.create":
                 guard let botID = params["bot_id"]?.stringValue.flatMap(UUID.init).map(BotID.init) else {
                     throw JSONRPCError.invalidParams

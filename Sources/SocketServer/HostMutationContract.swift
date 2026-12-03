@@ -613,6 +613,7 @@ public enum HostMutationContract {
         case "host.bot.skill.create": return [.uuid("bot_id"), .string("skill_id", nonempty: true)]
         case "host.bot.delegate": return [.string("bot", nonempty: true), .string("text", nonempty: true)]
         case "host.scheduled_task.run_next": return [.string("workspace", nonempty: true)]
+        case "host.scheduled_task.schedule_once": return [.uuid("thread_id"), .string("prompt", nonempty: true)]
         case "host.browser.screenshot": return [.uuid("thread_id"), .optionalUUID("surface_id"), .optionalString("reason")]
         case "host.chat.image": return [.uuid("thread_id"), .stringArrayWithAtLeastOne("paths"), .optionalString("caption")]
         case "fs.mkdir": return [.string("path", nonempty: true)]

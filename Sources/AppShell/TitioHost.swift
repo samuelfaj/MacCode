@@ -284,8 +284,7 @@ extension AppCommandRouter {
         )
     }
 
-    public func runNextHostScheduledTask(workspace query: String, taskID: UUID?) throws -> JSONValue {
-        guard let ctx = context else { throw JSONRPCError.internalError }
+    private func hostWorkspace(named query: String, in ctx: AppContext) throws -> Workspace {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let matches = ctx.state.workspaces.values.filter {
             if UUID(uuidString: key) != nil { return $0.id.value.uuidString.lowercased() == key }
@@ -297,6 +296,116 @@ extension AppCommandRouter {
         guard matches.count == 1 else {
             throw JSONRPCError(code: -32602, message: "More than one workspace is named \(query). Choose its workspace id.")
         }
+        return workspace
+    }
+
+    /// `rc_schedule_once`: a one-time task asked for in conversation ("in 5
+    /// minutes email my boss"). A Bot's run gets an active one-time routine of
+    /// that Bot; an Agent App run gets a one-time Schedule Task in its
+    /// workspace with the thread's model, effort, permission and run-as user.
+    public func scheduleOnceHostTask(
+        callerThread: AgentThreadID,
+        clientRequestID: String?,
+        request: HostScheduleOnceRequest
+    ) async throws -> JSONValue {
+        guard let ctx = context else { throw JSONRPCError.internalError }
+        guard let thread = try ctx.threadRepo.get(id: callerThread) else {
+            throw DefiniteMutationRejection(JSONRPCError(code: -32044, message: "This conversation no longer exists."))
+        }
+        let runAt = JSONValue.string(ISO8601DateFormatter().string(from: request.runAt))
+        if let botID = thread.actor.botID ?? ctx.botStore.cachedBotID(linkedTo: callerThread) {
+            var spec = BotScheduleSpec(frequency: .once, scheduledDate: request.runAt)
+            if thread.provider.isSelectable {
+                spec.provider = thread.provider
+                spec.providerInstanceID = thread.providerInstanceId ?? thread.provider.rawValue
+                spec.model = thread.model
+                spec.reasoningEffort = thread.reasoningEffort
+            }
+            spec.permissionMode = thread.permissionMode
+            let routine = BotRoutineDefinition(
+                botID: botID,
+                name: request.title,
+                prompt: request.prompt,
+                scheduleNote: spec.displayNote(),
+                scheduleSpecJSON: spec.encodedJSON()
+            )
+            do {
+                try ctx.botStore.saveRoutine(routine, enabled: true)
+            } catch {
+                throw DefiniteMutationRejection(JSONRPCError(code: -32602, message: String(describing: error)))
+            }
+            let paused = !SettingsStore(db: ctx.db).load().isBotAutonomyActive
+            EventBus.shared.publish(kind: .botSchedulerUpdated, payload: .object([
+                "source": .string("bot_routine"),
+                "routine_id": .string(routine.id.value.uuidString.lowercased()),
+                "bot_id": .string(botID.value.uuidString.lowercased()),
+                "result": .string("scheduled"),
+                "run_id": .null,
+            ]))
+            var result: [String: JSONValue] = [
+                "kind": .string("bot_routine"),
+                "task_id": .string(routine.id.value.uuidString.lowercased()),
+                "bot_id": .string(botID.value.uuidString.lowercased()),
+                "title": .string(request.title),
+                "run_at": runAt,
+                "enabled": .bool(true),
+                "scheduler_paused": .bool(paused),
+            ]
+            if paused {
+                result["warning"] = .string("Schedule Tasks are paused on this Mac, so this routine will not run until the user turns them back on.")
+            }
+            return .object(result)
+        }
+        let workspace: Workspace
+        if let query = request.workspace {
+            do { workspace = try hostWorkspace(named: query, in: ctx) } catch { throw DefiniteMutationRejection(error) }
+        } else if let id = thread.workspaceId, let current = ctx.state.workspaces[id] {
+            workspace = current
+        } else {
+            throw DefiniteMutationRejection(JSONRPCError(
+                code: -32602,
+                message: "This conversation has no workspace. Pass workspace with a workspace name or id."
+            ))
+        }
+        let provider = thread.provider.isSelectable ? thread.provider : AgentProvider.defaultProvider
+        var params: [String: JSONValue] = [
+            "workspace_id": .string(workspace.id.value.uuidString),
+            "title": .string(request.title),
+            "prompt": .string(request.prompt),
+            "provider": .string(provider.rawValue),
+            "permission_mode": .string(thread.permissionMode.rawValue),
+            "reasoning_effort": .string(thread.reasoningEffort.rawValue),
+            "plan_mode": .bool(false),
+            "frequencies": .array([.object([
+                "frequency": .string(ScheduledTaskFrequency.once.rawValue),
+                "scheduled_at": .number(request.runAt.timeIntervalSince1970),
+            ])]),
+            "time_zone": .string(TimeZone.current.identifier),
+            "enabled": .bool(true),
+        ]
+        if provider == thread.provider {
+            params["provider_instance_id"] = .string(thread.providerInstanceId ?? provider.rawValue)
+            params["model"] = .string(thread.model)
+        }
+        if let user = thread.runAsUser?.shortName { params["run_as_user"] = .string(user) }
+        if let clientRequestID { params["client_request_id"] = .string(clientRequestID) }
+        let saved: JSONValue
+        do {
+            saved = try await saveScheduledTaskRemote(params: params)
+        } catch {
+            throw DefiniteMutationRejection(error)
+        }
+        var result = saved.objectValue ?? [:]
+        result["task_id"] = result["task_id"] ?? result["id"] ?? .null
+        result["kind"] = .string("scheduled_task")
+        result["workspace"] = .string(workspace.name)
+        result["run_at"] = runAt
+        return .object(result)
+    }
+
+    public func runNextHostScheduledTask(workspace query: String, taskID: UUID?) throws -> JSONValue {
+        guard let ctx = context else { throw JSONRPCError.internalError }
+        let workspace = try hostWorkspace(named: query, in: ctx)
         let tasks = try ScheduledTaskStore(db: ctx.db).list().filter { $0.workspaceID == workspace.id }
         let task: ScheduledTask?
         if let taskID {
