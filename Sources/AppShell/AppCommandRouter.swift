@@ -11771,6 +11771,32 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         let located = try locateSurface(surface)
         let root = try workspaceCwd(located.workspaceID)
         let opened = try FileEditSessionStore.shared.open(surfaceID: surface, workspaceID: located.workspaceID, root: root, path: path)
+        return try recordOpenedFile(opened, surface: surface, path: path)
+    }
+
+    public func filesEditOpenOffMain(surface: SurfaceID, path: String) async throws -> JSONValue {
+        let workspace = try locateSurface(surface).workspaceID
+        let root = try workspaceCwd(workspace)
+        let key = (root as NSString).standardizingPath
+        await WorkspaceFileMutationGate.shared.acquire(key)
+        defer { WorkspaceFileMutationGate.shared.release(key) }
+        try Task.checkCancellation()
+        let owner = try locateSurface(surface)
+        guard owner.workspaceID == workspace, try workspaceCwd(workspace) == root else { throw LayoutError.surfaceNotFound }
+        let revision = owner.descriptor.metadata["files_state_revision"]
+        let prepared = try await ProviderCLIProbe.runOffCooperativePool {
+            Result { try FileEditSessionStore.shared.prepareOpen(surfaceID: surface, workspaceID: workspace, root: root, path: path) }
+        }.get()
+        try Task.checkCancellation()
+        let current = try locateSurface(surface)
+        guard current.workspaceID == workspace, try workspaceCwd(workspace) == root else { throw LayoutError.surfaceNotFound }
+        guard current.descriptor.metadata["files_state_revision"] == revision else {
+            throw JSONRPCError(code: -32012, message: "files state revision conflict", data: try filesStateGet(surface: surface))
+        }
+        return try recordOpenedFile(FileEditSessionStore.shared.commit(prepared), surface: surface, path: path)
+    }
+
+    private func recordOpenedFile(_ opened: JSONValue, surface: SurfaceID, path: String) throws -> JSONValue {
         if let sessionID = opened.objectValue?["session_id"]?.stringValue {
             let relativePath = opened.objectValue?["relative_path"]?.stringValue ?? path
             var paths = try filesStateGet(surface: surface).objectValue?["open_tabs"]?.arrayValue?.compactMap(\.stringValue) ?? []

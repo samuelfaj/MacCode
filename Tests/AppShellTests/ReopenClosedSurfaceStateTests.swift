@@ -1,6 +1,7 @@
 import XCTest
 @testable import AppShell
 import CoreModel
+import SocketServer
 import Surfaces
 import Persistence
 
@@ -84,6 +85,43 @@ final class ReopenClosedSurfaceStateTests: XCTestCase {
         XCTAssertEqual(reopened.metadata["bot_id"]?.lowercased(), botID.value.uuidString.lowercased(),
                        "a reopened bot tab must stay bound to its bot data store")
         XCTAssertEqual(reopened.metadata["url"], "https://example.test/bot")
+    }
+
+    func testRemoteEditOpenYieldsDuringDiskWorkAndDoesNotReplaceANewerSelection() async throws {
+        let (context, router, directory) = try makeHarness()
+        defer { tearDown(context: context, directory: directory) }
+        let workspace = try router.createWorkspace(name: "W", cwd: directory)
+        let files = SurfaceDescriptor(type: .files, title: "Files")
+        try context.apply(.addSurface(workspace.id, paneID: nil, descriptor: files))
+        try Data("first".utf8).write(to: URL(fileURLWithPath: directory).appendingPathComponent("a.txt"))
+        let prepared = expectation(description: "disk worker has read the file")
+        let resume = DispatchSemaphore(value: 0)
+        let store = FileEditSessionStore.shared
+        defer { store.resetForTests() }
+        store.setClockForTests {
+            XCTAssertFalse(Thread.isMainThread)
+            prepared.fulfill()
+            XCTAssertEqual(resume.wait(timeout: .now() + 5), .success)
+            return Date()
+        }
+        let open = Task { try await router.filesEditOpenOffMain(surface: files.id, path: "a.txt") }
+        await fulfillment(of: [prepared], timeout: 3)
+        _ = try router.filesStateUpdate(surface: files.id, patch: ["selected_path": .string("b.txt")],
+                                        baseRevision: nil, deviceID: "mac-local")
+        resume.signal()
+        do {
+            _ = try await open.value
+            XCTFail("An old prepared draft must not take over a newer file selection")
+        } catch let error as JSONRPCError {
+            XCTAssertEqual(error.code, -32012)
+        }
+        let state = try router.filesStateGet(surface: files.id)
+        XCTAssertEqual(state.objectValue?["selected_path"]?.stringValue, "b.txt")
+        XCTAssertNil(state.objectValue?["edit_session_id"]?.stringValue)
+        store.setClockForTests { Date() }
+        let opened = try await router.filesEditOpenOffMain(surface: files.id, path: "a.txt")
+        XCTAssertEqual(opened.objectValue?["content"]?.stringValue, "first")
+        XCTAssertEqual(try router.filesStateGet(surface: files.id).objectValue?["selected_path"]?.stringValue, "a.txt")
     }
 
     func test_reopenClosedFilesTab_restoresStateAndSelection() throws {

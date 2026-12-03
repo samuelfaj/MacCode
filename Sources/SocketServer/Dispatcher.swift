@@ -467,6 +467,7 @@ public protocol CommandRouting: AnyObject {
     func filesEditSession(sessionID: String) throws -> JSONValue
     func filesAIComplete(sessionID: String, draftRevision: Int, caretUTF16: Int) async throws -> JSONValue
     func filesEditOpen(surface: SurfaceID, path: String) throws -> JSONValue
+    func filesEditOpenOffMain(surface: SurfaceID, path: String) async throws -> JSONValue
     func filesEditApplyPatch(sessionID: String, baseDraftRevision: Int, rangeLocation: Int, rangeLength: Int, replacement: String, deviceID: String?) throws -> JSONValue
     func filesEditSave(sessionID: String) async throws -> JSONValue
     func filesEditDiscard(sessionID: String) throws -> JSONValue
@@ -547,6 +548,7 @@ public extension CommandRouting {
     func scheduleOnceHostTask(callerThread: AgentThreadID, clientRequestID: String?, request: HostScheduleOnceRequest) async throws -> JSONValue { throw JSONRPCError.notSupported("host.scheduled_task.schedule_once") }
     func activityListOffMain(params: [String: JSONValue]) async throws -> JSONValue { try activityList(params: params) }
     func fsWorkspaceListOffMain(workspace: WorkspaceID, path: String?) async throws -> JSONValue { try fsWorkspaceList(workspace: workspace, path: path) }
+    func filesEditOpenOffMain(surface: SurfaceID, path: String) async throws -> JSONValue { try filesEditOpen(surface: surface, path: path) }
     func fsWorkspaceReadOffMain(workspace: WorkspaceID, path: String, maxBytes: Int?) async throws -> JSONValue { try fsWorkspaceRead(workspace: workspace, path: path, maxBytes: maxBytes) }
     func fsWorkspacePreviewURLOffMain(workspace: WorkspaceID, path: String) async throws -> JSONValue { try fsWorkspacePreviewURL(workspace: workspace, path: path) }
     func fsWorkspaceCreateFileOffMain(workspace: WorkspaceID, path: String, content: String) async throws -> JSONValue { try await fsWorkspaceCreateFile(workspace: workspace, path: path, content: content) }
@@ -3796,7 +3798,7 @@ public final class JSONRPCDispatcher {
             case "files.edit.open":
                 guard let sid = params["surface_id"]?.stringValue.flatMap(UUID.init).map(SurfaceID.init),
                       let path = params["path"]?.stringValue else { throw JSONRPCError.invalidParams }
-                return .init(id: id, result: try router.filesEditOpen(surface: sid, path: path))
+                return .init(id: id, result: try await router.filesEditOpenOffMain(surface: sid, path: path))
             case "files.edit.apply_patch":
                 guard let sessionID = params["session_id"]?.stringValue,
                       let base = params["base_draft_revision"]?.intValue,

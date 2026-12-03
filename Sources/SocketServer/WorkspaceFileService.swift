@@ -569,7 +569,7 @@ public struct FileIdentity: Sendable, Equatable {
 public final class FileEditSessionStore: @unchecked Sendable {
     public static let shared = FileEditSessionStore()
 
-    private struct Session {
+    fileprivate struct Session: Sendable {
         var id: String
         var surfaceID: SurfaceID
         var workspaceID: WorkspaceID
@@ -620,7 +620,15 @@ public final class FileEditSessionStore: @unchecked Sendable {
         return clock()
     }
 
+    public struct PreparedOpen: Sendable {
+        fileprivate let session: Session
+    }
+
     public func open(surfaceID: SurfaceID, workspaceID: WorkspaceID, root: String, path: String) throws -> JSONValue {
+        commit(try prepareOpen(surfaceID: surfaceID, workspaceID: workspaceID, root: root, path: path))
+    }
+
+    public func prepareOpen(surfaceID: SurfaceID, workspaceID: WorkspaceID, root: String, path: String) throws -> PreparedOpen {
         let file = try service.editableFile(root: root, path: path)
         let absPath = file.url.path
         let data = try readEditableFileData(path: absPath)
@@ -643,11 +651,16 @@ public final class FileEditSessionStore: @unchecked Sendable {
             dirty: false,
             activeWriterDevice: nil
         )
+        return PreparedOpen(session: session)
+    }
+
+    public func commit(_ prepared: PreparedOpen) -> JSONValue {
+        let session = prepared.session
         lock.lock()
         // Mac and paired devices edit one host draft for each open document.
         // Reopening must not replace an unsaved draft with the disk contents.
         let active = sessions.values.first {
-            $0.surfaceID == surfaceID && $0.workspaceID == workspaceID && $0.path == absPath && $0.root == root
+            $0.surfaceID == session.surfaceID && $0.workspaceID == session.workspaceID && $0.path == session.path && $0.root == session.root
         } ?? session
         sessions[active.id] = active
         lock.unlock()
