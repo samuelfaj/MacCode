@@ -89,6 +89,7 @@ final class RelayInnerOutboundQueue: @unchecked Sendable {
     private var frames: [UInt32: [Data]] = [:]
     private var bytes: [UInt32: Int] = [:]
     private var order: [UInt32] = []
+    private var accepting = Set<UInt32>()
     private var wakeupPending = false
 
     /// True once this stream holds its fair share of the session budget. Only
@@ -102,10 +103,27 @@ final class RelayInnerOutboundQueue: @unchecked Sendable {
         return (bytes[stream] ?? 0) >= share
     }
 
+    func open(stream: UInt32) {
+        lock.withLock { _ = accepting.insert(stream) }
+    }
+
+    /// Stream ids are single-use. Discard unsent frames even after local EOF,
+    /// and revoke admission before a racing socket read can enqueue more DATA.
+    func discard(stream: UInt32) {
+        lock.withLock {
+            accepting.remove(stream)
+            frames[stream] = nil
+            bytes[stream] = nil
+            order.removeAll { $0 == stream }
+        }
+    }
+
     /// True when the writer must be woken; a burst shares one wakeup.
     @discardableResult
-    func enqueue(_ frame: Data, stream: UInt32) -> Bool {
+    func enqueue(_ frame: Data, stream: UInt32, closing: Bool = false) -> Bool {
         lock.lock(); defer { lock.unlock() }
+        guard accepting.contains(stream) else { return false }
+        if closing { accepting.remove(stream) }
         if frames[stream] == nil {
             frames[stream] = []
             order.append(stream)
@@ -224,6 +242,7 @@ final class RelayInnerMuxBridge: @unchecked Sendable {
             case .data(let id, let payload):
                 lock.withLock { inners[id] }?.inbound.yield(payload)
             case .close(let id):
+                outbound.discard(stream: id)
                 lock.withLock { inners[id] }?.inbound.finish()
             }
         }
@@ -239,8 +258,8 @@ final class RelayInnerMuxBridge: @unchecked Sendable {
         return outbound.isSaturated(stream: id, activeStreams: active)
     }
 
-    private func enqueue(_ frame: Data, stream: UInt32) {
-        if outbound.enqueue(frame, stream: stream) { _ = wakeupSink.yield(()) }
+    private func enqueue(_ frame: Data, stream: UInt32, closing: Bool = false) {
+        if outbound.enqueue(frame, stream: stream, closing: closing) { _ = wakeupSink.yield(()) }
     }
 
     private func enqueueControl(_ frame: Data) {
@@ -279,6 +298,7 @@ final class RelayInnerMuxBridge: @unchecked Sendable {
         _ = fcntl(b, F_SETFL, fcntl(b, F_GETFL) | O_NONBLOCK)
         let (inbound, inboundSink) = AsyncStream.makeStream(of: Data.self)
         let inner = Inner(fd: b, inbound: inboundSink)
+        outbound.open(stream: id)
         lock.withLock { inners[id] = inner }
         let server = self.server, peer = self.peer
         Thread.detachNewThread { server.serveRelayConnection(fd: a, peer: peer) }
@@ -325,7 +345,7 @@ final class RelayInnerMuxBridge: @unchecked Sendable {
         if let id {
             lock.withLock { if inners[id] === inner { inners[id] = nil } }
             // Same stream queue as DATA: a CLOSE must never overtake response bytes.
-            if notify { enqueue(RelayMux.encode(.close(stream: id)), stream: id) }
+            if notify { enqueue(RelayMux.encode(.close(stream: id)), stream: id, closing: true) }
         }
         shutdown(inner.fd, SHUT_RDWR)
         inner.inbound.finish()

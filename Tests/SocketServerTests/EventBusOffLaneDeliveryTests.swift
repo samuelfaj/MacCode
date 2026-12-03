@@ -276,6 +276,88 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
         )
     }
 
+    func test_dec03PendingReceiptCannotBecomeAReusableReplayCursor() async {
+        let bus = EventBus(asynchronousFanout: true)
+        let release = DispatchSemaphore(value: 0)
+        let intent = EventBus.MutationEventIntent(kind: .workspaceRenamed, payload: .object([:]), createdAt: Date())
+        let ticket = bus.enqueuePersistedCommit(reserving: [intent]) { _ in
+            _ = release.wait(timeout: .now() + 5)
+            throw JSONRPCError.internalError
+        }
+        let pending = bus.recentEvents(since: 0, maxBytes: nil)
+        XCTAssertEqual(pending.lastSeq, 0)
+        XCTAssertTrue(pending.events.isEmpty)
+        XCTAssertEqual(bus.healthCounters().retainedCount, 0)
+        XCTAssertEqual(bus.snapshotMetadata().sequence, 0)
+        XCTAssertEqual(bus.durableReplayPlan(since: 0).outcome, .live)
+        let late = SequenceLog()
+        let joined = bus.subscribeFromCurrent { late.append($0.seq) }
+        XCTAssertEqual(joined.cursor, 0)
+        let wire = SequenceLog()
+        _ = bus.subscribeDetectingReplayExpiry(since: 0, asynchronous: true, onReplayExpired: {
+            wire.append(-$0.sequence)
+        }) { wire.append($0.seq) }
+        let durable = bus.subscribeDurableReplay(since: 0)
+        XCTAssertEqual(durable.plan.outcome, .baselineRequired)
+        XCTAssertEqual(durable.plan.head, 1)
+        bus.unsubscribe(durable.id)
+        release.signal()
+        do { _ = try await ticket.value(); XCTFail("failed receipt resolved as success") } catch {}
+        bus.publish(kind: .workspaceUpdated, payload: .object([:]))
+        XCTAssertTrue(bus.flushFanout(timeout: 5))
+        XCTAssertEqual(late.all, [2], "failed rows never reach a subscriber installed during the write")
+        XCTAssertEqual(wire.all, [-1, 2], "the explicit baseline fence is never reused")
+        XCTAssertTrue(bus.recentEvents(since: pending.lastSeq, maxBytes: nil).requiresBaseline)
+        XCTAssertEqual(bus.recentEvents(since: durable.plan.head, maxBytes: nil).events.map(\.seq), [2])
+        XCTAssertEqual(bus.durableReplayPlan(since: pending.lastSeq).outcome, .baselineRequired)
+        XCTAssertEqual(bus.durableReplayPlan(since: durable.plan.head).ringBacklog.map(\.seq), [2])
+    }
+
+    func test_dec03MatchingSequenceAloneCannotAuthorizeReceiptPayload() async {
+        let bus = EventBus(asynchronousFanout: true)
+        let intent = EventBus.MutationEventIntent(kind: .workspaceRenamed, payload: .object([:]), createdAt: Date())
+        let ticket = bus.enqueuePersistedCommit(reserving: [intent]) { floor in
+            [EventBus.Event(seq: floor + 1, kind: intent.kind.rawValue, payload: .object(["other": .bool(true)]), ts: 1)]
+        }
+        do { _ = try await ticket.value(); XCTFail("different row accepted for reservation") } catch {}
+        XCTAssertEqual(bus.currentSeq, 0)
+        XCTAssertTrue(bus.snapshot().recent.isEmpty)
+        bus.publish(kind: .workspaceUpdated, payload: .object([:]))
+        XCTAssertEqual(bus.currentSeq, 2)
+        XCTAssertTrue(bus.recentEvents(since: 0, maxBytes: nil).requiresBaseline)
+    }
+
+    func test_dec03LateReplayUsesReceiptRowsInOrderAcrossAnInterveningPublish() async throws {
+        let bus = EventBus(recentLimit: 3, asynchronousFanout: true)
+        let release = DispatchSemaphore(value: 0)
+        let intent = EventBus.MutationEventIntent(kind: .workspaceRenamed, payload: .object([:]), createdAt: Date())
+        let ticket = bus.enqueuePersistedCommit(reserving: [intent, intent]) { floor in
+            _ = release.wait(timeout: .now() + 5)
+            return [1, 2].map { EventBus.Event(seq: floor + $0, kind: intent.kind.rawValue, payload: intent.payload, ts: 17) }
+        }
+        let seen = SequenceLog()
+        _ = bus.subscribe(since: 0, asynchronous: true) { seen.append($0.seq) }
+        bus.publish(kind: .workspaceUpdated, payload: .object([:]))
+        let inline = SequenceLog()
+        let joined = bus.subscribeFromCurrent { inline.append($0.seq) }
+        XCTAssertEqual(joined.cursor, 0)
+        let during = bus.recentEvents(since: 0, maxBytes: nil)
+        XCTAssertTrue(during.requiresBaseline)
+        XCTAssertEqual(during.events.map(\.seq), [3])
+        XCTAssertEqual(bus.durableReplayPlan(since: 0).outcome, .baselineRequired)
+        release.signal()
+        _ = try await ticket.value()
+        XCTAssertTrue(bus.flushFanout(timeout: 5))
+        XCTAssertEqual(seen.all, [1, 2, 3])
+        XCTAssertEqual(inline.all, [1, 2, 3])
+        let ready = bus.recentEvents(since: 0, maxBytes: nil)
+        XCTAssertFalse(ready.requiresBaseline)
+        XCTAssertEqual(ready.events.map(\.seq), [1, 2, 3])
+        XCTAssertEqual(ready.events.prefix(2).map(\.ts), [17, 17], "replay uses the receipt rows, not draft timestamps")
+        bus.publish(kind: .workspaceUpdated, payload: .object([:]))
+        XCTAssertEqual(bus.snapshot().recent.map(\.seq), [2, 3, 4])
+    }
+
     /// WHY: a reserved receipt commit used to call in-process subscribers from
     /// the fan-out lane, so one handler could run on the delivery lane and the
     /// fan-out lane at once. Inline delivery must stay on the delivery lane.
@@ -357,7 +439,7 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
             }
         }
         XCTAssertEqual(entered.wait(timeout: .now() + 3), .success)
-        // The fan-out lane is blocked inside the first slice; the rest are queued.
+        // The fan-out lane is blocked inside the first slice; later slices have not started.
         bus.updateSubscriberFilter(id, filter: .cellularSafe(interestThreadIds: ["wanted"]))
         release.signal()
         bus.flushFanout()
@@ -375,6 +457,73 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
             remaining.allSatisfy { ($0 - 1) % 2 == 0 },
             "slices mapped after the interest update must drop the other thread's deltas"
         )
+    }
+
+    func test_dec03OtherSubscriberGetsLiveEventBetweenReplaySlices() {
+        let bus = EventBus(recentLimit: 256, asynchronousFanout: true)
+        for _ in 1...192 { bus.publish(kind: .workspaceUpdated, payload: .object([:])) }
+        let replay = SequenceLog(), liveAt = SequenceLog()
+        let started = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+        _ = bus.subscribe(since: 192, asynchronous: true) { _ in liveAt.append(Int64(replay.all.count)) }
+        _ = bus.subscribeDetectingReplayExpiry(since: 0, asynchronous: true, onReplayExpired: { _ in
+            XCTFail("retained backlog must not expire")
+        }) { event in
+            replay.append(event.seq)
+            if event.seq == 1 { started.signal(); _ = resume.wait(timeout: .now() + 5) }
+        }
+        XCTAssertEqual(started.wait(timeout: .now() + 3), .success)
+        bus.publish(kind: .workspaceUpdated, payload: .object([:]))
+        resume.signal()
+        XCTAssertTrue(bus.flushFanout(timeout: 5))
+        XCTAssertEqual(liveAt.all, [64])
+        XCTAssertEqual(replay.all, (1...193).map(Int64.init))
+    }
+
+    func test_dec03LiveHoldYieldsWhileFinishingReplay() {
+        let bus = EventBus(asynchronousFanout: true)
+        for _ in 1...128 { bus.publish(kind: .workspaceUpdated, payload: .object([:])) }
+        let seen = SequenceLog(), markerAt = SequenceLog()
+        let started = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+        _ = bus.subscribe(since: 128, asynchronous: true) { event in
+            if event.seq == 289 { markerAt.append(Int64(seen.all.count)) }
+        }
+        _ = bus.subscribe(since: 0, asynchronous: true) { event in
+            seen.append(event.seq)
+            if event.seq == 1 || event.seq == 129 { started.signal(); _ = resume.wait(timeout: .now() + 5) }
+        }
+        XCTAssertEqual(started.wait(timeout: .now() + 3), .success)
+        for _ in 129...288 { bus.publish(kind: .workspaceUpdated, payload: .object([:])) }
+        resume.signal()
+        XCTAssertEqual(started.wait(timeout: .now() + 3), .success)
+        bus.publish(kind: .workspaceUpdated, payload: .object([:]))
+        resume.signal()
+        XCTAssertTrue(bus.flushFanout(timeout: 5))
+        XCTAssertEqual(markerAt.all, [192], "the live hold drains one slice, not all 160 items")
+        XCTAssertEqual(seen.all, (1...289).map(Int64.init))
+    }
+
+    func test_dec03UnsubscribeReleasesInterleavedReplayPressure() {
+        let bus = EventBus(recentLimit: 256, asynchronousFanout: true, maxPendingFanoutBytes: 256)
+        for _ in 1...192 { bus.publish(kind: .workspaceUpdated, payload: .object([:])) }
+        let started = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+        let seen = SequenceLog()
+        _ = bus.subscribe(since: 192, asynchronous: true) { seen.append($0.seq) }
+        let replay = bus.subscribe(since: 0, asynchronous: true) { event in
+            if event.seq == 1 || event.seq == 65 {
+                started.signal(); _ = resume.wait(timeout: .now() + 5)
+            }
+        }
+        XCTAssertEqual(started.wait(timeout: .now() + 3), .success)
+        let payload = JSONValue.object(["v": .string(String(repeating: "x", count: 256))])
+        bus.publish(kind: .workspaceUpdated, payload: payload)
+        resume.signal()
+        XCTAssertEqual(started.wait(timeout: .now() + 3), .success)
+        bus.publish(kind: .workspaceUpdated, payload: payload)
+        bus.unsubscribe(replay)
+        bus.publish(kind: .workspaceUpdated, payload: payload)
+        resume.signal()
+        XCTAssertTrue(bus.flushFanout(timeout: 5))
+        XCTAssertEqual(seen.all, [193, 195], "only the batch over the live hold's byte budget was shed")
     }
 
     func test_slowSubscriberDoesNotDelayPublisher() {
@@ -442,14 +591,14 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
         }
 
         let replayStarted = expectation(description: "replay started")
-        let replayDone = expectation(description: "replay done")
+        let liveDone = expectation(description: "live event after replay")
         let seen = SequenceLog()
         let begin = Date()
         let id = bus.subscribe(since: 0, asynchronous: true) { event in
             seen.append(event.seq)
             if event.seq == 1 { replayStarted.fulfill() }
             Thread.sleep(forTimeInterval: 0.02)
-            if event.seq == 40 { replayDone.fulfill() }
+            if event.seq == 41 { liveDone.fulfill() }
         }
         let subscribeSeconds = Date().timeIntervalSince(begin)
 
@@ -469,7 +618,7 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
             "a live publish must not queue behind another connection's backlog replay"
         )
 
-        wait(for: [replayDone], timeout: 10)
+        wait(for: [liveDone], timeout: 10)
         let expected = (1...41).map(Int64.init)
         XCTAssertEqual(seen.all, expected, "replayed backlog must reach the subscriber before live events, in sequence order")
         bus.unsubscribe(id)

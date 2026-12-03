@@ -883,6 +883,8 @@ final class RelayHostClientTests: XCTestCase {
         // WHY: a bulk download at its fair share must not pause a stream with a
         // short response; the single writer takes one frame per stream per turn.
         let queue = RelayInnerOutboundQueue()
+        queue.open(stream: 1)
+        queue.open(stream: 2)
         let activeStreams = 2
         var bulkFrames = 0
         while !queue.isSaturated(stream: 1, activeStreams: activeStreams), bulkFrames < 10_000 {
@@ -903,10 +905,31 @@ final class RelayHostClientTests: XCTestCase {
                        "the short response follows one bulk frame, not the whole backlog")
     }
 
+    func test_dec03MuxPeerCloseDiscardsActiveAndLocallyFinishedStreams() {
+        let queue = RelayInnerOutboundQueue()
+        for stream: UInt32 in [1, 2, 3] { queue.open(stream: stream) }
+        queue.enqueue(Data([1]), stream: 1)
+        queue.enqueue(Data(repeating: 1, count: 2_097_152), stream: 1)
+        queue.enqueue(Data([2]), stream: 2)
+        queue.enqueue(Data([3]), stream: 3)
+        queue.enqueue(Data([4]), stream: 3, closing: true)
+        XCTAssertEqual(queue.dequeue(), Data([1]), "only the in-flight frame can escape cancellation")
+        XCTAssertTrue(queue.isSaturated(stream: 1, activeStreams: 2))
+        queue.discard(stream: 1)
+        queue.discard(stream: 3)
+        queue.enqueue(Data([5]), stream: 1)
+        queue.enqueue(Data([6]), stream: 1, closing: true)
+        XCTAssertFalse(queue.isSaturated(stream: 1, activeStreams: 2))
+        XCTAssertEqual(queue.dequeue(), Data([2]))
+        XCTAssertNil(queue.dequeue(), "late DATA/CLOSE cannot recreate a cancelled stream")
+    }
+
     func testInnerMuxOutboundQueue_preservesPerStreamOrderAndControlPriority() {
         // WHY: fair scheduling must not reorder one stream's bytes, and a
         // rejected OPEN's CLOSE may pass unrelated stream queues.
         let queue = RelayInnerOutboundQueue()
+        queue.open(stream: 7)
+        queue.open(stream: 8)
         XCTAssertTrue(queue.enqueue(Data([0x01]), stream: 7))
         XCTAssertFalse(
             queue.enqueue(Data([0x02]), stream: 7),

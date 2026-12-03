@@ -620,10 +620,9 @@ final class WebSocketOutboundQueue: @unchecked Sendable {
         }
 
         let afterBytes = kept.reduce(0) { $0 + $1.frame.byteCount }
-        let controlBytes = queuedControlBytes
-        let controlFrames = queuedFrames - beforeCount
-        queuedBytes = max(0, controlBytes) + afterBytes
-        queuedFrames = max(0, controlFrames) + kept.count
+        // An active write stays charged until its writer returns.
+        queuedBytes += afterBytes - beforeBytes
+        queuedFrames += kept.count - beforeCount
         for frame in kept {
             if frame.priority == .priority {
                 pendingPriorityApplicationFrames.append(frame)

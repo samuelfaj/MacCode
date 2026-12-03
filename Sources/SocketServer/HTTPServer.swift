@@ -4794,12 +4794,10 @@ public final class DirectHTTPServer: @unchecked Sendable {
             let snapshot = try await boundedConnectionSnapshotRead(phaseMetrics: phaseMetrics)
             // Empty change set → still send revisions-only partial (cheap reconnect).
             let (hostRevisions, includeDomains) = try snapshotDomainRevisions(snapshot, known: knownRevisions)
-            let readState = threadWindow.recentPerWorkspace.map {
-                snapshot.state.boundingAgentThreads(recentPerWorkspace: $0)
-            } ?? snapshot.state
-            let state = readState.jsonValue(
+            let state = snapshot.state.jsonValue(
                 domainRevisions: hostRevisions,
-                includeDomains: includeDomains
+                includeDomains: includeDomains,
+                recentThreadsPerWorkspace: threadWindow.recentPerWorkspace
             )
             // Server response metadata only (host/boot + non-empty connectionId
             // required by transport frame decoding). HTTP does not bind to a
@@ -4953,12 +4951,10 @@ public final class DirectHTTPServer: @unchecked Sendable {
         do {
             let snapshot = try await boundedConnectionSnapshotRead(phaseMetrics: phaseMetrics)
             let (hostRevisions, includeDomains) = try snapshotDomainRevisions(snapshot, known: knownRevisions)
-            let readState = threadWindow.recentPerWorkspace.map {
-                snapshot.state.boundingAgentThreads(recentPerWorkspace: $0)
-            } ?? snapshot.state
-            let state = readState.jsonValue(
+            let state = snapshot.state.jsonValue(
                 domainRevisions: hostRevisions,
-                includeDomains: includeDomains
+                includeDomains: includeDomains,
+                recentThreadsPerWorkspace: threadWindow.recentPerWorkspace
             )
             // Server response metadata only; HTTP is not WS-connection-bound.
             // Non-empty connectionId satisfies transport-frame decoding only.
