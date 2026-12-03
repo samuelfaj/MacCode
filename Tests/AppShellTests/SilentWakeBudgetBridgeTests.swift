@@ -194,6 +194,7 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
 
         await send(.attention, on: bridge)
         await send(.attention, on: bridge)
+        fixture.targetStore.clear()
         try fixture.targetStore.save(
             pushToken: "apns-token-2",
             pushTokenType: "apns",
@@ -201,6 +202,7 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
             deviceId: "device-2"
         )
         await send(.attention, on: bridge)
+        fixture.targetStore.clear()
         try fixture.targetStore.save(
             pushToken: "apns-token-1",
             pushTokenType: "apns",
@@ -224,6 +226,7 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
         }
         await fixture.api.waitUntilHeld()
 
+        fixture.targetStore.clear()
         try fixture.targetStore.save(
             pushToken: "apns-token-2",
             pushTokenType: "apns",
@@ -463,6 +466,41 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
         let visible = fixture.api.requests.filter { !$0.silent }
         XCTAssertEqual(visible.count, 2)
         XCTAssertEqual(Set(visible.map(\.idempotencyKey)).count, 1)
+    }
+
+    func testMacAlertReregistrationPreservesAuthorizedRetry() async throws {
+        let fixture = try makeFixture()
+        try fixture.bindAlert()
+        fixture.api.holdNextVisibleTransientCall()
+        let bridge = fixture.makeBridge()
+        let content = try visibleContent()
+        let delivery = Task { await bridge.deliver(content) }
+        await fixture.api.waitUntilHeld()
+        try fixture.bindAlert()
+        fixture.api.releaseHeld()
+        let delivered = await delivery.value
+        XCTAssertTrue(delivered)
+        let visible = fixture.api.requests.filter { !$0.silent }
+        XCTAssertEqual(visible.count, 2)
+        XCTAssertEqual(Set(visible.map(\.idempotencyKey)).count, 1)
+    }
+
+    func testMacAlertLegacyRegistrationIsPerDeviceAndTypedRouteWinsOnlyItsDevice() throws {
+        let f = try makeFixture()
+        func save(_ device: String, _ token: String, _ activity: String?) throws {
+            try f.targetStore.save(pushToken: token, pushTokenType: "apns", liveActivityToken: activity, deviceId: device)
+        }
+        try save("device-1", "old", "activity-1")
+        try save("device-2", "two", "activity-2")
+        XCTAssertTrue(f.targetStore.legacyTargetMatches(pushToken: "old", pushTokenType: "apns", liveActivityToken: nil, deviceId: "device-1"))
+        try save("device-1", "one", nil)
+        let legacy = try f.targetStore.alertTargets(accountID: "user-1", hostID: "server-1")
+        XCTAssertEqual(Set(legacy.compactMap(\.liveActivityToken)), ["activity-1", "activity-2"])
+        try f.bindAlert(token: "typed")
+        let mixed = try f.targetStore.alertTargets(accountID: "user-1", hostID: "server-1")
+        XCTAssertEqual(Set(mixed.map(\.pushToken)), ["typed", "two"])
+        try f.targetStore.retireAlert(try XCTUnwrap(mixed.first { $0.deviceId == "device-2" }))
+        XCTAssertEqual(try f.targetStore.alertTargets(accountID: "user-1", hostID: "server-1").map(\.pushToken), ["typed"])
     }
 
     func testVisibleAlertDoesNotRetryPermanentProviderResult() async throws {

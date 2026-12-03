@@ -862,6 +862,12 @@ public struct PrivatePushTarget: Codable, Equatable, Sendable {
     public var environment: PrivatePushEnvironment? = nil
     public var pairingOwner: String? = nil
 
+    func hasSameAlertRoute(as other: Self) -> Bool {
+        deviceId == other.deviceId && accountID == other.accountID && serverID == other.serverID
+            && environment == other.environment && pairingOwner == other.pairingOwner
+            && pushToken == other.pushToken && pushTokenType == other.pushTokenType
+    }
+
     var recipient: SilentWakeRecipient? {
         guard let accountID, !accountID.isEmpty, let serverID, !serverID.isEmpty,
               let deviceId, !deviceId.isEmpty, let environment else { return nil }
@@ -1070,20 +1076,16 @@ public final class PrivatePushTargetStore: @unchecked Sendable {
         defer { Self.lock.unlock() }
         // A swallowed read failure would drop `previous` and clear the stored
         // Live Activity token with nil — the case the contract above forbids.
-        let previous = try loadLegacy()
-        let resolvedLiveActivityToken: String?
-        if let liveActivityToken, !liveActivityToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            resolvedLiveActivityToken = liveActivityToken
-        } else {
-            let sameDevice = deviceId == nil ? previous?.pushToken == pushToken : deviceId == previous?.deviceId
-            resolvedLiveActivityToken = sameDevice && previous?.accountID == accountID && previous?.pairingOwner == pairingOwner ? previous?.liveActivityToken : nil
+        var legacyTargets = try legacyTargetsUnlocked()
+        let device = deviceId.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        let previous = legacyTargets.last { row in
+            row.accountID == accountID && row.serverID == serverID && row.pairingOwner == pairingOwner
+                && (device.map { id in id == row.deviceId } ?? (row.pushToken == pushToken))
         }
-        let resolvedDeviceId: String?
-        if let deviceId, !deviceId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            resolvedDeviceId = deviceId
-        } else {
-            resolvedDeviceId = previous?.pushToken == pushToken && previous?.accountID == accountID ? previous?.deviceId : nil
-        }
+        let resolvedLiveActivityToken = liveActivityToken.flatMap {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
+        } ?? previous?.liveActivityToken
+        let resolvedDeviceId = device ?? previous?.deviceId
         let target = PrivatePushTarget(
             deviceId: resolvedDeviceId,
             liveActivityToken: resolvedLiveActivityToken,
@@ -1094,7 +1096,6 @@ public final class PrivatePushTargetStore: @unchecked Sendable {
         )
         let data = try encoder.encode(target)
         try repo.set(key, String(decoding: data, as: UTF8.self))
-        var legacyTargets = try loadLegacyTargetsUnlocked()
         legacyTargets.removeAll { Self.sameLegacyTarget($0, target) }
         legacyTargets.append(target)
         try saveLegacyTargetsUnlocked(legacyTargets)
@@ -1124,18 +1125,14 @@ public final class PrivatePushTargetStore: @unchecked Sendable {
         liveActivityToken: String?,
         deviceId: String?, serverID: String? = nil, pairingOwner: String? = nil
     ) -> Bool {
-        guard let stored = load(), stored.serverID == serverID, stored.pairingOwner == pairingOwner,
+        guard let targets = try? Self.lock.withLock({ try legacyTargetsUnlocked() }),
+              let stored = targets.last(where: { $0.pushToken == pushToken && (deviceId == nil || $0.deviceId == deviceId) }),
+              stored.serverID == serverID, stored.pairingOwner == pairingOwner,
               stored.accountID == PrivateAccountSessionStore(repo: repo).load()?.user.id,
-              stored.pushToken == pushToken,
               stored.pushTokenType == pushTokenType else { return false }
         if let liveActivityToken,
            !liveActivityToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            stored.liveActivityToken != liveActivityToken {
-            return false
-        }
-        if let deviceId,
-           !deviceId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           stored.deviceId != deviceId {
             return false
         }
         return true
@@ -1218,11 +1215,18 @@ public final class PrivatePushTargetStore: @unchecked Sendable {
                     pushToken: row.token, pushTokenType: type, updatedAt: row.updatedAt,
                     accountID: accountID, serverID: hostID, environment: row.environment, pairingOwner: row.pairingOwner)
             }
-            if !devices.isEmpty { return devices.values.sorted { ($0.deviceId ?? "") < ($1.deviceId ?? "") } }
-            guard let legacy = try loadLegacy(), try eligible(legacy.pairingOwner), legacy.accountID == nil || legacy.accountID == accountID,
-                  legacy.serverID == nil || legacy.serverID == hostID,
-                  !rows.contains(where: { $0.token == legacy.pushToken && ($0.accountID != nil || (hostID != nil && $0.serverId != hostID)) }) else { return [] }
-            return [legacy]
+            var targets = devices.values.sorted { ($0.deviceId ?? "") < ($1.deviceId ?? "") }
+            var tokens = Set(targets.map(\.pushToken))
+            for legacy in try legacyTargetsUnlocked() {
+                guard legacy.deviceId.flatMap({ devices[$0] }) == nil,
+                      legacy.accountID == nil || legacy.accountID == accountID,
+                      legacy.serverID == nil || legacy.serverID == hostID,
+                      try eligible(legacy.pairingOwner), !legacy.pushToken.isEmpty,
+                      !rows.contains(where: { $0.token == legacy.pushToken && ($0.accountID != nil || (hostID != nil && $0.serverId != hostID)) }),
+                      tokens.insert(legacy.pushToken).inserted else { continue }
+                targets.append(legacy)
+            }
+            return targets
         }
     }
 
@@ -1231,11 +1235,20 @@ public final class PrivatePushTargetStore: @unchecked Sendable {
             if let owner = target.recipient {
                 var records = try loadRecordsUnlocked()
                 records.removeAll { $0.purpose == .alert && $0.accountID == owner.accountID && $0.serverId == owner.hostID
-                    && $0.pairingOwner == owner.pairingOwner && $0.environment == owner.environment && $0.deviceId == owner.deviceID && $0.token == target.pushToken }
+                    && $0.pairingOwner == owner.pairingOwner && $0.environment == owner.environment && $0.deviceId == owner.deviceID && $0.token == target.pushToken && $0.pushTokenType == target.pushTokenType }
                 try saveRecordsUnlocked(records)
             }
-            if let legacy = try loadLegacy(), legacy.pushToken == target.pushToken, legacy.accountID == target.accountID,
-               legacy.deviceId == target.deviceId, legacy.serverID == target.serverID, legacy.pairingOwner == target.pairingOwner { try repo.set(key, "") }
+            func matchesLegacy(_ legacy: PrivatePushTarget) -> Bool {
+                legacy.pushToken == target.pushToken && legacy.pushTokenType == target.pushTokenType
+                    && legacy.accountID == target.accountID && legacy.deviceId == target.deviceId
+                    && legacy.serverID == target.serverID && legacy.pairingOwner == target.pairingOwner
+            }
+            var legacyTargets = try loadLegacyTargetsUnlocked()
+            if legacyTargets.contains(where: matchesLegacy) {
+                legacyTargets.removeAll(where: matchesLegacy)
+                try saveLegacyTargetsUnlocked(legacyTargets)
+            }
+            if let current = try loadLegacy(), matchesLegacy(current) { try repo.set(key, "") }
         }
     }
 
@@ -1790,7 +1803,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
             }
             do {
                 let result = try await sessionRefresher.perform(session: session) { accessToken in
-                    guard try self.alertTargets(session).contains(target) else { throw SilentWakeOutboxError.discarded }
+                    guard try self.alertTargets(session).contains(where: { $0.hasSameAlertRoute(as: target) }) else { throw SilentWakeOutboxError.discarded }
                     return try await self.api.deliverAlert(accessToken: accessToken, title: title, body: body,
                         data: data, pushToken: target.pushToken, pushTokenType: target.pushTokenType,
                         idempotencyKey: idempotencyKey, silent: false)
@@ -2035,7 +2048,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         }
         trailingWakeLock.withLock { _ = trailingWakes.removeValue(forKey: lane) }
         do {
-            guard try alertTargets(session).contains(target) else { recordWakeNotSent(reason: "target_changed"); return }
+            guard try alertTargets(session).contains(where: { $0.hasSameAlertRoute(as: target) }) else { recordWakeNotSent(reason: "target_changed"); return }
             try await sendSilentWake(record, session: session, target: target)
         } catch { Self.log.info("Silent catch-up not delivered: \(String(describing: error), privacy: .public)") }
     }
@@ -2063,7 +2076,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         let result: PrivatePushDeliveryResult
         do {
             result = try await sessionRefresher.perform(session: session) { accessToken in
-                guard try self.alertTargets(session).contains(target) else { throw SilentWakeOutboxError.missingSessionOrTarget }
+                guard try self.alertTargets(session).contains(where: { $0.hasSameAlertRoute(as: target) }) else { throw SilentWakeOutboxError.missingSessionOrTarget }
                 return try await self.api.deliverAlert(accessToken: accessToken, title: "", body: "", data: data,
                     pushToken: target.pushToken, pushTokenType: target.pushTokenType,
                     idempotencyKey: record.idempotencyKey, silent: true)
