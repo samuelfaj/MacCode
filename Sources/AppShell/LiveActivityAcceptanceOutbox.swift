@@ -167,7 +167,8 @@ final class LiveActivityStartRegistrations: @unchecked Sendable {
     }
 
     static func slot(_ target: PrivatePushTargetRecord) -> String {
-        let lane = LiveActivityAcceptanceTarget.v2(target).recipientLane
+        // Token registration replaces this physical slot even when the device is re-paired.
+        let lane = LiveActivityAcceptanceTarget.v2(target).laneIdentity
         return lane + "|" + target.purpose.rawValue + (target.purpose == .activityUpdate ? target.activityId ?? "" : "")
     }
 
@@ -196,7 +197,7 @@ final class LiveActivityStartRegistrations: @unchecked Sendable {
     func permits(_ record: LiveActivityAcceptanceRecord) -> Bool {
         guard record.delivery.event == .start, case let .v2(target) = record.target else { return true }
         return lock.withLock {
-            pending[record.target.recipientLane + "|" + PrivatePushTokenPurpose.pushToStart.rawValue] == nil &&
+            pending[record.target.laneIdentity + "|" + PrivatePushTokenPurpose.pushToStart.rawValue] == nil &&
                 pending[Self.slot(target)] == nil
         }
     }

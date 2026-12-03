@@ -484,8 +484,9 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
     func testMacLiveRotatedRegistrationRequiresNewestOwnReceipt() throws {
         let gate = LiveActivityStartRegistrations()
         let delivery = makeDelivery(event: .start, generation: 3, revision: 1)
-        guard case .v2(let old) = makeTarget(for: delivery, token: "old"),
-              case .v2(let new) = makeTarget(for: delivery, token: "new") else { return XCTFail() }
+        guard case .v2(let old) = makeTarget(for: delivery, token: "old") else { return XCTFail() }
+        let new = PrivatePushTargetRecord(deviceId: old.deviceId, serverId: old.serverId, purpose: .pushToStart,
+            environment: old.environment, token: "new", accountID: "replacement", pairingOwner: "new-owner")
         let record = LiveActivityAcceptanceRecord(delivery: delivery, target: .v2(old))
         let first = gate.prepare(old) {}
         let second = gate.prepare(new) {}
