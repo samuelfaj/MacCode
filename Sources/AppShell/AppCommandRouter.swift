@@ -5156,8 +5156,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         let outcome: PairedBotReadOutcome = await Task.detached(priority: .userInitiated) {
             do {
                 if request.method == "bot.conversation.list" {
-                    let rows = try request.authority.dispatch(method: request.method, params: request.params) { conversation in
-                        guard conversation.groupID == nil, let routing = snapshot?(conversation) else { return nil }
+                    let rows = try request.authority.readConversationList(params: request.params) { conversation, threads in
+                        guard conversation.groupID == nil, let routing = snapshot?(conversation, threads) else { return nil }
                         return Self.foundationObject(routing.remoteWireObject)
                     }
                     return .wire(JSONValue.from(rows))

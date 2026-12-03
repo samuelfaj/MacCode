@@ -11482,18 +11482,17 @@ public final class BotsViewModel: ObservableObject {
     /// Internal so the Titio notice hub creates the inbox thread with the same
     /// route a desk send would freeze (hub spec §8).
     func frozenDeskRouting(for conversation: BotConversation) -> BotDeskRouting {
-        deskRoutingSnapshot()(conversation)
+        deskRoutingSnapshot()(conversation, context.threadRepo)
     }
 
     /// Capture UI-owned choices before a paired list leaves MainActor.
-    func deskRoutingSnapshot() -> @Sendable (BotConversation) -> BotDeskRouting {
+    func deskRoutingSnapshot() -> @Sendable (BotConversation, AgentThreadRepository) -> BotDeskRouting {
         let selectedID = selectedConversation?.id
-        let db = context.readDB
-        return { [deskRouting, deskRoutingByConversation, providers, lastModelStore] conversation in
+        return { [deskRouting, deskRoutingByConversation, providers, lastModelStore] conversation, threads in
             if selectedID == conversation.id { return deskRouting }
             if let threadID = conversation.linkedAgentThreadID {
                 if let saved = deskRoutingByConversation[conversation.id] { return saved }
-                if let thread = try? AgentThreadRepository(db: db).get(id: threadID) { return BotDeskRouting(thread: thread) }
+                if let thread = try? threads.get(id: threadID) { return BotDeskRouting(thread: thread) }
                 return BotDeskRouting()
             }
             var routing = deskRoutingByConversation[conversation.id] ?? BotDeskRouting()

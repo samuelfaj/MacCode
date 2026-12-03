@@ -37,7 +37,7 @@ final class BotRemoteControlAuthorityTests: XCTestCase {
         supportDir = nil
     }
 
-    func testTaskReadbackUsesExactRunAndRejectsForeignSource() throws {
+    func testMacDispatchConversationSnapshotUsesExactRunAndRejectsForeignSource() throws {
         let bot = try store.create(name: "Reader", title: "Task", description: "", handle: "reader", avatarSymbol: "circle")
         let source = AgentThread(workspaceId: nil, title: "Parent", provider: .distill, model: "main")
         let child = AgentThread(workspaceId: nil, title: "Task", provider: .distill, model: "main")
@@ -52,11 +52,11 @@ final class BotRemoteControlAuthorityTests: XCTestCase {
             threadId: source.id, role: .assistant, content: task.transcript))
         let params: [String: Any] = ["bot_id": bot.id.value.uuidString,
             "source_thread_id": source.id.value.uuidString, "task_run_id": run.id.value.uuidString]
-        let result = try authority.dispatch(method: "bot.conversation.list", params: params)
+        let result = try authority.readConversationList(params: params) { _, _ in nil }
         XCTAssertEqual((result["task"] as? [String: Any])?["status"] as? String, "failed")
         XCTAssertEqual((result["task"] as? [String: Any])?["run_id"] as? String, run.id.value.uuidString.lowercased())
         var forged = params; forged["source_thread_id"] = child.id.value.uuidString
-        XCTAssertThrowsError(try authority.dispatch(method: "bot.conversation.list", params: forged))
+        XCTAssertThrowsError(try authority.readConversationList(params: forged) { _, _ in nil })
         let after = try authority.dispatch(method: "bot.conversation.list", params: ["bot_id": bot.id.value.uuidString])
         XCTAssertTrue((after["conversations"] as? [[String: Any]])?.isEmpty == true)
         XCTAssertEqual((result["conversations"] as? [[String: Any]])?.first?["id"] as? String, conversation.id.value.uuidString.lowercased())

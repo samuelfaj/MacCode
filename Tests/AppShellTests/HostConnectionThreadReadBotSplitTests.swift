@@ -227,6 +227,26 @@ final class HostConnectionThreadReadBotSplitTests: XCTestCase {
         XCTAssertTrue(vm.queuedFollowUpsForTesting(botID: bot.id).isEmpty, "reads must not reload the desk's queue")
     }
 
+    func testMacDispatchConversationAndCatalogReadsFinishWhileWriterHeld() async throws {
+        let context = try makeContext()
+        let router = makeRouter(context)
+        let (vm, bots) = try makeBots(context, router: router, count: 1)
+        defer { withExtendedLifetime(vm) {} }
+        let botID = JSONValue.string(id(bots[0]))
+        _ = try await router.dispatchPairedBotRemote(method: "bot.vm.list", params: [:])
+        let writer = holdWriter(context.db)
+        defer { writer.release.signal() }
+        for (method, params, key): (String, [String: JSONValue], String) in [
+            ("bot.conversation.list", ["bot_id": botID], "conversations"),
+            ("bot.context.list", ["bot_id": botID, "host_id": .string("test-host")], "bindings"),
+            ("bot.vm.list", [:], "virtual_machines"),
+        ] {
+            let response = try await router.dispatchPairedBotRemote(method: method, params: params)
+            XCTAssertNotNil(response.objectValue?[key]?.arrayValue)
+        }
+        XCTAssertEqual(writer.done.wait(timeout: .now()), .timedOut, "reads must finish before the writer releases")
+    }
+
     func testMacDispatchBotListsUseReadLaneAfterRunSettlement() {
         XCTAssertTrue(AppCommandRouter.pairedBotRunStateReadMethods.contains("bot.conversation.list"))
         for method in ["bot.conversation.list", "bot.context.list", "bot.vm.list"] {
