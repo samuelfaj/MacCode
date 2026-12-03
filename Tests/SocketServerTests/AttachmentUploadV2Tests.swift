@@ -1401,6 +1401,10 @@ final class AttachmentUploadV2Tests: XCTestCase {
         let store = self.store!
         let owner = self.owner
         let workspaceId = self.workspaceId
+        // The pre-check must keep its own codec: the shared one is only read
+        // under the root lock, so any shared decode here is a regression.
+        AttachmentUploadV2Store.resetSharedDecoderProbeForTesting()
+        defer { AttachmentUploadV2Store.resetSharedDecoderProbeForTesting() }
         let chunkSize = AttachmentUploadV2Policy.rawChunkBytes
         let payload = Data(repeating: 0x7a, count: chunkSize * 3 + 17)
         // The per-owner budget is four active jobs; cancel one to keep three.
@@ -1451,6 +1455,11 @@ final class AttachmentUploadV2Tests: XCTestCase {
         }
 
         XCTAssertEqual(failures, [])
+        XCTAssertEqual(
+            AttachmentUploadV2Store.sharedDecoderDecodesOutsideLockForTesting,
+            0,
+            "putChunk pre-check decoded through the shared decoder outside the root lock"
+        )
         for uploadId in uploadIds {
             let status = try store.status(
                 ownerFingerprint: owner,

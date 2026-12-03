@@ -150,6 +150,35 @@ private enum AttachmentUploadV2Synchronization {
     /// the store's short root-lock sections (chunk staging and finalize).
     private static let uploadStripeCount = 64
 
+#if DEBUG
+    /// The shared decoder must only decode while the root lock is held. The
+    /// probe counts decodes that break that invariant so a test fails if an
+    /// out-of-lock pre-check ever routes back through it.
+    private static let sharedDecoderProbeLock = NSLock()
+    private nonisolated(unsafe) static var sharedDecoderDecodesOutsideLock = 0
+    private static let rootLockDepthKey = "io.remotecode.attachmentUploadV2.rootLockDepth"
+
+    static var sharedDecoderDecodesOutsideLockForTesting: Int {
+        sharedDecoderProbeLock.lock()
+        defer { sharedDecoderProbeLock.unlock() }
+        return sharedDecoderDecodesOutsideLock
+    }
+
+    static func resetSharedDecoderProbeForTesting() {
+        sharedDecoderProbeLock.lock()
+        sharedDecoderDecodesOutsideLock = 0
+        sharedDecoderProbeLock.unlock()
+    }
+
+    static func recordSharedDecoderDecode() {
+        let depth = Thread.current.threadDictionary[rootLockDepthKey] as? Int ?? 0
+        guard depth == 0 else { return }
+        sharedDecoderProbeLock.lock()
+        sharedDecoderDecodesOutsideLock += 1
+        sharedDecoderProbeLock.unlock()
+    }
+#endif
+
     static func withLock<T>(root: URL, _ body: () throws -> T) rethrows -> T {
         let key = root.standardizedFileURL.resolvingSymlinksInPath().path
         registryLock.lock()
@@ -163,7 +192,16 @@ private enum AttachmentUploadV2Synchronization {
         }
         registryLock.unlock()
         lock.lock()
+#if DEBUG
+        let depth = Thread.current.threadDictionary[rootLockDepthKey] as? Int ?? 0
+        Thread.current.threadDictionary[rootLockDepthKey] = depth + 1
+        defer {
+            Thread.current.threadDictionary[rootLockDepthKey] = depth
+            lock.unlock()
+        }
+#else
         defer { lock.unlock() }
+#endif
         return try body()
     }
 
@@ -240,6 +278,17 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
     private let now: @Sendable () -> Date
     private let durabilityHook:
         @Sendable (AttachmentUploadV2DurabilityEvent) throws -> Void
+
+#if DEBUG
+    /// Test-only: shared-decoder decodes that ran without the root lock.
+    static var sharedDecoderDecodesOutsideLockForTesting: Int {
+        AttachmentUploadV2Synchronization.sharedDecoderDecodesOutsideLockForTesting
+    }
+
+    static func resetSharedDecoderProbeForTesting() {
+        AttachmentUploadV2Synchronization.resetSharedDecoderProbeForTesting()
+    }
+#endif
     // PERF: begin/putChunk/status/cancel, budget scans, and terminal GC each
     // allocated fresh JSONDecoder/JSONEncoder for every manifest, tombstone,
     // and denylist read/write. Public API already serializes per-root via
@@ -1047,12 +1096,21 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
             .appendingPathComponent("cancelled.json", isDirectory: false)
     }
 
+    /// Decodes with the shared codec. It is only safe under the root lock; the
+    /// DEBUG probe counts any decode that runs without it.
+    private func decodeShared<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+#if DEBUG
+        AttachmentUploadV2Synchronization.recordSharedDecoderDecode()
+#endif
+        return try decoder.decode(type, from: data)
+    }
+
     private func loadManifest(owner: String, uploadId: String) throws -> Manifest? {
         let url = manifestURL(in: jobDirectory(owner: owner, uploadId: uploadId))
         guard fileManager.fileExists(atPath: url.path) else { return nil }
         do {
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
-            let manifest = try decoder.decode(Manifest.self, from: data)
+            let manifest = try decodeShared(Manifest.self, from: data)
             guard manifest.protocolVersion == AttachmentUploadV2Policy.protocolVersion,
                   manifest.uploadId == uploadId,
                   manifest.ownerFingerprint == owner else {
@@ -1073,7 +1131,7 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
         let url = cancellationTombstoneURL(owner: owner, uploadId: uploadId)
         guard fileManager.fileExists(atPath: url.path) else { return nil }
         do {
-            let tombstone = try decoder.decode(
+            let tombstone = try decodeShared(
                 CancellationTombstone.self,
                 from: Data(contentsOf: url, options: .mappedIfSafe)
             )
@@ -1143,7 +1201,7 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
             return .empty
         }
         do {
-            let index = try decoder.decode(
+            let index = try decodeShared(
                 CancellationDenyIndex.self,
                 from: Data(contentsOf: url, options: .mappedIfSafe)
             )
@@ -1769,7 +1827,7 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
             for jobDir in jobs {
                 let url = manifestURL(in: jobDir)
                 guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
-                      var manifest = try? decoder.decode(Manifest.self, from: data),
+                      var manifest = try? decodeShared(Manifest.self, from: data),
                       manifest.phase == .receiving,
                       manifest.updatedAtEpochSeconds <= cutoff else {
                     continue
@@ -1818,7 +1876,7 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
                 let terminalJob: TerminalJob?
                 let manifestURL = manifestURL(in: jobDirectory)
                 if let data = try? Data(contentsOf: manifestURL, options: .mappedIfSafe),
-                   let manifest = try? decoder.decode(Manifest.self, from: data),
+                   let manifest = try? decodeShared(Manifest.self, from: data),
                    manifest.phase != .receiving {
                     terminalJob = TerminalJob(
                         owner: manifest.ownerFingerprint,
@@ -1833,7 +1891,7 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
                     let tombstoneURL = jobDirectory
                         .appendingPathComponent("cancelled.json", isDirectory: false)
                     if let data = try? Data(contentsOf: tombstoneURL, options: .mappedIfSafe),
-                       let tombstone = try? decoder.decode(
+                       let tombstone = try? decodeShared(
                            CancellationTombstone.self,
                            from: data
                        ) {
@@ -1935,7 +1993,7 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
             let manifestURL = job.appendingPathComponent("manifest.json")
             guard fileManager.fileExists(atPath: manifestURL.path),
                   let data = try? Data(contentsOf: manifestURL, options: .mappedIfSafe),
-                  let manifest = try? decoder.decode(Manifest.self, from: data),
+                  let manifest = try? decodeShared(Manifest.self, from: data),
                   manifest.ownerFingerprint == owner,
                   manifest.phase == .receiving else { continue }
             active += 1
@@ -1962,7 +2020,7 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
             for job in jobs {
                 let manifestURL = job.appendingPathComponent("manifest.json")
                 guard let data = try? Data(contentsOf: manifestURL, options: .mappedIfSafe),
-                      let manifest = try? decoder.decode(Manifest.self, from: data),
+                      let manifest = try? decodeShared(Manifest.self, from: data),
                       manifest.phase == .receiving else {
                     continue
                 }
