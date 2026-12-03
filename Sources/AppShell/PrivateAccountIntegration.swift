@@ -705,7 +705,8 @@ public final class URLSessionPrivateAccountAPI: PrivateAccountAPI, @unchecked Se
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw PrivateAccountAPIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else { throw Self.failure(status: http.statusCode, body: data) }
-        return try decoder.decode(Response.self, from: data)
+        do { return try decoder.decode(Response.self, from: data) }
+        catch is DecodingError { throw PrivateAccountAPIError.invalidResponse }
     }
 
     private func requestEmpty(
@@ -1307,6 +1308,7 @@ public final class PrivatePushTargetStore: @unchecked Sendable {
             values.removeAll {
                 $0.purpose == .activityUpdate &&
                 $0.deviceId == target.deviceId &&
+                $0.accountID == target.accountID && $0.pairingOwner == target.pairingOwner &&
                 $0.serverId == target.serverId &&
                 $0.environment == target.environment &&
                 $0.activityId == target.activityId &&
@@ -2111,7 +2113,8 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
               !liveActivityToken.isEmpty else { return }
         do {
             let result = try await sessionRefresher.perform(session: session) { accessToken in
-                try await self.api.deliverLiveActivity(
+                try self.requireOwnership(of: .legacy(target), by: session)
+                return try await self.api.deliverLiveActivity(
                     accessToken: accessToken,
                     event: event.rawValue,
                     contentState: snapshot.contentState(),
@@ -2138,18 +2141,6 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         guard target.supportsLiveActivityV2,
               let session = accountStore.load(),
               session.user.subscribed else { throw PrivateAccountAPIError.invalidResponse }
-        // Never bind a token for another account or for a pairing the user
-        // revoked. A nil account/owner predates those fields on disk; the phone
-        // republishes such a record with both on its next registration.
-        if let accountID = target.accountID, accountID != session.user.id {
-            throw PrivateAccountAPIError.http(403)
-        }
-        if let owner = target.pairingOwner {
-            guard try pushTargetStore.eligiblePairingOwners().contains(owner) else {
-                throw LiveActivityAcceptanceOutboxError.targetNotOwned
-            }
-        }
-
         let tokenKind: PrivateLiveActivityV2TokenKind
         switch target.purpose {
         case .pushToStart:
@@ -2162,7 +2153,8 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         }
 
         let ack = try await sessionRefresher.perform(session: session) { accessToken in
-            try await self.api.registerLiveActivityTokenV2(
+            try self.requireOwnership(of: .v2(target), by: session)
+            return try await self.api.registerLiveActivityTokenV2(
                 accessToken: accessToken,
                 registration: PrivateLiveActivityV2TokenRegistration(
                     deviceId: target.deviceId,
@@ -2248,7 +2240,6 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         guard let session = accountStore.load(), session.user.subscribed else {
             throw PrivateAccountAPIError.http(401)
         }
-        try requireOwnership(of: record.target, by: session)
         switch record.target {
         case .legacy(let target):
             let legacyState = delivery.projection.legacyContentState
@@ -2256,7 +2247,8 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
                 throw PrivateAccountAPIError.invalidResponse
             }
             let result = try await sessionRefresher.perform(session: session) { accessToken in
-                try await self.api.deliverLiveActivity(
+                try self.requireOwnership(of: record.target, by: session)
+                return try await self.api.deliverLiveActivity(
                     accessToken: accessToken,
                     event: delivery.event.rawValue,
                     contentState: legacyState,
@@ -2267,7 +2259,12 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
                     idempotencyKey: delivery.idempotencyKey
                 )
             }
-            if result.shouldDropSubscription { try pushTargetStore.clearLegacy(ifCurrent: target) }
+            if result.shouldDropSubscription {
+                guard !result.delivered else { throw PrivateAccountAPIError.invalidResponse }
+                try pushTargetStore.clearLegacy(ifCurrent: target)
+                return PrivateLiveActivityV2DeliveryAck(id: delivery.idempotencyKey, status: "permanent",
+                    attempts: 1, nextAttemptAt: nil, accepted: false)
+            }
             guard result.delivered else {
                 throw LiveActivityAcceptanceOutboxError.backendDidNotAccept(
                     result.errorCode ?? "legacy_rejected"
@@ -2282,7 +2279,8 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         case .v2(let target):
             let request = PrivateLiveActivityV2DeliveryRequest(delivery: delivery, target: target)
             let ack = try await sessionRefresher.perform(session: session) { accessToken in
-                try await self.api.deliverLiveActivityV2(accessToken: accessToken, request: request,
+                try self.requireOwnership(of: record.target, by: session)
+                return try await self.api.deliverLiveActivityV2(accessToken: accessToken, request: request,
                                                        idempotencyKey: delivery.idempotencyKey)
             }
             guard ack.isSettled else { throw LiveActivityAcceptanceOutboxError.backendDidNotAccept(ack.status) }
@@ -2313,6 +2311,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         of target: LiveActivityAcceptanceTarget,
         by session: PrivateAccountSession
     ) throws {
+        try Task.checkCancellation()
         let accountID: String?
         let owner: String?
         switch target {

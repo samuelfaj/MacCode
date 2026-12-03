@@ -60,6 +60,16 @@ final class PrivateAlertRetryTests: XCTestCase {
         }
     }
 
+    func testMacAlertEmptySuccessIsNotADeliveryReceipt() async {
+        AlertRetryStubProtocol.reset(statuses: [204])
+        do {
+            _ = try await send(api())
+            XCTFail("A successful status alone must not retire a pending wake")
+        } catch {
+            XCTAssertEqual(error as? PrivateAccountAPIError, .invalidResponse)
+        }
+    }
+
     func test_alert_403FailsImmediately() async {
         // WHY: 403 is an authorization answer; repeating it hammers the backend for nothing.
         AlertRetryStubProtocol.reset(statuses: [403, 200])

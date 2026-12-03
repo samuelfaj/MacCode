@@ -1186,6 +1186,62 @@ final class AppIdentityNotificationTests: XCTestCase {
         XCTAssertEqual(ack.status, "queued")
     }
 
+    func testMacAlertRefreshCannotReplayARevokedLiveActivity() async throws {
+        for v2 in [false, true] {
+            let dir = NSTemporaryDirectory() + "MacAlertRevoke-" + UUID().uuidString
+            let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: dir).run()
+            let settings = SettingsRepository(db: db)
+            let trust = DeviceTrustRepository(db: db)
+            let code = try trust.createPairingCode()
+            let (device, _) = try XCTUnwrap(try trust.redeemPairingCode(code.code, deviceName: "fixture"))
+            let owner = LocalAuthAdapter.opaqueAuthorizedOwnerFingerprint(stableIdentity: "token:\(device.tokenHash)")
+            let account = PrivateAccountSessionStore(repo: settings)
+            let store = PrivatePushTargetStore(repo: settings)
+            let api = RecordingPrivateAccountAPI()
+            api.liveActivityV2RequiresRefresh = true
+            api.onMacAlertRefresh = { try trust.revoke(id: device.id) }
+            account.save(api.session)
+            if v2 {
+                try store.upsert(.init(deviceId: "phone", serverId: "server-1", purpose: .pushToStart,
+                    environment: .sandbox, token: "start", contractVersion: 2, capabilities: ["live_activity_v2"],
+                    accountID: api.session.user.id, pairingOwner: owner))
+            } else {
+                try store.save(pushToken: "alert", pushTokenType: "apns", liveActivityToken: "start",
+                    deviceId: "phone", serverID: "server-1", pairingOwner: owner, accountID: api.session.user.id)
+            }
+            let bridge = PrivateNotificationBridge(accountStore: account, pushTargetStore: store, api: api)
+            let delivery = liveActivityStartDelivery()
+            let target = try XCTUnwrap(try bridge.acceptanceTargets(for: delivery).first)
+            do {
+                _ = try await bridge.sendLiveActivityAcceptance(.init(delivery: delivery, target: target))
+                XCTFail("Refresh must not authorize a second POST after revoke")
+            } catch { XCTAssertEqual(error as? LiveActivityAcceptanceOutboxError, .targetNotOwned) }
+            XCTAssertEqual(api.refreshRequests.count, 1)
+            XCTAssertEqual(api.liveActivityRequests.count + api.liveActivityV2Deliveries.count, 1)
+        }
+    }
+
+    func testMacAlertLegacyDropSettlesOnlyTheDeadTokenWithoutReportingDelivery() async throws {
+        let dir = NSTemporaryDirectory() + "MacAlertLegacyDrop-" + UUID().uuidString
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: dir).run()
+        let settings = SettingsRepository(db: db)
+        let account = PrivateAccountSessionStore(repo: settings)
+        let store = PrivatePushTargetStore(repo: settings)
+        let api = RecordingPrivateAccountAPI()
+        account.save(api.session)
+        try store.save(pushToken: "alert", pushTokenType: "apns", liveActivityToken: "old", deviceId: "phone")
+        let bridge = PrivateNotificationBridge(accountStore: account, pushTargetStore: store, api: api)
+        let start = liveActivityStartDelivery()
+        let end = LiveActivitySyncDelivery(event: .end, projection: start.projection,
+            activityGeneration: start.activityGeneration, idempotencyKey: "end.old")
+        let target = try XCTUnwrap(try bridge.acceptanceTargets(for: end).first)
+        api.liveActivityResult = .init(delivered: false, errorCode: "apns/Unregistered", shouldDropSubscription: true)
+        let ack = try await bridge.sendLiveActivityAcceptance(.init(delivery: end, target: target))
+        XCTAssertTrue(ack.isTerminal)
+        XCTAssertFalse(ack.isAccepted)
+        XCTAssertNil(store.load())
+    }
+
     func testUnrelatedV2TargetDoesNotSuppressLegacyLiveActivityFallback() async throws {
         let dir = NSTemporaryDirectory() + "RC2LiveActivityV2Fallback-" + UUID().uuidString
         let ctx = try AppContext(channel: .debug, appSupportOverride: dir)
@@ -1772,6 +1828,7 @@ private class RecordingPrivateAccountAPI: PrivateAccountAPI, @unchecked Sendable
         id: "outbox-default", status: "queued", attempts: 0, nextAttemptAt: nil
     )
     var liveActivityV2RequiresRefresh = false
+    var onMacAlertRefresh: (@MainActor () throws -> Void)?
     var billingOverviewRequests: [String] = []
     var portalRequests: [String] = []
     var refreshRequests: [String] = []
@@ -1792,6 +1849,7 @@ private class RecordingPrivateAccountAPI: PrivateAccountAPI, @unchecked Sendable
 
     func refresh(refreshToken: String) async throws -> PrivateAccountSession {
         refreshRequests.append(refreshToken)
+        try await onMacAlertRefresh?()
         return PrivateAccountSession(
             accessToken: "refreshed-access-token",
             refreshToken: "refreshed-refresh-token",
@@ -1838,6 +1896,7 @@ private class RecordingPrivateAccountAPI: PrivateAccountAPI, @unchecked Sendable
 
     func deliverLiveActivity(accessToken: String, event: String, contentState: PrivateLiveActivityContentState, timestampSeconds: Int64, liveActivityToken: String, pushToken: String, pushTokenType: String, idempotencyKey: String) async throws -> PrivatePushDeliveryResult {
         liveActivityRequests.append((accessToken, event, contentState, liveActivityToken, pushToken, pushTokenType, idempotencyKey))
+        if onMacAlertRefresh != nil, accessToken == "access-token" { throw PrivateAccountAPIError.http(401) }
         return liveActivityResult
     }
 
