@@ -532,14 +532,18 @@ public actor TitioNoticeCenter {
         continuation.yield(.botAttentionChanged)
     }
 
-    public nonisolated func ingest(_ fact: TitioNoticeFact, legacy: TitioNoticeLegacyDelivery? = nil) {
+    @discardableResult
+    public nonisolated func ingest(_ fact: TitioNoticeFact, legacy: TitioNoticeLegacyDelivery? = nil) -> TitioNoticeRecord? {
         // Durably observe before returning to the producer. Delivery and voice
         // remain asynchronous; a quit in that gap is recovered by startup.
-        do { _ = try repo.ingest(fact) }
+        let accepted: TitioNoticeRecord?
+        do { accepted = try repo.ingest(fact) }
         catch {
+            accepted = nil
             titioNoticeLog.error("titio.notice.intake_failed key=\(fact.key, privacy: .public) error=\(String(describing: error), privacy: .public)")
         }
         continuation.yield(.ingest(fact, legacy))
+        return accepted
     }
 
     /// The source resolved on its own (§6): a pending row is dropped (a

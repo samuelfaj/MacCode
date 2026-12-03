@@ -1186,6 +1186,66 @@ final class AppIdentityNotificationTests: XCTestCase {
         XCTAssertEqual(ack.status, "queued")
     }
 
+    func testTitioCreatedAudienceRequiresDurableIntakeAndExactPairedRoute() throws {
+        XCTAssertEqual(AppCommandRouter.titioNoticeRecipientProof(host: "mac", boot: 17, notification: "notice-1", device: "phone"),
+                       "5dbfbf06000939b6e4b5aaa26f854b80c6d7d592122cebd357e85c72a437bdb1")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("TitioAudience-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let api = RecordingPrivateAccountAPI()
+        let ctx = try AppContext(channel: .debug, appSupportOverride: dir.path, privateAccountAPI: api)
+        let router = AppCommandRouter(context: ctx)
+        ctx.router = router
+        ctx.titioNoticeCenter.start(subscribeToEvents: false)
+        XCTAssertTrue(PrivateAccountSessionStore(repo: ctx.settingsRepo).save(api.session))
+        let targets = PrivatePushTargetStore(repo: ctx.settingsRepo)
+        let trust = DeviceTrustRepository(db: ctx.db)
+        func pair() throws -> DeviceTrust {
+            let code = try trust.createPairingCode()
+            return try XCTUnwrap(try trust.redeemPairingCode(code.code, deviceName: "Fixture")?.0)
+        }
+        let phone = try pair(), peer = try pair()
+        let owner = LocalAuthAdapter.opaqueAuthorizedOwnerFingerprint(stableIdentity: "token:\(phone.tokenHash)")
+        let peerOwner = LocalAuthAdapter.opaqueAuthorizedOwnerFingerprint(stableIdentity: "token:\(peer.tokenHash)")
+        let host = ctx.liveActivityHostIdentity
+        func register(_ id: String, token: String, pairingOwner: String?) throws {
+            try targets.save(pushToken: token, pushTokenType: "apns", liveActivityToken: nil, deviceId: id,
+                             serverID: host.serverId, pairingOwner: pairingOwner, accountID: api.session.user.id)
+        }
+        var events: [EventBus.Event] = []
+        let subscription = EventBus.shared.subscribe(since: EventBus.shared.currentSeq) { event in
+            if event.kind == "notification.created" { events.append(event) }
+        }
+        defer { EventBus.shared.unsubscribe(subscription) }
+        func create(covered: [String]) throws {
+            events.removeAll()
+            let id = try router.notificationCreate(workspaceId: nil, title: "Fixture", body: nil, category: nil)
+            XCTAssertEqual(events.count, 1)
+            let payload = try XCTUnwrap(events.first?.payload.objectValue)
+            let proofs = covered.map { SnapshotChunkCodec.sha256Hex(Data("\(host.serverId)\0\(host.bootEpoch)\0\(id)\0\($0)".utf8)) }.sorted()
+            XCTAssertEqual(payload["titio_notice_audience_v1"], proofs.isEmpty ? nil : .array(proofs.map(JSONValue.string)))
+            XCTAssertNil(payload["titio_notice_key"], "Old phones must retain their only local alert")
+            for secret in [phone.id, peer.id, owner, peerOwner, "fixture-token", "peer-token"] {
+                XCTAssertFalse(String(describing: payload).contains(secret))
+            }
+        }
+        try create(covered: [])
+        try register(phone.id, token: "fixture-token", pairingOwner: nil)
+        try create(covered: []) // Unbound legacy routes remain delivery candidates, not proof.
+        try register(phone.id, token: "fixture-token", pairingOwner: owner)
+        try create(covered: [phone.id]) // The paired but unregistered peer is not covered.
+        try register(peer.id, token: "peer-token", pairingOwner: owner) // A valid owner, but not this device's owner.
+        try create(covered: [phone.id])
+        try ctx.db.execute("CREATE TRIGGER refuse_intake BEFORE INSERT ON titio_notices BEGIN SELECT RAISE(ABORT, 'fixture'); END;")
+        try create(covered: [])
+        try ctx.db.execute("DROP TRIGGER refuse_intake")
+        try register(peer.id, token: "peer-token", pairingOwner: peerOwner)
+        try create(covered: [phone.id, peer.id])
+        try trust.revoke(id: phone.id)
+        try create(covered: [peer.id])
+        try trust.revoke(id: peer.id)
+        try create(covered: [])
+    }
+
     func testMacAlertRefreshCannotReplayARevokedLiveActivity() async throws {
         for v2 in [false, true] {
             let dir = NSTemporaryDirectory() + "MacAlertRevoke-" + UUID().uuidString

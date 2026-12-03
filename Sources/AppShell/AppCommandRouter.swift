@@ -11287,6 +11287,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         }
     }
 
+    static func titioNoticeRecipientProof(host: String, boot: UInt64, notification: String, device: String) -> String {
+        SnapshotChunkCodec.sha256Hex(Data("\(host)\0\(boot)\0\(notification)\0\(device)".utf8))
+    }
+
     public func notificationCreate(
         workspaceId: WorkspaceID?,
         surfaceId: SurfaceID? = nil,
@@ -11311,17 +11315,16 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             windowController?.refreshFromState()
         }
         // Mirror into macOS notification center, or as a Titio notice (§5 "External").
-        let titioNoticeKey: String?
+        let accepted: TitioNoticeRecord?
         if ctx.titioNoticeCenter.isEnabled(SettingsStore(db: ctx.db).load()) {
-            titioNoticeKey = TitioNoticeIDs.externalNotification(id: n.id)
-            ctx.titioNoticeCenter.ingest(TitioNoticeFact(
+            accepted = ctx.titioNoticeCenter.ingest(TitioNoticeFact(
                 key: TitioNoticeIDs.externalNotification(id: n.id),
                 kind: .external,
                 source: TitioNoticeSource(workspaceId: workspaceId?.value.uuidString, notificationId: n.id),
                 facts: TitioNoticeFacts(title: title, body: body)
             ))
         } else {
-            titioNoticeKey = nil
+            accepted = nil
             var routeInfo: [String: String] = [
                 "notificationId": n.id,
                 "activityItemId": "notification:\(n.id)",
@@ -11352,11 +11355,13 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             "soundEnabled": .bool(SettingsStore(db: ctx.db).load().notificationSoundEnabled)
         ]
         if let body { eventPayload["body"] = .string(body) }
-        // Titio owns the phone alert and retries relay failures from its ledger.
-        // This key selects that path; it is not proof of OS presentation.
-        // Without a push target the phone schedules its own local notification.
-        if let titioNoticeKey, ctx.privateNotificationBridge.hasAlertPushTarget {
-            eventPayload["titio_notice_key"] = .string(titioNoticeKey)
+        // Durable intake owns retries, not presentation. Old phones must keep their local fallback.
+        if accepted?.kind == .external, accepted?.state == .pending, accepted?.source.notificationId == n.id {
+            let host = ctx.liveActivityHostIdentity
+            let proofs = ctx.privateNotificationBridge.alertPushTargetDeviceIDs.map {
+                Self.titioNoticeRecipientProof(host: host.serverId, boot: host.bootEpoch, notification: n.id, device: $0)
+            }.sorted()
+            if !proofs.isEmpty { eventPayload["titio_notice_audience_v1"] = .array(proofs.map(JSONValue.string)) }
         }
         if let workspaceId { eventPayload["workspace_id"] = .string(workspaceId.value.uuidString) }
         if let surfaceId { eventPayload["surface_id"] = .string(surfaceId.value.uuidString) }

@@ -1039,10 +1039,14 @@ public final class PrivatePushTargetStore: @unchecked Sendable {
     }
 
     private func eligiblePairingOwnersUnlocked() throws -> Set<String> {
-        Set(try repo.pairedDevices().filter {
+        Set(try eligiblePairingOwnersByDeviceUnlocked().values)
+    }
+
+    private func eligiblePairingOwnersByDeviceUnlocked() throws -> [String: String] {
+        Dictionary(uniqueKeysWithValues: try repo.pairedDevices().filter {
             $0.revokedAt == nil && JSONRPCDispatcher.isAuthorized(method: "private.push_token.update", grantedCapabilities: $0.capabilities)
                 && JSONRPCDispatcher.isAuthorized(method: "agent.thread.list", grantedCapabilities: $0.capabilities)
-        }.map { LocalAuthAdapter.opaqueAuthorizedOwnerFingerprint(stableIdentity: "token:\($0.tokenHash)") })
+        }.map { ($0.id, LocalAuthAdapter.opaqueAuthorizedOwnerFingerprint(stableIdentity: "token:\($0.tokenHash)")) })
     }
 
     private func loadLegacyTargetsUnlocked() throws -> [PrivatePushTarget] {
@@ -1201,10 +1205,11 @@ public final class PrivatePushTargetStore: @unchecked Sendable {
         }
     }
 
-    func alertTargets(accountID: String, hostID: String?) throws -> [PrivatePushTarget] {
+    func alertTargets(accountID: String, hostID: String?, requireDeviceOwnership: Bool = false) throws -> [PrivatePushTarget] {
         try Self.lock.withLock {
             let rows = try loadRecordsUnlocked().filter { $0.purpose == .alert }
-            var currentOwners: Set<String>?
+            let ownersByDevice = requireDeviceOwnership ? try eligiblePairingOwnersByDeviceUnlocked() : nil
+            var currentOwners = ownersByDevice.map { Set($0.values) }
             func eligible(_ owner: String?) throws -> Bool {
                 guard let owner else { return true }
                 if currentOwners == nil {
@@ -1230,6 +1235,14 @@ public final class PrivatePushTargetStore: @unchecked Sendable {
                       !rows.contains(where: { $0.token == legacy.pushToken && ($0.accountID != nil || (hostID != nil && $0.serverId != hostID)) }),
                       tokens.insert(legacy.pushToken).inserted else { continue }
                 targets.append(legacy)
+            }
+            // A compatibility route may still deliver, but cannot take over a phone's local alert.
+            if let ownersByDevice {
+                return targets.filter { target in
+                    guard target.accountID == accountID, target.serverID == hostID,
+                          let id = target.deviceId, let owner = target.pairingOwner else { return false }
+                    return ownersByDevice[id] == owner
+                }
             }
             return targets
         }
@@ -1778,8 +1791,9 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
 
     /// IDs eligible for the stream's per-device local-alert suppression hint.
     public var alertPushTargetDeviceIDs: [String] {
-        guard let session = accountStore.load(), session.user.subscribed,
-              let targets = try? alertTargets(session) else { return [] }
+        guard let session = try? accountStore.loadForDelivery(), session.user.subscribed, !session.user.id.isEmpty,
+              let host = connectionHintLock.withLock({ connectionHintSources }).hostId?(), !host.isEmpty,
+              let targets = try? pushTargetStore.alertTargets(accountID: session.user.id, hostID: host, requireDeviceOwnership: true) else { return [] }
         return targets.compactMap(\.deviceId).sorted()
     }
 
