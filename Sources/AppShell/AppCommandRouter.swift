@@ -2039,16 +2039,16 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         // SQLite. Otherwise a local persistence/layout callback can run during
         // the await and mix two host-state versions in one snapshot.
         var descriptorsByWorkspace: [String: [SurfaceDescriptor]] = [:]
-        var browserURLs: [String: String] = [:]
+        var browserTargets: [String: [String: String]] = [:]
         for workspace in workspaces {
             var descriptors: [SurfaceDescriptor] = []
             forEachSurface(in: workspace.layout) { descriptors.append(Self.clientSurfaceDescriptor($0)) }
             descriptorsByWorkspace[workspace.id.value.uuidString] = descriptors
             for descriptor in descriptors where descriptor.type == .browser {
-                browserURLs[descriptor.id.value.uuidString] =
-                    (try? browserSurface(descriptor.id).currentURL())
-                    ?? descriptor.metadata["url"]
-                    ?? ""
+                let browser = try? browserSurface(descriptor.id)
+                var target = ["url": browser?.currentURL() ?? descriptor.metadata["url"] ?? ""]
+                if let browser, browser.documentRevision > 0 { target["browser_document_revision"] = String(browser.documentRevision) }
+                browserTargets[descriptor.id.value.uuidString] = target
             }
         }
         let openManualActions = manualActionStore.openByThread()
@@ -2072,7 +2072,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 selectedWorkspaceId: selectedWorkspaceId,
                 workspaces: workspaces,
                 descriptorsByWorkspace: descriptorsByWorkspace,
-                browserURLs: browserURLs,
+                browserTargets: browserTargets,
                 threads: threads,
                 manualActionsByThread: manualActionsByThread,
                 guestRuntimes: guestRuntimes,
@@ -2092,7 +2092,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         selectedWorkspaceId: String?,
         workspaces: [Workspace],
         descriptorsByWorkspace: [String: [SurfaceDescriptor]],
-        browserURLs: [String: String],
+        browserTargets: [String: [String: String]],
         threads: [AgentThread],
         manualActionsByThread: [AgentThreadID: ManualActionSnapshot],
         guestRuntimes: [AgentThreadID: String],
@@ -2132,13 +2132,11 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             for descriptor in descriptors {
                 switch descriptor.type {
                 case .browser:
-                    let url = browserURLs[descriptor.id.value.uuidString]
-                        ?? descriptor.metadata["url"]
-                        ?? ""
+                    let target = browserTargets[descriptor.id.value.uuidString] ?? ["url": descriptor.metadata["url"] ?? ""]
                     browserStates.append(ConnectionSnapshotSurfaceState(
                         workspaceId: workspace.id.value.uuidString,
                         surfaceId: descriptor.id.value.uuidString,
-                        state: .object(["url": .string(url)])
+                        state: .object(target.mapValues(JSONValue.string))
                     ))
                 case .files:
                     let stored = Self.decodeFilesState(descriptor.metadata["files_state"])
@@ -10357,13 +10355,15 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             guard let self, let browser else { return }
             self.surfaceBusyDidChange(workspace: workspace, surface: browser.descriptor.id, busy: busy)
         }
-        browser.onNavigationChange = { [weak self] surfaceID, url, title in
+        browser.onNavigationChange = { [weak self, weak browser] surfaceID, url, title in
+            guard let browser else { return }
             self?.persistBrowserNavigation(surfaceID: surfaceID, url: url, title: title)
             let fields = BotBrowserHostState.makePayload(surfaceID: surfaceID, url: url, title: title)
             var payload: [String: JSONValue] = [:]
             for (key, value) in fields {
                 payload[key] = .string(value)
             }
+            if browser.documentRevision > 0 { payload["document_revision"] = .number(Double(browser.documentRevision)) }
             EventBus.shared.publish(kind: .surfaceBrowser, payload: .object(payload))
         }
         browser.onHTTPCookiesCaptured = { [weak self] surfaceID, cookies, url, title in

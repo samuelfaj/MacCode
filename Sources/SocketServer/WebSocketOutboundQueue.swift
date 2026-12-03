@@ -213,7 +213,8 @@ final class WebSocketOutboundQueue: @unchecked Sendable {
             case .knownEvent(let frame):
                 let payload = frame.event.payload
                 switch frame.event.kind {
-                case .surfaceOutput, .surfaceOutputSummary, .surfaceBrowser:
+                // Browser actions and document commits are partial updates, not replaceable state.
+                case .surfaceOutput, .surfaceOutputSummary:
                     guard let surfaceID = payload["surface_id"]?.stringValue else { return nil }
                     return "\(frame.event.kind.rawValue):\(surfaceID)"
                 case .agentItemDelta:
@@ -890,7 +891,7 @@ final class WebSocketOutboundQueue: @unchecked Sendable {
               let kind = object["kind"] as? String else { return nil }
         let payload = object["payload"] as? [String: Any]
         switch kind {
-        case "surface.output", "surface.output.summary", "surface.browser":
+        case "surface.output", "surface.output.summary":
             if let sid = payload?["surface_id"] as? String {
                 return "\(kind):\(sid)"
             }
