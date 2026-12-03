@@ -476,6 +476,35 @@ public final class AgentAppReadGateway: @unchecked Sendable {
         try await execute(on: activityLane) { _ in try service.list(params) }
     }
 
+    func readActivityContext(_ work: @escaping @Sendable (SQLiteDB) throws -> JSONValue) async throws -> JSONValue {
+        try await execute(on: activityLane, work)
+    }
+
+    func listNotifications(workspaceId: WorkspaceID?, unreadOnly: Bool) async throws -> [[String: JSONValue]] {
+        try await execute(on: activityLane) { db in
+            let list = try NotificationRepository(db: db).list(workspaceId: workspaceId, unreadOnly: unreadOnly)
+            let botMetadataByID = try BotAttentionNotificationMetadataStore(db: db).metadata(for: list.map(\.id))
+            let iso = ISO8601DateFormatter()
+            return list.map { n in
+                var d: [String: JSONValue] = [
+                    "id": .string(n.id),
+                    "title": .string(n.title),
+                    "created_at": .string(iso.string(from: n.createdAt))
+                ]
+                if let b = n.body { d["body"] = .string(b) }
+                if let c = n.category { d["category"] = .string(c) }
+                if let w = n.workspaceId { d["workspace_id"] = .string(w.value.uuidString) }
+                if let s = n.surfaceId { d["surface_id"] = .string(s.value.uuidString) }
+                if let r = n.readAt { d["read_at"] = .string(iso.string(from: r)) }
+                if let metadata = botMetadataByID[n.id] {
+                    for (key, value) in metadata.fields { d[key] = .string(value) }
+                }
+                d["push_policy"] = .string("background_only")
+                return d
+            }
+        }
+    }
+
     func activityCounts(service: ActivityService) async throws -> HostActivityCounts {
         try await execute(on: activityLane) { _ in try service.counts() }
     }
@@ -1093,7 +1122,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     private let sshPasswordStore: SSHPasswordStoring
     private let sshCommandRunner: SSHCommandRunner
     private let botSecretStore: any BotSecretStore
-    private let agentAppReadGateway: AgentAppReadGateway
+    let agentAppReadGateway: AgentAppReadGateway
     // PERF: publishQueuedMessage + notificationList constructed ISO8601DateFormatter
     // per date field. Construction is expensive; share one MainActor-isolated formatter.
     private let iso8601Formatter = ISO8601DateFormatter()
@@ -11368,29 +11397,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         return n.id
     }
 
-    public func notificationList(workspaceId: WorkspaceID?, unreadOnly: Bool) throws -> [[String: JSONValue]] {
-        guard let ctx = context else { return [] }
-        let repo = NotificationRepository(db: ctx.db)
-        let botMetadata = BotAttentionNotificationMetadataStore(db: ctx.db)
-        let botMetadataByID = botMetadata.all()
-        let list = try repo.list(workspaceId: workspaceId, unreadOnly: unreadOnly)
-        return list.map { n in
-            var d: [String: JSONValue] = [
-                "id": .string(n.id),
-                "title": .string(n.title),
-                "created_at": .string(iso8601Formatter.string(from: n.createdAt))
-            ]
-            if let b = n.body { d["body"] = .string(b) }
-            if let c = n.category { d["category"] = .string(c) }
-            if let w = n.workspaceId { d["workspace_id"] = .string(w.value.uuidString) }
-            if let s = n.surfaceId { d["surface_id"] = .string(s.value.uuidString) }
-            if let r = n.readAt { d["read_at"] = .string(iso8601Formatter.string(from: r)) }
-            if let metadata = botMetadataByID[n.id] {
-                for (key, value) in metadata.fields { d[key] = .string(value) }
-            }
-            d["push_policy"] = .string("background_only")
-            return d
-        }
+    public func notificationList(workspaceId: WorkspaceID?, unreadOnly: Bool) async throws -> [[String: JSONValue]] {
+        guard context != nil else { return [] }
+        return try await agentAppReadGateway.listNotifications(workspaceId: workspaceId, unreadOnly: unreadOnly)
     }
 
     public func notificationMarkRead(id: String) throws {

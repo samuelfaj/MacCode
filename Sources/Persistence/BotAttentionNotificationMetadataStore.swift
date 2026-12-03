@@ -68,6 +68,29 @@ public final class BotAttentionNotificationMetadataStore: @unchecked Sendable {
         return loadUnlocked()[notificationID]
     }
 
+    /// Decode only entries belonging to this notification page. SQLite reads one committed settings value.
+    public func metadata(for ids: [String]) throws -> [String: BotAttentionNotificationMetadata] {
+        guard !ids.isEmpty else { return [:] }
+        let keys = String(decoding: try JSONEncoder().encode(ids), as: UTF8.self)
+        return try repo.db.performSync { db in
+            let statement = try db.prepare("""
+                SELECT entry.key, entry.value FROM settings, json_each(settings.value) AS entry
+                WHERE settings.key = ? AND entry.key IN (SELECT value FROM json_each(?));
+                """)
+            defer { statement.reset() }
+            try statement.bind(1, Self.key)
+            try statement.bind(2, keys)
+            let decoder = JSONDecoder()
+            var values: [String: BotAttentionNotificationMetadata] = [:]
+            while try statement.step() {
+                guard let id = statement.columnText(0), let value = statement.columnText(1) else { continue }
+                let metadata = try decoder.decode(BotAttentionNotificationMetadata.self, from: Data(value.utf8))
+                if metadata.notificationID == id { values[id] = metadata }
+            }
+            return values
+        }
+    }
+
     public func all() -> [String: BotAttentionNotificationMetadata] {
         Self.lock.lock()
         defer { Self.lock.unlock() }

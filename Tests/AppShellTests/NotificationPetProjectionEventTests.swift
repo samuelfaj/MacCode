@@ -117,7 +117,7 @@ final class NotificationPetProjectionEventTests: XCTestCase {
     /// WHY: iOS rehydrates notifications through notification.list after a
     /// reconnect. The persisted row must expose the same Bot routing tuple as
     /// the completed mutation readback that produced notification.created.
-    func test_botAttentionNotificationListMatchesCompletedReadback() throws {
+    func testMacDispatchNotificationListMatchesCompletedReadbackOnReadLane() async throws {
         let directory = NSTemporaryDirectory() + "RC2BotAttentionNotification-\(UUID().uuidString)"
         let context = try AppContext(channel: .debug, appSupportOverride: directory)
         let router = AppCommandRouter(context: context)
@@ -154,11 +154,11 @@ final class NotificationPetProjectionEventTests: XCTestCase {
         let readback = try XCTUnwrap(stopped["readback"] as? [String: Any])
         let notification = try XCTUnwrap(readback["notification"] as? [String: Any])
         let notificationID = try XCTUnwrap(notification["id"] as? String)
-        let listed = try XCTUnwrap(
-            router.notificationList(workspaceId: nil, unreadOnly: false).first {
-                $0["id"]?.stringValue == notificationID
-            }
-        )
+        AgentAppReadGateway.resetExecutionProbesForTesting()
+        let rows = try await router.notificationList(workspaceId: nil, unreadOnly: false)
+        XCTAssertGreaterThan(AgentAppReadGateway.readOffMainActorCountForTesting, 0)
+        XCTAssertEqual(AgentAppReadGateway.readOnMainActorCountForTesting, 0)
+        let listed = try XCTUnwrap(rows.first { $0["id"]?.stringValue == notificationID })
         for key in [
             "id", "title", "body", "category", "profile_id", "host_id",
             "attention_item_id", "notification_id", "bot_id", "source",

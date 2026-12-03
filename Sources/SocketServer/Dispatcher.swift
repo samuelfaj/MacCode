@@ -417,7 +417,7 @@ public protocol CommandRouting: AnyObject {
     func surfaceReorder(workspace: WorkspaceID, surface: SurfaceID, toPane: PaneID, position: Int) throws
     // notifications
     func notificationCreate(workspaceId: WorkspaceID?, surfaceId: SurfaceID?, title: String, body: String?, category: String?) throws -> String
-    func notificationList(workspaceId: WorkspaceID?, unreadOnly: Bool) throws -> [[String: JSONValue]]
+    func notificationList(workspaceId: WorkspaceID?, unreadOnly: Bool) async throws -> [[String: JSONValue]]
     func notificationMarkRead(id: String) throws
     func notificationDismiss(id: String) throws
     func privatePushTokenUpdate(
@@ -5829,7 +5829,7 @@ public final class JSONRPCDispatcher {
             case "notification.list":
                 let wid: WorkspaceID? = params["workspace_id"]?.stringValue.flatMap(UUID.init).map(WorkspaceID.init)
                 let unread = params["unread_only"]?.boolValue ?? false
-                let list = try router.notificationList(workspaceId: wid, unreadOnly: unread)
+                let list = try await router.notificationList(workspaceId: wid, unreadOnly: unread)
                 return .init(id: id, result: .array(list.map { .object($0) }))
             case "notification.mark_read":
                 guard let nid = params["id"]?.stringValue else { throw JSONRPCError.invalidParams }
