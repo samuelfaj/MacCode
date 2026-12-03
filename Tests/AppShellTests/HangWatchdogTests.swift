@@ -61,7 +61,7 @@ final class HangWatchdogTests: XCTestCase {
         XCTAssertFalse(breach.sideContext.lifecycleLine.contains("providerProcesses"))
     }
 
-    func test_evaluateForTests_emitsBreachWhenAwakeAndStaleAck() {
+    func test_evaluateForTests_emitsBreachWhenAwakeAndPingUnanswered() {
         let watchdog = HangWatchdog(
             pingInterval: 0.2,
             hangThreshold: 1.0,
@@ -112,12 +112,15 @@ final class HangWatchdogTests: XCTestCase {
         func append(_ breach: HangWatchdogBreach) { lock.lock(); _all.append(breach); lock.unlock() }
     }
 
-    /// App Nap throttles the watchdog's own 1 s timer. On 2026-12-02 its ticks
-    /// came 5-18 s apart for five hours while the main thread answered every
-    /// ping (idle in all ten captured stacks), so the watchdog logged 567 false
-    /// hangs and ran `sample` 705 times, pushing real hang stacks out of the
-    /// 10-file ring. A late tick is not a hang: only a ping the main thread has
-    /// not answered is.
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        /// Returns the count before this call.
+        func next() -> Int { lock.lock(); defer { value += 1; lock.unlock() }; return value }
+    }
+
+    /// App Nap delays the watchdog's own timer while main answers every ping at
+    /// once. A late tick is not a hang; only a slow answer from main is.
     func test_lateTickAfterEveryPingWasAnswered_isNotAHang() {
         let queue = DispatchQueue(label: "test.hang-watchdog.late-tick")
         let breaches = Breaches()
@@ -164,5 +167,44 @@ final class HangWatchdogTests: XCTestCase {
         let first = breaches.all.first
         XCTAssertEqual(first?.kind, .hangLikely)
         XCTAssertGreaterThanOrEqual(first?.gapSeconds ?? 0, 0.5)
+    }
+
+    /// A hang that ends between two late ticks is still reported, with the time
+    /// main really took to answer, and without a stack (main is idle again).
+    func test_slowAnswerBetweenLateTicks_isReportedWithItsRealLatencyAndNoStack() {
+        let queue = DispatchQueue(label: "test.hang-watchdog.slow-answer")
+        let breaches = Breaches()
+        let observedHang = Breaches()
+        let pings = Counter()
+        let watchdog = HangWatchdog(
+            pingInterval: 0.2,
+            hangThreshold: 0.5,
+            breachCooldown: 0,
+            queue: queue,
+            mainPinger: { ack in
+                guard pings.next() == 0 else { ack(); return }
+                // Main takes 0.8 s to answer the first ping, and the watchdog's
+                // timer is held back for 1.5 s, so no tick runs until after it.
+                queue.async { Thread.sleep(forTimeInterval: 1.5) }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) { ack() }
+            },
+            awakeProvider: { .awake },
+            onBreach: { breaches.append($0) },
+            gapObserver: { gap, kind, _ in
+                if kind == .hangLikely {
+                    observedHang.append(HangWatchdogBreach(gapSeconds: gap, kind: kind, awake: .awake, sideContext: HangWatchdogSideContext()))
+                }
+            }
+        )
+        watchdog.start()
+        Thread.sleep(forTimeInterval: 2.5)
+        watchdog.stop()
+        queue.sync {}
+
+        XCTAssertEqual(breaches.all.map(\.kind), [.hangLikely], "\(breaches.all.map { ($0.kind, $0.gapSeconds) })")
+        let gap = breaches.all.first?.gapSeconds ?? 0
+        XCTAssertGreaterThanOrEqual(gap, 0.75, "gap must be main's answer latency")
+        XCTAssertLessThan(gap, 1.4, "gap must not include the watchdog's own lateness")
+        XCTAssertTrue(observedHang.all.isEmpty, "a finished hang must not be sampled")
     }
 }

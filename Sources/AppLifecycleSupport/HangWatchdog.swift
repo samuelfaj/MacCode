@@ -24,7 +24,7 @@ public enum HangWatchdogGapKind: String, Sendable, Equatable {
 public enum HangWatchdogClassifier {
     /// Classifies an observed gap between scheduled main pings.
     /// - Parameters:
-    ///   - gapSeconds: wall time since last main acknowledgement
+    ///   - gapSeconds: wall time a main ping waited for its answer
     ///   - hangThresholdSeconds: breach threshold while awake
     ///   - awake: current host awake state
     public static func classifyGap(
@@ -125,8 +125,8 @@ public final class HangWatchdog: @unchecked Sendable {
     public typealias AwakeProvider = () -> HangWatchdogAwakeState
     public typealias SideContextProvider = () -> HangWatchdogSideContext
     public typealias BreachHandler = (HangWatchdogBreach) -> Void
-    /// Called on the watchdog queue every tick with the current gap, its kind,
-    /// and when the unanswered ping was sent (constant for the whole hang episode).
+    /// Called on the watchdog queue on each tick that finds a ping unanswered, with
+    /// its gap, its kind, and when it was sent (constant for the whole hang episode).
     public typealias GapObserver = (_ gapSeconds: TimeInterval, _ kind: HangWatchdogGapKind, _ episodeStart: Date) -> Void
 
     private let pingInterval: TimeInterval
@@ -139,10 +139,15 @@ public final class HangWatchdog: @unchecked Sendable {
     private let queue: DispatchQueue
 
     private var timer: DispatchSourceTimer?
-    /// The ping the main thread has not answered yet; nil once it answers.
+    private typealias Stamp = (id: UInt64, wall: Date, uptime: TimeInterval)
+    /// The ping in flight; the next one goes out only after main answers it.
     /// A hang is timed from this send, never from a late tick of our own timer.
-    private var unansweredPing: (id: UInt64, wall: Date, uptime: TimeInterval)?
+    private var unansweredPing: Stamp?
     private var lastPingID: UInt64 = 0
+    /// Main writes the time it answered a ping here, so a tick that runs late
+    /// still measures the real answer latency.
+    private let answerLock = NSLock()
+    private var lastAnswer: Stamp?
     private var lastBreachAt: Date?
     private let breachCooldown: TimeInterval
     private var started = false
@@ -194,57 +199,58 @@ public final class HangWatchdog: @unchecked Sendable {
         }
     }
 
-    /// Test seam: force a tick evaluation with a ping left unanswered since `pingSentAt`.
+    /// Test seam: classify a ping left unanswered since `pingSentAt`.
     public func evaluateForTests(
         now: Date,
         pingSentAt: Date,
         wallGap: TimeInterval? = nil,
         uptimeGap: TimeInterval? = nil
     ) -> HangWatchdogBreach? {
-        lastPingID &+= 1
-        unansweredPing = (
-            lastPingID,
-            pingSentAt,
-            ProcessInfo.processInfo.systemUptime - now.timeIntervalSince(pingSentAt)
-        )
-        return evaluate(now: now, wallGapOverride: wallGap, uptimeGapOverride: uptimeGap)
+        let wall = wallGap ?? now.timeIntervalSince(pingSentAt)
+        return evaluate(now: now, wallGap: wall, uptimeGap: uptimeGap ?? wall)
     }
 
     private func tick() {
         let now = Date()
-        if let breach = evaluate(now: now) {
-            onBreach(breach)
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        if let ping = unansweredPing {
+            if let answer = answer(to: ping.id) {
+                // Answered since the last tick: the hang, if any, is over, so
+                // report how long main took but take no stack.
+                unansweredPing = nil
+                if let breach = evaluate(
+                    now: now,
+                    wallGap: answer.wall.timeIntervalSince(ping.wall),
+                    uptimeGap: max(0, answer.uptime - ping.uptime)
+                ) {
+                    onBreach(breach)
+                }
+            } else {
+                let wallGap = now.timeIntervalSince(ping.wall)
+                let uptimeGap = max(0, nowUptime - ping.uptime)
+                if let breach = evaluate(now: now, wallGap: wallGap, uptimeGap: uptimeGap) {
+                    onBreach(breach)
+                }
+                gapObserver?(wallGap, classify(wallGap: wallGap, uptimeGap: uptimeGap).kind, ping.wall)
+            }
         }
-        if let gapObserver {
-            let gap = classify(now: now)
-            gapObserver(gap.wallGap, gap.kind, unansweredPing?.wall ?? now)
-        }
-        // One ping in flight: while main has not answered, the next ticks only
-        // measure how long it has been waiting.
         guard unansweredPing == nil else { return }
         lastPingID &+= 1
         let pingID = lastPingID
-        unansweredPing = (pingID, now, ProcessInfo.processInfo.systemUptime)
+        unansweredPing = (pingID, now, nowUptime)
         mainPinger { [weak self] in
+            let answered = (pingID, Date(), ProcessInfo.processInfo.systemUptime)
             guard let self else { return }
-            self.queue.async {
-                if self.unansweredPing?.id == pingID {
-                    self.unansweredPing = nil
-                }
-            }
+            self.answerLock.withLock { self.lastAnswer = answered }
         }
     }
 
-    private func evaluate(
-        now: Date,
-        wallGapOverride: TimeInterval? = nil,
-        uptimeGapOverride: TimeInterval? = nil
-    ) -> HangWatchdogBreach? {
-        let (wallGap, awake, kind) = classify(
-            now: now,
-            wallGapOverride: wallGapOverride,
-            uptimeGapOverride: uptimeGapOverride
-        )
+    private func answer(to pingID: UInt64) -> Stamp? {
+        answerLock.withLock { lastAnswer?.id == pingID ? lastAnswer : nil }
+    }
+
+    private func evaluate(now: Date, wallGap: TimeInterval, uptimeGap: TimeInterval) -> HangWatchdogBreach? {
+        let (awake, kind) = classify(wallGap: wallGap, uptimeGap: uptimeGap)
         // Record sleep gaps too (distinct kind) so the sleep branch leaves evidence.
         guard kind == .hangLikely || kind == .suspendedOrSleep else { return nil }
         if kind == .hangLikely {
@@ -263,13 +269,9 @@ public final class HangWatchdog: @unchecked Sendable {
     }
 
     private func classify(
-        now: Date,
-        wallGapOverride: TimeInterval? = nil,
-        uptimeGapOverride: TimeInterval? = nil
-    ) -> (wallGap: TimeInterval, awake: HangWatchdogAwakeState, kind: HangWatchdogGapKind) {
-        let wallGap = wallGapOverride ?? unansweredPing.map { now.timeIntervalSince($0.wall) } ?? 0
-        let uptimeGap = uptimeGapOverride
-            ?? unansweredPing.map { max(0, ProcessInfo.processInfo.systemUptime - $0.uptime) } ?? 0
+        wallGap: TimeInterval,
+        uptimeGap: TimeInterval
+    ) -> (awake: HangWatchdogAwakeState, kind: HangWatchdogGapKind) {
         // Wall clock advances during sleep; uptime does not. Large wall≫uptime ⇒ sleep.
         var awake = awakeProvider()
         if wallGap >= hangThreshold, wallGap > uptimeGap + max(1.0, hangThreshold) {
@@ -280,7 +282,7 @@ public final class HangWatchdog: @unchecked Sendable {
             hangThresholdSeconds: hangThreshold,
             awake: awake
         )
-        return (wallGap, awake, kind)
+        return (awake, kind)
     }
 }
 
