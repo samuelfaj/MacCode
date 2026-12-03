@@ -177,6 +177,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
 
     private let lock = NSLock()
     private let store: BotStore
+    private let catalogDB: SQLiteDB
     private let settings: SettingsStore
     private let db: SQLiteDB
     private let appSupport: URL
@@ -247,7 +248,8 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     /// last). Input aimed at one of them is still on the screen the user saw,
     /// until an input settles a new frame.
     private var guestRecentFrames: [String: (grantID: String, frames: [RecentGuestFrame])] = [:]
-    private var liveRuns: [String: [String: Any]] = [:]
+    private var conversationReadRevision: UInt64 = 0
+    private var liveRuns: [String: [String: Any]] = [:] { didSet { conversationReadRevision &+= 1 } }
     private var attention: [String: [String: Any]] = [:]
     private var peerReceipts: [String: [String: Any]] = [:]
     private var schedulerRuns: [[String: Any]] = []
@@ -264,7 +266,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     private var processIssuedFileHandles: Set<String> = []
     private var routingPref: [String: [String: Any]] = [:]
     private var consumedRoutingReceipts: Set<String> = []
-    private var selectedConversation: [String: String] = [:]
+    private var selectedConversation: [String: String] = [:] { didSet { conversationReadRevision &+= 1 } }
     private var generation: Int = 1
     /// The JSON this process last committed for each sidecar key, so a
     /// mutation writes only the rows it changed. Empty at launch: the first
@@ -393,6 +395,8 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         processIssuedFileHandles.contains(handle)
     }
 
+    var fileListWalkBarrierForTesting: (() -> Void)?
+
     /// Runs at the start of a sidecar commit, after the state lock is released.
     /// A test uses it to prove another Bot request is not waiting on the write.
     var sidecarCommitBarrierForTesting: (() -> Void)?
@@ -404,7 +408,8 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     private(set) var encodedSidecarKeysForTesting: [String] = []
 #endif
 
-    public init(db: SQLiteDB, store: BotStore, settings: SettingsStore, appSupportDirectory: URL) {
+    public init(db: SQLiteDB, store: BotStore, settings: SettingsStore, appSupportDirectory: URL, readDB: SQLiteDB? = nil) {
+        self.catalogDB = readDB ?? db
         self.db = db
         self.store = store
         self.settings = settings
@@ -476,22 +481,57 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     /// sidecar commit is queued under that lock and waits for the unlock, so a
     /// durable write for one Bot never runs inside every other Bot request.
     public func dispatch(method: String, params: [String: Any], now: Date = Date()) throws -> [String: Any] {
+        if method == "bot.vm.list" || method == "bot.context.list" {
+            let name = try validatedMethod(method, params: params)
+            return try catalogDB.makeReadOnlyPeer().performSync { reader in
+                let catalog = BotStore(db: reader)
+                if name == "context.list" { return try contextList(params: params, store: catalog) }
+                let bot = params["bot_id"] == nil ? nil : try requireBot(params, in: catalog)
+                let machines = try catalog.listVirtualMachines().filter { bot.map($0.allows) ?? true }
+                return ["virtual_machines": machines.map(encodeVirtualMachine)]
+            }
+        }
+        if method == "bot.files.list" { return try filesList(params: params) }
+        return try withDispatchLock { try dispatchLocked(method: method, params: params, now: now) }
+    }
+
+    /// Read grants, pins, placements and linked routes from one WAL snapshot. Retry a crossed
+    /// live selection/settlement under the state lock rather than returning a mixed projection.
+    public func readConversationList(params: [String: Any], routing: (BotConversation, AgentThreadRepository) -> [String: Any]?) throws -> [String: Any] {
+        let reader = catalogDB.makeReadOnlyPeer()
+        func read(selected: [String: String], runs: [String: [String: Any]]) throws -> [String: Any] {
+            try reader.performSync { db in
+                try db.readTransaction {
+                    let store = BotStore(db: db)
+                    _ = try validatedMethod("bot.conversation.list", params: params, in: store)
+                    let threads = AgentThreadRepository(db: db)
+                    return try conversationList(params: params, db: db, store: store, selected: selected, runs: runs) { routing($0, threads) }
+                }
+            }
+        }
+        let state = lock.withLock { (revision: conversationReadRevision, selected: selectedConversation, runs: liveRuns) }
+        let result = try read(selected: state.selected, runs: state.runs)
+        return try lock.withLock {
+            if state.revision == conversationReadRevision { return result }
+            return try read(selected: selectedConversation, runs: liveRuns)
+        }
+    }
+
+    private func withDispatchLock<T>(requiredKeys: Set<String> = [], _ body: () throws -> T) throws -> T {
         lock.lock()
         deferredSidecarCommits = []
-        do {
-            let result = try dispatchLocked(method: method, params: params, now: now)
-            let commits = deferredSidecarCommits ?? []
-            deferredSidecarCommits = nil
-            lock.unlock()
-            commitSidecarOffLock(commits)
-            return result
-        } catch {
-            let commits = deferredSidecarCommits ?? []
-            deferredSidecarCommits = nil
-            lock.unlock()
-            commitSidecarOffLock(commits)
-            throw error
+        let result = Result { try body() }
+        let commits = deferredSidecarCommits ?? []
+        deferredSidecarCommits = nil
+        lock.unlock()
+        for commit in commits { commit.openGate() }
+        var failed: [String] = []
+        for commit in commits { failed.append(contentsOf: commit.wait()) }
+        let value = try result.get()
+        guard requiredKeys.isDisjoint(with: failed) else {
+            throw Error(code: -32090, message: "Could not persist Bot file handles.")
         }
+        return value
     }
 
     /// A paired-Bot mutation whose hooks touch no MainActor-owned state runs on
@@ -530,7 +570,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         mutationTurns.release()
     }
 
-    private func dispatchLocked(method: String, params: [String: Any], now: Date) throws -> [String: Any] {
+    private func validatedMethod(_ method: String, params: [String: Any], in catalog: BotStore? = nil) throws -> String {
         if method.hasPrefix("bot.") == false {
             throw Error.invalidParams
         }
@@ -557,7 +597,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             guard let context = parseContext(params), let (hostID, botID) = contextIdentity(params),
                   let revision = integer(params["policy_revision"]), revision > 0,
                   let action = contextAction(for: name) else { throw Error.invalidParams }
-            guard try store.authorizes(hostID: hostID, botID: botID, context: context, action: action, policyRevision: revision) else {
+            guard try (catalog ?? store).authorizes(hostID: hostID, botID: botID, context: context, action: action, policyRevision: revision) else {
                 throw Error(code: -32084, message: "Bot context authority is not active for this request.")
             }
             if !["conversation.create", "conversation.list", "conversation.select", "conversation.enqueue", "conversation.export.preview", "conversation.export"].contains(name) { throw Error(code: -32602, message: "Context resource unavailable.") }
@@ -565,13 +605,12 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
                 guard Set(params.keys).isSubset(of: ["client_request_id", "bot_id", "title", "host_id", "context_key", "context_version", "policy_revision"]) else { throw Error.invalidParams }
             }
         }
+        return name
+    }
+
+    private func dispatchLocked(method: String, params: [String: Any], now: Date) throws -> [String: Any] {
+        let name = try validatedMethod(method, params: params)
         switch name {
-        case "vm.list":
-            let bot = params["bot_id"] == nil ? nil : try requireBot(params)
-            let machines = try store.listVirtualMachines().filter { bot.map($0.allows) ?? true }
-            return ["virtual_machines": machines.map(encodeVirtualMachine)]
-        case "context.list":
-            return try contextList(params: params)
         case "context.grant", "context.revoke":
             return try mutate(name: name, params: params, now: now)
         case "list":
@@ -583,15 +622,13 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         case "queue.list":
             return try queueList(params: params)
         case "conversation.list":
-            return try conversationList(params: params)
+            return try conversationList(params: params, db: db, store: store, selected: selectedConversation, runs: liveRuns) { onConversationRouting?($0) }
         case "conversation.export.preview", "conversation.export":
             return try conversationExport(params: params, confirmed: name == "conversation.export")
         case "attachment.list":
             return try attachmentList(params: params)
         case "routine.list":
             return try routineList(params: params)
-        case "files.list":
-            return try filesList(params: params)
         case "browser.state":
             return try browserState(params: params)
         case "guest.state":
@@ -1328,7 +1365,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
 
     // MARK: - Reads
 
-    private func contextList(params: [String: Any]) throws -> [String: Any] {
+    private func contextList(params: [String: Any], store: BotStore) throws -> [String: Any] {
         guard Set(params.keys).isSubset(of: ["host_id", "bot_id"]),
               let (hostID, botID) = contextIdentity(params) else { throw Error.invalidParams }
         return ["bindings": try store.listContextBindings(hostID: hostID, botID: botID).map(encodeContextBinding)]
@@ -1516,7 +1553,8 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         }
     }
 
-    private func conversationList(params supplied: [String: Any]) throws -> [String: Any] {
+    private func conversationList(params supplied: [String: Any], db: SQLiteDB, store: BotStore,
+                                  selected: [String: String], runs: [String: [String: Any]], routing: (BotConversation) -> [String: Any]?) throws -> [String: Any] {
         var params = supplied
         var taskReadback: [String: Any]?
         var authorizedTaskConversation: BotConversation?
@@ -1553,7 +1591,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
                 "conversation_id": task.conversationID.value.uuidString.lowercased(),
                 "status": run.status.rawValue]
         }
-        let bot = try requireBot(params)
+        let bot = try requireBot(params, in: store)
         let botID = id(bot)
         let inboxID = bot.handle.lowercased() == TitioIdentity.handle
             ? onTitioInbox?()?["conversation_id"] as? String : nil
@@ -1572,7 +1610,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
                       Int64(pin.contextVersion) == requestedVersion, pin.policyRevision == requestedRevision else { return nil }
             } else if pin != nil { return nil }
             let conversationID = conversation.id.value.uuidString.lowercased()
-            if selectedConversation[botID] == conversationID { selectedIsVisible = true }
+            if selected[botID] == conversationID { selectedIsVisible = true }
             var row: [String: Any] = [
                 "id": conversation.id.value.uuidString.lowercased(),
                 "title": conversation.title,
@@ -1590,7 +1628,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
                 row["host_id"] = pin.hostID
             }
             if let identity = liveConversationIdentity(
-                botID: botID,
+                live: runs[botID], db: db,
                 conversationID: conversationID,
                 storedThreadID: conversation.linkedAgentThreadID
             ) {
@@ -1605,14 +1643,14 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
                     : (store.threadExecutionDestination(threadID) ?? store.executionDestination(botID: bot.id))
                 row["execution_destination"] = destination.storageValue
             }
-            if let routing = onConversationRouting?(conversation) {
+            if let routing = routing(conversation) {
                 row["desk_routing"] = routing
             }
             return row
         }
         var result: [String: Any] = ["conversations": rows]
         if let taskReadback { result["task"] = taskReadback }
-        if selectedIsVisible, let selected = selectedConversation[botID] { result["selected_id"] = selected }
+        if selectedIsVisible, let selected = selected[botID] { result["selected_id"] = selected }
         return result
     }
 
@@ -1623,25 +1661,45 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     }
 
     private func filesList(params: [String: Any]) throws -> [String: Any] {
-        let bot = try requireBot(params)
-        let botID = id(bot)
-        let hostID = try requireFileHost(params: params, botID: botID)
-        let root = filesLocation[botID] ?? "bot_home"
-        let currentGeneration = fileGeneration(botID: botID, root: root)
-        let paths = try listDiskPaths(bot: bot, root: root)
-        let rootEntry = mintFileGrant(hostID: hostID, botID: botID, root: root, path: "", kind: "root")
-        let entries = paths.map { mintFileGrant(hostID: hostID, botID: botID, root: root, path: $0, kind: "file") }
-        persistSidecar()
-        return [
-            "bot_id": botID,
-            "host_id": hostID,
-            "root": root,
-            "generation": currentGeneration,
-            "root_cas": fileCASValue(botID: botID, root: root),
-            "root_handle": rootEntry["handle"] as Any,
-            "entries": entries,
-            "security": fileSecurity(),
-        ]
+        let scope = try lock.withLock {
+            _ = try validatedMethod("bot.files.list", params: params)
+            let bot = try requireBot(params)
+            let botID = id(bot)
+            let root = filesLocation[botID] ?? "bot_home"
+            let url = try fileRootURL(bot: bot, root: root)
+            return (bot: botID, host: try requireFileHost(params: params, botID: botID), root: root, url: url,
+                    generation: fileGeneration(botID: botID, root: root), cas: fileCASValue(botID: botID, root: root))
+        }
+        #if DEBUG
+        fileListWalkBarrierForTesting?()
+        #endif
+        let paths = try enumerateRegularFiles(root: scope.url)
+        let keys: Set<String> = [SidecarKey.files, SidecarKey.filesLocation, SidecarKey.fileHosts, SidecarKey.fileCAS, SidecarKey.fileGenerations]
+        return try withDispatchLock(requiredKeys: keys) {
+            let bot = try requireBot(params)
+            let key = fileGenerationKey(botID: scope.bot, root: scope.root)
+            guard id(bot) == scope.bot, (fileHosts[scope.bot] ?? "") == scope.host,
+                  (filesLocation[scope.bot] ?? "bot_home") == scope.root,
+                  try fileRootURL(bot: bot, root: scope.root) == scope.url,
+                  (fileGenerations[key] ?? 1) == scope.generation, fileCAS[key] == scope.cas else {
+                throw Error(code: -32090, message: "Bot files changed during listing. Refresh to continue.")
+            }
+            var existing: [String: [String: Any]] = [:]
+            for entry in files.values where entry["bot_id"] as? String == scope.bot && entry["host_id"] as? String == scope.host
+                && entry["root"] as? String == scope.root && entry["generation"] as? Int == scope.generation && entry["cas"] as? String == scope.cas {
+                guard let path = entry["path"] as? String, entry["kind"] as? String == (path.isEmpty ? "root" : "file") else { continue }
+                existing[path] = entry
+            }
+            func grant(_ path: String) -> [String: Any] {
+                issueFileGrant(hostID: scope.host, botID: scope.bot, root: scope.root, path: path, kind: path.isEmpty ? "root" : "file",
+                               generation: scope.generation, cas: scope.cas, existing: existing[path])
+            }
+            let root = grant("")
+            let entries = paths.map(grant)
+            persistSidecar()
+            return ["bot_id": scope.bot, "host_id": scope.host, "root": scope.root, "generation": scope.generation,
+                    "root_cas": scope.cas, "root_handle": root["handle"] as Any, "entries": entries, "security": fileSecurity()]
+        }
     }
 
     private func browserState(params: [String: Any]) throws -> [String: Any] {
@@ -4484,9 +4542,9 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         guard settings.reload().isBotControlPlaneActive else { throw Error.controlPlaneOff }
     }
 
-    private func requireBot(_ params: [String: Any]) throws -> BotDefinition {
+    private func requireBot(_ params: [String: Any], in catalog: BotStore? = nil) throws -> BotDefinition {
         guard let raw = string(params, "bot_id"), let uuid = UUID(uuidString: raw),
-              let bot = try store.get(id: BotID(uuid)), bot.deletedAt == nil else {
+              let bot = try (catalog ?? store).get(id: BotID(uuid)), bot.deletedAt == nil else {
             throw Error.notFound
         }
         return bot
@@ -4765,11 +4823,11 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     /// pending/running `agent_runs` row on the stored thread. Does not invent
     /// a run after the live turn has settled.
     private func liveConversationIdentity(
-        botID: String,
+        live: [String: Any]?, db: SQLiteDB,
         conversationID: String,
         storedThreadID: AgentThreadID?
     ) -> (runID: String, threadID: String)? {
-        if let live = liveRuns[botID],
+        if let live,
            live["conversation_id"] as? String == conversationID,
            let runID = nonemptyIdentity(live["run_id"] as? String) {
             let threadID = nonemptyIdentity(live["thread_id"] as? String)
@@ -4777,11 +4835,11 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             if let threadID { return (runID, threadID) }
         }
         guard let storedThreadID,
-              let runID = activeRunID(for: storedThreadID) else { return nil }
+              let runID = activeRunID(for: storedThreadID, db: db) else { return nil }
         return (runID, storedThreadID.value.uuidString.lowercased())
     }
 
-    private func activeRunID(for threadID: AgentThreadID) -> String? {
+    private func activeRunID(for threadID: AgentThreadID, db: SQLiteDB) -> String? {
         let raw = threadID.value.uuidString.lowercased()
         do {
             return try db.performSync { database -> String? in
@@ -4917,7 +4975,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     private func mintFileGrant(hostID: String, botID: String, root: String, path: String, kind: String) -> [String: Any] {
         let currentGeneration = fileGeneration(botID: botID, root: root)
         let currentCAS = fileCASValue(botID: botID, root: root)
-        if let existing = files.values.first(where: {
+        let existing = files.values.first(where: {
             $0["bot_id"] as? String == botID
                 && $0["host_id"] as? String == hostID
                 && $0["root"] as? String == root
@@ -4925,7 +4983,14 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
                 && $0["kind"] as? String == kind
                 && $0["generation"] as? Int == currentGeneration
                 && $0["cas"] as? String == currentCAS
-        }) {
+        })
+        return issueFileGrant(hostID: hostID, botID: botID, root: root, path: path, kind: kind,
+                              generation: currentGeneration, cas: currentCAS, existing: existing)
+    }
+
+    private func issueFileGrant(hostID: String, botID: String, root: String, path: String, kind: String,
+                                generation: Int, cas: String, existing: [String: Any]?) -> [String: Any] {
+        if let existing {
             if let handle = existing["handle"] as? String {
                 processIssuedFileHandles.insert(handle)
             }
@@ -4939,8 +5004,8 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             "root": root,
             "path": path,
             "kind": kind,
-            "generation": currentGeneration,
-            "cas": currentCAS,
+            "generation": generation,
+            "cas": cas,
             "security": fileSecurity(),
         ]
         files[handle] = entry
@@ -5023,10 +5088,14 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     }
 
     private func listDiskPaths(bot: BotDefinition, root: String) throws -> [String] {
+        try enumerateRegularFiles(root: fileRootURL(bot: bot, root: root))
+    }
+
+    private func fileRootURL(bot: BotDefinition, root: String) throws -> URL {
         if root == "docker_home" {
-            return try enumerateRegularFiles(root: BotGuestHome.url(appSupport: appSupport, botID: try store.guestResourceID(botID: bot.id)))
+            return BotGuestHome.url(appSupport: appSupport, botID: try store.guestResourceID(botID: bot.id))
         }
-        return try enumerateRegularFiles(root: botHome(bot).root)
+        return botHome(bot).root
     }
 
     private func enumerateRegularFiles(root: URL) throws -> [String] {
@@ -5364,12 +5433,6 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         }
         commit.openGate()
         return commit.wait()
-    }
-
-    private func commitSidecarOffLock(_ commits: [SidecarCommit]) {
-        guard !commits.isEmpty else { return }
-        for commit in commits { commit.openGate() }
-        for commit in commits { _ = commit.wait() }
     }
 
     /// A delete reports a failed sidecar row in its receipt, so it commits

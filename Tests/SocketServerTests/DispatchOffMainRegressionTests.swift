@@ -160,6 +160,35 @@ final class DispatchOffMainRegressionTests: XCTestCase {
         XCTAssertEqual(router.syncStatusCallCount, 0, "status must not run synchronously on MainActor")
     }
 
+    func testMacDispatchBatchReceiptUsesAuthenticatedReadPathOnly() async throws {
+        let router = ReceiptOffMainRouter()
+        router.writer.statusResult = .committed
+        let dispatcher = JSONRPCDispatcher(router: router)
+        let batch = JSONRPCRequest(jsonrpc: "2.0", id: .number(1), method: "rpc.batch", params: ["calls": .array([
+            .object(["method": .string("system.ping")]),
+            .object(["method": .string("command.receipt.status"), "params": .object([
+                "client_request_id": .string("op-receipt-status"), "method": .string("agent.message.send"),
+            ])]),
+        ])])
+        let paired = await dispatcher.dispatch(batch, mutationContext: .init(ownerFingerprint: "owner", hostId: "host", bootEpoch: 0))
+        let rows = try XCTUnwrap(paired.result?.arrayValue)
+        XCTAssertEqual(rows.first?.objectValue?["pong"], .bool(true))
+        XCTAssertEqual(rows.last?.objectValue?["status"], .string("committed"))
+        XCTAssertEqual(router.writer.lastStatusOwner, "owner")
+        let local = await dispatcher.dispatchLocalIPC(batch)
+        XCTAssertEqual(local.result?.arrayValue?.last?.objectValue?["error"]?.objectValue?["code"], .number(-32601))
+        XCTAssertEqual(router.writer.statusCallCount, 1)
+    }
+
+    func testMacDispatchDiffResponsePreservesLegacyAndCountsBeyondUTF8Window() async {
+        let patch = "a🥚\nb\n"
+        let bounded = await JSONRPCDispatcher.diffResponse(patch, caps: (2, 1))
+        XCTAssertEqual(bounded.objectValue?["text"], .string("a"))
+        XCTAssertEqual(bounded.objectValue?["total_lines"], .number(3))
+        let legacy = await JSONRPCDispatcher.diffResponse(patch, caps: nil)
+        XCTAssertEqual(legacy, .string(patch))
+    }
+
     /// WHY: workspace.select checks for a prior receipt before claiming. That
     /// presence check must not read SQLite on the MainActor.
     func test_workspaceSelectAbsenceCheckReadsStatusThroughOffMainWriter() async {
@@ -461,6 +490,9 @@ private final class OffMainReceiptWriter: CommandReceiptOffMainWriting, @uncheck
     private let lock = NSLock()
     private var storedStatusResult: CommandReceiptStatusResult = .absent
     private var statusCalls = 0
+    private var statusOwner: String?
+
+    var lastStatusOwner: String? { lock.withLock { statusOwner } }
     private var storedReceiptResult: JSONValue?
     private var receiptCalls = 0
 
@@ -514,12 +546,13 @@ private final class OffMainReceiptWriter: CommandReceiptOffMainWriting, @uncheck
         clientRequestId: String,
         ownerFingerprint: String
     ) async throws -> CommandReceiptStatusResult {
-        recordStatusCall()
+        recordStatusCall(ownerFingerprint)
         return statusResult
     }
 
-    private func recordStatusCall() {
+    private func recordStatusCall(_ owner: String) {
         lock.lock()
+        statusOwner = owner
         statusCalls += 1
         lock.unlock()
     }

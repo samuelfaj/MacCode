@@ -90,7 +90,7 @@ public final class AgentThreadListGateway: @unchecked Sendable {
 
     /// Full AgentThread list for connection snapshot grouping.
     /// Always hops to the gateway queue — never runs query/decode on MainActor.
-    public func list(workspaceId: WorkspaceID? = nil) async throws -> [AgentThread] {
+    public func list(workspaceId: WorkspaceID? = nil, snapshotWorkspaces: [WorkspaceID]? = nil) async throws -> [AgentThread] {
         let operation = Operation<[AgentThread]>()
         return try await withTaskCancellationHandler(operation: {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[AgentThread], Error>) in
@@ -106,7 +106,7 @@ public final class AgentThreadListGateway: @unchecked Sendable {
                 guard operation.beginWork() else { return }
                 do {
                     let threads = try AgentThreadRepository(db: self.db, readDB: self.readDB)
-                        .list(workspaceId: workspaceId)
+                        .list(workspaceId: workspaceId, snapshotWorkspaces: snapshotWorkspaces)
                     operation.finish(.success(threads))
                 } catch {
                     operation.finish(.failure(error))
@@ -119,7 +119,7 @@ public final class AgentThreadListGateway: @unchecked Sendable {
     }
 
     /// Guest runtime marker per thread, read on the same connection as `list`.
-    public func guestRuntimesByThread() async throws -> [AgentThreadID: String] {
+    public func guestRuntimesByThread(snapshotWorkspaces: [WorkspaceID]? = nil) async throws -> [AgentThreadID: String] {
         let operation = Operation<[AgentThreadID: String]>()
         return try await withTaskCancellationHandler(operation: {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[AgentThreadID: String], Error>) in
@@ -128,7 +128,7 @@ public final class AgentThreadListGateway: @unchecked Sendable {
                     guard operation.beginWork() else { return }
                     do {
                         let runtimes = try self.readDB.performSync { _ in
-                            try AgentThreadRepository(db: self.readDB).guestRuntimesByThread()
+                            try AgentThreadRepository(db: self.readDB).guestRuntimesByThread(snapshotWorkspaces: snapshotWorkspaces)
                         }
                         operation.finish(.success(runtimes))
                     } catch {

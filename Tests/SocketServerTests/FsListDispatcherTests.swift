@@ -27,6 +27,15 @@ final class FsListDispatcherTests: XCTestCase {
 
     // MARK: - tests
 
+    func testMacDispatchCancelledPickerDoesNotReturnAPartialListing() async {
+        let response = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await dispatch(FileManager.default.temporaryDirectory.path)
+        }.value
+        XCTAssertNotNil(response.error)
+        XCTAssertNil(response.result)
+    }
+
     func test_lists_real_tmp_directory_without_error() async throws {
         // /private/tmp always exists on macOS; verifies the happy path does not error.
         let resp = await dispatch("/private/tmp")

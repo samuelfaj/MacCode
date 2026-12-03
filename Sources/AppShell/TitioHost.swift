@@ -155,12 +155,26 @@ extension AppCommandRouter {
             return .object(["activity": activity])
         }
         let workspaces = try await listWorkspacesAuthoritative()
+        let inventory = try await listAgentThreadsOffMain(workspace: nil)
+        let runs = try await activeAgentRunsOffMain(threads: inventory.map(\.id))
+        let hostID = ctx.liveActivityHostIdentity.serverId
+        return try await agentAppReadGateway.readActivityContext { db in
+            try Self.hostActivityContext(db: db, hostID: hostID, activity: activity,
+                                         workspaces: workspaces, inventory: inventory, activeRuns: runs)
+        }
+    }
+
+    nonisolated private static func hostActivityContext(
+        db: SQLiteDB, hostID: String, activity: JSONValue,
+        workspaces: [Workspace], inventory: [AgentThread], activeRuns: [AgentThreadID: AgentActiveRunSnapshot]
+    ) throws -> JSONValue {
         let names = Dictionary(uniqueKeysWithValues: workspaces.map { ($0.id, $0.name) })
-        let storedBots = try ctx.botStore.list()
-        let notices = TitioNoticeRepository(db: ctx.db)
+        let botStore = BotStore(db: db)
+        let storedBots = try botStore.list()
+        let notices = TitioNoticeRepository(db: db)
         let iso = ISO8601DateFormatter()
-        let threads: [JSONValue] = try ctx.threadRepo.list(workspaceId: nil).map { thread in
-            let running = try activeAgentRun(thread: thread.id)
+        let threads: [JSONValue] = inventory.map { thread in
+            let running = activeRuns[thread.id]
             return .object([
                 "id": .string(thread.id.value.uuidString.lowercased()),
                 "title": .string(thread.title),
@@ -173,7 +187,7 @@ extension AppCommandRouter {
             ])
         }
         let bots: [JSONValue] = try storedBots.map { bot in
-            let conversations = try ctx.botStore.listConversations(botID: bot.id)
+            let conversations = try botStore.listConversations(botID: bot.id)
             return .object([
                 "id": .string(bot.id.value.uuidString.lowercased()),
                 "name": .string(bot.name),
@@ -190,7 +204,7 @@ extension AppCommandRouter {
                 }),
             ])
         }
-        let store = ScheduledTaskStore(db: ctx.db)
+        let store = ScheduledTaskStore(db: db)
         let active = Set(try store.listActiveRuns().map(\.taskID))
         let tasks: [JSONValue] = try store.list().map { task in
             .object([
@@ -205,12 +219,12 @@ extension AppCommandRouter {
         }
         let botSchedules: [JSONValue] = try storedBots.flatMap { bot in
             let workspaceID = SidebarViewModel.scheduleWorkspace(
-                for: bot, botStore: ctx.botStore, hostID: ctx.liveActivityHostIdentity.serverId)
-            return try ctx.botStore.listRoutines(botID: bot.id).map {
+                for: bot, botStore: botStore, hostID: hostID)
+            return try botStore.listRoutines(botID: bot.id).map {
                 ScheduledTaskRemoteWire.encodeRoutine($0, bot: bot, workspaceID: workspaceID)
             }
         }
-        let attention: [JSONValue] = try ctx.botStore.listAttention().map {
+        let attention: [JSONValue] = try botStore.listAttention().map {
             .object([
                 "id": .string($0.id.value.uuidString.lowercased()),
                 "bot_id": .string($0.botID.value.uuidString.lowercased()),

@@ -112,6 +112,7 @@ public enum HostSafeDirectoryListing: Sendable {
         var entries: [Entry] = []
         entries.reserveCapacity(names.count)
         for name in names {
+            try Task.checkCancellation()
             if name == "." || name == ".." { continue }
             let childPath = ((standardized as NSString).appendingPathComponent(name) as NSString).standardizingPath
             // Direct mount root under a local parent (e.g. ~/OrbStack) — never touch it.

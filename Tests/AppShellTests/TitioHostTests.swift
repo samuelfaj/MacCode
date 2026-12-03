@@ -379,7 +379,7 @@ final class TitioHostTests: XCTestCase {
         XCTAssertEqual(try store.listRuns(taskID: later.id).count, 1)
     }
 
-    func test_activityListReportsRunningThreadsBotsAndScheduledTasks() async throws {
+    func testMacDispatchActivityContextReadsInventoryOffMainAndPreservesLiveRuns() async throws {
         // WHY: "Titio, quais tarefas estão sendo feitas?" is answered from this.
         let f = try makeFixture()
         let elephant = try f.router.createWorkspace(name: "elephant", cwd: NSTemporaryDirectory())
@@ -411,8 +411,11 @@ final class TitioHostTests: XCTestCase {
             ], preview: "Which environment?")
         }
 
+        AgentAppReadGateway.resetExecutionProbesForTesting()
         let snapshot = try await f.router.listHostActivity(params: ["include_context": .bool(true)])
 
+        XCTAssertGreaterThanOrEqual(AgentAppReadGateway.readOffMainActorCountForTesting, 3)
+        XCTAssertEqual(AgentAppReadGateway.readOnMainActorCountForTesting, 0)
         let object = try XCTUnwrap(snapshot.objectValue)
         let threads = object["threads"]?.arrayValue ?? []
         let running = threads.first { $0.objectValue?["id"]?.stringValue == request.threadId.value.uuidString.lowercased() }

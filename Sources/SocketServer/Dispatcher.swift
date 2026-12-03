@@ -417,7 +417,7 @@ public protocol CommandRouting: AnyObject {
     func surfaceReorder(workspace: WorkspaceID, surface: SurfaceID, toPane: PaneID, position: Int) throws
     // notifications
     func notificationCreate(workspaceId: WorkspaceID?, surfaceId: SurfaceID?, title: String, body: String?, category: String?) throws -> String
-    func notificationList(workspaceId: WorkspaceID?, unreadOnly: Bool) throws -> [[String: JSONValue]]
+    func notificationList(workspaceId: WorkspaceID?, unreadOnly: Bool) async throws -> [[String: JSONValue]]
     func notificationMarkRead(id: String) throws
     func notificationDismiss(id: String) throws
     func privatePushTokenUpdate(
@@ -3321,12 +3321,12 @@ public final class JSONRPCDispatcher {
                     let method = methods[index]
                     let callParams = calls[index].objectValue?["params"]?.objectValue ?? [:]
                     let response = await Self.$rpcInBatch.withValue(true) {
-                        await self.dispatchCore(JSONRPCRequest(
+                        await self.dispatch(JSONRPCRequest(
                             jsonrpc: "2.0",
                             id: .number(index),
                             method: method,
                             params: callParams
-                        ), eventIdentity: eventIdentity)
+                        ), mutationContext: eventIdentity)
                     }
                     if let error = response.error {
                         return .object([
@@ -3700,7 +3700,7 @@ public final class JSONRPCDispatcher {
                 return .init(id: id, result: .object(["roots": fsRoots()]))
             case "fs.list":
                 let raw = params["path"]?.stringValue
-                return .init(id: id, result: try fsList(raw))
+                return .init(id: id, result: try await Self.fsList(raw))
             case "fs.mkdir":
                 guard let raw = params["path"]?.stringValue, !raw.isEmpty else { throw JSONRPCError.invalidParams }
                 let created = try fsMkdir(raw)
@@ -5336,17 +5336,7 @@ public final class JSONRPCDispatcher {
                     expectedRunID: expectedRunID,
                     path: params["path"]?.stringValue
                 )
-                if let caps {
-                    let window = GitDiffBoundedResponse.bound(
-                        text: diff,
-                        maxBytes: caps.maxBytes,
-                        maxLines: caps.maxLines
-                    )
-                    return .init(id: id, result: window.json)
-                }
-                // Legacy: bare string for callers that omit response_version
-                // (even if max_bytes / max_lines happen to be present).
-                return .init(id: id, result: .string(diff))
+                return .init(id: id, result: await Self.diffResponse(diff, caps: caps))
             case "agent.checkpoint.revert":
                 // QA-XPLAT :19 -- accept both keys (see agent.checkpoint.diff above).
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init),
@@ -5547,16 +5537,7 @@ public final class JSONRPCDispatcher {
                 let path = params["path"]?.stringValue
                 let iw = params["ignore_whitespace"]?.boolValue ?? false
                 let diff = try await router.gitDiff(workspace: wid, path: path, ignoreWhitespace: iw)
-                if let caps {
-                    let window = GitDiffBoundedResponse.bound(
-                        text: diff,
-                        maxBytes: caps.maxBytes,
-                        maxLines: caps.maxLines
-                    )
-                    return .init(id: id, result: window.json)
-                }
-                // Legacy: bare string for callers that omit response_version.
-                return .init(id: id, result: .string(diff))
+                return .init(id: id, result: await Self.diffResponse(diff, caps: caps))
             case "git.push":
                 guard let wid = params["workspace_id"]?.stringValue.flatMap(UUID.init).map(WorkspaceID.init) else { throw JSONRPCError.invalidParams }
                 let method = req.method
@@ -5850,7 +5831,7 @@ public final class JSONRPCDispatcher {
             case "notification.list":
                 let wid: WorkspaceID? = params["workspace_id"]?.stringValue.flatMap(UUID.init).map(WorkspaceID.init)
                 let unread = params["unread_only"]?.boolValue ?? false
-                let list = try router.notificationList(workspaceId: wid, unreadOnly: unread)
+                let list = try await router.notificationList(workspaceId: wid, unreadOnly: unread)
                 return .init(id: id, result: .array(list.map { .object($0) }))
             case "notification.mark_read":
                 guard let nid = params["id"]?.stringValue else { throw JSONRPCError.invalidParams }
@@ -6461,7 +6442,13 @@ public final class JSONRPCDispatcher {
         return path
     }
 
-    private func fsList(_ raw: String?) throws -> JSONValue {
+    nonisolated static func diffResponse(_ diff: String, caps: (maxBytes: Int, maxLines: Int)?) async -> JSONValue {
+        guard let caps else { return .string(diff) }
+        return GitDiffBoundedResponse.bound(text: diff, maxBytes: caps.maxBytes, maxLines: caps.maxLines).json
+    }
+
+    nonisolated private static func fsList(_ raw: String?) async throws -> JSONValue {
+        try Task.checkCancellation()
         let fm = FileManager.default
         let input = (raw?.isEmpty == false) ? raw! : NSHomeDirectory()
         // expandingTildeInPath handles "~"/"~user"; standardizingPath
@@ -6477,18 +6464,20 @@ public final class JSONRPCDispatcher {
         // Name-only + mount-table skip: prefetching resource keys on NFS children
         // (e.g. ~/OrbStack) forces the Network Volumes TCC dialog.
         let listed = try HostSafeDirectoryListing.list(path: path, fileManager: fm)
-        let entries = listed.map { entry -> (Bool, String, JSONValue) in
-            (entry.isDirectory, entry.name, .object([
+        let sorted = try listed.sorted { lhs, rhs in
+            try Task.checkCancellation()
+            if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+        let entries: [JSONValue] = try sorted.map { entry in
+            try Task.checkCancellation()
+            return .object([
                 "name": .string(entry.name),
                 "path": .string(entry.path),
                 "type": .string(entry.isDirectory ? "directory" : "file"),
-            ]))
+            ])
         }
-        .sorted { l, r in
-            if l.0 != r.0 { return l.0 && !r.0 }   // directories first
-            return l.1.localizedCaseInsensitiveCompare(r.1) == .orderedAscending
-        }
-        .map { $0.2 }
+        try Task.checkCancellation()
         let parent: JSONValue = path == "/" ? .null
             : .string((path as NSString).deletingLastPathComponent)
         return .object([

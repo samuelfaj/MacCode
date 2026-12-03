@@ -37,7 +37,7 @@ final class BotRemoteControlAuthorityTests: XCTestCase {
         supportDir = nil
     }
 
-    func testTaskReadbackUsesExactRunAndRejectsForeignSource() throws {
+    func testMacDispatchConversationSnapshotUsesExactRunAndRejectsForeignSource() throws {
         let bot = try store.create(name: "Reader", title: "Task", description: "", handle: "reader", avatarSymbol: "circle")
         let source = AgentThread(workspaceId: nil, title: "Parent", provider: .distill, model: "main")
         let child = AgentThread(workspaceId: nil, title: "Task", provider: .distill, model: "main")
@@ -52,11 +52,11 @@ final class BotRemoteControlAuthorityTests: XCTestCase {
             threadId: source.id, role: .assistant, content: task.transcript))
         let params: [String: Any] = ["bot_id": bot.id.value.uuidString,
             "source_thread_id": source.id.value.uuidString, "task_run_id": run.id.value.uuidString]
-        let result = try authority.dispatch(method: "bot.conversation.list", params: params)
+        let result = try authority.readConversationList(params: params) { _, _ in nil }
         XCTAssertEqual((result["task"] as? [String: Any])?["status"] as? String, "failed")
         XCTAssertEqual((result["task"] as? [String: Any])?["run_id"] as? String, run.id.value.uuidString.lowercased())
         var forged = params; forged["source_thread_id"] = child.id.value.uuidString
-        XCTAssertThrowsError(try authority.dispatch(method: "bot.conversation.list", params: forged))
+        XCTAssertThrowsError(try authority.readConversationList(params: forged) { _, _ in nil })
         let after = try authority.dispatch(method: "bot.conversation.list", params: ["bot_id": bot.id.value.uuidString])
         XCTAssertTrue((after["conversations"] as? [[String: Any]])?.isEmpty == true)
         XCTAssertEqual((result["conversations"] as? [[String: Any]])?.first?["id"] as? String, conversation.id.value.uuidString.lowercased())
@@ -4498,6 +4498,34 @@ final class BotRemoteControlAuthorityTests: XCTestCase {
         let row = try XCTUnwrap(rows.first { $0["id"] as? String == conversationID })
         XCTAssertEqual(row["run_id"] as? String, runID)
         XCTAssertEqual(row["linked_agent_thread_id"] as? String, threadID)
+    }
+
+    func testMacDispatchFileWalkRejectsGenerationChangedBeforeGrantPublication() throws {
+        let created = try authority.dispatch(method: "bot.create", params: ["client_request_id": "walk-bot", "name": "Walk"])
+        let bot = try XCTUnwrap(created["bot_id"] as? String)
+        let grant = try fileRootGrant(botID: bot)
+        let entered = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+        authority.fileListWalkBarrierForTesting = { entered.signal(); _ = resume.wait(timeout: .now() + 5) }
+        let finished = expectation(description: "stale walk rejected")
+        DispatchQueue.global().async { [authority = authority!] in
+            defer { finished.fulfill() }
+            do {
+                _ = try authority.dispatch(method: "bot.files.list", params: ["bot_id": bot])
+                XCTFail("stale walk must not publish handles")
+            } catch { XCTAssertEqual((error as? BotRemoteControlAuthority.Error)?.code, -32090) }
+        }
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+        defer { resume.signal() }
+        let update = try authority.dispatch(method: "bot.files.mutate", params: ["client_request_id": "walk-write",
+            "bot_id": bot, "root_handle": grant.handle, "expected_generation": grant.generation,
+            "expected_cas": grant.cas, "relative_path": "new.txt", "op": "write", "contents": "new"])
+        XCTAssertEqual(update["status"] as? String, "completed")
+        resume.signal()
+        wait(for: [finished], timeout: 5)
+        authority.fileListWalkBarrierForTesting = nil
+        let current = try fileRootGrant(botID: bot)
+        XCTAssertGreaterThan(current.generation, grant.generation)
+        XCTAssertEqual(try fileRootGrant(botID: bot).handle, current.handle)
     }
 
     /// WHY: an iOS retry must never overwrite bytes through a stale projection.

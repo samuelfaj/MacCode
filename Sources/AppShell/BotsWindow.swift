@@ -46,7 +46,7 @@ private struct BotQueuedFollowUpStorePayload: Codable {
     var routing: BotDeskRouting?
 }
 
-public struct BotDeskRouting: Equatable, Codable {
+public struct BotDeskRouting: Equatable, Codable, Sendable {
     public var provider: AgentProvider
     public var providerInstanceID: String
     public var model: String
@@ -11482,17 +11482,25 @@ public final class BotsViewModel: ObservableObject {
     /// Internal so the Titio notice hub creates the inbox thread with the same
     /// route a desk send would freeze (hub spec §8).
     func frozenDeskRouting(for conversation: BotConversation) -> BotDeskRouting {
-        if selectedConversation?.id == conversation.id {
-            return deskRouting
+        deskRoutingSnapshot()(conversation, context.threadRepo)
+    }
+
+    /// Capture UI-owned choices before a paired list leaves MainActor.
+    func deskRoutingSnapshot() -> @Sendable (BotConversation, AgentThreadRepository) -> BotDeskRouting {
+        let selectedID = selectedConversation?.id
+        return { [deskRouting, deskRoutingByConversation, providers, lastModelStore] conversation, threads in
+            if selectedID == conversation.id { return deskRouting }
+            if let threadID = conversation.linkedAgentThreadID {
+                if let saved = deskRoutingByConversation[conversation.id] { return saved }
+                if let thread = try? threads.get(id: threadID) { return BotDeskRouting(thread: thread) }
+                return BotDeskRouting()
+            }
+            var routing = deskRoutingByConversation[conversation.id] ?? BotDeskRouting()
+            routing.model = Self.resolvedUnlinkedDeskModel(routing,
+                snapshot: providers.first { $0.id == routing.providerInstanceID } ?? providers.first { $0.provider == routing.provider },
+                lastUsed: lastModelStore.model(for: routing.provider))
+            return routing
         }
-        if let saved = deskRoutingByConversation[conversation.id] {
-            return resolvingUnlinkedModel(saved, for: conversation)
-        }
-        guard let threadID = conversation.linkedAgentThreadID,
-              let thread = try? context.threadRepo.get(id: threadID) else {
-            return resolvingUnlinkedModel(BotDeskRouting(), for: conversation)
-        }
-        return BotDeskRouting(thread: thread)
     }
 
     /// An unlinked conversation's first send runs what its Main chip would

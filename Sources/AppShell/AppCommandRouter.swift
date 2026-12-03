@@ -476,6 +476,35 @@ public final class AgentAppReadGateway: @unchecked Sendable {
         try await execute(on: activityLane) { _ in try service.list(params) }
     }
 
+    func readActivityContext(_ work: @escaping @Sendable (SQLiteDB) throws -> JSONValue) async throws -> JSONValue {
+        try await execute(on: activityLane, work)
+    }
+
+    func listNotifications(workspaceId: WorkspaceID?, unreadOnly: Bool) async throws -> [[String: JSONValue]] {
+        try await execute(on: activityLane) { db in
+            let list = try NotificationRepository(db: db).list(workspaceId: workspaceId, unreadOnly: unreadOnly)
+            let botMetadataByID = try BotAttentionNotificationMetadataStore(db: db).metadata(for: list.map(\.id))
+            let iso = ISO8601DateFormatter()
+            return list.map { n in
+                var d: [String: JSONValue] = [
+                    "id": .string(n.id),
+                    "title": .string(n.title),
+                    "created_at": .string(iso.string(from: n.createdAt))
+                ]
+                if let b = n.body { d["body"] = .string(b) }
+                if let c = n.category { d["category"] = .string(c) }
+                if let w = n.workspaceId { d["workspace_id"] = .string(w.value.uuidString) }
+                if let s = n.surfaceId { d["surface_id"] = .string(s.value.uuidString) }
+                if let r = n.readAt { d["read_at"] = .string(iso.string(from: r)) }
+                if let metadata = botMetadataByID[n.id] {
+                    for (key, value) in metadata.fields { d[key] = .string(value) }
+                }
+                d["push_policy"] = .string("background_only")
+                return d
+            }
+        }
+    }
+
     func activityCounts(service: ActivityService) async throws -> HostActivityCounts {
         try await execute(on: activityLane) { _ in try service.counts() }
     }
@@ -1093,7 +1122,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     private let sshPasswordStore: SSHPasswordStoring
     private let sshCommandRunner: SSHCommandRunner
     private let botSecretStore: any BotSecretStore
-    private let agentAppReadGateway: AgentAppReadGateway
+    let agentAppReadGateway: AgentAppReadGateway
     // PERF: publishQueuedMessage + notificationList constructed ISO8601DateFormatter
     // per date field. Construction is expensive; share one MainActor-isolated formatter.
     private let iso8601Formatter = ISO8601DateFormatter()
@@ -2026,8 +2055,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         let pendingMacExecutions = pendingMacExecution
         signposter.endInterval("connection_snapshot_capture", captureInterval)
         // SQLite list/decode must never run on MainActor (Dispatcher is @MainActor).
-        let threads = try await ctx.agentThreadListGateway.list(workspaceId: nil)
-        let guestRuntimes = (try? await ctx.agentThreadListGateway.guestRuntimesByThread()) ?? [:]
+        let snapshotWorkspaces = workspaces.map(\.id)
+        let threads = try await ctx.agentThreadListGateway.list(snapshotWorkspaces: snapshotWorkspaces)
+        let guestRuntimes = (try? await ctx.agentThreadListGateway.guestRuntimesByThread(snapshotWorkspaces: snapshotWorkspaces)) ?? [:]
         let manualActionsByThread = pendingManualActions(for: threads, open: openManualActions)
         // Grouping and the per-row JSON round trip are pure work on the
         // captured values: run them detached so MainActor stays free.
@@ -2073,10 +2103,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         var browserStates: [ConnectionSnapshotSurfaceState] = []
         var filesStates: [ConnectionSnapshotSurfaceState] = []
 
+        let byWorkspace = Dictionary(grouping: threads, by: \.workspaceId)
         for workspace in workspaces {
             let descriptors = descriptorsByWorkspace[workspace.id.value.uuidString] ?? []
-            let workspaceThreads = threads
-                .filter { $0.workspaceId == workspace.id }
+            let workspaceThreads = (byWorkspace[workspace.id] ?? [])
                 .sorted { $0.id.value.uuidString < $1.id.value.uuidString }
             // Drop dangling selected_thread metadata so iOS snapshot validation
             // does not reject the whole connection when a bound thread is gone.
@@ -4826,15 +4856,16 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     /// and SQLite (no MainActor callback, no queue write). They run off
     /// MainActor and never reload the desk's queued follow-ups.
     /// `bot.attention.list` stays on MainActor: its delegated-attention
-    /// snapshot callback reads router state. `bot.conversation.list` stays on
-    /// MainActor too: each row's `desk_routing` comes from the
-    /// `onConversationRouting` callback, which reads `BotsViewModel` state.
+    /// snapshot callback reads router state. Conversation lists use a value snapshot of desk routing.
     nonisolated static let pairedBotOffMainReadMethods: Set<String> = [
         "bot.list",
         "bot.get",
         "bot.settings.get",
         "bot.queue.list",
         "bot.attachment.list",
+        "bot.conversation.list",
+        "bot.context.list",
+        "bot.vm.list",
         "bot.routine.list",
         "bot.files.list",
         "bot.browser.state",
@@ -4897,7 +4928,6 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     ]
     nonisolated static let pairedBotMainActorReadMethods: Set<String> = [
         "bot.attention.list",
-        "bot.conversation.list",
         "bot.reserved.probe",
     ]
     /// Paired-device reads whose answer reports a run's status, attention
@@ -5122,29 +5152,32 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         params: [String: Any]
     ) async throws -> JSONValue {
         let request = PairedBotReadRequest(authority: authority, method: method, params: params)
+        let snapshot = method == "bot.conversation.list" ? botsViewModel?.deskRoutingSnapshot() : nil
         let outcome: PairedBotReadOutcome = await Task.detached(priority: .userInitiated) {
             do {
-                return .value(try request.authority.dispatch(method: request.method, params: request.params))
+                if request.method == "bot.conversation.list" {
+                    let rows = try request.authority.readConversationList(params: request.params) { conversation, threads in
+                        guard conversation.groupID == nil, let routing = snapshot?(conversation, threads) else { return nil }
+                        return Self.foundationObject(routing.remoteWireObject)
+                    }
+                    return .wire(JSONValue.from(rows))
+                }
+                let rows = try request.authority.dispatch(method: request.method, params: request.params)
+                return request.method == "bot.get" ? .value(rows) : .wire(JSONValue.from(rows))
+            } catch let error as BotRemoteControlAuthority.Error {
+                if let requestID = request.params["client_request_id"] as? String,
+                   let failed = try? request.authority.dispatch(method: "bot.receipt.status", params: ["client_request_id": requestID]),
+                   failed["status"] as? String == BotRemoteControlAuthority.Status.failed.rawValue {
+                    return .wire(JSONValue.from(failed))
+                }
+                return .failure(JSONRPCError(code: error.code, message: error.message))
             } catch {
                 return .failure(error)
             }
         }.value
         switch outcome {
-        case .value(let result):
-            guard method == "bot.get" else { return JSONValue.from(result) }
-            return JSONValue.from(enrichPairedBotAssistant(params: params, result: result))
-        case .failure(let error as BotRemoteControlAuthority.Error):
-            // Same contract as the write path: a request id whose receipt
-            // already failed answers with that receipt.
-            if let requestID = params["client_request_id"] as? String,
-               let failed = try? authority.dispatch(
-                   method: "bot.receipt.status",
-                   params: ["client_request_id": requestID]
-               ),
-               failed["status"] as? String == BotRemoteControlAuthority.Status.failed.rawValue {
-                return JSONValue.from(failed)
-            }
-            throw JSONRPCError(code: error.code, message: error.message)
+        case .wire(let result): return result
+        case .value(let result): return JSONValue.from(enrichPairedBotAssistant(params: params, result: result))
         case .failure(let error):
             throw error
         }
@@ -5238,7 +5271,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             db: ctx.db,
             store: ctx.botStore,
             settings: SettingsStore(db: ctx.db),
-            appSupportDirectory: ctx.appSupportDirectory
+            appSupportDirectory: ctx.appSupportDirectory, readDB: ctx.readDB
         )
         created.onVMWorkspaceExists = { [weak self] id in self?.context?.state.workspaces[id] != nil }
         created.onHasLiveRun = { [weak self] id in
@@ -5914,7 +5947,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         return routing
     }
 
-    private static func foundationObject(_ params: [String: JSONValue]) -> [String: Any] {
+    nonisolated private static func foundationObject(_ params: [String: JSONValue]) -> [String: Any] {
         var out: [String: Any] = [:]
         for (key, value) in params {
             out[key] = foundationValue(value)
@@ -5922,7 +5955,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         return out
     }
 
-    private static func foundationValue(_ value: JSONValue) -> Any {
+    nonisolated private static func foundationValue(_ value: JSONValue) -> Any {
         switch value {
         case .null: return NSNull()
         case .bool(let flag): return flag
@@ -11370,29 +11403,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         return n.id
     }
 
-    public func notificationList(workspaceId: WorkspaceID?, unreadOnly: Bool) throws -> [[String: JSONValue]] {
-        guard let ctx = context else { return [] }
-        let repo = NotificationRepository(db: ctx.db)
-        let botMetadata = BotAttentionNotificationMetadataStore(db: ctx.db)
-        let botMetadataByID = botMetadata.all()
-        let list = try repo.list(workspaceId: workspaceId, unreadOnly: unreadOnly)
-        return list.map { n in
-            var d: [String: JSONValue] = [
-                "id": .string(n.id),
-                "title": .string(n.title),
-                "created_at": .string(iso8601Formatter.string(from: n.createdAt))
-            ]
-            if let b = n.body { d["body"] = .string(b) }
-            if let c = n.category { d["category"] = .string(c) }
-            if let w = n.workspaceId { d["workspace_id"] = .string(w.value.uuidString) }
-            if let s = n.surfaceId { d["surface_id"] = .string(s.value.uuidString) }
-            if let r = n.readAt { d["read_at"] = .string(iso8601Formatter.string(from: r)) }
-            if let metadata = botMetadataByID[n.id] {
-                for (key, value) in metadata.fields { d[key] = .string(value) }
-            }
-            d["push_policy"] = .string("background_only")
-            return d
-        }
+    public func notificationList(workspaceId: WorkspaceID?, unreadOnly: Bool) async throws -> [[String: JSONValue]] {
+        guard context != nil else { return [] }
+        return try await agentAppReadGateway.listNotifications(workspaceId: workspaceId, unreadOnly: unreadOnly)
     }
 
     public func notificationMarkRead(id: String) throws {
@@ -12895,6 +12908,7 @@ private struct PairedBotReadRequest: @unchecked Sendable {
 }
 
 private enum PairedBotReadOutcome: @unchecked Sendable {
+    case wire(JSONValue)
     case value([String: Any])
     case failure(Error)
 }
