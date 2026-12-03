@@ -268,9 +268,10 @@ struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
     }
 
     /// Returns the commit closure with the encode inside it. The dispatcher
-    /// queues it in the effect's synchronous step, so the delivery lane
-    /// reserves the sequence before any later publish, and MainActor never
-    /// waits for the JSON work or the lane.
+    /// hands the event intents to `EventBus.enqueuePersistedCommit` in the
+    /// effect's synchronous step, which reserves the sequence range there and
+    /// runs this closure later on the persistence-order queue. MainActor never
+    /// waits for the JSON work or the delivery lane.
     func deferredFinalizeTransaction(
         method: String,
         clientRequestId: String,

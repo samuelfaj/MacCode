@@ -28,6 +28,10 @@ public final class UnixSocketServer: @unchecked Sendable {
     /// Peak per-connection outbound EventBus stream backlog. Was 1 MiB; 512 KiB
     /// matches LineBuffer / provider pipe ceilings.
     static let maxStreamQueuedBytes = 512 * 1024
+    /// Upper bound on the half-close wait for a stream replay. Longer than a
+    /// slow client session, short enough that one stuck subscriber cannot hold
+    /// every disconnecting Unix connection's fd open.
+    static let streamReplayDrainTimeout: TimeInterval = 5
     static let maxConnectedClients = 64
     static let maxActiveRequests = 64
     private static let defaultLocalRequestTimeout: DispatchTimeInterval = .seconds(5)
@@ -498,14 +502,18 @@ public final class UnixSocketServer: @unchecked Sendable {
                     // outbound queue is not enough: the writer must reach the
                     // socket before teardown closes the queue and shuts it down.
                     //
-                    // The shared bus streams a new subscription's replay in
-                    // slices on its fan-out lane after `subscribe` returns, so
-                    // wait for that replay before deciding the outbound queue is
-                    // empty; otherwise teardown unsubscribes and drops it.
-                    EventBus.shared.flushFanout()
+                    // A stream frame's install closure runs while the pipeline
+                    // drains, so wait for the replies first. Only then can the
+                    // connection's replay be queued on the fan-out lane; flush
+                    // it (bounded, so a stuck subscriber cannot pin teardown)
+                    // and drain the encode lane it feeds.
                     let drainTimeout = Self.timeoutSeconds(botPeerAskRequestTimeout)
                     streamLane.drain()
                     pipeline.waitUntilDrained(timeout: drainTimeout)
+                    if streamSubscription.hasInstalledStream {
+                        _ = EventBus.shared.flushFanout(timeout: Self.streamReplayDrainTimeout)
+                        streamLane.drain()
+                    }
                     _ = outbound.waitForRoom(atMost: 0, timeout: drainTimeout)
                 }
                 break
@@ -871,6 +879,9 @@ private final class UnixStreamSubscriptionState: @unchecked Sendable {
     private let lock = NSLock()
     private var subscriptionID: UUID?
     private var cleanupRequested = false
+    /// True once an events.stream install handed a subscription to this
+    /// connection. Only then can a queued replay be waiting at EOF.
+    private var installedStream = false
     /// Bumped on every replacement and teardown. Frames captured for an older
     /// generation are dropped instead of landing after the new ack with the
     /// previous request id.
@@ -915,8 +926,14 @@ private final class UnixStreamSubscriptionState: @unchecked Sendable {
             return false
         }
         subscriptionID = id
+        installedStream = true
         lock.unlock()
         return true
+    }
+
+    var hasInstalledStream: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return installedStream
     }
 
     func requestCleanup() -> UUID? {

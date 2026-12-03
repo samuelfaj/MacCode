@@ -1059,9 +1059,10 @@ public protocol GitMutationRepositoryRouting {
 /// `claim` and `commit` resume when their transaction has landed.
 /// `deferredFinalizeTransaction` returns the commit closure that encodes the
 /// result and event payloads and builds the receipt + event transaction. The
-/// caller hands that closure to `EventBus.enqueuePersistedCommit` in the same
-/// synchronous step as the mutation effect, so the delivery lane reserves the
-/// sequence after the effect and before any later publish.
+/// caller hands that closure and the event intents to
+/// `EventBus.enqueuePersistedCommit(reserving:)` in the same synchronous step
+/// as the mutation effect: the bus reserves the sequence range there, then runs
+/// the encode and SQLite on the persistence-order queue.
 public protocol CommandReceiptOffMainWriting: Sendable {
     func claim(
         method: String,
@@ -1089,10 +1090,11 @@ public protocol CommandReceiptOffMainWriting: Sendable {
     /// MainActor, and so it stays ordered behind any earlier claim/commit on
     /// that same queue.
     func receipt(method: String, clientRequestId: String) async -> JSONValue?
-    /// Commit closure for the receipt and its events. Encoding and SQLite both
-    /// run when the closure is invoked on the delivery lane; callers must hand
-    /// it to `EventBus.enqueuePersistedCommit` without an intervening
-    /// suspension, or a later publish can reserve a lower sequence.
+    /// Commit closure for the receipt and its events. Encoding and SQLite run
+    /// when the closure is invoked on the persistence-order queue; callers must
+    /// hand it to `EventBus.enqueuePersistedCommit(reserving:_:)` together with
+    /// the event intents and without an intervening suspension, or a later
+    /// publish can reserve a lower sequence.
     func deferredFinalizeTransaction(
         method: String,
         clientRequestId: String,

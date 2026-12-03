@@ -298,13 +298,18 @@ final class BotRuntimeEvidenceProjectorTests: XCTestCase {
         EventBus.shared.publish(kind: .agentRunCompleted, payload: agentPayload(runID: runID, threadID: threadID))
         EventBus.shared.flushFanout()
 
-        let projector = BotRuntimeEvidenceProjector(eventBus: .shared)
+        var terminals: [BotRuntimeEvidenceProjector.TerminalEvidence] = []
+        let projector = BotRuntimeEvidenceProjector(eventBus: .shared) { terminals.append($0) }
         XCTAssertTrue(projector.registerCompletedSend(receipt))
         XCTAssertTrue(projector.registerCompletedSend(receipt))
         EventBus.shared.flushFanout()
         XCTAssertEqual(seen.wait(timeout: .now() + 2), .success)
         XCTAssertEqual(projected.map(\.kind), ["bot.run.stream", "bot.run.completed"])
+        // Only the projector's own replay can produce this terminal: its live
+        // subscription was installed after the two events were published.
         projector.flushTerminalsForTesting()
+        XCTAssertEqual(terminals, [.init(botID: "bot-a", runID: runID, failed: false)])
+        XCTAssertGreaterThanOrEqual(projector.replayedEventCountForTesting, 2)
     }
 
     /// WHY: the settle behind `onTerminal` reads fleet attention and writes

@@ -96,6 +96,83 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
         XCTAssertEqual(bus.currentSeq, 2)
     }
 
+    /// WHY: `publish` is called from MainActor RPC handlers. Waiting for a
+    /// stuck subscriber there freezes the Mac UI, so an over-cap backlog must
+    /// drain cooperatively instead.
+    func test_mainThreadPublishDoesNotWaitForAFullFanoutBacklog() {
+        XCTAssertTrue(Thread.isMainThread)
+        let bus = EventBus(
+            asynchronousFanout: true,
+            maxPendingFanoutBatches: 1,
+            maxPendingFanoutBytes: 1_000_000
+        )
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let first = Latch()
+        _ = bus.subscribe(since: 0) { _ in
+            guard first.claim() else { return }
+            entered.signal()
+            _ = release.wait(timeout: .now() + 5)
+        }
+
+        bus.publish(kind: .workspaceUpdated, payload: .object(["marker": .string("first")]))
+        XCTAssertEqual(entered.wait(timeout: .now() + 3), .success)
+
+        let begin = Date()
+        bus.publish(kind: .workspaceUpdated, payload: .object(["marker": .string("second")]))
+        let blockedSeconds = Date().timeIntervalSince(begin)
+        XCTAssertLessThan(
+            blockedSeconds,
+            0.1,
+            "a main-thread publish must not wait for the slow subscriber"
+        )
+
+        release.signal()
+        bus.flushFanout()
+        XCTAssertEqual(bus.currentSeq, 2)
+        XCTAssertEqual(bus.shedFanoutBatchesForTesting, 0, "bytes stay under the cap, so nothing is shed")
+    }
+
+    /// WHY: the batch cap alone retains arbitrarily many bytes: each queued
+    /// batch can hold a multi-MB draft or patch. Past the byte cap the bus must
+    /// shed fan-out (the ring and event log still hold the event) instead of
+    /// pinning the payloads behind a slow subscriber.
+    func test_fanoutByteBacklogShedsInsteadOfRetainingUnboundedPayloads() {
+        let bus = EventBus(
+            asynchronousFanout: true,
+            maxPendingFanoutBatches: 100,
+            maxPendingFanoutBytes: 1_024
+        )
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let first = Latch()
+        let delivered = SequenceLog()
+        _ = bus.subscribe(since: 0) { event in
+            delivered.append(event.seq)
+            guard first.claim() else { return }
+            entered.signal()
+            _ = release.wait(timeout: .now() + 5)
+        }
+
+        bus.publish(kind: .workspaceUpdated, payload: .object(["marker": .string("first")]))
+        XCTAssertEqual(entered.wait(timeout: .now() + 3), .success)
+
+        bus.publish(kind: .workspaceUpdated, payload: .object([
+            "draft": .string(String(repeating: "x", count: 5_000)),
+        ]))
+        XCTAssertEqual(bus.shedFanoutBatchesForTesting, 1)
+
+        release.signal()
+        bus.flushFanout()
+        XCTAssertEqual(delivered.all, [1], "the shed batch never reaches the subscriber")
+        XCTAssertEqual(bus.currentSeq, 2)
+        XCTAssertEqual(
+            bus.recentEvents(since: 0, maxBytes: nil).events.map(\.seq),
+            [1, 2],
+            "the shed event stays in the replay ring"
+        )
+    }
+
     /// WHY: the shared bus streams a backlog in slices after `subscribe`
     /// returns, so an interest update that arrives mid-replay must apply to the
     /// slices that have not been mapped yet.

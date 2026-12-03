@@ -3288,6 +3288,11 @@ public final class AppContext {
             guard !batch.isEmpty else { return }
             writeBatch(batch)
         }
+        // Receipt finalize runs here too, so its durable rows are inserted in
+        // sequence order with the event-log batches around it.
+        eventBus.setPersistenceOrderExecutor { work in
+            queue.async(execute: work)
+        }
         eventBus.persister = { ev in
             guard AppDelegate.shouldPersistEvent(ev) else { return }
             guard pending.append(ev) else { return }

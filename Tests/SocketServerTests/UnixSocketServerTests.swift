@@ -1067,6 +1067,58 @@ final class UnixSocketServerTests: XCTestCase {
         )
     }
 
+    /// WHY: the EOF flush for a stream replay must not block teardown of a
+    /// plain RPC client that never subscribed. One stuck stream subscriber
+    /// would otherwise leak every disconnecting Unix client's fd.
+    @MainActor
+    func testHalfClosedRPCClientDoesNotWaitOnAnotherConnectionsStreamReplay() async throws {
+        let socketURL = URL(
+            fileURLWithPath: "/tmp/rc2-u-rpc-eof-\(UUID().uuidString.prefix(8)).sock"
+        )
+        let server = UnixSocketServer(
+            socketPath: socketURL.path,
+            dispatcher: JSONRPCDispatcher(router: FakeRouter())
+        )
+        try server.start()
+        defer { server.stop() }
+
+        let holdEntered = DispatchSemaphore(value: 0)
+        let releaseHold = DispatchSemaphore(value: 0)
+        let first = UnixOnceGate()
+        let blocker = EventBus.shared.subscribe(since: EventBus.shared.currentSeq) { _ in
+            guard first.claim() else { return }
+            holdEntered.signal()
+            _ = releaseHold.wait(timeout: .now() + 5)
+        }
+        defer {
+            releaseHold.signal()
+            EventBus.shared.unsubscribe(blocker)
+        }
+        EventBus.shared.publish(kind: .workspaceUpdated, payload: .object(["marker": .string("hold")]))
+        XCTAssertEqual(holdEntered.wait(timeout: .now() + 3), .success, "the lane must be held")
+
+        let client = try connectUnix(path: socketURL.path)
+        defer { Darwin.close(client) }
+        let request = #"{"jsonrpc":"2.0","id":"plain","method":"workspace.list","params":{}}"# + "\n"
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 3) {
+            releaseHold.signal()
+        }
+        let begin = Date()
+        let reply = try await Task.detached {
+            try self.writeAll(fd: client, data: Data(request.utf8))
+            shutdown(client, SHUT_WR)
+            return try self.readLine(fd: client)
+        }.value
+        let replySeconds = Date().timeIntervalSince(begin)
+
+        XCTAssertTrue(reply.contains(#""id":"plain""#), "the RPC reply must still arrive: \(reply)")
+        XCTAssertLessThan(
+            replySeconds,
+            1,
+            "a non-stream half-close must not wait for another connection's fan-out replay"
+        )
+    }
+
     /// WHY: replies complete concurrently and can only be emitted at the head,
     /// so parse errors and stream acks behind one slow admitted request must not
     /// grow the out-of-order backlog without bound.

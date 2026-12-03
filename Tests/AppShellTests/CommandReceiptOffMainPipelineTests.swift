@@ -163,11 +163,20 @@ final class CommandReceiptOffMainPipelineTests: XCTestCase {
         await fulfillment(of: [encodeStarted], timeout: 5)
 
         // MainActor is free while the finalize encode runs: this publish must
-        // still sort after the receipt's event.
+        // return without waiting for the mutation's JSON work, and still sort
+        // after the receipt's event.
+        let publishBegin = Date()
         EventBus.shared.publish(kind: .workspaceUpdated, payload: .object([
             "marker": .string("after-effect"),
         ]))
+        let publishSeconds = Date().timeIntervalSince(publishBegin)
         let afterPublish = EventBus.shared.currentSeq
+        XCTAssertLessThan(
+            publishSeconds,
+            0.1,
+            "a publish must not block on the finalize encode that is still in flight"
+        )
+        XCTAssertFalse(writer.encodeProbe.ranOnMainThread, "the receipt encode must run off MainActor")
 
         let response = await mutation.value
         XCTAssertNil(response.error, "\(String(describing: response.error))")

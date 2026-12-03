@@ -2900,11 +2900,11 @@ public final class JSONRPCDispatcher {
             if let eventSink {
                 let events = try eventSink.seal()
                 if let offMainReceiptWriter {
-                    // Queue the commit in this same synchronous step as the
-                    // effect. Encoding and SQLite then run on the delivery lane
-                    // after this mutation's sequence is reserved: awaiting an
-                    // off-main prepare would let a publish or another mutation
-                    // that runs meanwhile reserve a lower sequence.
+                    // Reserve the sequence range in this same synchronous step
+                    // as the effect. Encoding and SQLite then run on the
+                    // persistence-order queue: a publish that runs meanwhile
+                    // gets a later sequence without waiting on this
+                    // mutation's JSON work.
                     let transaction = offMainReceiptWriter.deferredFinalizeTransaction(
                         method: req.method,
                         clientRequestId: clientRequestId,
@@ -2913,7 +2913,10 @@ public final class JSONRPCDispatcher {
                         result: committedResult,
                         events: events
                     )
-                    _ = try await EventBus.shared.enqueuePersistedCommit(transaction).value()
+                    _ = try await EventBus.shared.enqueuePersistedCommit(
+                        reserving: events,
+                        transaction
+                    ).value()
                 } else {
                     _ = try EventBus.shared.commitPersistedEvents { minimumEventSequence in
                         try receiptRouter.finalizeCommandReceipt(

@@ -143,10 +143,32 @@ public final class EventBus: @unchecked Sendable {
     private let asynchronousFanout: Bool
     /// Cap on fan-out batches retained behind a slow subscriber. Past it a
     /// publisher waits for the backlog to drain instead of letting the queue
-    /// (and the payloads it retains) grow without bound.
+    /// (and the payloads it retains) grow without bound. The main thread never
+    /// waits: it schedules the drain and relies on the byte cap below.
     private let maxPendingFanoutBatches: Int
+    /// Hard cap on payload bytes retained by queued fan-out batches. A batch
+    /// that would exceed it while work is already pending is shed (the event
+    /// stays in the ring and event log) so a slow subscriber cannot pin
+    /// gigabytes of drafts or patches.
+    private let maxPendingFanoutBytes: Int
     private let pendingFanoutLock = NSLock()
     private var pendingFanoutBatches = 0
+    private var pendingFanoutBytes = 0
+    private var shedFanoutBatches = 0
+    private var fanoutDrainScheduled = false
+    /// Cooperative drains of an over-cap fan-out backlog. Used when a
+    /// publisher runs on the main thread: it must not wait for a subscriber.
+    private let fanoutDrainQueue = DispatchQueue(
+        label: "com.remotecode.eventbus.fanout-drain",
+        qos: .utility
+    )
+    /// Runs a persisted-commit transaction. Event-log writes use the same
+    /// serial queue so a receipt's durable rows stay in sequence order.
+    private let persistedCommitQueue = DispatchQueue(
+        label: "com.remotecode.eventbus.persisted-commit",
+        qos: .userInitiated
+    )
+    private var persistenceOrderExecutor: ((@escaping @Sendable () -> Void) -> Void)?
     /// Replay gates for subscriptions whose backlog is being streamed off the
     /// delivery lane; live events wait in the gate until replay finishes.
     private var replayGates: [UUID: SubscriptionReplayGate] = [:]
@@ -426,19 +448,24 @@ public final class EventBus: @unchecked Sendable {
     /// otherwise evict the required prefix between baselineRequired and
     /// events.recent, forcing an endless full-snapshot loop under host churn.
     public static let defaultRecentByteLimit = 2 * 1_024 * 1_024
+    /// Payload bytes allowed in queued fan-out work. A receipt payload can be
+    /// several MB, so the batch count alone does not bound retained memory.
+    public static let defaultPendingFanoutByteLimit = 16 * 1_024 * 1_024
 
     public init(
         recentLimit: Int = EventBus.defaultRecentLimit,
         recentByteLimit: Int = EventBus.defaultRecentByteLimit,
         clock: @escaping @Sendable () -> Date = { Date() },
         asynchronousFanout: Bool = false,
-        maxPendingFanoutBatches: Int = 256
+        maxPendingFanoutBatches: Int = 256,
+        maxPendingFanoutBytes: Int = EventBus.defaultPendingFanoutByteLimit
     ) {
         self.recentLimit = max(0, recentLimit)
         self.recentByteLimit = max(0, recentByteLimit)
         self.clock = clock
         self.asynchronousFanout = asynchronousFanout
         self.maxPendingFanoutBatches = max(1, maxPendingFanoutBatches)
+        self.maxPendingFanoutBytes = max(1, maxPendingFanoutBytes)
         deliveryQueue.setSpecific(key: deliveryQueueKey, value: 1)
         fanoutQueue.setSpecific(key: fanoutQueueKey, value: 1)
     }
@@ -665,6 +692,274 @@ public final class EventBus: @unchecked Sendable {
         return ticket
     }
 
+    /// Reserves the event sequence range and queues the fan-out gate in the same
+    /// synchronous step as the mutation effect, then runs the commit (encode and
+    /// SQLite) on the persistence-order queue. A publish made after the effect
+    /// still gets a later sequence, while the delivery lane is never held for
+    /// the mutation's JSON work.
+    public func enqueuePersistedCommit(
+        reserving intents: [MutationEventIntent],
+        _ commit: @escaping @Sendable (Int64) throws -> [Event]
+    ) -> PersistedCommitTicket {
+        let ticket = PersistedCommitTicket()
+#if DEBUG
+        lock.lock()
+        pendingPersistedCommitCount += 1
+        lock.unlock()
+#endif
+        let reservation = onDeliveryLane { reservePersistedCommit(intents) }
+        let run: @Sendable () -> Void = { [self] in
+            do {
+                let events = try commit(reservation.floor)
+                completePersistedCommit(reservation, events: events, ticket: ticket)
+            } catch {
+                failPersistedCommit(reservation, error: error)
+                resolvePersistedCommitTicket(ticket, result: .failure(error))
+            }
+        }
+        if let executor = persistenceOrderExecutorLocked() {
+            executor(run)
+        } else {
+            persistedCommitQueue.async(execute: run)
+        }
+        return ticket
+    }
+
+    /// Installs the serial queue that also receives event-log writes, so a
+    /// receipt's durable rows are inserted after earlier events and before
+    /// later publishes.
+    public func setPersistenceOrderExecutor(
+        _ executor: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
+    ) {
+        lock.lock()
+        persistenceOrderExecutor = executor
+        lock.unlock()
+    }
+
+    private func persistenceOrderExecutorLocked() -> ((@escaping @Sendable () -> Void) -> Void)? {
+        lock.lock(); defer { lock.unlock() }
+        return persistenceOrderExecutor
+    }
+
+    private final class PersistedCommitReservation: @unchecked Sendable {
+        let floor: Int64
+        let events: [Event]
+        let subscribers: [Subscriber]
+        let lastReservedSeq: Int64
+        let byteEstimate: Int
+        /// Runs on the fan-out lane after the reserved events are delivered, so
+        /// a caller that awaits the ticket observes the same delivery contract
+        /// as before.
+        private var deliveryCompletion: (() -> Void)?
+        private let condition = NSCondition()
+        private var settled = false
+        private var result: Result<[(event: Event, subscribers: [Subscriber], bytes: Int)], Error>?
+
+        init(
+            floor: Int64,
+            events: [Event],
+            subscribers: [Subscriber],
+            lastReservedSeq: Int64,
+            byteEstimate: Int
+        ) {
+            self.floor = floor
+            self.events = events
+            self.subscribers = subscribers
+            self.lastReservedSeq = lastReservedSeq
+            self.byteEstimate = byteEstimate
+        }
+
+        func resolve(
+            _ deliveries: [(event: Event, subscribers: [Subscriber], bytes: Int)],
+            completion: @escaping () -> Void
+        ) {
+            condition.lock()
+            result = .success(deliveries)
+            deliveryCompletion = completion
+            settled = true
+            condition.broadcast()
+            condition.unlock()
+        }
+
+        func resolveFailure(_ error: Error) {
+            condition.lock()
+            result = .failure(error)
+            settled = true
+            condition.broadcast()
+            condition.unlock()
+        }
+
+        /// Blocks the fan-out lane only for this reservation's position: later
+        /// publishes queued behind it must land after it anyway.
+        func waitUntilReady() -> (
+            deliveries: [(event: Event, subscribers: [Subscriber], bytes: Int)],
+            completion: (() -> Void)?
+        )? {
+            condition.lock()
+            while !settled { condition.wait() }
+            let settledResult = result
+            let completion = deliveryCompletion
+            condition.unlock()
+            guard case .success(let deliveries) = settledResult else { return nil }
+            return (deliveries, completion)
+        }
+    }
+
+    /// Delivery lane: builds the events, reserves their sequences, inserts them
+    /// into the ring in order, and queues the gated fan-out before returning.
+    private func reservePersistedCommit(
+        _ intents: [MutationEventIntent]
+    ) -> PersistedCommitReservation {
+        snapshotBarrierLock.lock()
+        lock.lock()
+        let floor = lastSeq
+        let tracksDurability = persister != nil && durableReplaySourceStorage != nil
+        var events: [Event] = []
+        events.reserveCapacity(intents.count)
+        var invalidateResumeRecord: (() -> Void)?
+        var byteEstimate = 0
+        for intent in intents {
+            lastSeq += 1
+            let event = Event(
+                seq: lastSeq,
+                kind: intent.kind.rawValue,
+                payload: intent.payload,
+                ts: intent.createdAt.timeIntervalSince1970
+            )
+            invalidateResumeRecord = invalidateResumeRecord
+                ?? takeResumeRecordInvalidationLocked(kind: event.kind)
+            domainRevisions = Self.revisions(after: event, current: domainRevisions)
+            advanceSnapshotStateRevisionLocked(after: event)
+            // The exact byte walk happens on the commit queue; a rough size
+            // here keeps a multi-MB draft off the delivery lane while still
+            // bounding the ring.
+            let roughBytes = Self.roughJSONByteCount(event.payload)
+            encodedSizeCache[event.seq] = roughBytes
+            retainRecentOrStandIn(event, knownBytes: roughBytes)
+            if tracksDurability, !Self.liveOnlyStreamEventKinds.contains(event.kind) {
+                pendingDurableSeqs.append(event.seq)
+            }
+            events.append(event)
+            byteEstimate += roughBytes
+        }
+        let subscribers = subscribersSnapshot
+        let lastReservedSeq = lastSeq
+        lock.unlock()
+        snapshotBarrierLock.unlock()
+        invalidateResumeRecord?()
+
+        let reservation = PersistedCommitReservation(
+            floor: floor,
+            events: events,
+            subscribers: subscribers,
+            lastReservedSeq: lastReservedSeq,
+            byteEstimate: byteEstimate
+        )
+        guard !events.isEmpty else { return reservation }
+
+        beginFanoutBatch(bytes: byteEstimate)
+        fanoutQueue.async { [self] in
+            if let outcome = reservation.waitUntilReady() {
+                deliver(outcome.deliveries)
+                outcome.completion?()
+            }
+            finishFanoutBatch(bytes: reservation.byteEstimate)
+        }
+        return reservation
+    }
+
+    private func completePersistedCommit(
+        _ reservation: PersistedCommitReservation,
+        events: [Event],
+        ticket: PersistedCommitTicket
+    ) {
+        let expected = reservation.events.map(\.seq)
+        guard events.map(\.seq) == expected else {
+            failPersistedCommit(
+                reservation,
+                error: JSONRPCError.internalError
+            )
+            resolvePersistedCommitTicket(ticket, result: .failure(JSONRPCError.internalError))
+            return
+        }
+        let byteCounts = Dictionary(
+            uniqueKeysWithValues: events.map { ($0.seq, Self.retainedJSONByteCount($0)) }
+        )
+        lock.lock()
+        let retainedSeqs = Set(recent.map(\.seq))
+        for event in events where retainedSeqs.contains(event.seq) {
+            let bytes = byteCounts[event.seq] ?? 0
+            let rough = encodedSizeCache[event.seq] ?? 0
+            encodedSizeCache[event.seq] = bytes
+            recentBytes = max(0, recentBytes - rough + bytes)
+        }
+        trimRecent()
+        lock.unlock()
+        if !events.isEmpty {
+            acknowledgeDurablePersistence(sequences: events.map(\.seq), succeeded: true)
+        }
+        guard !events.isEmpty else {
+            resolvePersistedCommitTicket(ticket, result: .success(events))
+            return
+        }
+        reservation.resolve(
+            events.map { event in
+                (
+                    event: event,
+                    subscribers: reservation.subscribers,
+                    bytes: byteCounts[event.seq] ?? Self.roughJSONByteCount(event.payload)
+                )
+            },
+            completion: { [self] in
+                resolvePersistedCommitTicket(ticket, result: .success(events))
+            }
+        )
+    }
+
+    private func failPersistedCommit(_ reservation: PersistedCommitReservation, error: Error) {
+        var rolledBack = false
+        lock.lock()
+        if !reservation.events.isEmpty {
+            let seqs = Set(reservation.events.map(\.seq))
+            recent = EventReplayRing(recent.filter { !seqs.contains($0.seq) })
+            for seq in seqs {
+                if let bytes = encodedSizeCache.removeValue(forKey: seq) {
+                    recentBytes = max(0, recentBytes - bytes)
+                }
+            }
+            // With no later publish the reservation is still the sequence tail,
+            // so the failed commit can release it and leave no gap.
+            if lastSeq == reservation.lastReservedSeq {
+                lastSeq = reservation.floor
+                rolledBack = true
+                while let seq = pendingDurableSeqs.last, seq > reservation.floor {
+                    pendingDurableSeqs.removeLast()
+                }
+                pendingDurableHead = min(pendingDurableHead, pendingDurableSeqs.count)
+            }
+        }
+        lock.unlock()
+        if !rolledBack, !reservation.events.isEmpty {
+            acknowledgeDurablePersistence(
+                sequences: reservation.events.map(\.seq),
+                succeeded: false
+            )
+        }
+        reservation.resolveFailure(error)
+    }
+
+    private func resolvePersistedCommitTicket(
+        _ ticket: PersistedCommitTicket,
+        result: Result<[Event], Error>
+    ) {
+#if DEBUG
+        lock.lock()
+        pendingPersistedCommitCount = max(0, pendingPersistedCommitCount - 1)
+        lock.unlock()
+#endif
+        ticket.resolve(result)
+    }
+
 #if DEBUG
     private var pendingPersistedCommitCount = 0
     /// Test probe: commits queued by `enqueuePersistedCommit` not yet resolved.
@@ -697,7 +992,7 @@ public final class EventBus: @unchecked Sendable {
             for event in events {
                 byteCounts[event.seq] = Self.retainedJSONByteCount(event)
             }
-            var deliveries: [(Event, [Subscriber])] = []
+            var deliveries: [(event: Event, subscribers: [Subscriber], bytes: Int)] = []
             lock.lock()
             var invalidateResumeRecord: (() -> Void)?
             for event in events {
@@ -708,7 +1003,11 @@ public final class EventBus: @unchecked Sendable {
                 domainRevisions = Self.revisions(after: event, current: domainRevisions)
                 advanceSnapshotStateRevisionLocked(after: event)
                 retainRecentOrStandIn(event, knownBytes: byteCounts[event.seq])
-                deliveries.append((event, subscribersSnapshot))
+                deliveries.append((
+                    event: event,
+                    subscribers: subscribersSnapshot,
+                    bytes: byteCounts[event.seq] ?? Self.roughJSONByteCount(event.payload)
+                ))
             }
             lock.unlock()
             snapshotBarrierLock.unlock()
@@ -729,43 +1028,63 @@ public final class EventBus: @unchecked Sendable {
     /// as soon as its sequence is reserved. `completion` runs after the last
     /// handler of this batch, never under the state lock.
     private func fanOut(
-        _ deliveries: [(Event, [Subscriber])],
+        _ deliveries: [(event: Event, subscribers: [Subscriber], bytes: Int)],
         completion: (() -> Void)? = nil
     ) -> Bool {
         let work: () -> Void = { [self] in
-            defer { if asynchronousFanout { finishFanoutBatch() } }
-            for (event, subscribers) in deliveries {
-                for subscriber in subscribers {
-                    if asynchronousFanout, !isSubscribed(subscriber.id) { continue }
-                    guard let mapped = subscriber.filter.map(event) else {
-                        subscriber.onFilteredEvent(event.seq)
-                        continue
-                    }
-                    subscriber.handler(mapped)
-                }
-            }
+            defer { if asynchronousFanout { finishFanoutBatch(bytes: deliveries.reduce(0) { $0 + $1.bytes }) } }
+            deliver(deliveries)
             completion?()
         }
         guard asynchronousFanout else {
             work()
             return false
         }
-        beginFanoutBatch()
+        let batchBytes = deliveries.reduce(0) { $0 + $1.bytes }
+        pendingFanoutLock.lock()
+        let wouldExceedBytes = pendingFanoutBytes > 0
+            && pendingFanoutBytes + batchBytes > maxPendingFanoutBytes
+        if wouldExceedBytes {
+            shedFanoutBatches += 1
+            pendingFanoutLock.unlock()
+            // Shed fan-out, not the event: the ring and the event log still
+            // hold it, so a reconnect replays it. A slow subscriber must not
+            // pin every submission's payload behind it.
+            return false
+        }
+        pendingFanoutBatches += 1
+        pendingFanoutBytes += batchBytes
+        pendingFanoutLock.unlock()
         fanoutQueue.async(execute: work)
         // The caller waits for the backlog once it is off the delivery lane;
         // waiting here would block the lane a handler may need.
         return fanoutBacklogIsOverCap
     }
 
-    private func beginFanoutBatch() {
+    private func deliver(_ deliveries: [(event: Event, subscribers: [Subscriber], bytes: Int)]) {
+        for delivery in deliveries {
+            for subscriber in delivery.subscribers {
+                if asynchronousFanout, !isSubscribed(subscriber.id) { continue }
+                guard let mapped = subscriber.filter.map(delivery.event) else {
+                    subscriber.onFilteredEvent(delivery.event.seq)
+                    continue
+                }
+                subscriber.handler(mapped)
+            }
+        }
+    }
+
+    private func beginFanoutBatch(bytes: Int) {
         pendingFanoutLock.lock()
         pendingFanoutBatches += 1
+        pendingFanoutBytes += bytes
         pendingFanoutLock.unlock()
     }
 
-    private func finishFanoutBatch() {
+    private func finishFanoutBatch(bytes: Int) {
         pendingFanoutLock.lock()
         pendingFanoutBatches = max(0, pendingFanoutBatches - 1)
+        pendingFanoutBytes = max(0, pendingFanoutBytes - bytes)
         pendingFanoutLock.unlock()
     }
 
@@ -777,10 +1096,25 @@ public final class EventBus: @unchecked Sendable {
 
     /// Bounded backpressure for publishers: once the fan-out backlog is over the
     /// cap, wait for it to drain so a slow subscriber cannot retain payloads
-    /// without bound. Never waits from the delivery lane or the fan-out lane.
+    /// without bound. The main thread never waits: freezing the UI until a
+    /// subscriber returns is worse than letting the byte cap shed this batch.
     private func applyFanoutBackpressure() {
         guard DispatchQueue.getSpecific(key: deliveryQueueKey) == nil,
               DispatchQueue.getSpecific(key: fanoutQueueKey) == nil else { return }
+        if Thread.isMainThread {
+            pendingFanoutLock.lock()
+            let schedule = !fanoutDrainScheduled
+            fanoutDrainScheduled = true
+            pendingFanoutLock.unlock()
+            guard schedule else { return }
+            fanoutDrainQueue.async { [self] in
+                fanoutQueue.sync {}
+                pendingFanoutLock.lock()
+                fanoutDrainScheduled = false
+                pendingFanoutLock.unlock()
+            }
+            return
+        }
         fanoutQueue.sync {}
     }
 
@@ -798,6 +1132,20 @@ public final class EventBus: @unchecked Sendable {
         guard asynchronousFanout else { return }
         precondition(DispatchQueue.getSpecific(key: deliveryQueueKey) == nil)
         fanoutQueue.sync {}
+    }
+
+    /// Waits for queued fan-out work with a deadline. A stuck subscriber must
+    /// not hold a disconnecting connection's teardown open forever.
+    @discardableResult
+    public func flushFanout(timeout: TimeInterval) -> Bool {
+        guard asynchronousFanout else { return true }
+        guard timeout > 0 else { return false }
+        precondition(DispatchQueue.getSpecific(key: deliveryQueueKey) == nil)
+        if DispatchQueue.getSpecific(key: fanoutQueueKey) != nil { return true }
+        let group = DispatchGroup()
+        group.enter()
+        fanoutQueue.async { group.leave() }
+        return group.wait(timeout: .now() + timeout) == .success
     }
 
     @discardableResult
@@ -837,7 +1185,11 @@ public final class EventBus: @unchecked Sendable {
         lock.unlock()
         snapshotBarrierLock.unlock()
         invalidateResumeRecord?()
-        let waitForFanout = fanOut([(ev, subs)])
+        let waitForFanout = fanOut([(
+            event: ev,
+            subscribers: subs,
+            bytes: payloadBytes ?? Self.roughJSONByteCount(ev.payload)
+        )])
         p?(ev)
         return (ev.seq, waitForFanout)
     }
@@ -2020,6 +2372,39 @@ public final class EventBus: @unchecked Sendable {
     /// Test seam: payload byte walks this thread has performed.
     nonisolated static var jsonValueWalkCountForTesting: Int {
         (Thread.current.threadDictionary[payloadWalkCountKey] as? Int) ?? 0
+    }
+#endif
+
+    /// Cheap byte estimate for fan-out backlog accounting. Unlike
+    /// `jsonValueByteCount` it does not walk every Unicode scalar of a large
+    /// string (terminal output is base64 and gigabytes would make the exact
+    /// walk a publisher stall). Close enough to bound retained memory.
+    nonisolated static func roughJSONByteCount(_ value: JSONValue) -> Int {
+        switch value {
+        case .null:
+            return 4
+        case .bool(true):
+            return 4
+        case .bool(false):
+            return 5
+        case .number(let number):
+            return jsonNumberByteCount(number)
+        case .string(let string):
+            return string.utf8.count + 2
+        case .array(let items):
+            return 2 + items.reduce(0) { $0 + roughJSONByteCount($1) + 1 }
+        case .object(let object):
+            return 2 + object.reduce(0) { sum, entry in
+                sum + entry.key.utf8.count + 3 + roughJSONByteCount(entry.value) + 1
+            }
+        }
+    }
+
+#if DEBUG
+    /// Test probe: fan-out batches dropped because the byte backlog was full.
+    var shedFanoutBatchesForTesting: Int {
+        pendingFanoutLock.lock(); defer { pendingFanoutLock.unlock() }
+        return shedFanoutBatches
     }
 #endif
 
