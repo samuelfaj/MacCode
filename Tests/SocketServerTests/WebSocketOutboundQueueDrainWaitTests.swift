@@ -18,6 +18,31 @@ final class WebSocketOutboundQueueDrainWaitTests: XCTestCase {
         return (queue, gate)
     }
 
+    func test_dec03DegradeKeepsActiveWriteChargedUntilCompletion() {
+        let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        let active = Data(repeating: 0x61, count: 512)
+        let queue = WebSocketOutboundQueue(maxQueuedBytes: 1_024, writer: { bytes in
+            if bytes == active {
+                entered.signal()
+                _ = release.wait(timeout: .now() + 5)
+            }
+            return true
+        }, onClose: { _ in })
+        XCTAssertEqual(queue.enqueueApplication(active), .accepted)
+        XCTAssertEqual(entered.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(queue.enqueueApplication(Data(repeating: 0x62, count: 128)), .accepted)
+        let snapshot = Data(#"{"type":"snapshot"}"#.utf8)
+        XCTAssertEqual(queue.enqueueApplication(snapshot), .accepted)
+        XCTAssertEqual(queue.degrade().freedBytes, snapshot.count)
+        XCTAssertEqual(queue.degrade(), .empty)
+        XCTAssertEqual(queue.queuedByteCount, 640)
+        XCTAssertEqual(queue.waitForRoom(atMost: 512, timeout: 0), .timedOut)
+        XCTAssertEqual(queue.enqueueApplication(active), .queueFull)
+        release.signal()
+        queue.finish()
+        XCTAssertEqual(queue.waitForRoom(atMost: 0, timeout: 0), .room)
+    }
+
     func test_waitForRoom_timesOut_whileTheSocketDoesNotDrain() {
         let (queue, gate) = blockedQueue()
         defer { gate.signal() }
