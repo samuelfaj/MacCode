@@ -1283,6 +1283,10 @@ public final class SettingsViewModel: ObservableObject {
     }
 
     public func disconnectPrivateAccount() async {
+        // Busy keeps Refresh and Billing from reading the session while it is being logged out.
+        guard !privateAccountBusy else { return }
+        privateAccountBusy = true
+        defer { privateAccountBusy = false }
         let refreshToken = privateAccountStore.load()?.refreshToken
         if let refreshToken {
             try? await privateAccountAPI.logout(refreshToken: refreshToken)
