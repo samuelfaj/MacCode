@@ -97,6 +97,15 @@ public struct AgentThreadMirrorSnapshot: Sendable, Equatable {
     }
 }
 
+/// Provider, model and routing a new thread starts with.
+public struct AgentThreadCreateStart: Equatable {
+    public let provider: AgentProvider
+    public let model: String
+    public let modelSelection: AgentModelSelection?
+    public let providerInstanceId: String?
+    public let routing: AgentRoutingRequest?
+}
+
 public struct AgentRoutingRequest: Sendable, Equatable {
     public let mode: AgentRoutingMode
     public let expectedRevision: Int
@@ -4466,9 +4475,16 @@ public final class JSONRPCDispatcher {
                 let providerInstanceId = params["provider_instance_id"]?.stringValue ?? params["providerInstanceId"]?.stringValue
                 let runAsUser = decodeRunAsUser(from: params["run_as_user"] ?? params["runAsUser"])
                 let createSurfaceID = (params["surface_id"]?.stringValue ?? params["surfaceId"]?.stringValue).flatMap(UUID.init).map(SurfaceID.init)
-                let routing = try routingRequest(from: params, requireManualSelection: true)
+                let requestedRouting = try routingRequest(from: params, requireManualSelection: true)
                 let nestedRunContext = try nestedRunContext(from: params)
-                var t = try await router.createAgentThreadRouting(workspace: wid, title: title, provider: provider, model: model, permissionMode: permission, reasoningEffort: reasoning, serviceTier: serviceTier, modelSelection: modelSelection, providerInstanceId: providerInstanceId, runAsUser: runAsUser, surfaceID: createSurfaceID, routing: routing, nestedRunContext: nestedRunContext)
+                let start = Self.threadCreateStart(
+                    provider: provider,
+                    model: model,
+                    modelSelection: modelSelection,
+                    providerInstanceId: providerInstanceId,
+                    routing: requestedRouting
+                )
+                var t = try await router.createAgentThreadRouting(workspace: wid, title: title, provider: start.provider, model: start.model, permissionMode: permission, reasoningEffort: reasoning, serviceTier: serviceTier, modelSelection: start.modelSelection, providerInstanceId: start.providerInstanceId, runAsUser: runAsUser, surfaceID: createSurfaceID, routing: start.routing, nestedRunContext: nestedRunContext)
                 if params["worker_model"] != nil { t = try router.setAgentWorkerModel(thread: t.id, model: workerModel(from: params)) }
                 EventBus.shared.publish(kind: .agentThreadCreated, payload: threadPayload(t))
                 return .init(id: id, result: encodeThread(t))
@@ -7161,6 +7177,46 @@ public final class JSONRPCDispatcher {
             object["nextAfter"] = .null
         }
         return .object(object)
+    }
+
+    /// A new thread only starts on a provider MacCode still runs. An older
+    /// phone asks for the provider of the legacy thread it was showing (or
+    /// none, which used to mean Codex); that request starts on the default
+    /// provider and its built-in model, keeping effort and service tier.
+    nonisolated static func threadCreateStart(
+        provider: AgentProvider,
+        model: String,
+        modelSelection: AgentModelSelection?,
+        providerInstanceId: String?,
+        routing: AgentRoutingRequest?
+    ) -> AgentThreadCreateStart {
+        if provider.isSelectable, routing?.manualSelection?.provider.isSelectable != false {
+            return AgentThreadCreateStart(provider: provider, model: model, modelSelection: modelSelection,
+                                          providerInstanceId: providerInstanceId, routing: routing)
+        }
+        let replacement = AgentProvider.defaultProvider
+        let replacementModel = AgentDefaultModelSelection.builtInDefault(for: replacement)
+        let selection = AgentModelSelection(
+            provider: replacement,
+            modelId: replacementModel,
+            reasoningEffort: modelSelection?.reasoningEffort ?? routing?.manualSelection?.reasoningEffort ?? .medium,
+            serviceTier: modelSelection?.serviceTier ?? routing?.manualSelection?.serviceTier ?? .auto
+        )
+        return AgentThreadCreateStart(
+            provider: replacement,
+            model: replacementModel,
+            modelSelection: modelSelection == nil ? nil : selection,
+            providerInstanceId: replacement.rawValue,
+            routing: routing.map {
+                AgentRoutingRequest(
+                    mode: $0.mode,
+                    expectedRevision: $0.expectedRevision,
+                    manualSelection: $0.manualSelection == nil ? nil : selection,
+                    eligibleProviders: $0.eligibleProviders?.filter(\.isSelectable),
+                    policyDigest: $0.policyDigest
+                )
+            }
+        )
     }
 
     private func modelSelection(from params: [String: JSONValue]) throws -> AgentModelSelection? {
