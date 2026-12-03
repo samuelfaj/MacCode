@@ -181,10 +181,10 @@ final class MaterialWakeTaxonomyTests: XCTestCase {
         XCTAssertTrue(MaterialWakeTaxonomy.phaseAKinds.isSuperset(of: MaterialWakeTaxonomy.publishedAttentionKinds))
         XCTAssertTrue(MaterialWakeTaxonomy.phaseAKinds.contains("host.boot_epoch"))
 
-        // Boot-identity force wake is also a real host publish (AppContext start).
+        // Boot-identity force wake is also a real host publish (interactive launch).
         XCTAssertTrue(
             publishedInHostSources.contains("host.boot_epoch"),
-            "AppContext must still publish host.boot_epoch after MaterialWakeCoordinator.start"
+            "The host must still publish host.boot_epoch after MaterialWakeCoordinator.start"
         )
     }
 
@@ -238,7 +238,7 @@ final class MaterialWakeTaxonomyTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
         let pattern = try NSRegularExpression(
-            pattern: #"EventBus\.shared\.publish\(\s*kind:\s*(?:\.([A-Za-z_][A-Za-z0-9_]*)|"([^"]+)")"#,
+            pattern: #"(?:EventBus\.shared|eventBus)\.publish\(\s*kind:\s*(?:\.([A-Za-z_][A-Za-z0-9_]*)|"([^"]+)")"#,
             options: []
         )
         let rawKindByCaseName = Dictionary(

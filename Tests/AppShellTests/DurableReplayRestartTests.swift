@@ -67,6 +67,18 @@ final class DurableReplayRestartTests: XCTestCase {
         return (cursor, bus.currentSeq, context.liveActivityHostIdentity.bootEpoch)
     }
 
+    func testMacLiveBootWakeReplaysAboveCleanQuitHighWater() throws {
+        let old = try runOldBoot(cleanQuit: true)
+        let context = try AppContext(channel: .debug, appSupportOverride: directory)
+        let bus = EventBus()
+        _ = try AppDelegate.restoreEventLogAndPublishBoot(context: context, eventBus: bus)
+        context.flushEventPersistence(eventBus: bus)
+        let rows = try context.eventLog.read(since: old.highWater)
+        XCTAssertEqual(rows.map(\.kind), ["host.boot_epoch"])
+        XCTAssertEqual(rows.map(\.seq), [old.highWater + 1])
+        XCTAssertEqual(bus.currentSeq, rows.first?.seq)
+    }
+
     func test_cleanRestart_continuesSequence_replaysMissedStateFromLog_andGapsLostThreads() throws {
         let old = try runOldBoot(cleanQuit: true)
         let (context, bus) = try boot()
