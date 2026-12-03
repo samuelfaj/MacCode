@@ -1464,12 +1464,14 @@ private actor PrivatePushSessionRefresher {
         guard let session = try accountStore.loadForDelivery(), session.user.id == fallbackSession.user.id,
               session.user.subscribed else { throw CancellationError() }
         do {
+            try Task.checkCancellation()
             return try await operation(session.accessToken)
         } catch let error as PrivateAccountAPIError where error == .http(401) {
             let refreshed = try await refreshedSession(replacing: session)
             guard refreshed.user.id == fallbackSession.user.id, refreshed.user.subscribed,
                   accountStore.load()?.accessToken == refreshed.accessToken else { throw CancellationError() }
             do {
+                try Task.checkCancellation()
                 return try await operation(refreshed.accessToken)
             } catch let retryError as PrivateAccountAPIError where retryError == .http(401) {
                 accountStore.clear(ifAccessToken: refreshed.accessToken)
@@ -1536,38 +1538,50 @@ private actor PrivatePushSessionRefresher {
 /// Admit one whole occurrence in order; a slow device occupies only its own lane.
 private actor PrivatePushFanout<Result: Sendable> {
     private struct Work {
+        let batch: UUID
         let lane: String
         let send: @Sendable () async -> Result
-        let finish: (Result) -> Void
+        let finish: (Result?) -> Void
     }
     private var pending: [Work] = []
-    private var active = Set<String>()
+    private var active: [String: (batch: UUID, task: Task<Void, Never>)] = [:]
 
     func deliver(_ targets: [PrivatePushTarget], send: @escaping @Sendable (PrivatePushTarget) async -> Result) async -> [Result] {
-        guard !targets.isEmpty, !Task.isCancelled else { return [] }
-        return await withCheckedContinuation { continuation in
-            var results = [Result]()
-            for target in targets {
-                pending.append(Work(lane: target.alertLane, send: { await send(target) }, finish: { delivered in
-                    results.append(delivered)
-                    if results.count == targets.count { continuation.resume(returning: results) }
-                }))
+        let batch = UUID()
+        return await withTaskCancellationHandler {
+            guard !targets.isEmpty, !Task.isCancelled else { return [] }
+            return await withCheckedContinuation { continuation in
+                var results = [Result]()
+                var remaining = targets.count
+                for target in targets {
+                    pending.append(Work(batch: batch, lane: target.alertLane, send: { await send(target) }, finish: { result in
+                        if let result { results.append(result) }
+                        remaining -= 1
+                        if remaining == 0 { continuation.resume(returning: results) }
+                    }))
+                }
+                pump()
             }
-            pump()
-        }
+        } onCancel: { Task { await self.cancel(batch) } }
+    }
+
+    private func cancel(_ batch: UUID) {
+        for work in pending where work.batch == batch { work.finish(nil) }
+        pending.removeAll { $0.batch == batch }
+        for run in active.values where run.batch == batch { run.task.cancel() }
     }
 
     private func pump() {
         while active.count < SilentWakeDeliveryPolicy.maximumConcurrentLanes,
-              let index = pending.firstIndex(where: { !active.contains($0.lane) }) {
+              let index = pending.firstIndex(where: { active[$0.lane] == nil }) {
             let work = pending.remove(at: index)
-            active.insert(work.lane)
-            Task {
-                let delivered = await work.send()
-                active.remove(work.lane)
-                work.finish(delivered)
+            let task = Task {
+                let result = Task.isCancelled ? nil : await work.send()
+                active.removeValue(forKey: work.lane)
+                work.finish(result)
                 pump()
             }
+            active[work.lane] = (work.batch, task)
         }
     }
 }
@@ -1710,7 +1724,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
 
     /// Every host -> iOS push goes through this so alert, silent, and outbox
     /// replay carry the same connection and catch-up hints.
-    private func withConnectionHints(_ data: [String: String]) async -> [String: String] {
+    private func withConnectionHints(_ data: [String: String]) -> [String: String] {
         let sources = connectionHintLock.withLock { connectionHintSources }
         var hints = PushConnectionHints.merge(
             into: data,
@@ -1802,7 +1816,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
             preview: content.body,
             seq: content.userInfo[Self.eventSeqUserInfoKey]
         )
-        let deliveryData = await withConnectionHints(alertData.merging(delta) { current, _ in current })
+        let deliveryData = withConnectionHints(alertData.merging(delta) { current, _ in current })
         let wakeClass: MaterialWakeCoalesceClass = delta["seq"] != nil && delta["state"] == "attention" ? .attention : .other
         let wakePayload = SilentCatchUpV1(sinceSeq: delta["seq"], bootEpoch: deliveryData[SilentCatchUpV1.bootEpochKey], reason: "catch_up")
         let receipts = await alertFanout.deliver(targets) { [self] target in
@@ -1819,6 +1833,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
             } catch {
                 Self.log.error("Private push delivery failed: \(String(describing: error), privacy: .public)")
             }
+            guard !Task.isCancelled else { return delivered }
             await fanoutSilentCatchUp([target], session: session, hostHint: content.userInfo["workspaceId"] ?? content.identifier,
                 force: !delivered, payload: wakePayload, coalesceClass: wakeClass, delta: delta)
             return delivered
@@ -2107,6 +2122,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
     private func deliverSilentCatchUp(session: PrivateAccountSession, target: PrivatePushTarget, hostHint: String,
                                       force: Bool, payload: SilentCatchUpV1, coalesceClass: MaterialWakeCoalesceClass,
                                       delta: [String: String]) async {
+        guard !Task.isCancelled else { return }
         let now = Date()
         let recipient = target.recipient
         let sources = connectionHintLock.withLock { connectionHintSources }
@@ -2175,7 +2191,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         if let eventKey, try alreadyDelivered(eventKey) { return }
         let device = Self.silentWakeBudgetDevice(target)
         if let date = try reserveSilentWake(record.coalesceClassValue, device: device) { throw SilentWakeOutboxError.budgetDeferred(date) }
-        let data = await withConnectionHints(record.payload.asPushData().merging(record.delta ?? [:]) { current, _ in current })
+        let data = withConnectionHints(record.payload.asPushData().merging(record.delta ?? [:]) { current, _ in current })
         HostWakeMetrics.shared.increment(.silentAttempt)
         var delivered = false
         defer { settleSilentWake(delivered: delivered, device: device, eventKey: eventKey) }

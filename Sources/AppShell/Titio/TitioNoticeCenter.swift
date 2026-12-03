@@ -96,12 +96,6 @@ public struct TitioNoticePushBinding: Sendable, Equatable {
     public var profileID: String?
     public var hostID: String?
 
-    var routedProfileID: String? {
-        guard hostID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
-              let profile = profileID?.trimmingCharacters(in: .whitespacesAndNewlines), !profile.isEmpty else { return nil }
-        return profile
-    }
-
     public init(profileID: String?, hostID: String?) {
         self.profileID = profileID
         self.hostID = hostID

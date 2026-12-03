@@ -563,7 +563,6 @@ final class TitioNoticeCenterTests: XCTestCase {
     }
 
     func testRemoteQuestionPassesCandidateToRecipientBindingWhileMacKeepsLocalReply() async throws {
-        XCTAssertNil(TitioNoticePushBinding(profileID: "paired-profile", hostID: " ").routedProfileID)
         for profile: String? in [nil, "  ", "paired-profile"] {
             let f = try makeFixture(profileID: profile)
             f.center.ingest(TitioNoticeFact(key: "thread.T.question.Q", kind: .userInput, source: TitioNoticeSource(threadId: "T", requestId: "Q", eventSeq: 73),

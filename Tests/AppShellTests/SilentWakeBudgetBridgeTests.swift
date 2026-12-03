@@ -468,6 +468,21 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
         XCTAssertEqual(Set(visible.map(\.idempotencyKey)).count, 1)
     }
 
+    func testMacAlertCancelledBatchDoesNotSendAfterRetryBackoff() async throws {
+        let fixture = try makeFixture()
+        try fixture.bindAlert()
+        fixture.api.holdNextVisibleTransientCall()
+        let bridge = fixture.makeBridge()
+        let content = try visibleContent()
+        let delivery = Task { await bridge.deliver(content) }
+        await fixture.api.waitUntilHeld()
+        delivery.cancel()
+        fixture.api.releaseHeld()
+        let accepted = await delivery.value
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(fixture.api.requests.count, 1, "cancellation must not replay the POST or start a fallback")
+    }
+
     func testMacAlertReregistrationPreservesAuthorizedRetry() async throws {
         let fixture = try makeFixture()
         try fixture.bindAlert()
