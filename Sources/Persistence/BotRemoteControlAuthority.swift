@@ -177,6 +177,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
 
     private let lock = NSLock()
     private let store: BotStore
+    private let catalogDB: SQLiteDB
     private let settings: SettingsStore
     private let db: SQLiteDB
     private let appSupport: URL
@@ -404,7 +405,8 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     private(set) var encodedSidecarKeysForTesting: [String] = []
 #endif
 
-    public init(db: SQLiteDB, store: BotStore, settings: SettingsStore, appSupportDirectory: URL) {
+    public init(db: SQLiteDB, store: BotStore, settings: SettingsStore, appSupportDirectory: URL, readDB: SQLiteDB? = nil) {
+        self.catalogDB = readDB ?? db
         self.db = db
         self.store = store
         self.settings = settings
@@ -475,11 +477,20 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     /// Runs one paired-Bot request. The state lock serializes the request; its
     /// sidecar commit is queued under that lock and waits for the unlock, so a
     /// durable write for one Bot never runs inside every other Bot request.
-    public func dispatch(method: String, params: [String: Any], now: Date = Date()) throws -> [String: Any] {
+    public func dispatch(method: String, params: [String: Any], now: Date = Date(),
+                         conversationRouting: ((BotConversation) -> [String: Any]?)? = nil) throws -> [String: Any] {
+        if method == "bot.vm.list" || method == "bot.context.list" {
+            let name = try validatedMethod(method, params: params)
+            let catalog = BotStore(db: catalogDB)
+            if name == "context.list" { return try contextList(params: params, store: catalog) }
+            let bot = params["bot_id"] == nil ? nil : try requireBot(params, in: catalog)
+            let machines = try catalog.listVirtualMachines().filter { bot.map($0.allows) ?? true }
+            return ["virtual_machines": machines.map(encodeVirtualMachine)]
+        }
         lock.lock()
         deferredSidecarCommits = []
         do {
-            let result = try dispatchLocked(method: method, params: params, now: now)
+            let result = try dispatchLocked(method: method, params: params, now: now, conversationRouting: conversationRouting)
             let commits = deferredSidecarCommits ?? []
             deferredSidecarCommits = nil
             lock.unlock()
@@ -530,7 +541,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         mutationTurns.release()
     }
 
-    private func dispatchLocked(method: String, params: [String: Any], now: Date) throws -> [String: Any] {
+    private func validatedMethod(_ method: String, params: [String: Any]) throws -> String {
         if method.hasPrefix("bot.") == false {
             throw Error.invalidParams
         }
@@ -565,13 +576,13 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
                 guard Set(params.keys).isSubset(of: ["client_request_id", "bot_id", "title", "host_id", "context_key", "context_version", "policy_revision"]) else { throw Error.invalidParams }
             }
         }
+        return name
+    }
+
+    private func dispatchLocked(method: String, params: [String: Any], now: Date,
+                                conversationRouting: ((BotConversation) -> [String: Any]?)?) throws -> [String: Any] {
+        let name = try validatedMethod(method, params: params)
         switch name {
-        case "vm.list":
-            let bot = params["bot_id"] == nil ? nil : try requireBot(params)
-            let machines = try store.listVirtualMachines().filter { bot.map($0.allows) ?? true }
-            return ["virtual_machines": machines.map(encodeVirtualMachine)]
-        case "context.list":
-            return try contextList(params: params)
         case "context.grant", "context.revoke":
             return try mutate(name: name, params: params, now: now)
         case "list":
@@ -583,7 +594,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         case "queue.list":
             return try queueList(params: params)
         case "conversation.list":
-            return try conversationList(params: params)
+            return try conversationList(params: params, routing: conversationRouting ?? onConversationRouting)
         case "conversation.export.preview", "conversation.export":
             return try conversationExport(params: params, confirmed: name == "conversation.export")
         case "attachment.list":
@@ -1328,7 +1339,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
 
     // MARK: - Reads
 
-    private func contextList(params: [String: Any]) throws -> [String: Any] {
+    private func contextList(params: [String: Any], store: BotStore) throws -> [String: Any] {
         guard Set(params.keys).isSubset(of: ["host_id", "bot_id"]),
               let (hostID, botID) = contextIdentity(params) else { throw Error.invalidParams }
         return ["bindings": try store.listContextBindings(hostID: hostID, botID: botID).map(encodeContextBinding)]
@@ -1516,7 +1527,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         }
     }
 
-    private func conversationList(params supplied: [String: Any]) throws -> [String: Any] {
+    private func conversationList(params supplied: [String: Any], routing: ((BotConversation) -> [String: Any]?)?) throws -> [String: Any] {
         var params = supplied
         var taskReadback: [String: Any]?
         var authorizedTaskConversation: BotConversation?
@@ -1605,7 +1616,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
                     : (store.threadExecutionDestination(threadID) ?? store.executionDestination(botID: bot.id))
                 row["execution_destination"] = destination.storageValue
             }
-            if let routing = onConversationRouting?(conversation) {
+            if let routing = routing?(conversation) {
                 row["desk_routing"] = routing
             }
             return row
@@ -4484,9 +4495,9 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         guard settings.reload().isBotControlPlaneActive else { throw Error.controlPlaneOff }
     }
 
-    private func requireBot(_ params: [String: Any]) throws -> BotDefinition {
+    private func requireBot(_ params: [String: Any], in catalog: BotStore? = nil) throws -> BotDefinition {
         guard let raw = string(params, "bot_id"), let uuid = UUID(uuidString: raw),
-              let bot = try store.get(id: BotID(uuid)), bot.deletedAt == nil else {
+              let bot = try (catalog ?? store).get(id: BotID(uuid)), bot.deletedAt == nil else {
             throw Error.notFound
         }
         return bot

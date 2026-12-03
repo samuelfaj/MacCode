@@ -4826,15 +4826,16 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     /// and SQLite (no MainActor callback, no queue write). They run off
     /// MainActor and never reload the desk's queued follow-ups.
     /// `bot.attention.list` stays on MainActor: its delegated-attention
-    /// snapshot callback reads router state. `bot.conversation.list` stays on
-    /// MainActor too: each row's `desk_routing` comes from the
-    /// `onConversationRouting` callback, which reads `BotsViewModel` state.
+    /// snapshot callback reads router state. Conversation lists use a value snapshot of desk routing.
     nonisolated static let pairedBotOffMainReadMethods: Set<String> = [
         "bot.list",
         "bot.get",
         "bot.settings.get",
         "bot.queue.list",
         "bot.attachment.list",
+        "bot.conversation.list",
+        "bot.context.list",
+        "bot.vm.list",
         "bot.routine.list",
         "bot.files.list",
         "bot.browser.state",
@@ -4897,7 +4898,6 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     ]
     nonisolated static let pairedBotMainActorReadMethods: Set<String> = [
         "bot.attention.list",
-        "bot.conversation.list",
         "bot.reserved.probe",
     ]
     /// Paired-device reads whose answer reports a run's status, attention
@@ -5122,29 +5122,32 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         params: [String: Any]
     ) async throws -> JSONValue {
         let request = PairedBotReadRequest(authority: authority, method: method, params: params)
+        let snapshot = method == "bot.conversation.list" ? botsViewModel?.deskRoutingSnapshot() : nil
         let outcome: PairedBotReadOutcome = await Task.detached(priority: .userInitiated) {
             do {
-                return .value(try request.authority.dispatch(method: request.method, params: request.params))
+                if request.method == "bot.conversation.list" {
+                    let rows = try request.authority.dispatch(method: request.method, params: request.params) { conversation in
+                        guard conversation.groupID == nil, let routing = snapshot?(conversation) else { return nil }
+                        return Self.foundationObject(routing.remoteWireObject)
+                    }
+                    return .wire(JSONValue.from(rows))
+                }
+                let rows = try request.authority.dispatch(method: request.method, params: request.params)
+                return request.method == "bot.get" ? .value(rows) : .wire(JSONValue.from(rows))
+            } catch let error as BotRemoteControlAuthority.Error {
+                if let requestID = request.params["client_request_id"] as? String,
+                   let failed = try? request.authority.dispatch(method: "bot.receipt.status", params: ["client_request_id": requestID]),
+                   failed["status"] as? String == BotRemoteControlAuthority.Status.failed.rawValue {
+                    return .wire(JSONValue.from(failed))
+                }
+                return .failure(JSONRPCError(code: error.code, message: error.message))
             } catch {
                 return .failure(error)
             }
         }.value
         switch outcome {
-        case .value(let result):
-            guard method == "bot.get" else { return JSONValue.from(result) }
-            return JSONValue.from(enrichPairedBotAssistant(params: params, result: result))
-        case .failure(let error as BotRemoteControlAuthority.Error):
-            // Same contract as the write path: a request id whose receipt
-            // already failed answers with that receipt.
-            if let requestID = params["client_request_id"] as? String,
-               let failed = try? authority.dispatch(
-                   method: "bot.receipt.status",
-                   params: ["client_request_id": requestID]
-               ),
-               failed["status"] as? String == BotRemoteControlAuthority.Status.failed.rawValue {
-                return JSONValue.from(failed)
-            }
-            throw JSONRPCError(code: error.code, message: error.message)
+        case .wire(let result): return result
+        case .value(let result): return JSONValue.from(enrichPairedBotAssistant(params: params, result: result))
         case .failure(let error):
             throw error
         }
@@ -5238,7 +5241,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             db: ctx.db,
             store: ctx.botStore,
             settings: SettingsStore(db: ctx.db),
-            appSupportDirectory: ctx.appSupportDirectory
+            appSupportDirectory: ctx.appSupportDirectory, readDB: ctx.readDB
         )
         created.onVMWorkspaceExists = { [weak self] id in self?.context?.state.workspaces[id] != nil }
         created.onHasLiveRun = { [weak self] id in
@@ -5914,7 +5917,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         return routing
     }
 
-    private static func foundationObject(_ params: [String: JSONValue]) -> [String: Any] {
+    nonisolated private static func foundationObject(_ params: [String: JSONValue]) -> [String: Any] {
         var out: [String: Any] = [:]
         for (key, value) in params {
             out[key] = foundationValue(value)
@@ -5922,7 +5925,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         return out
     }
 
-    private static func foundationValue(_ value: JSONValue) -> Any {
+    nonisolated private static func foundationValue(_ value: JSONValue) -> Any {
         switch value {
         case .null: return NSNull()
         case .bool(let flag): return flag
@@ -12864,6 +12867,7 @@ private struct PairedBotReadRequest: @unchecked Sendable {
 }
 
 private enum PairedBotReadOutcome: @unchecked Sendable {
+    case wire(JSONValue)
     case value([String: Any])
     case failure(Error)
 }

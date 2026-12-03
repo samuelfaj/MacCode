@@ -206,7 +206,7 @@ final class HostConnectionThreadReadBotSplitTests: XCTestCase {
 
     /// Reads report the store's truth but never rescan or republish the desk's
     /// queued follow-ups (that is a write's job).
-    func test_pairedBotReads_doNotReloadQueuedFollowUps() async throws {
+    func testMacDispatchPairedBotReadsDoNotReloadQueuedFollowUps() async throws {
         let context = try makeContext()
         let router = makeRouter(context)
         let (vm, bots) = try makeBots(context, router: router, count: 1)
@@ -214,6 +214,8 @@ final class HostConnectionThreadReadBotSplitTests: XCTestCase {
         try enqueueDirectly(context, bot: bot.id, text: "written behind the desk's back")
         let fleetReloads = vm.queuedFollowUpsFleetReloadCountForTesting
 
+        _ = try await router.dispatchPairedBotRemote(method: "bot.vm.list", params: [:])
+        _ = try await router.dispatchPairedBotRemote(method: "bot.context.list", params: ["bot_id": .string(id(bot)), "host_id": .string(context.liveActivityHostIdentity.serverId)])
         let queue = try await router.dispatchPairedBotRemote(method: "bot.queue.list", params: ["bot_id": .string(id(bot))])
         XCTAssertEqual(queue.objectValue?["items"]?.arrayValue?.count, 1, "the read itself sees the persisted row")
         for method in ["bot.list", "bot.get", "bot.settings.get", "bot.conversation.list", "bot.routine.list", "bot.attention.list"] {
@@ -225,12 +227,11 @@ final class HostConnectionThreadReadBotSplitTests: XCTestCase {
         XCTAssertTrue(vm.queuedFollowUpsForTesting(botID: bot.id).isEmpty, "reads must not reload the desk's queue")
     }
 
-    /// `bot.conversation.list` resolves each row's desk routing through a
-    /// callback that reads MainActor-owned `BotsViewModel` state, so it must
-    /// never run in the detached off-main read path.
-    func test_pairedConversationList_runsOnMainActor_becauseDeskRoutingReadsViewModelState() {
-        XCTAssertTrue(AppCommandRouter.pairedBotMainActorReadMethods.contains("bot.conversation.list"))
-        XCTAssertFalse(AppCommandRouter.pairedBotOffMainReadMethods.contains("bot.conversation.list"))
+    func testMacDispatchBotListsUseReadLaneAfterRunSettlement() {
+        XCTAssertTrue(AppCommandRouter.pairedBotRunStateReadMethods.contains("bot.conversation.list"))
+        for method in ["bot.conversation.list", "bot.context.list", "bot.vm.list"] {
+            XCTAssertTrue(AppCommandRouter.pairedBotOffMainReadMethods.contains(method))
+        }
         XCTAssertTrue(
             AppCommandRouter.pairedBotOffMainReadMethods.isDisjoint(with: AppCommandRouter.pairedBotMainActorReadMethods),
             "a read is either off-main or MainActor-bound, never both"
