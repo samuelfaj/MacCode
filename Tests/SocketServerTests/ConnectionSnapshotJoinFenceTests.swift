@@ -339,6 +339,20 @@ final class ConnectionSnapshotJoinFenceTests: XCTestCase {
         XCTAssertEqual(Set(state.agentThreads[0].jsonValue.objectValue.map { Array($0.keys) } ?? []), ["workspaceId", "items"])
     }
 
+    func test_dec03SurfaceDeltaIncludesSelectedRowsOnlyForDependentWindows() {
+        let state = Self.windowState(threadCount: 40)
+        func delta(_ limit: Int?, domains: Set<String> = ["surfaces"]) -> [String: JSONValue] {
+            state.jsonValue(domainRevisions: .zero, includeDomains: domains,
+                            recentThreadsPerWorkspace: limit).objectValue ?? [:]
+        }
+        let bounded = delta(5)
+        XCTAssertEqual(bounded["includedDomains"], .array([.string("agentThreads"), .string("surfaces")]))
+        XCTAssertEqual(bounded["agentThreads"], .array(state.boundingAgentThreads(recentPerWorkspace: 5).agentThreads.map(\.jsonValue)))
+        XCTAssertNil(delta(nil)["agentThreads"], "unbounded clients already have the selected row")
+        XCTAssertNil(delta(40)["agentThreads"], "the complete list fits this window")
+        XCTAssertNil(delta(5, domains: [])["agentThreads"], "unchanged revisions need no rows")
+    }
+
     func test_threadWindow_parameterParsing() {
         XCTAssertEqual(ConnectionSnapshotThreadWindow.parse(NSNumber(value: 5)), 5)
         XCTAssertEqual(ConnectionSnapshotThreadWindow.parse(NSNumber(value: 10_000)),

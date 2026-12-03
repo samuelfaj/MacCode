@@ -467,6 +467,23 @@ public struct ConnectionSnapshotReadState: Equatable, Sendable {
         )
     }
 
+    func jsonValue(
+        domainRevisions: ConnectionDomainRevisions,
+        includeDomains: Set<String>?,
+        recentThreadsPerWorkspace: Int?
+    ) -> JSONValue {
+        guard let limit = recentThreadsPerWorkspace else {
+            return jsonValue(domainRevisions: domainRevisions, includeDomains: includeDomains)
+        }
+        var domains = includeDomains
+        // Surface bindings determine which older rows a bounded client keeps.
+        if domains?.contains("surfaces") == true, agentThreads.contains(where: { $0.items.count > limit }) {
+            domains?.insert("agentThreads")
+        }
+        let state = domains?.contains("agentThreads") == false ? self : boundingAgentThreads(recentPerWorkspace: limit)
+        return state.jsonValue(domainRevisions: domainRevisions, includeDomains: domains)
+    }
+
     /// Wave 4: when `includeDomains` is non-nil, only those domains are emitted
     /// (plus `domainRevisions` / `partial` / `includedDomains` metadata).
     /// `nil` means full snapshot (backward compatible exact key set).
