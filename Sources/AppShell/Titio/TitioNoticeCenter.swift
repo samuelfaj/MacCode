@@ -96,12 +96,6 @@ public struct TitioNoticePushBinding: Sendable, Equatable {
     public var profileID: String?
     public var hostID: String?
 
-    var routedProfileID: String? {
-        guard hostID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
-              let profile = profileID?.trimmingCharacters(in: .whitespacesAndNewlines), !profile.isEmpty else { return nil }
-        return profile
-    }
-
     public init(profileID: String?, hostID: String?) {
         self.profileID = profileID
         self.hostID = hostID
@@ -1226,7 +1220,6 @@ public actor TitioNoticeCenter {
         }
         let canReply = records.count == 1 && records[0].actions?.contains(where: { $0.action == .replyHere }) == true
         let binding = hooks.pushBinding()
-        let remoteReply = canReply && binding.routedProfileID != nil
         let legacyKeys = Self.legacyRouteKeys(records)
         let conversation = target.conversationID.value.uuidString.lowercased()
         let messageID = message.id.value.uuidString.lowercased()
@@ -1236,14 +1229,10 @@ public actor TitioNoticeCenter {
             identifier: identifier, profileID: binding.profileID, hostID: binding.hostID,
             legacy: legacyKeys, includeBotIdWithoutProfile: true, canReply: canReply
         )
-        let pushInfo = RemoteCodeNotificationContent.titioNoticeUserInfo(
-            botID: bot, conversationID: conversation, messageID: messageID, noticeKey: noticeKey,
-            identifier: identifier, profileID: binding.routedProfileID, hostID: binding.hostID,
-            legacy: legacyKeys, canReply: remoteReply
-        )
-        hooks.postBanner(RemoteCodeNotificationContent.titioNotice(identifier: identifier, body: text, userInfo: bannerInfo, canReply: canReply))
-        let push = RemoteCodeNotificationContent.titioNotice(identifier: identifier, body: text, userInfo: pushInfo, canReply: remoteReply)
-        deliverPush(push, keys: records.map(\.key))
+        let banner = RemoteCodeNotificationContent.titioNotice(identifier: identifier, body: text, userInfo: bannerInfo, canReply: canReply)
+        hooks.postBanner(banner)
+        // The bridge binds or removes the candidate route for each recipient before posting.
+        deliverPush(banner, keys: records.map(\.key))
     }
 
     private func markBanner(keys: [String]) {
@@ -1839,18 +1828,16 @@ public actor TitioNoticeCenter {
         let identifier = "titio.reply.\(reply.runID.value.uuidString)"
         let binding = hooks.pushBinding()
         let messageID = (reply.messageID?.value ?? reply.runID.value).uuidString.lowercased()
-        func info(includeBot: Bool) -> [String: String] {
-            RemoteCodeNotificationContent.titioNoticeUserInfo(
-                botID: reply.botID.value.uuidString.lowercased(),
-                conversationID: reply.conversationID.value.uuidString.lowercased(),
-                messageID: messageID, noticeKey: nil, identifier: identifier,
-                profileID: includeBot ? binding.profileID : binding.routedProfileID, hostID: binding.hostID,
-                legacy: conversation?.linkedAgentThreadID.map { ["threadId": $0.value.uuidString] } ?? [:],
-                includeBotIdWithoutProfile: includeBot
-            )
-        }
-        hooks.postBanner(RemoteCodeNotificationContent.titioNotice(identifier: identifier, body: banner.body, userInfo: info(includeBot: true)))
-        let push = RemoteCodeNotificationContent.titioNotice(identifier: identifier, body: banner.body, userInfo: info(includeBot: false))
+        let info = RemoteCodeNotificationContent.titioNoticeUserInfo(
+            botID: reply.botID.value.uuidString.lowercased(),
+            conversationID: reply.conversationID.value.uuidString.lowercased(),
+            messageID: messageID, noticeKey: nil, identifier: identifier,
+            profileID: binding.profileID, hostID: binding.hostID,
+            legacy: conversation?.linkedAgentThreadID.map { ["threadId": $0.value.uuidString] } ?? [:],
+            includeBotIdWithoutProfile: true
+        )
+        let push = RemoteCodeNotificationContent.titioNotice(identifier: identifier, body: banner.body, userInfo: info)
+        hooks.postBanner(push)
         let deliverPush = hooks.deliverPush
         Task { await deliverPush(push) }
     }
@@ -2591,6 +2578,7 @@ public actor TitioNoticeCenter {
             keys["threadId"] = record.source.threadId
             keys["runId"] = record.source.runId
             keys["finalMessageId"] = record.source.finalMessageId
+            keys["eventSeq"] = record.source.eventSeq.map(String.init)
         }
         keys["workspaceId"] = record.source.workspaceId
         keys["activityItemId"] = record.source.activityItemId

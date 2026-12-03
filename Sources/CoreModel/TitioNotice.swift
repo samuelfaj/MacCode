@@ -118,6 +118,7 @@ public struct TitioNoticeSource: Codable, Equatable, Sendable {
     public var activityItemId: String?
     public var finalMessageId: String?
     public var notificationId: String?
+    public var eventSeq: Int64?
 
     public init(
         threadId: String? = nil,
@@ -130,7 +131,8 @@ public struct TitioNoticeSource: Codable, Equatable, Sendable {
         scheduledTaskId: String? = nil,
         activityItemId: String? = nil,
         finalMessageId: String? = nil,
-        notificationId: String? = nil
+        notificationId: String? = nil,
+        eventSeq: Int64? = nil
     ) {
         self.threadId = threadId
         self.runId = runId
@@ -143,6 +145,7 @@ public struct TitioNoticeSource: Codable, Equatable, Sendable {
         self.activityItemId = activityItemId
         self.finalMessageId = finalMessageId
         self.notificationId = notificationId
+        self.eventSeq = eventSeq
     }
 
     enum CodingKeys: String, CodingKey {
@@ -157,6 +160,7 @@ public struct TitioNoticeSource: Codable, Equatable, Sendable {
         case activityItemId = "activity_item_id"
         case finalMessageId = "final_message_id"
         case notificationId = "notification_id"
+        case eventSeq = "event_seq"
     }
 }
 

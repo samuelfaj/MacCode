@@ -64,7 +64,7 @@ public struct RemoteCodeNotificationContent: Equatable, Sendable {
         canReply: Bool = false
     ) -> [String: String] {
         var info: [String: String] = [:]
-        for key in ["threadId", "workspaceId", "runId", "finalMessageId", "activityItemId", "outcome"] {
+        for key in ["threadId", "workspaceId", "runId", "finalMessageId", "activityItemId", "outcome", "eventSeq"] {
             if let value = legacy[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
                 info[key] = value
             }
@@ -276,6 +276,7 @@ public struct RemoteCodeNotificationContent: Equatable, Sendable {
         profileID: String? = nil,
         hostID: String? = nil,
         bootEpoch: UInt64? = nil,
+        eventSeq: Int64? = nil,
         isNestedWorker: Bool = false
     ) -> RemoteCodeNotificationContent? {
         guard AgentAppPushPolicy.shouldNotifyUserAction(isNestedWorker: isNestedWorker) else {
@@ -291,6 +292,7 @@ public struct RemoteCodeNotificationContent: Equatable, Sendable {
             "requestId": requestId,
             "category": Self.threadUpdateCategoryIdentifier,
         ]
+        if let eventSeq { userInfo["eventSeq"] = String(eventSeq) }
         if !trimmedRunId.isEmpty { userInfo["runId"] = trimmedRunId }
         if let profileID, !profileID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             userInfo["profileId"] = profileID

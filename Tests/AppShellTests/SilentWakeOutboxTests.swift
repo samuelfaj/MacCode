@@ -47,6 +47,15 @@ final class SilentWakeOutboxTests: XCTestCase {
         XCTAssertEqual(pending[0].reason, "newer")
     }
 
+    func testMacAlertDuplicateOccurrenceDoesNotResetAQueuedRetry() throws {
+        let store = try makeStore()
+        let first = makeRecord(class: .attention, hostHint: "original", idempotencyKey: "event-11")
+        try store.enqueue(first)
+        let retry = try XCTUnwrap(try store.recordFailure(recordID: first.recordID, nextAttemptAt: Date().addingTimeInterval(120)))
+        try store.enqueue(makeRecord(class: .attention, hostHint: "duplicate", idempotencyKey: "event-11"))
+        XCTAssertEqual(try store.pending(), [retry])
+    }
+
     func testEnqueueKeepsDistinctCoalesceClasses() throws {
         let store = try makeStore()
         try store.enqueue(makeRecord(class: .attention, hostHint: "a", idempotencyKey: "k-a"))

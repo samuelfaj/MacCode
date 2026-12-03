@@ -705,7 +705,8 @@ public final class URLSessionPrivateAccountAPI: PrivateAccountAPI, @unchecked Se
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw PrivateAccountAPIError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else { throw Self.failure(status: http.statusCode, body: data) }
-        return try decoder.decode(Response.self, from: data)
+        do { return try decoder.decode(Response.self, from: data) }
+        catch is DecodingError { throw PrivateAccountAPIError.invalidResponse }
     }
 
     private func requestEmpty(
@@ -861,6 +862,16 @@ public struct PrivatePushTarget: Codable, Equatable, Sendable {
     public var serverID: String? = nil
     public var environment: PrivatePushEnvironment? = nil
     public var pairingOwner: String? = nil
+
+    fileprivate var alertLane: String {
+        [accountID ?? "", serverID ?? "", deviceId ?? pushToken].map { "\($0.utf8.count):\($0)" }.joined(separator: "|")
+    }
+
+    func hasSameAlertRoute(as other: Self) -> Bool {
+        deviceId == other.deviceId && accountID == other.accountID && serverID == other.serverID
+            && environment == other.environment && pairingOwner == other.pairingOwner
+            && pushToken == other.pushToken && pushTokenType == other.pushTokenType
+    }
 
     var recipient: SilentWakeRecipient? {
         guard let accountID, !accountID.isEmpty, let serverID, !serverID.isEmpty,
@@ -1070,20 +1081,16 @@ public final class PrivatePushTargetStore: @unchecked Sendable {
         defer { Self.lock.unlock() }
         // A swallowed read failure would drop `previous` and clear the stored
         // Live Activity token with nil — the case the contract above forbids.
-        let previous = try loadLegacy()
-        let resolvedLiveActivityToken: String?
-        if let liveActivityToken, !liveActivityToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            resolvedLiveActivityToken = liveActivityToken
-        } else {
-            let sameDevice = deviceId == nil ? previous?.pushToken == pushToken : deviceId == previous?.deviceId
-            resolvedLiveActivityToken = sameDevice && previous?.accountID == accountID && previous?.pairingOwner == pairingOwner ? previous?.liveActivityToken : nil
+        var legacyTargets = try legacyTargetsUnlocked()
+        let device = deviceId.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        let previous = legacyTargets.last { row in
+            row.accountID == accountID && row.serverID == serverID && row.pairingOwner == pairingOwner
+                && (device.map { id in id == row.deviceId } ?? (row.pushToken == pushToken))
         }
-        let resolvedDeviceId: String?
-        if let deviceId, !deviceId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            resolvedDeviceId = deviceId
-        } else {
-            resolvedDeviceId = previous?.pushToken == pushToken && previous?.accountID == accountID ? previous?.deviceId : nil
-        }
+        let resolvedLiveActivityToken = liveActivityToken.flatMap {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
+        } ?? previous?.liveActivityToken
+        let resolvedDeviceId = device ?? previous?.deviceId
         let target = PrivatePushTarget(
             deviceId: resolvedDeviceId,
             liveActivityToken: resolvedLiveActivityToken,
@@ -1094,7 +1101,6 @@ public final class PrivatePushTargetStore: @unchecked Sendable {
         )
         let data = try encoder.encode(target)
         try repo.set(key, String(decoding: data, as: UTF8.self))
-        var legacyTargets = try loadLegacyTargetsUnlocked()
         legacyTargets.removeAll { Self.sameLegacyTarget($0, target) }
         legacyTargets.append(target)
         try saveLegacyTargetsUnlocked(legacyTargets)
@@ -1124,18 +1130,14 @@ public final class PrivatePushTargetStore: @unchecked Sendable {
         liveActivityToken: String?,
         deviceId: String?, serverID: String? = nil, pairingOwner: String? = nil
     ) -> Bool {
-        guard let stored = load(), stored.serverID == serverID, stored.pairingOwner == pairingOwner,
+        guard let targets = try? Self.lock.withLock({ try legacyTargetsUnlocked() }),
+              let stored = targets.last(where: { $0.pushToken == pushToken && (deviceId == nil || $0.deviceId == deviceId) }),
+              stored.serverID == serverID, stored.pairingOwner == pairingOwner,
               stored.accountID == PrivateAccountSessionStore(repo: repo).load()?.user.id,
-              stored.pushToken == pushToken,
               stored.pushTokenType == pushTokenType else { return false }
         if let liveActivityToken,
            !liveActivityToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            stored.liveActivityToken != liveActivityToken {
-            return false
-        }
-        if let deviceId,
-           !deviceId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           stored.deviceId != deviceId {
             return false
         }
         return true
@@ -1218,11 +1220,18 @@ public final class PrivatePushTargetStore: @unchecked Sendable {
                     pushToken: row.token, pushTokenType: type, updatedAt: row.updatedAt,
                     accountID: accountID, serverID: hostID, environment: row.environment, pairingOwner: row.pairingOwner)
             }
-            if !devices.isEmpty { return devices.values.sorted { ($0.deviceId ?? "") < ($1.deviceId ?? "") } }
-            guard let legacy = try loadLegacy(), try eligible(legacy.pairingOwner), legacy.accountID == nil || legacy.accountID == accountID,
-                  legacy.serverID == nil || legacy.serverID == hostID,
-                  !rows.contains(where: { $0.token == legacy.pushToken && ($0.accountID != nil || (hostID != nil && $0.serverId != hostID)) }) else { return [] }
-            return [legacy]
+            var targets = devices.values.sorted { ($0.deviceId ?? "") < ($1.deviceId ?? "") }
+            var tokens = Set(targets.map(\.pushToken))
+            for legacy in try legacyTargetsUnlocked() {
+                guard legacy.deviceId.flatMap({ devices[$0] }) == nil,
+                      legacy.accountID == nil || legacy.accountID == accountID,
+                      legacy.serverID == nil || legacy.serverID == hostID,
+                      try eligible(legacy.pairingOwner), !legacy.pushToken.isEmpty,
+                      !rows.contains(where: { $0.token == legacy.pushToken && ($0.accountID != nil || (hostID != nil && $0.serverId != hostID)) }),
+                      tokens.insert(legacy.pushToken).inserted else { continue }
+                targets.append(legacy)
+            }
+            return targets
         }
     }
 
@@ -1231,11 +1240,20 @@ public final class PrivatePushTargetStore: @unchecked Sendable {
             if let owner = target.recipient {
                 var records = try loadRecordsUnlocked()
                 records.removeAll { $0.purpose == .alert && $0.accountID == owner.accountID && $0.serverId == owner.hostID
-                    && $0.pairingOwner == owner.pairingOwner && $0.environment == owner.environment && $0.deviceId == owner.deviceID && $0.token == target.pushToken }
+                    && $0.pairingOwner == owner.pairingOwner && $0.environment == owner.environment && $0.deviceId == owner.deviceID && $0.token == target.pushToken && $0.pushTokenType == target.pushTokenType }
                 try saveRecordsUnlocked(records)
             }
-            if let legacy = try loadLegacy(), legacy.pushToken == target.pushToken, legacy.accountID == target.accountID,
-               legacy.deviceId == target.deviceId, legacy.serverID == target.serverID, legacy.pairingOwner == target.pairingOwner { try repo.set(key, "") }
+            func matchesLegacy(_ legacy: PrivatePushTarget) -> Bool {
+                legacy.pushToken == target.pushToken && legacy.pushTokenType == target.pushTokenType
+                    && legacy.accountID == target.accountID && legacy.deviceId == target.deviceId
+                    && legacy.serverID == target.serverID && legacy.pairingOwner == target.pairingOwner
+            }
+            var legacyTargets = try loadLegacyTargetsUnlocked()
+            if legacyTargets.contains(where: matchesLegacy) {
+                legacyTargets.removeAll(where: matchesLegacy)
+                try saveLegacyTargetsUnlocked(legacyTargets)
+            }
+            if let current = try loadLegacy(), matchesLegacy(current) { try repo.set(key, "") }
         }
     }
 
@@ -1294,6 +1312,7 @@ public final class PrivatePushTargetStore: @unchecked Sendable {
             values.removeAll {
                 $0.purpose == .activityUpdate &&
                 $0.deviceId == target.deviceId &&
+                $0.accountID == target.accountID && $0.pairingOwner == target.pairingOwner &&
                 $0.serverId == target.serverId &&
                 $0.environment == target.environment &&
                 $0.activityId == target.activityId &&
@@ -1445,12 +1464,14 @@ private actor PrivatePushSessionRefresher {
         guard let session = try accountStore.loadForDelivery(), session.user.id == fallbackSession.user.id,
               session.user.subscribed else { throw CancellationError() }
         do {
+            try Task.checkCancellation()
             return try await operation(session.accessToken)
         } catch let error as PrivateAccountAPIError where error == .http(401) {
             let refreshed = try await refreshedSession(replacing: session)
             guard refreshed.user.id == fallbackSession.user.id, refreshed.user.subscribed,
                   accountStore.load()?.accessToken == refreshed.accessToken else { throw CancellationError() }
             do {
+                try Task.checkCancellation()
                 return try await operation(refreshed.accessToken)
             } catch let retryError as PrivateAccountAPIError where retryError == .http(401) {
                 accountStore.clear(ifAccessToken: refreshed.accessToken)
@@ -1514,6 +1535,57 @@ private actor PrivatePushSessionRefresher {
     }
 }
 
+/// Admit one whole occurrence in order; a slow device occupies only its own lane.
+private actor PrivatePushFanout<Result: Sendable> {
+    private struct Work {
+        let batch: UUID
+        let lane: String
+        let send: @Sendable () async -> Result
+        let finish: (Result?) -> Void
+    }
+    private var pending: [Work] = []
+    private var active: [String: (batch: UUID, task: Task<Void, Never>)] = [:]
+
+    func deliver(_ targets: [PrivatePushTarget], send: @escaping @Sendable (PrivatePushTarget) async -> Result) async -> [Result] {
+        let batch = UUID()
+        return await withTaskCancellationHandler {
+            guard !targets.isEmpty, !Task.isCancelled else { return [] }
+            return await withCheckedContinuation { continuation in
+                var results = [Result]()
+                var remaining = targets.count
+                for target in targets {
+                    pending.append(Work(batch: batch, lane: target.alertLane, send: { await send(target) }, finish: { result in
+                        if let result { results.append(result) }
+                        remaining -= 1
+                        if remaining == 0 { continuation.resume(returning: results) }
+                    }))
+                }
+                pump()
+            }
+        } onCancel: { Task { await self.cancel(batch) } }
+    }
+
+    private func cancel(_ batch: UUID) {
+        for work in pending where work.batch == batch { work.finish(nil) }
+        pending.removeAll { $0.batch == batch }
+        for run in active.values where run.batch == batch { run.task.cancel() }
+    }
+
+    private func pump() {
+        while active.count < SilentWakeDeliveryPolicy.maximumConcurrentLanes,
+              let index = pending.firstIndex(where: { active[$0.lane] == nil }) {
+            let work = pending.remove(at: index)
+            let task = Task {
+                let result = Task.isCancelled ? nil : await work.send()
+                active.removeValue(forKey: work.lane)
+                work.finish(result)
+                pump()
+            }
+            active[work.lane] = (work.batch, task)
+        }
+    }
+}
+
 public final class PrivateNotificationBridge: @unchecked Sendable {
     private static let log = Logger(subsystem: "io.remotecode.app", category: "private-push")
     /// `userInfo` key set by a builder that can prove the originating EventBus
@@ -1525,6 +1597,8 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
     private let accountStore: PrivateAccountSessionStore
     private let pushTargetStore: PrivatePushTargetStore
     private let api: PrivateAccountAPI
+    private let alertFanout = PrivatePushFanout<Bool>()
+    private let directWakeFanout = PrivatePushFanout<Void>()
     private let sessionRefresher: PrivatePushSessionRefresher
     /// Durable retry outbox for failed silent catch-up sends. Gated by
     /// `ConnectionFeatureFlags.wakeOutboxEnabled` at enqueue and drain time.
@@ -1548,8 +1622,9 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
     /// Stored budget value, retaining every push-target device's delivered wakes.
     private struct SilentWakeBudgetState: Codable {
         var devices: [String: [TimeInterval]]
+        var eventReceipts: [String: TimeInterval] = [:]
 
-        private enum CodingKeys: String, CodingKey { case devices, device, sent }
+        private enum CodingKeys: String, CodingKey { case devices, device, sent, eventReceipts }
 
         init(devices: [String: [TimeInterval]]) {
             self.devices = devices
@@ -1557,6 +1632,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
+            eventReceipts = try container.decodeIfPresent([String: TimeInterval].self, forKey: .eventReceipts) ?? [:]
             if let devices = try container.decodeIfPresent([String: [TimeInterval]].self, forKey: .devices) {
                 self.devices = devices
             } else {
@@ -1569,6 +1645,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(devices, forKey: .devices)
+            if !eventReceipts.isEmpty { try container.encode(eventReceipts, forKey: .eventReceipts) }
         }
     }
 
@@ -1647,7 +1724,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
 
     /// Every host -> iOS push goes through this so alert, silent, and outbox
     /// replay carry the same connection and catch-up hints.
-    private func withConnectionHints(_ data: [String: String]) async -> [String: String] {
+    private func withConnectionHints(_ data: [String: String]) -> [String: String] {
         let sources = connectionHintLock.withLock { connectionHintSources }
         var hints = PushConnectionHints.merge(
             into: data,
@@ -1699,6 +1776,13 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         }
     }
 
+    /// IDs eligible for the stream's per-device local-alert suppression hint.
+    public var alertPushTargetDeviceIDs: [String] {
+        guard let session = accountStore.load(), session.user.subscribed,
+              let targets = try? alertTargets(session) else { return [] }
+        return targets.compactMap(\.deviceId).sorted()
+    }
+
     private func alertTargets(_ session: PrivateAccountSession) throws -> [PrivatePushTarget] {
         try pushTargetStore.alertTargets(accountID: session.user.id, hostID: connectionHintLock.withLock { connectionHintSources }.hostId?())
     }
@@ -1732,54 +1816,63 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
             preview: content.body,
             seq: content.userInfo[Self.eventSeqUserInfoKey]
         )
-        let deliveryData = await withConnectionHints(alertData.merging(delta) { current, _ in current })
-        // A single target has no fan-out to protect; awaiting its drain keeps
-        // delivery deterministic. With several targets, each wake is persisted
-        // before the next alert and the drain is awaited once after the fan-out.
-        let waitForWakeDrain = targets.count == 1
-        var deliveredToAll = true
-        for target in targets {
-            var data = deliveryData
-            let binding = data["hostId"].flatMap { BotAttentionPushBindingStore(repo: settings).unique(hostID: $0) }
-            if let profile = data["profileId"], binding?.profileID != profile || binding?.deviceID != target.deviceId {
-                data.removeValue(forKey: "profileId")
-                data.removeValue(forKey: "botId")
-                if content.categoryIdentifier == RemoteCodeNotificationContent.titioQuestionCategoryIdentifier {
-                    data["category"] = RemoteCodeNotificationContent.titioNoticeCategoryIdentifier
-                    data["categoryIdentifier"] = data["category"]
-                }
-            }
-            let targetData = data
-            let key = target.recipient.map { "alert." + AgentMessageTransport.bodySHA256Hex($0.lanePrefix + "|" + content.identifier) } ?? content.identifier
+        let deliveryData = withConnectionHints(alertData.merging(delta) { current, _ in current })
+        let wakeClass: MaterialWakeCoalesceClass = delta["seq"] != nil && delta["state"] == "attention" ? .attention : .other
+        let wakePayload = SilentCatchUpV1(sinceSeq: delta["seq"], bootEpoch: deliveryData[SilentCatchUpV1.bootEpochKey], reason: "catch_up")
+        let receipts = await alertFanout.deliver(targets) { [self] target in
+            let targetData = alertDataForTarget(deliveryData, target: target)
+            let scope = target.recipient?.lanePrefix ?? target.alertLane
+            let key = "alert." + AgentMessageTransport.bodySHA256Hex(scope + "|" + content.identifier)
             var delivered = false
             do {
                 let result = try await deliverAlertRevalidating(
                     session: session, target: target, title: content.title, body: content.body,
-                    data: targetData, idempotencyKey: key
+                    data: targetData, candidateData: deliveryData, idempotencyKey: key
                 )
                 delivered = result.delivered
             } catch {
                 Self.log.error("Private push delivery failed: \(String(describing: error), privacy: .public)")
             }
-            deliveredToAll = deliveredToAll && delivered
-            await deliverSilentCatchUp(session: session, target: target,
-                hostHint: content.userInfo["workspaceId"] ?? content.identifier, force: !delivered,
-                payload: SilentCatchUpV1(reason: "catch_up"), coalesceClass: .other, delta: delta,
-                waitForDrain: waitForWakeDrain)
+            guard !Task.isCancelled else { return delivered }
+            await fanoutSilentCatchUp([target], session: session, hostHint: content.userInfo["workspaceId"] ?? content.identifier,
+                force: !delivered, payload: wakePayload, coalesceClass: wakeClass, delta: delta)
+            return delivered
         }
-        if !waitForWakeDrain { await silentWakeOutbox.flush() }
-        return deliveredToAll
+        if targets.contains(where: { $0.recipient != nil }), ConnectionFeatureFlags.wakeOutboxEnabled { await silentWakeOutbox.flush() }
+        return receipts.count == targets.count && receipts.allSatisfy { $0 }
     }
 
     /// Replays a visible alert only while the account, pairing and push token
     /// still resolve to `target` and the provider answer is transient. Every
     /// attempt reuses `idempotencyKey`, so one banner can be produced.
+    private func alertDataForTarget(_ candidate: [String: String], target: PrivatePushTarget) -> [String: String] {
+        let question = candidate["categoryIdentifier"] == RemoteCodeNotificationContent.titioQuestionCategoryIdentifier
+        let titio = question || candidate["categoryIdentifier"] == RemoteCodeNotificationContent.titioNoticeCategoryIdentifier
+        guard titio || candidate["profileId"] != nil else { return candidate }
+        let host = candidate["hostId"]
+        var data = candidate
+        if let host, host == (target.serverID ?? candidate["host_id"]), let device = target.deviceId,
+           let binding = BotAttentionPushBindingStore(repo: settings).binding(hostID: host, deviceID: device),
+           candidate["profileId"].map({ $0 == binding.profileID }) ?? titio {
+            data["profileId"] = binding.profileID
+        } else {
+            data.removeValue(forKey: "profileId")
+            data.removeValue(forKey: "botId")
+            if question {
+                data["category"] = RemoteCodeNotificationContent.titioNoticeCategoryIdentifier
+                data["categoryIdentifier"] = data["category"]
+            }
+        }
+        return data
+    }
+
     private func deliverAlertRevalidating(
         session: PrivateAccountSession,
         target: PrivatePushTarget,
         title: String,
         body: String,
         data: [String: String],
+        candidateData: [String: String],
         idempotencyKey: String
     ) async throws -> PrivatePushDeliveryResult {
         for attempt in 0...Self.alertRetryDelays.count {
@@ -1790,7 +1883,8 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
             }
             do {
                 let result = try await sessionRefresher.perform(session: session) { accessToken in
-                    guard try self.alertTargets(session).contains(target) else { throw SilentWakeOutboxError.discarded }
+                    guard try self.alertTargets(session).contains(where: { $0.hasSameAlertRoute(as: target) }),
+                          self.alertDataForTarget(candidateData, target: target) == data else { throw SilentWakeOutboxError.discarded }
                     return try await self.api.deliverAlert(accessToken: accessToken, title: title, body: body,
                         data: data, pushToken: target.pushToken, pushTokenType: target.pushTokenType,
                         idempotencyKey: idempotencyKey, silent: false)
@@ -1858,8 +1952,8 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
                       guard self.trailingWakes[lane]?.0 == timer else { return nil }
                       return self.trailingWakes.removeValue(forKey: lane)?.1
                   }), self.connectionHintLock.withLock({ self.connectionHintSources }).hostId?() == wake.hostID else { return }
-            await self.deliverSilentCatchUp(
-                session: wake.session, target: wake.target, hostHint: wake.hostHint,
+            await self.fanoutSilentCatchUp([wake.target],
+                session: wake.session, hostHint: wake.hostHint,
                 force: false,
                 payload: wake.payload,
                 coalesceClass: coalesceClass,
@@ -1913,12 +2007,21 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         return deviceId
     }
 
+    private var unwrittenEventReceipts: [String: TimeInterval] = [:]
+
+    private func alreadyDelivered(_ eventKey: String) throws -> Bool {
+        try silentWakeBudgetLock.withLock {
+            let stamp = try unwrittenEventReceipts[eventKey] ?? storedSilentWakeBudget().eventReceipts[eventKey]
+            return stamp.map { Date().timeIntervalSince1970 - $0 < SilentWakeDeliveryPolicy.pendingRecordRetention } ?? false
+        }
+    }
+
     private var unwrittenWakeTimes: [String: [TimeInterval]] = [:]
 
     /// Call with silentWakeBudgetLock held. An unreadable history never grants extra slots.
-    private func storedSilentWakeBudgetDevices() throws -> [String: [TimeInterval]] {
-        guard let json = try settings.get(Self.silentWakeBudgetKey), !json.isEmpty else { return [:] }
-        return try JSONDecoder().decode(SilentWakeBudgetState.self, from: Data(json.utf8)).devices
+    private func storedSilentWakeBudget() throws -> SilentWakeBudgetState {
+        guard let json = try settings.get(Self.silentWakeBudgetKey), !json.isEmpty else { return SilentWakeBudgetState(devices: [:]) }
+        return try JSONDecoder().decode(SilentWakeBudgetState.self, from: Data(json.utf8))
     }
 
     /// Reserve one slot or return its next eligible deadline.
@@ -1926,7 +2029,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
     private func reserveSilentWake(_ coalesceClass: MaterialWakeCoalesceClass, device: String) throws -> Date? {
         try silentWakeBudgetLock.withLock {
             let now = Date()
-            let history = try storedSilentWakeBudgetDevices()[device] ?? []
+            let history = try storedSilentWakeBudget().devices[device] ?? []
             let sent = MaterialWakeBudget.sentInWindow(history + (unwrittenWakeTimes[device] ?? []), now: now).sorted()
             let used = sent.count + (silentWakesInFlight[device] ?? 0)
             guard MaterialWakeBudget.admits(coalesceClass, used: used) else {
@@ -1941,7 +2044,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
     }
 
     /// F5: one exit of an admitted silent send. Only a delivered one costs a slot.
-    private func settleSilentWake(delivered: Bool, device: String) {
+    private func settleSilentWake(delivered: Bool, device: String, eventKey: String?) {
         silentWakeBudgetLock.withLock {
             let remaining = max(0, (silentWakesInFlight[device] ?? 0) - 1)
             if remaining == 0 { silentWakesInFlight.removeValue(forKey: device) }
@@ -1949,13 +2052,20 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
             guard delivered else { return }
             let deliveredAt = Date()
             unwrittenWakeTimes[device, default: []].append(deliveredAt.timeIntervalSince1970)
+            if let eventKey { unwrittenEventReceipts[eventKey] = deliveredAt.timeIntervalSince1970 }
             do {
-                var devices = try storedSilentWakeBudgetDevices()
+                var state = try storedSilentWakeBudget()
+                var devices = state.devices
                 for (id, times) in unwrittenWakeTimes { devices[id, default: []].append(contentsOf: times) }
                 devices = devices.mapValues { MaterialWakeBudget.sentInWindow($0, now: deliveredAt) }.filter { !$0.value.isEmpty }
-                let data = try JSONEncoder().encode(SilentWakeBudgetState(devices: devices))
+                state.devices = devices
+                state.eventReceipts.merge(unwrittenEventReceipts) { _, recent in recent }
+                let cutoff = deliveredAt.timeIntervalSince1970 - SilentWakeDeliveryPolicy.pendingRecordRetention
+                state.eventReceipts = state.eventReceipts.filter { $0.value > cutoff }
+                let data = try JSONEncoder().encode(state)
                 try settings.set(Self.silentWakeBudgetKey, String(decoding: data, as: UTF8.self))
                 unwrittenWakeTimes.removeAll()
+                unwrittenEventReceipts.removeAll()
             } catch {
                 Self.log.error("silent_wake budget_write_failed: \(String(describing: error), privacy: .public)")
             }
@@ -1985,16 +2095,34 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         do {
             let targets = try alertTargets(session)
             guard !targets.isEmpty else { recordWakeNotSent(reason: "no_push_target"); return }
-            for target in targets {
+            await fanoutSilentCatchUp(targets, session: session, hostHint: hostHint, force: force,
+                payload: payload, coalesceClass: coalesceClass, delta: delta)
+            if targets.contains(where: { $0.recipient != nil }), ConnectionFeatureFlags.wakeOutboxEnabled { await silentWakeOutbox.flush() }
+        } catch { recordWakeNotSent(reason: "target_read_failed") }
+    }
+
+    private func fanoutSilentCatchUp(_ targets: [PrivatePushTarget], session: PrivateAccountSession,
+                                     hostHint: String, force: Bool, payload: SilentCatchUpV1,
+                                     coalesceClass: MaterialWakeCoalesceClass, delta: [String: String]) async {
+        let durable = ConnectionFeatureFlags.wakeOutboxEnabled
+        let scoped = targets.filter { durable && $0.recipient != nil }
+        for target in scoped {
+            await deliverSilentCatchUp(session: session, target: target, hostHint: hostHint, force: force,
+                payload: payload, coalesceClass: coalesceClass, delta: delta)
+        }
+        let direct = targets.filter { !durable || $0.recipient == nil }
+        if !direct.isEmpty {
+            _ = await directWakeFanout.deliver(direct) { [self] target in
                 await deliverSilentCatchUp(session: session, target: target, hostHint: hostHint, force: force,
                     payload: payload, coalesceClass: coalesceClass, delta: delta)
             }
-        } catch { recordWakeNotSent(reason: "target_read_failed") }
+        }
     }
 
     private func deliverSilentCatchUp(session: PrivateAccountSession, target: PrivatePushTarget, hostHint: String,
                                       force: Bool, payload: SilentCatchUpV1, coalesceClass: MaterialWakeCoalesceClass,
-                                      delta: [String: String], waitForDrain: Bool = true) async {
+                                      delta: [String: String]) async {
+        guard !Task.isCancelled else { return }
         let now = Date()
         let recipient = target.recipient
         let sources = connectionHintLock.withLock { connectionHintSources }
@@ -2004,6 +2132,14 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         let lane = scope + "|" + coalesceClass.rawValue
         let contract = SilentCatchUpV1(watermark: payload.watermark ?? sources.watermark?(), sinceSeq: payload.sinceSeq,
             bootEpoch: payload.bootEpoch ?? sources.bootEpoch?(), reason: payload.reason)
+        // Only an originating sequence identifies an occurrence; the watermark can describe unrelated work.
+        let eventKey: String?
+        if let seq = contract.sinceSeq.flatMap(UInt64.init), let epoch = contract.bootEpoch.flatMap(UInt64.init), let host {
+            let route = recipient?.lanePrefix ?? [session.user.id, host, target.alertLane, target.pairingOwner ?? "", target.pushTokenType]
+                .map { "\($0.utf8.count):\($0)" }.joined(separator: "|")
+            eventKey = "catchup.\(coalesceClass.rawValue).event." + AgentMessageTransport.bodySHA256Hex("\(route)|\(epoch)|\(seq)")
+        } else { eventKey = nil }
+        if let eventKey, (try? alreadyDelivered(eventKey)) == true { return }
         let bucket = Int(now.timeIntervalSince1970 / Self.silentCatchUpBucketSeconds)
         let deferred: Date? = Self.silentCatchUpLock.withLock {
             let defaults = UserDefaults.standard
@@ -2017,14 +2153,11 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
             return nil
         }
         let record = SilentWakeOutboxRecord(coalesceClass: coalesceClass, hostHint: hostHint, force: force, payload: contract,
-            idempotencyKey: "catchup.\(coalesceClass.rawValue).\(UUID().uuidString)", nextAttemptAt: deferred,
+            idempotencyKey: eventKey ?? "catchup.\(coalesceClass.rawValue).\(UUID().uuidString)", nextAttemptAt: deferred,
             delta: delta, recipient: recipient)
         if recipient != nil, ConnectionFeatureFlags.wakeOutboxEnabled {
             do {
                 try silentWakeOutbox.accept(record)
-                // The record is durable before this returns. Flushing waits on
-                // every in-flight lane, so an alert fan-out must not await it.
-                if deferred == nil, waitForDrain { await silentWakeOutbox.flush() }
             } catch { Self.log.error("Silent wake persistence failed: \(String(describing: error), privacy: .public)") }
             return
         }
@@ -2035,7 +2168,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         }
         trailingWakeLock.withLock { _ = trailingWakes.removeValue(forKey: lane) }
         do {
-            guard try alertTargets(session).contains(target) else { recordWakeNotSent(reason: "target_changed"); return }
+            guard try alertTargets(session).contains(where: { $0.hasSameAlertRoute(as: target) }) else { recordWakeNotSent(reason: "target_changed"); return }
             try await sendSilentWake(record, session: session, target: target)
         } catch { Self.log.info("Silent catch-up not delivered: \(String(describing: error), privacy: .public)") }
     }
@@ -2054,16 +2187,18 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
     }
 
     private func sendSilentWake(_ record: SilentWakeOutboxRecord, session: PrivateAccountSession, target: PrivatePushTarget) async throws {
+        let eventKey = record.idempotencyKey.hasPrefix("catchup.\(record.coalesceClass).event.") ? record.idempotencyKey : nil
+        if let eventKey, try alreadyDelivered(eventKey) { return }
         let device = Self.silentWakeBudgetDevice(target)
         if let date = try reserveSilentWake(record.coalesceClassValue, device: device) { throw SilentWakeOutboxError.budgetDeferred(date) }
-        let data = await withConnectionHints(record.payload.asPushData().merging(record.delta ?? [:]) { current, _ in current })
+        let data = withConnectionHints(record.payload.asPushData().merging(record.delta ?? [:]) { current, _ in current })
         HostWakeMetrics.shared.increment(.silentAttempt)
         var delivered = false
-        defer { settleSilentWake(delivered: delivered, device: device) }
+        defer { settleSilentWake(delivered: delivered, device: device, eventKey: eventKey) }
         let result: PrivatePushDeliveryResult
         do {
             result = try await sessionRefresher.perform(session: session) { accessToken in
-                guard try self.alertTargets(session).contains(target) else { throw SilentWakeOutboxError.missingSessionOrTarget }
+                guard try self.alertTargets(session).contains(where: { $0.hasSameAlertRoute(as: target) }) else { throw SilentWakeOutboxError.missingSessionOrTarget }
                 return try await self.api.deliverAlert(accessToken: accessToken, title: "", body: "", data: data,
                     pushToken: target.pushToken, pushTokenType: target.pushTokenType,
                     idempotencyKey: record.idempotencyKey, silent: true)
@@ -2098,7 +2233,8 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
               !liveActivityToken.isEmpty else { return }
         do {
             let result = try await sessionRefresher.perform(session: session) { accessToken in
-                try await self.api.deliverLiveActivity(
+                try self.requireOwnership(of: .legacy(target), by: session)
+                return try await self.api.deliverLiveActivity(
                     accessToken: accessToken,
                     event: event.rawValue,
                     contentState: snapshot.contentState(),
@@ -2125,18 +2261,6 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         guard target.supportsLiveActivityV2,
               let session = accountStore.load(),
               session.user.subscribed else { throw PrivateAccountAPIError.invalidResponse }
-        // Never bind a token for another account or for a pairing the user
-        // revoked. A nil account/owner predates those fields on disk; the phone
-        // republishes such a record with both on its next registration.
-        if let accountID = target.accountID, accountID != session.user.id {
-            throw PrivateAccountAPIError.http(403)
-        }
-        if let owner = target.pairingOwner {
-            guard try pushTargetStore.eligiblePairingOwners().contains(owner) else {
-                throw LiveActivityAcceptanceOutboxError.targetNotOwned
-            }
-        }
-
         let tokenKind: PrivateLiveActivityV2TokenKind
         switch target.purpose {
         case .pushToStart:
@@ -2149,7 +2273,8 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         }
 
         let ack = try await sessionRefresher.perform(session: session) { accessToken in
-            try await self.api.registerLiveActivityTokenV2(
+            try self.requireOwnership(of: .v2(target), by: session)
+            return try await self.api.registerLiveActivityTokenV2(
                 accessToken: accessToken,
                 registration: PrivateLiveActivityV2TokenRegistration(
                     deviceId: target.deviceId,
@@ -2235,7 +2360,6 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         guard let session = accountStore.load(), session.user.subscribed else {
             throw PrivateAccountAPIError.http(401)
         }
-        try requireOwnership(of: record.target, by: session)
         switch record.target {
         case .legacy(let target):
             let legacyState = delivery.projection.legacyContentState
@@ -2243,7 +2367,8 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
                 throw PrivateAccountAPIError.invalidResponse
             }
             let result = try await sessionRefresher.perform(session: session) { accessToken in
-                try await self.api.deliverLiveActivity(
+                try self.requireOwnership(of: record.target, by: session)
+                return try await self.api.deliverLiveActivity(
                     accessToken: accessToken,
                     event: delivery.event.rawValue,
                     contentState: legacyState,
@@ -2254,7 +2379,12 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
                     idempotencyKey: delivery.idempotencyKey
                 )
             }
-            if result.shouldDropSubscription { try pushTargetStore.clearLegacy(ifCurrent: target) }
+            if result.shouldDropSubscription {
+                guard !result.delivered else { throw PrivateAccountAPIError.invalidResponse }
+                try pushTargetStore.clearLegacy(ifCurrent: target)
+                return PrivateLiveActivityV2DeliveryAck(id: delivery.idempotencyKey, status: "permanent",
+                    attempts: 1, nextAttemptAt: nil, accepted: false)
+            }
             guard result.delivered else {
                 throw LiveActivityAcceptanceOutboxError.backendDidNotAccept(
                     result.errorCode ?? "legacy_rejected"
@@ -2269,7 +2399,8 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         case .v2(let target):
             let request = PrivateLiveActivityV2DeliveryRequest(delivery: delivery, target: target)
             let ack = try await sessionRefresher.perform(session: session) { accessToken in
-                try await self.api.deliverLiveActivityV2(accessToken: accessToken, request: request,
+                try self.requireOwnership(of: record.target, by: session)
+                return try await self.api.deliverLiveActivityV2(accessToken: accessToken, request: request,
                                                        idempotencyKey: delivery.idempotencyKey)
             }
             guard ack.isSettled else { throw LiveActivityAcceptanceOutboxError.backendDidNotAccept(ack.status) }
@@ -2300,6 +2431,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         of target: LiveActivityAcceptanceTarget,
         by session: PrivateAccountSession
     ) throws {
+        try Task.checkCancellation()
         let accountID: String?
         let owner: String?
         switch target {

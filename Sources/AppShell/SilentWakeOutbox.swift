@@ -201,9 +201,10 @@ public final class SilentWakeOutboxStore: @unchecked Sendable {
             var records = try loadUnlocked()
             let stamp = now()
             let prior = records.first { $0.laneIdentity == record.laneIdentity }
+            if prior?.recordID == record.recordID { return CompactionReport(droppedRecords: 0) }
             if let prior, prior.bootEpoch == record.bootEpoch,
-               let previous = (prior.delta?["seq"] ?? prior.watermark ?? prior.sinceSeq).flatMap(UInt64.init),
-               let incoming = (record.delta?["seq"] ?? record.watermark ?? record.sinceSeq).flatMap(UInt64.init),
+               let previous = (prior.delta?["seq"] ?? prior.sinceSeq ?? prior.watermark).flatMap(UInt64.init),
+               let incoming = (record.delta?["seq"] ?? record.sinceSeq ?? record.watermark).flatMap(UInt64.init),
                incoming < previous { return CompactionReport(droppedRecords: 0) }
             var deadline = record.nextAttemptAt
             if let prior, prior.attempts > 0, let retry = prior.nextAttemptAt, retry > (deadline ?? stamp) { deadline = retry }
