@@ -1759,6 +1759,13 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         }
     }
 
+    /// IDs eligible for the stream's per-device local-alert suppression hint.
+    public var alertPushTargetDeviceIDs: [String] {
+        guard let session = accountStore.load(), session.user.subscribed,
+              let targets = try? alertTargets(session) else { return [] }
+        return targets.compactMap(\.deviceId).sorted()
+    }
+
     private func alertTargets(_ session: PrivateAccountSession) throws -> [PrivatePushTarget] {
         try pushTargetStore.alertTargets(accountID: session.user.id, hostID: connectionHintLock.withLock { connectionHintSources }.hostId?())
     }
@@ -1794,24 +1801,14 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         )
         let deliveryData = await withConnectionHints(alertData.merging(delta) { current, _ in current })
         let receipts = await alertFanout.deliver(targets) { [self] target in
-            var data = deliveryData
-            let binding = data["hostId"].flatMap { BotAttentionPushBindingStore(repo: settings).unique(hostID: $0) }
-            if let profile = data["profileId"], binding?.profileID != profile || binding?.deviceID != target.deviceId {
-                data.removeValue(forKey: "profileId")
-                data.removeValue(forKey: "botId")
-                if content.categoryIdentifier == RemoteCodeNotificationContent.titioQuestionCategoryIdentifier {
-                    data["category"] = RemoteCodeNotificationContent.titioNoticeCategoryIdentifier
-                    data["categoryIdentifier"] = data["category"]
-                }
-            }
-            let targetData = data
+            let targetData = alertDataForTarget(deliveryData, target: target)
             let scope = target.recipient?.lanePrefix ?? target.alertLane
             let key = "alert." + AgentMessageTransport.bodySHA256Hex(scope + "|" + content.identifier)
             var delivered = false
             do {
                 let result = try await deliverAlertRevalidating(
                     session: session, target: target, title: content.title, body: content.body,
-                    data: targetData, idempotencyKey: key
+                    data: targetData, candidateData: deliveryData, idempotencyKey: key
                 )
                 delivered = result.delivered
             } catch {
@@ -1830,12 +1827,34 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
     /// Replays a visible alert only while the account, pairing and push token
     /// still resolve to `target` and the provider answer is transient. Every
     /// attempt reuses `idempotencyKey`, so one banner can be produced.
+    private func alertDataForTarget(_ candidate: [String: String], target: PrivatePushTarget) -> [String: String] {
+        let question = candidate["categoryIdentifier"] == RemoteCodeNotificationContent.titioQuestionCategoryIdentifier
+        let titio = question || candidate["categoryIdentifier"] == RemoteCodeNotificationContent.titioNoticeCategoryIdentifier
+        guard titio || candidate["profileId"] != nil else { return candidate }
+        let host = candidate["hostId"]
+        var data = candidate
+        if let host, host == (target.serverID ?? candidate["host_id"]), let device = target.deviceId,
+           let binding = BotAttentionPushBindingStore(repo: settings).binding(hostID: host, deviceID: device),
+           candidate["profileId"].map({ $0 == binding.profileID }) ?? titio {
+            data["profileId"] = binding.profileID
+        } else {
+            data.removeValue(forKey: "profileId")
+            data.removeValue(forKey: "botId")
+            if question {
+                data["category"] = RemoteCodeNotificationContent.titioNoticeCategoryIdentifier
+                data["categoryIdentifier"] = data["category"]
+            }
+        }
+        return data
+    }
+
     private func deliverAlertRevalidating(
         session: PrivateAccountSession,
         target: PrivatePushTarget,
         title: String,
         body: String,
         data: [String: String],
+        candidateData: [String: String],
         idempotencyKey: String
     ) async throws -> PrivatePushDeliveryResult {
         for attempt in 0...Self.alertRetryDelays.count {
@@ -1846,7 +1865,8 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
             }
             do {
                 let result = try await sessionRefresher.perform(session: session) { accessToken in
-                    guard try self.alertTargets(session).contains(where: { $0.hasSameAlertRoute(as: target) }) else { throw SilentWakeOutboxError.discarded }
+                    guard try self.alertTargets(session).contains(where: { $0.hasSameAlertRoute(as: target) }),
+                          self.alertDataForTarget(candidateData, target: target) == data else { throw SilentWakeOutboxError.discarded }
                     return try await self.api.deliverAlert(accessToken: accessToken, title: title, body: body,
                         data: data, pushToken: target.pushToken, pushTokenType: target.pushTokenType,
                         idempotencyKey: idempotencyKey, silent: false)

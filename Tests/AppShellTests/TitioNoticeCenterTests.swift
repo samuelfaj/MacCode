@@ -557,12 +557,12 @@ final class TitioNoticeCenterTests: XCTestCase {
         XCTAssertEqual(banner.title, "Titio")
         XCTAssertEqual(banner.body, "Pronto! Fiz o deploy.")
         XCTAssertEqual(banner.userInfo["botId"], f.target.botID.value.uuidString.lowercased(), "the Mac banner always routes to the bot")
-        XCTAssertNil(f.recorder.pushes.first?.userInfo["botId"], "no profile binding: iOS must fall back, not get a nil route")
+        XCTAssertEqual(f.recorder.pushes.first?.userInfo["botId"], banner.userInfo["botId"], "the bridge needs the candidate route to bind each recipient")
         XCTAssertEqual(f.recorder.pushes.first?.userInfo["threadId"], f.target.threadID.value.uuidString,
                        "a reply without a unique profile must still open its exact thread")
     }
 
-    func testRemoteQuestionRequiresBoundInboxWhileMacKeepsLocalReply() async throws {
+    func testRemoteQuestionPassesCandidateToRecipientBindingWhileMacKeepsLocalReply() async throws {
         XCTAssertNil(TitioNoticePushBinding(profileID: "paired-profile", hostID: " ").routedProfileID)
         for profile: String? in [nil, "  ", "paired-profile"] {
             let f = try makeFixture(profileID: profile)
@@ -570,7 +570,7 @@ final class TitioNoticeCenterTests: XCTestCase {
                 facts: TitioNoticeFacts(title: "Question"), actions: [.replyHere, .openThread], occurredAt: f.scheduler.now))
             await f.center.idle()
             await waitForPushes(f.recorder, count: 1)
-            let expected = profile == "paired-profile" ? RemoteCodeNotificationContent.titioQuestionCategoryIdentifier : RemoteCodeNotificationContent.titioNoticeCategoryIdentifier
+            let expected = RemoteCodeNotificationContent.titioQuestionCategoryIdentifier
             XCTAssertEqual(f.recorder.pushes.first?.categoryIdentifier, expected)
             XCTAssertEqual(f.recorder.pushes.first?.userInfo["category"], expected)
             XCTAssertEqual(f.recorder.banners.first?.categoryIdentifier, RemoteCodeNotificationContent.titioQuestionCategoryIdentifier)

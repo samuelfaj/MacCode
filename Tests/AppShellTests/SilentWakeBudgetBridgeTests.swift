@@ -580,6 +580,28 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
         await bridge.silentWakeOutboxForTests.flush()
     }
 
+    func testMacAlertTitioQuestionBindsEveryProfileOnlyToItsOwnPhone() async throws {
+        let f = try makeFixture()
+        let bindings = BotAttentionPushBindingStore(repo: f.settings)
+        for id in ["device-1", "two", "three"] { try f.bindAlert(id, token: id) }
+        for id in ["device-1", "two"] { try bindings.bind(profileID: "profile-" + id, hostID: "server-1", deviceID: id) }
+        let info = RemoteCodeNotificationContent.titioNoticeUserInfo(botID: "bot", conversationID: "chat", messageID: "message",
+            noticeKey: "question", identifier: "question", profileID: nil, hostID: "server-1", includeBotIdWithoutProfile: true, canReply: true)
+        let bridge = f.makeBridge()
+        XCTAssertEqual(bridge.alertPushTargetDeviceIDs, ["device-1", "three", "two"])
+        let delivered = await bridge.deliver(.titioNotice(identifier: "question", body: "Question", userInfo: info, canReply: true))
+        XCTAssertTrue(delivered)
+        let alerts = f.api.requests.filter { !$0.silent }
+        XCTAssertEqual(alerts.count, 3)
+        for alert in alerts {
+            let bound = alert.token != "three"
+            XCTAssertEqual(alert.data["profileId"], bound ? "profile-" + alert.token : nil)
+            XCTAssertEqual(alert.data["botId"], bound ? "bot" : nil)
+            XCTAssertEqual(alert.data["categoryIdentifier"], bound ? RemoteCodeNotificationContent.titioQuestionCategoryIdentifier
+                : RemoteCodeNotificationContent.titioNoticeCategoryIdentifier)
+        }
+    }
+
     func testMacAlertMaterialAndVisibleFanoutMakeProgressWhilePeerIsHeld() async throws {
         for visible in [false, true] {
             ConnectionFeatureFlags.wakeOutboxEnabled = true
