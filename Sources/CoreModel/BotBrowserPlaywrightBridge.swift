@@ -260,7 +260,7 @@ public final class BotBrowserPlaywrightChild: BotBrowserPlaywrightChildProcessin
         }
         let deadline = Date().addingTimeInterval(callDeadlineSeconds)
         while Date() < deadline {
-            while let line = lines.popLine() {
+            if let line = lines.waitForLine(until: deadline) {
                 guard !line.isEmpty,
                       let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
                     continue
@@ -269,12 +269,13 @@ public final class BotBrowserPlaywrightChild: BotBrowserPlaywrightChildProcessin
                     return object
                 }
                 // Notification or a response abandoned by an earlier deadline.
+                continue
             }
             if lines.isClosed {
                 terminate()
                 throw BotBrowserPlaywrightBridgeError.invalid("Playwright browser exited unexpectedly.")
             }
-            Thread.sleep(forTimeInterval: 0.02)
+            break
         }
         // Deadline: kill the wedged child so the next call respawns cleanly.
         terminate()
@@ -285,36 +286,117 @@ public final class BotBrowserPlaywrightChild: BotBrowserPlaywrightChildProcessin
 }
 
 private final class LockedLineBuffer: @unchecked Sendable {
-    private let lock = NSLock()
+    private let condition = NSCondition()
     private var data = Data()
     private var closed = false
 
     func append(_ chunk: Data) {
-        lock.lock()
+        condition.lock()
         data.append(chunk)
-        lock.unlock()
+        condition.broadcast()
+        condition.unlock()
     }
 
     func markClosed() {
-        lock.lock()
+        condition.lock()
         closed = true
-        lock.unlock()
+        condition.broadcast()
+        condition.unlock()
     }
 
     var isClosed: Bool {
-        lock.lock()
-        defer { lock.unlock() }
+        condition.lock()
+        defer { condition.unlock() }
         // Bytes already buffered still parse after EOF; closed means drained AND gone.
         return closed && data.firstIndex(of: UInt8(ascii: "\n")) == nil
     }
 
-    func popLine() -> Data? {
+    /// Blocks until a complete line is buffered, the child closes its stdout,
+    /// or the deadline passes. The reader pump signals on every chunk, so a
+    /// waiting call wakes on the child's write instead of polling.
+    func waitForLine(until deadline: Date) -> Data? {
+        condition.lock()
+        defer { condition.unlock() }
+        while true {
+            if let newline = data.firstIndex(of: UInt8(ascii: "\n")) {
+                let line = data.subdata(in: data.startIndex..<newline)
+                data.removeSubrange(data.startIndex...newline)
+                return line
+            }
+            if closed { return nil }
+            guard condition.wait(until: deadline) else { return nil }
+        }
+    }
+}
+
+/// One serial queue per key. Work for the same bot keeps its order while a
+/// different bot never waits behind another bot's slow child or navigation.
+/// Idle lanes are evicted once the registry passes `maximumLanes`, so bot
+/// deletion and recreation churn cannot keep one queue per historical id.
+final class BotBrowserSerialLanes: @unchecked Sendable {
+    /// Comfortably above the 50 live Bots an account can hold: a live Bot keeps
+    /// its own lane, and only historical ids have to be evicted.
+    static let maximumLanes = 64
+
+    private struct Lane {
+        let queue: DispatchQueue
+        var inFlight = 0
+        var lastUsed = 0
+    }
+
+    private let label: String
+    private let lock = NSLock()
+    private var lanes: [String: Lane] = [:]
+    private var useCount = 0
+
+    init(label: String) {
+        self.label = label
+    }
+
+    /// Test seam: how many lanes the registry currently retains.
+    var laneCount: Int { lock.withLock { lanes.count } }
+
+    /// Test seam: whether the registry still holds a lane for `key`.
+    func retainsLane(for key: String) -> Bool { lock.withLock { lanes[key] != nil } }
+
+    func sync<T>(key: String, _ body: () throws -> T) rethrows -> T {
+        let queue = begin(key: key)
+        defer { end(key: key) }
+        return try queue.sync(execute: body)
+    }
+
+    private func begin(key: String) -> DispatchQueue {
         lock.lock()
         defer { lock.unlock() }
-        guard let newline = data.firstIndex(of: UInt8(ascii: "\n")) else { return nil }
-        let line = data.subdata(in: data.startIndex..<newline)
-        data.removeSubrange(data.startIndex...newline)
-        return line
+        useCount += 1
+        var lane = lanes[key]
+            ?? Lane(queue: DispatchQueue(label: "\(label).\(key)", qos: .utility))
+        // Counted before the queue is entered, so a lane with queued work is
+        // never evicted: its next call must land on the same queue.
+        lane.inFlight += 1
+        lane.lastUsed = useCount
+        lanes[key] = lane
+        if lanes.count > Self.maximumLanes {
+            evictIdleLanes(keeping: key)
+        }
+        return lane.queue
+    }
+
+    private func end(key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var lane = lanes[key] else { return }
+        lane.inFlight -= 1
+        lanes[key] = lane
+    }
+
+    private func evictIdleLanes(keeping key: String) {
+        let idle = lanes
+            .filter { $0.key != key && $0.value.inFlight == 0 }
+            .sorted { $0.value.lastUsed < $1.value.lastUsed }
+        for (id, _) in idle where lanes.count > Self.maximumLanes {
+            lanes[id] = nil
+        }
     }
 }
 
@@ -334,8 +416,9 @@ public protocol BotBrowserBridging: Sendable {
 }
 
 /// App-owned registry of Playwright MCP children, one per bot + route.
-/// `perform` is synchronous-throwing and serializes all child IO on an
-/// internal queue — callers hop off the main thread before calling.
+/// `perform` is synchronous-throwing, keeps each bot's calls in order on that
+/// bot's own lane, and lets different bots' children run concurrently —
+/// callers hop off the main thread before calling.
 public final class BotBrowserPlaywrightHost: BotBrowserBridging, @unchecked Sendable {
     private struct Entry {
         var route: BotBrowserRoute
@@ -348,7 +431,8 @@ public final class BotBrowserPlaywrightHost: BotBrowserBridging, @unchecked Send
     public static let defaultIdleChildTimeout: TimeInterval = 2 * 60 * 60
 
     private let lock = NSLock()
-    private let queue = DispatchQueue(label: "io.remotecode.bot-browser-playwright")
+    private let lanes = BotBrowserSerialLanes(label: "io.remotecode.bot-browser-playwright")
+    private let sweepQueue = DispatchQueue(label: "io.remotecode.bot-browser-playwright-sweep", qos: .utility)
     private var children: [BotID: Entry] = [:]
     private var lastKnown: [BotID: (url: String, title: String)] = [:]
     private let makeChild: @Sendable ([String], [String: String]?) -> any BotBrowserPlaywrightChildProcessing
@@ -384,7 +468,7 @@ public final class BotBrowserPlaywrightHost: BotBrowserBridging, @unchecked Send
 
     /// Terminates every child idle longer than the timeout and forgets its page state.
     public func evictIdleChildren() {
-        queue.sync { evictIdleChildrenOnQueue(keeping: nil) }
+        evictIdleChildrenOnQueue(keeping: nil)
     }
 
     private func evictIdleChildrenOnQueue(keeping kept: BotID?) {
@@ -395,20 +479,21 @@ public final class BotBrowserPlaywrightHost: BotBrowserBridging, @unchecked Send
             children.removeValue(forKey: botID)
             lastKnown.removeValue(forKey: botID)
         }
-        let stillRunning = !children.isEmpty
-        lock.unlock()
-        for entry in idle.values { entry.child.terminate() }
-        if !stillRunning {
+        if children.isEmpty {
             idleSweepTimer?.cancel()
             idleSweepTimer = nil
         }
+        lock.unlock()
+        for entry in idle.values { entry.child.terminate() }
     }
 
-    /// Runs on `queue`; a periodic sweep exists only while children are alive.
+    /// A periodic sweep exists only while children are alive.
     private func scheduleIdleSweepIfNeeded() {
+        lock.lock()
+        defer { lock.unlock() }
         guard idleSweepTimer == nil else { return }
         let interval = max(1, min(idleChildTimeout / 4, 10 * 60))
-        let timer = DispatchSource.makeTimerSource(queue: queue)
+        let timer = DispatchSource.makeTimerSource(queue: sweepQueue)
         timer.schedule(deadline: .now() + interval, repeating: interval)
         timer.setEventHandler { [weak self] in self?.evictIdleChildrenOnQueue(keeping: nil) }
         idleSweepTimer = timer
@@ -506,7 +591,7 @@ public final class BotBrowserPlaywrightHost: BotBrowserBridging, @unchecked Send
         if case .refused(let message) = route {
             throw BotBrowserPlaywrightBridgeError.invalid(message)
         }
-        return try queue.sync {
+        return try lanes.sync(key: botID.value.uuidString) {
             evictIdleChildrenOnQueue(keeping: botID)
             var child = try resolvedChild(botID: botID, route: route, appSupport: appSupport)
             let refParameterName: String

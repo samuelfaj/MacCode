@@ -28,6 +28,18 @@ public enum AgentAttachmentGetWire {
         /// nil: the original bytes; otherwise a JPEG whose long edge is at most this.
         public let thumbnailMaxPixels: Int?
         public let maxBytes: Int
+
+        /// Identity for in-flight coalescing: identical params describe the
+        /// same request and can share one load.
+        var coalescingKey: String {
+            [
+                threadID.value.uuidString,
+                messageID.value.uuidString,
+                attachmentID.lowercased(),
+                thumbnailMaxPixels.map(String.init) ?? "full",
+                String(maxBytes),
+            ].joined(separator: "\u{0}")
+        }
     }
 
     /// Validates params before any lookup. Missing or mistyped fields are -32602.
@@ -67,6 +79,18 @@ public enum AgentAttachmentGetWire {
     /// thread, the attachment must be on that message, and its bytes must be
     /// a blob inside `store` that still matches its recorded digest and size.
     /// Blocking file and image work: call it off the main actor.
+    public static func loadCoalesced(
+        _ request: Request,
+        message: AgentMessage?,
+        store: AgentAttachmentStore
+    ) async throws -> JSONValue {
+        try await inFlightLoads.value(for: request.coalescingKey) {
+            try await Task.detached(priority: .userInitiated) {
+                try load(request, message: message, store: store)
+            }.value
+        }
+    }
+
     public static func load(
         _ request: Request,
         message: AgentMessage?,
@@ -91,6 +115,15 @@ public enum AgentAttachmentGetWire {
             original = try store.containedData(for: attachment)
         } catch {
             throw unavailable("missing", reference: reference)
+        }
+        // The digest and size above are verified on every request. The cached
+        // value is the immutable encoding of those same verified bytes for the
+        // same response parameters, so a hit cannot describe different data.
+        // The key includes the message identity because the reply echoes it; a
+        // forked thread reuses the same attachment on a different message.
+        let cacheKey = responseCacheKey(reference: reference, request: request)
+        if let cached = responseCache.value(for: cacheKey) {
+            return cached
         }
 
         let bytes: Data
@@ -128,8 +161,45 @@ public enum AgentAttachmentGetWire {
         ]
         result["width"] = dimensions.map { .number(Double($0.width)) } ?? .null
         result["height"] = dimensions.map { .number(Double($0.height)) } ?? .null
-        return .object(result)
+        let value = JSONValue.object(result)
+        responseCache.insert(
+            value,
+            cost: Self.encodedCost(bytes.count),
+            for: cacheKey
+        )
+        return value
     }
+
+    /// Params that change the response: the message the reply names, the
+    /// verified blob identity, the attachment metadata the reply echoes, the
+    /// thumbnail size and the cap.
+    private static func responseCacheKey(
+        reference: AgentAttachmentReference,
+        request: Request
+    ) -> String {
+        [
+            request.threadID.value.uuidString,
+            request.messageID.value.uuidString,
+            reference.sha256,
+            String(reference.sizeBytes),
+            reference.id,
+            reference.displayName,
+            reference.kind.rawValue,
+            reference.mimeType ?? "",
+            request.thumbnailMaxPixels.map(String.init) ?? "full",
+            String(request.maxBytes),
+        ].joined(separator: "\u{0}")
+    }
+
+    /// Approximation of the encoded JSON footprint (base64 is 4/3 of raw).
+    static func encodedCost(_ rawBytes: Int) -> Int {
+        rawBytes + rawBytes / 3 + 512
+    }
+
+    static let responseCache =
+        AttachmentReadCache<JSONValue>(maximumEntries: 64, maximumCost: 32 * 1_024 * 1_024)
+
+    static let inFlightLoads = AttachmentInFlightLoads()
 
     static func tooLarge(dataSizeBytes: Int, request: Request) -> JSONRPCError {
         JSONRPCError(
@@ -196,5 +266,113 @@ public enum AgentAttachmentGetWire {
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int else { return nil }
         return (width, height)
+    }
+}
+
+/// Small lock-guarded LRU for immutable attachment/image encodings. Bounded by
+/// entry count and approximate encoded footprint so a paired device scrolling a
+/// thread cannot grow host memory without bound.
+final class AttachmentReadCache<Value>: @unchecked Sendable {
+    private struct Entry {
+        let value: Value
+        let cost: Int
+    }
+
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+    private var recency: [String] = []
+    private var totalCost = 0
+    private var hitCount = 0
+    private let maximumEntries: Int
+    private let maximumCost: Int
+
+    init(maximumEntries: Int, maximumCost: Int) {
+        self.maximumEntries = maximumEntries
+        self.maximumCost = maximumCost
+    }
+
+    func value(for key: String) -> Value? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entries[key] else { return nil }
+        hitCount += 1
+        if let index = recency.firstIndex(of: key) {
+            recency.remove(at: index)
+            recency.append(key)
+        }
+        return entry.value
+    }
+
+    func insert(_ value: Value, cost: Int, for key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = entries[key] {
+            totalCost -= existing.cost
+            if let index = recency.firstIndex(of: key) {
+                recency.remove(at: index)
+            }
+        }
+        let cost = max(cost, 1)
+        guard cost <= maximumCost else {
+            entries[key] = nil
+            return
+        }
+        entries[key] = Entry(value: value, cost: cost)
+        recency.append(key)
+        totalCost += cost
+        while recency.count > maximumEntries || totalCost > maximumCost {
+            guard let oldest = recency.first else { break }
+            recency.removeFirst()
+            if let removed = entries.removeValue(forKey: oldest) {
+                totalCost -= removed.cost
+            }
+        }
+    }
+
+    var hits: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return hitCount
+    }
+
+    func reset() {
+        lock.lock()
+        entries.removeAll()
+        recency.removeAll()
+        totalCost = 0
+        hitCount = 0
+        lock.unlock()
+    }
+}
+
+/// Collapses concurrent identical loads into one running task, so a burst of
+/// the same attachment/image request reads, hashes and encodes once. The entry
+/// is removed when its task finishes; later requests start a fresh load.
+final class AttachmentInFlightLoads: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tasks: [String: Task<JSONValue, Error>] = [:]
+
+    func value(
+        for key: String,
+        _ operation: @escaping @Sendable () async throws -> JSONValue
+    ) async throws -> JSONValue {
+        lock.lock()
+        if let existing = tasks[key] {
+            lock.unlock()
+            return try await existing.value
+        }
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
+            defer { self?.remove(key) }
+            return try await operation()
+        }
+        tasks[key] = task
+        lock.unlock()
+        return try await task.value
+    }
+
+    private func remove(_ key: String) {
+        lock.lock()
+        tasks[key] = nil
+        lock.unlock()
     }
 }

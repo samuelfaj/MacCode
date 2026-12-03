@@ -407,7 +407,7 @@ class FakeRouter: CommandRouting, TerminalCommandRouting {
         threadStore.append(thread)
         return thread
     }
-    func uploadAgentAttachment(workspace: WorkspaceID, filename: String, mimeType: String?, dataBase64: String) throws -> AgentAttachmentUploadResult {
+    func uploadAgentAttachment(workspace: WorkspaceID, filename: String, mimeType: String?, dataBase64: String) async throws -> AgentAttachmentUploadResult {
         guard let data = Data(base64Encoded: dataBase64), !data.isEmpty,
               data.count <= 25 * 1024 * 1024 else { throw JSONRPCError.invalidParams }
         let digest = String(repeating: "a", count: 64)
@@ -421,7 +421,7 @@ class FakeRouter: CommandRouting, TerminalCommandRouting {
             composerInsertionText: "/tmp/remote-code-fake-attachments/\(digest)/\(filename)"
         )
     }
-    func importAgentAttachment(workspace: WorkspaceID, relativePath: String) throws -> AgentAttachmentUploadResult {
+    func importAgentAttachment(workspace: WorkspaceID, relativePath: String) async throws -> AgentAttachmentUploadResult {
         let id = String(repeating: "b", count: 64)
         return AgentAttachmentUploadResult(
             id: id,
@@ -1062,9 +1062,14 @@ class FakeRouter: CommandRouting, TerminalCommandRouting {
         return SurfaceDescriptor(type: .terminal, title: "Run: \(name)")
     }
     var projectOpenInEditorError: Error?
+    var projectOpenInEditorOffMainCallCount = 0
     func projectOpenInEditor(workspace: WorkspaceID) throws -> String {
         if let projectOpenInEditorError { throw projectOpenInEditorError }
         return "Finder"
+    }
+    func projectOpenInEditorOffMain(workspace: WorkspaceID) async throws -> String {
+        projectOpenInEditorOffMainCallCount += 1
+        return try projectOpenInEditor(workspace: workspace)
     }
     func browserNavigate(surface: SurfaceID, url: String) throws {}
     func browserBack(surface: SurfaceID) throws {}
@@ -1127,12 +1132,36 @@ class FakeRouter: CommandRouting, TerminalCommandRouting {
         filesState["revision"] = .number(Double((filesState["revision"]?.intValue ?? 0) + 1))
         return .object(filesState)
     }
-    func fsWorkspaceList(workspace: WorkspaceID, path: String?) throws -> JSONValue { try WorkspaceFileService().list(root: projectCwd, path: path) }
+    /// Simulated disk latency so tests can tell a MainActor listing from an off-main one.
+    var fsListSyncDelay: TimeInterval = 0
+    var fsListOffMainDelay: TimeInterval = 0
+    var fsListSyncCallCount = 0
+    var fsListOffMainCallCount = 0
+    func fsWorkspaceList(workspace: WorkspaceID, path: String?) throws -> JSONValue {
+        fsListSyncCallCount += 1
+        if fsListSyncDelay > 0 { Thread.sleep(forTimeInterval: fsListSyncDelay) }
+        return try WorkspaceFileService().list(root: projectCwd, path: path)
+    }
+    func fsWorkspaceListOffMain(workspace: WorkspaceID, path: String?) async throws -> JSONValue {
+        fsListOffMainCallCount += 1
+        let root = projectCwd
+        let delay = fsListOffMainDelay
+        return try await Task.detached(priority: .userInitiated) {
+            if delay > 0 { Thread.sleep(forTimeInterval: delay) }
+            return try WorkspaceFileService().list(root: root, path: path)
+        }.value
+    }
     func fsWorkspaceRead(workspace: WorkspaceID, path: String, maxBytes: Int?) throws -> JSONValue { try WorkspaceFileService().read(root: projectCwd, path: path, maxBytes: maxBytes) }
     func fsWorkspacePreviewURL(workspace: WorkspaceID, path: String) throws -> JSONValue { try WorkspaceFileService().previewURL(root: projectCwd, path: path) }
-    func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) throws -> JSONValue { try WorkspaceFileService().createFile(root: projectCwd, path: path, content: content) }
-    func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) throws -> JSONValue { try WorkspaceFileService().rename(root: projectCwd, path: path, newName: newName) }
-    func fsWorkspaceDelete(workspace: WorkspaceID, paths: [String]) throws -> JSONValue { try WorkspaceFileService().delete(root: projectCwd, paths: paths) }
+    func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) async throws -> JSONValue { try WorkspaceFileService().createFile(root: projectCwd, path: path, content: content) }
+    func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) async throws -> JSONValue { try WorkspaceFileService().rename(root: projectCwd, path: path, newName: newName) }
+    func fsWorkspaceDelete(workspace: WorkspaceID, paths: [String]) async throws -> JSONValue { try WorkspaceFileService().delete(root: projectCwd, paths: paths) }
+    var fsDeleteOffMainCallCount = 0
+    func fsWorkspaceDeleteOffMain(workspace: WorkspaceID, paths: [String]) async throws -> JSONValue {
+        fsDeleteOffMainCallCount += 1
+        // Route through the sync requirement so a subclass override is honored.
+        return try await fsWorkspaceDelete(workspace: workspace, paths: paths)
+    }
     func filesEditSession(sessionID: String) throws -> JSONValue {
         guard let session = FileEditSessionStore.shared.session(sessionID: sessionID) else {
             throw JSONRPCError(code: -32602, message: "edit session not found")
@@ -1143,7 +1172,7 @@ class FakeRouter: CommandRouting, TerminalCommandRouting {
     func filesEditApplyPatch(sessionID: String, baseDraftRevision: Int, rangeLocation: Int, rangeLength: Int, replacement: String, deviceID: String?) throws -> JSONValue {
         try FileEditSessionStore.shared.applyPatch(sessionID: sessionID, baseDraftRevision: baseDraftRevision, rangeLocation: rangeLocation, rangeLength: rangeLength, replacement: replacement, deviceID: deviceID)
     }
-    func filesEditSave(sessionID: String) throws -> JSONValue { try FileEditSessionStore.shared.save(sessionID: sessionID) }
+    func filesEditSave(sessionID: String) async throws -> JSONValue { try await FileEditSessionStore.shared.save(sessionID: sessionID) }
     func filesEditDiscard(sessionID: String) throws -> JSONValue { try FileEditSessionStore.shared.discard(sessionID: sessionID) }
     func filesEditClose(sessionID: String) throws -> JSONValue { try FileEditSessionStore.shared.close(sessionID: sessionID) }
     func paneList(workspace: WorkspaceID) throws -> [[String: JSONValue]] { [] }
@@ -1283,6 +1312,54 @@ final class DispatcherTests: XCTestCase {
         XCTAssertEqual(router.threadStore.first?.reasoningModel, "distill-worker")
         XCTAssertEqual(router.threadStore.first?.modelSelection.distillMainEffortSelection?.effort, .high)
         XCTAssertEqual(router.threadStore.first?.modelSelection.distillReasoningEffortSelection?.effort, .medium)
+    }
+
+    /// WHY: an iPhone showing a legacy Grok thread asked for a new thread with
+    /// that thread's provider; MacCode created a Grok thread it can no longer
+    /// run, so the user landed on a blocked "New thread" (2026-12-02).
+    @MainActor
+    func test_agentThreadCreateWithRetiredProviderStartsOnDistill() async {
+        let router = FakeRouter()
+        let dispatcher = JSONRPCDispatcher(router: router)
+        let grokSelection: JSONValue = .object([
+            "provider": .string("grok"), "modelId": .string("grok-4.6"),
+            "reasoningEffort": .string("high"), "serviceTier": .string("auto")
+        ])
+        let response = await dispatcher.dispatch(JSONRPCRequest(jsonrpc: "2.0", id: .number(1), method: "agent.thread.create", params: [
+            "title": .string("New thread"), "provider": .string("grok"), "model": .string("grok-4.6"),
+            "provider_instance_id": .string("grok"), "permission_mode": .string("full_access"),
+            "reasoning_effort": .string("high"), "model_selection": grokSelection
+        ]))
+        XCTAssertNil(response.error)
+        let thread = try? XCTUnwrap(router.threadStore.first)
+        XCTAssertEqual(thread?.provider, .distill, "a new thread must start on a provider MacCode runs")
+        XCTAssertEqual(thread?.model, "", "Grok's model must not carry over to Distill")
+        XCTAssertEqual(thread?.modelSelection.provider, .distill)
+        XCTAssertEqual(thread?.modelSelection.reasoningEffort, .high, "the chosen effort survives")
+        XCTAssertEqual(response.result?.objectValue?["provider"], .string("distill"))
+
+        let unspecified = await dispatcher.dispatch(JSONRPCRequest(jsonrpc: "2.0", id: .number(2), method: "agent.thread.create", params: [:]))
+        XCTAssertNil(unspecified.error)
+        XCTAssertEqual(router.threadStore.last?.provider, .distill, "no provider used to mean Codex")
+    }
+
+    func test_threadCreateStartKeepsASelectableRequestUnchanged() {
+        let selection = AgentModelSelection(provider: .distill, modelId: "distill-main", reasoningEffort: .low)
+        let routing = AgentRoutingRequest(mode: .manual, expectedRevision: 3, manualSelection: selection)
+        let start = JSONRPCDispatcher.threadCreateStart(
+            provider: .distill, model: "distill-main", modelSelection: selection,
+            providerInstanceId: "distill-2", routing: routing
+        )
+        XCTAssertEqual(start, AgentThreadCreateStart(provider: .distill, model: "distill-main", modelSelection: selection,
+                                                     providerInstanceId: "distill-2", routing: routing))
+        let mixed = JSONRPCDispatcher.threadCreateStart(
+            provider: .distill, model: "distill-main", modelSelection: selection, providerInstanceId: "distill",
+            routing: AgentRoutingRequest(mode: .manual, expectedRevision: 0,
+                                         manualSelection: AgentModelSelection(provider: .codex, modelId: "gpt"),
+                                         eligibleProviders: [.codex, .distill])
+        )
+        XCTAssertEqual(mixed.routing?.manualSelection?.provider, .distill, "a retired routing selection is replaced too")
+        XCTAssertEqual(mixed.routing?.eligibleProviders, [.distill])
     }
 
     @MainActor
@@ -4123,7 +4200,7 @@ final class DispatcherTests: XCTestCase {
         let peak = await concurrent.peak
         XCTAssertEqual(values, Array(0..<9))
         XCTAssertGreaterThan(peak, 1)
-        XCTAssertLessThanOrEqual(peak, 4)
+        XCTAssertLessThanOrEqual(peak, JSONRPCDispatcher.maxConcurrentBatchReads)
         let serial = Meter()
         let sequence = await JSONRPCDispatcher.orderedBatch(["sync.snapshot.begin", "sync.snapshot.commit"]) { await serial.process($0) }
         let serialPeak = await serial.peak
@@ -6482,5 +6559,216 @@ final class DispatcherTests: XCTestCase {
                 "\(method) must remain Unix-catalog-only (method not found on local IPC), not paired Bot remote (-32004)"
             )
         }
+    }
+}
+
+
+/// PERF: `fs.*` RPCs used to run their disk work inline on the MainActor
+/// dispatcher, so one slow listing stalled every other request.
+@MainActor
+final class FileRoutingOffMainTests: XCTestCase {
+    func test_fsWorkspaceListUsesOffMainPathAndKeepsOtherRequestsMoving() async throws {
+        let router = FakeRouter()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rc2-fs-offmain-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try "a".write(to: dir.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        router.projectCwd = dir.path
+        router.fsListSyncDelay = 0.5
+        router.fsListOffMainDelay = 0.5
+        let dispatcher = JSONRPCDispatcher(router: router)
+        let params: [String: JSONValue] = ["workspace_id": .string(UUID().uuidString)]
+
+        let started = Date()
+        let slow = Task {
+            await dispatcher.dispatch(JSONRPCRequest(jsonrpc: "2.0", id: .number(1), method: "fs.workspace.list", params: params))
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let other = await dispatcher.dispatch(JSONRPCRequest(jsonrpc: "2.0", id: .number(2), method: "fs.roots", params: nil))
+        let otherReturnedAt = Date()
+        let listed = await slow.value
+
+        XCTAssertNotNil(other.result, "a cheap RPC must still be answered while a listing runs")
+        XCTAssertLessThan(otherReturnedAt.timeIntervalSince(started), 0.25,
+                          "a slow listing must not hold the MainActor and stall unrelated requests")
+        XCTAssertEqual(router.fsListOffMainCallCount, 1)
+        XCTAssertEqual(router.fsListSyncCallCount, 0, "fs.workspace.list must not call the blocking listing on the MainActor")
+        XCTAssertEqual(listed.result?.objectValue?["entries"]?.arrayValue?.count, 1)
+    }
+
+    /// A recursive delete (node_modules, build output) must not run its
+    /// removeItem loop on the MainActor dispatcher.
+    func test_fsWorkspaceDeleteUsesOffMainPath() async throws {
+        let router = FakeRouter()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rc2-fs-delete-\(UUID().uuidString)", isDirectory: true)
+        let tree = dir.appendingPathComponent("build/out", isDirectory: true)
+        try FileManager.default.createDirectory(at: tree, withIntermediateDirectories: true)
+        try "x".write(to: tree.appendingPathComponent("artifact.o"), atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        router.projectCwd = dir.path
+        let dispatcher = JSONRPCDispatcher(router: router)
+
+        let response = await dispatcher.dispatch(JSONRPCRequest(
+            jsonrpc: "2.0",
+            id: .number(1),
+            method: "fs.workspace.delete",
+            params: [
+                "workspace_id": .string(UUID().uuidString),
+                "paths": .array([.string("build")])
+            ]
+        ))
+
+        XCTAssertEqual(response.result?.objectValue?["count"]?.intValue, 1)
+        XCTAssertEqual(router.fsDeleteOffMainCallCount, 1,
+                       "recursive deletes must run through the off-main file path")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("build").path))
+    }
+
+    func test_projectOpenInEditorUsesOffMainPath() async throws {
+        let router = FakeRouter()
+        let dispatcher = JSONRPCDispatcher(router: router)
+        let response = await dispatcher.dispatch(JSONRPCRequest(
+            jsonrpc: "2.0",
+            id: .number(1),
+            method: "project.open_in_editor",
+            params: ["workspace_id": .string(UUID().uuidString)]
+        ))
+
+        XCTAssertEqual(response.result?.objectValue?["app"], .string("Finder"))
+        XCTAssertEqual(router.projectOpenInEditorOffMainCallCount, 1,
+                       "the editor launch loop must run off the MainActor")
+    }
+}
+
+/// PERF: mutations now run off the MainActor, so the dispatcher's old
+/// per-workspace ordering has to come from the gate instead.
+final class WorkspaceFileMutationGateTests: XCTestCase {
+    private final class OverlapProbe: @unchecked Sendable {
+        private let lock = NSLock()
+        private var active = 0
+        private var peak = 0
+
+        func enter() {
+            lock.lock()
+            active += 1
+            peak = max(peak, active)
+            lock.unlock()
+        }
+
+        func exit() {
+            lock.lock()
+            active -= 1
+            lock.unlock()
+        }
+
+        var peakConcurrency: Int {
+            lock.lock(); defer { lock.unlock() }
+            return peak
+        }
+    }
+
+    private final class OrderRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var arrival: [Int] = []
+        private var run: [Int] = []
+
+        func arrived(_ id: Int) {
+            lock.lock(); arrival.append(id); lock.unlock()
+        }
+
+        func ran(_ id: Int) {
+            lock.lock(); run.append(id); lock.unlock()
+        }
+
+        var arrivedCount: Int {
+            lock.lock(); defer { lock.unlock() }
+            return arrival.count
+        }
+
+        var arrivalOrder: [Int] {
+            lock.lock(); defer { lock.unlock() }
+            return arrival
+        }
+
+        var runOrder: [Int] {
+            lock.lock(); defer { lock.unlock() }
+            return run
+        }
+    }
+
+    func test_gateSerializesMutationsForOneRoot() async {
+        let gate = WorkspaceFileMutationGate()
+        let probe = OverlapProbe()
+
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<4 {
+                group.addTask {
+                    await gate.acquire("/workspace")
+                    probe.enter()
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                    probe.exit()
+                    gate.release("/workspace")
+                }
+            }
+        }
+
+        XCTAssertEqual(probe.peakConcurrency, 1,
+                       "two mutations of the same workspace must never overlap once they leave the MainActor")
+    }
+
+    func test_gateAllowsDifferentRootsToRunConcurrently() async {
+        let gate = WorkspaceFileMutationGate()
+        let probe = OverlapProbe()
+
+        await withTaskGroup(of: Void.self) { group in
+            for root in ["/workspace-a", "/workspace-b"] {
+                group.addTask {
+                    await gate.acquire(root)
+                    probe.enter()
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                    probe.exit()
+                    gate.release(root)
+                }
+            }
+        }
+
+        XCTAssertEqual(probe.peakConcurrency, 2, "the gate keys on the workspace root, not globally")
+    }
+
+    /// WHY: a MainActor mutation must suspend while the root is busy. The gate
+    /// used to expose a semaphore acquire for MainActor callers; when a
+    /// continuation waiter queued ahead of it, the release resumed the
+    /// continuation onto the parked MainActor and the key was never handed back.
+    @MainActor
+    func test_queuedWaitersKeepArrivalOrderWithoutParkingTheMainActor() async {
+        let gate = WorkspaceFileMutationGate()
+        let recorder = OrderRecorder()
+        await gate.acquire("/workspace")
+        let first = Task { @MainActor in
+            recorder.arrived(1)
+            await gate.acquire("/workspace")
+            recorder.ran(1)
+            gate.release("/workspace")
+        }
+        let second = Task { @MainActor in
+            recorder.arrived(2)
+            await gate.acquire("/workspace")
+            recorder.ran(2)
+            gate.release("/workspace")
+        }
+        // The MainActor stays free while both tasks wait for the holder.
+        let mainActorRan = await Task { @MainActor in true }.value
+        XCTAssertTrue(mainActorRan, "a queued gate waiter must not park the MainActor")
+        let deadline = Date().addingTimeInterval(2)
+        while recorder.arrivedCount < 2, Date() < deadline { await Task.yield() }
+        XCTAssertEqual(recorder.arrivalOrder.count, 2, "both waiters must queue on the held key")
+        XCTAssertTrue(recorder.runOrder.isEmpty, "no queued waiter may run while the key is held")
+        gate.release("/workspace")
+        await first.value
+        await second.value
+        XCTAssertEqual(recorder.runOrder, recorder.arrivalOrder,
+                       "the gate must hand ownership to waiters in arrival order")
     }
 }

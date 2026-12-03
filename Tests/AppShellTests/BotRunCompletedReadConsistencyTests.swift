@@ -278,7 +278,7 @@ final class BotRunCompletedReadConsistencyTests: XCTestCase {
         let entry = try XCTUnwrap(source.range(of: "public func dispatchPairedBotRemote("))
         let body = source[entry.upperBound...]
         let admit = try XCTUnwrap(
-            body.range(of: "var result = try authority.dispatch(method: method, params: foundation)")
+            body.range(of: "var result = try await dispatchPairedBotMainActorMutation(")
         )
         let register = try XCTUnwrap(
             body[admit.upperBound...].range(of: "botRuntimeEvidenceProjector.registerCompletedSend(")

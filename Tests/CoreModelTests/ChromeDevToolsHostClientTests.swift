@@ -253,6 +253,138 @@ final class ChromeDevToolsHostClientTests: XCTestCase {
         XCTAssertEqual(mismatchFactory.created.count, 1,
                        "A mismatched reply must not trigger a second socket or visible-target retry.")
     }
+    func test_oneSlowCommandSpendsOneDeadline_becauseTheWriteAndReplyShareIt() {
+        // WHY: a hung Chrome cost the shared browser socket two waits per
+        // command — the write budget and then a fresh reply budget — parking
+        // every other bot's target creation for up to twice the deadline.
+        let socket = SlowWebSocketTask(sendDelay: 0.4, replyDelay: 0.4)
+        let transport = URLSessionChromeDevToolsTransport(timeout: 0.5) { _ in socket }
+        let started = Date()
+        XCTAssertThrowsError(
+            try transport.send(
+                method: "Runtime.enable",
+                parameters: [:],
+                webSocketURL: URL(string: "ws://127.0.0.1:9222/devtools/browser/slow")!
+            )
+        ) { error in
+            XCTAssertEqual(error as? ChromeDevToolsHostClientError, .timeout, "got \(error)")
+        }
+        XCTAssertLessThan(
+            Date().timeIntervalSince(started), 0.75,
+            "the command's write and reply must share one deadline, not two"
+        )
+    }
+
+    func test_slowTargetCreationOnOneBotDoesNotParkAnotherBotsEstablishedTarget() throws {
+        // WHY: target creation used to hold the client's single lock across
+        // endpoint discovery and two browser-socket round trips, so a slow
+        // Chrome during one Bot's first open blocked every other Bot.
+        let transport = GatedCreateTransport()
+        let client = ChromeDevToolsHostClient(
+            endpointDiscovery: FakeEndpointDiscovery(),
+            transport: transport
+        )
+        let established = BotID()
+        _ = try client.open(botID: established, url: "https://one.example")
+
+        let blockedDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            _ = try? client.open(botID: BotID(), url: "https://two.example")
+            blockedDone.signal()
+        }
+        XCTAssertEqual(transport.entered.wait(timeout: .now() + 5), .success,
+                       "the second Bot reached its target creation")
+
+        let stateDone = DispatchSemaphore(value: 0)
+        var state: Result<ChromeDevToolsPageState, Error>?
+        DispatchQueue.global(qos: .utility).async {
+            state = Result { try client.state(botID: established) }
+            stateDone.signal()
+        }
+        XCTAssertEqual(
+            stateDone.wait(timeout: .now() + 2), .success,
+            "an established target must not wait behind another Bot's target creation"
+        )
+        XCTAssertEqual(try state?.get().url, "https://example.com")
+
+        transport.gate.signal()
+        XCTAssertEqual(blockedDone.wait(timeout: .now() + 5), .success)
+    }
+
+    private final class GatedCreateTransport: ChromeDevToolsTransport, @unchecked Sendable {
+        let entered = DispatchSemaphore(value: 0)
+        let gate = DispatchSemaphore(value: 0)
+        private let lock = NSLock()
+        private var createCount = 0
+
+        func send(
+            method: String,
+            parameters: [String: Any],
+            webSocketURL: URL
+        ) throws -> [String: Any] {
+            switch method {
+            case "Target.createBrowserContext":
+                lock.lock()
+                let id = "context-\(createCount + 1)"
+                lock.unlock()
+                return ["result": ["browserContextId": id]]
+            case "Target.createTarget":
+                lock.lock()
+                createCount += 1
+                let index = createCount
+                lock.unlock()
+                if index == 2 {
+                    entered.signal()
+                    gate.wait()
+                }
+                return [
+                    "result": [
+                        "targetId": "target-\(index)",
+                        "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/target-\(index)",
+                    ]
+                ]
+            case "Runtime.evaluate":
+                return [
+                    "result": ["result": ["value": [
+                        "url": "https://example.com",
+                        "title": "Example",
+                        "ready": true,
+                    ]]]
+                ]
+            default:
+                return ["result": [:]]
+            }
+        }
+    }
+
+    private final class SlowWebSocketTask: ChromeDevToolsWebSocketTasking, @unchecked Sendable {
+        private let queue = DispatchQueue(label: "test.slow-cdp-socket")
+        private let sendDelay: TimeInterval
+        private let replyDelay: TimeInterval
+
+        init(sendDelay: TimeInterval, replyDelay: TimeInterval) {
+            self.sendDelay = sendDelay
+            self.replyDelay = replyDelay
+        }
+
+        func resume() {}
+        func cancel() {}
+
+        func send(
+            _ message: URLSessionWebSocketTask.Message,
+            completionHandler: @escaping (Error?) -> Void
+        ) {
+            queue.asyncAfter(deadline: .now() + sendDelay) { completionHandler(nil) }
+        }
+
+        func receive(
+            completionHandler: @escaping (Result<URLSessionWebSocketTask.Message, Error>) -> Void
+        ) {
+            queue.asyncAfter(deadline: .now() + replyDelay) {
+                completionHandler(.success(.string("{\"id\":1,\"result\":{}}")))
+            }
+        }
+    }
 }
 
 private final class FakeEndpointDiscovery: ChromeDevToolsEndpointDiscovering {

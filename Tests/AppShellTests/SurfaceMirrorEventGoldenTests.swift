@@ -56,6 +56,9 @@ final class SurfaceMirrorEventGoldenTests: XCTestCase {
         }
         defer { EventBus.shared.unsubscribe(token) }
         try body()
+        // The production bus fans subscriber callbacks out on its own lane;
+        // drain it so the capture sees this body's events before returning.
+        EventBus.shared.flushFanout()
         return events
     }
 

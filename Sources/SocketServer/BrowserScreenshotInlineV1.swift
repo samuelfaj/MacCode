@@ -18,6 +18,8 @@ enum BrowserScreenshotInlineV1Error: Error, Equatable {
 /// ImageIO sees them. The returned base64 is derived only from a capped JPEG.
 enum BrowserScreenshotInlineV1 {
     static let version = 1
+    /// Test seam: proves decode/encode runs on the detached hop.
+    nonisolated(unsafe) static var makeResponseProbeForTesting: (@Sendable () -> Void)?
     static let mimeType = "image/jpeg"
     static let maximumSourceBytes = 32 * 1_024 * 1_024
     static let maximumSourcePixelDimension = 16_384
@@ -40,11 +42,39 @@ enum BrowserScreenshotInlineV1 {
         return Int(number)
     }
 
+    /// Serial encode gate: one decode/encode at a time, so several paired
+    /// devices cannot multiply peak memory and CPU in a pressure-governed app.
+    private static let encodeQueue = DispatchQueue(
+        label: "io.remotecode.browser-screenshot-inline-encode",
+        qos: .userInitiated
+    )
+
+    static func makeResponseBounded(
+        fileURL: URL,
+        requestedMaxBytes: Int,
+        requestedMaxPixelDimension: Int
+    ) async throws -> [String: JSONValue] {
+        try await withCheckedThrowingContinuation { continuation in
+            encodeQueue.async {
+                do {
+                    continuation.resume(returning: try makeResponse(
+                        fileURL: fileURL,
+                        requestedMaxBytes: requestedMaxBytes,
+                        requestedMaxPixelDimension: requestedMaxPixelDimension
+                    ))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
     static func makeResponse(
         fileURL: URL,
         requestedMaxBytes: Int,
         requestedMaxPixelDimension: Int
     ) throws -> [String: JSONValue] {
+        makeResponseProbeForTesting?()
         try validateLimits(
             maxBytes: requestedMaxBytes,
             maxPixelDimension: requestedMaxPixelDimension

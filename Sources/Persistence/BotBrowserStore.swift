@@ -206,22 +206,43 @@ public struct BotBrowserStore: Sendable {
     }
 
     public func writeActionResult(_ result: BotBrowserActionResult) throws {
-        var results = try loadActionResults()
-        results.removeAll { $0.id == result.id }
-        results.append(result)
-        try writeJSON(results, to: actionResultsURL)
+        Self.codecLock.lock()
+        defer { Self.codecLock.unlock() }
+        try actionResultsMailbox.write(result, id: result.id, encoder: Self.sharedEncoder)
     }
 
     public func takeActionResult(id: String) throws -> BotBrowserActionResult? {
-        var results = try loadActionResults()
-        guard let index = results.firstIndex(where: { $0.id == id }) else { return nil }
-        let result = results.remove(at: index)
-        try writeJSON(results, to: actionResultsURL)
-        return result
+        Self.codecLock.lock()
+        defer { Self.codecLock.unlock() }
+        if let taken = try actionResultsMailbox.take(BotBrowserActionResult.self, id: id, decoder: Self.sharedDecoder) {
+            return taken
+        }
+        // Answers written before the per-id layout must still reach their
+        // caller. Migrate them once instead of decoding the legacy file on
+        // every poll, which held `codecLock` for the whole wait.
+        try migrateLegacyActionResultsLocked()
+        return try actionResultsMailbox.take(BotBrowserActionResult.self, id: id, decoder: Self.sharedDecoder)
     }
 
-    private func loadActionResults() throws -> [BotBrowserActionResult] {
-        try readJSON([BotBrowserActionResult].self, from: actionResultsURL) ?? []
+    /// Caller holds `codecLock`.
+    private func migrateLegacyActionResultsLocked() throws {
+        guard let legacy = try legacyActionResults() else { return }
+        let mailbox = actionResultsMailbox
+        for result in legacy {
+            guard !FileManager.default.fileExists(atPath: mailbox.file(for: result.id).path) else { continue }
+            try mailbox.write(result, id: result.id, encoder: Self.sharedEncoder)
+        }
+        try? FileManager.default.removeItem(at: actionResultsURL)
+    }
+
+    private var actionResultsMailbox: BotActionResultMailbox {
+        BotActionResultMailbox(directory: actionResultsDirectory)
+    }
+
+    private func legacyActionResults() throws -> [BotBrowserActionResult]? {
+        guard FileManager.default.fileExists(atPath: actionResultsURL.path) else { return nil }
+        let data = try Data(contentsOf: actionResultsURL, options: [.mappedIfSafe])
+        return try Self.sharedDecoder.decode([BotBrowserActionResult].self, from: data)
     }
 
     public func loadPageState(botID: BotID) throws -> BotBrowserPageState? {
@@ -250,6 +271,11 @@ public struct BotBrowserStore: Sendable {
 
     private var pendingActionsURL: URL {
         rootDirectory.appendingPathComponent("pending-actions.json")
+    }
+
+    /// Directory that holds one answer file per host action id.
+    public var actionResultsDirectory: URL {
+        rootDirectory.appendingPathComponent("BotBrowserActionResults", isDirectory: true)
     }
 
     private var actionResultsURL: URL {
@@ -285,6 +311,70 @@ public struct BotBrowserStore: Sendable {
         Self.codecLock.lock()
         defer { Self.codecLock.unlock() }
         return try Self.sharedDecoder.decode(type, from: data)
+    }
+}
+
+/// Durable take-once answers for host actions, one file per action id. Shared
+/// by the bot-browser and bot-computer mailboxes.
+///
+/// A polling caller used to decode one shared results array on every poll,
+/// including answers abandoned by callers that already timed out. One file per
+/// id keeps a poll proportional to the caller's own answer, makes a take a
+/// single unlink, and lets abandoned answers be pruned without decoding them.
+struct BotActionResultMailbox: Sendable {
+    let directory: URL
+    /// Answers nobody took this long after being written belong to a caller
+    /// that already gave up on them.
+    var retention: TimeInterval = 10 * 60
+    var maxEntries = 32
+    /// The count cap must never unlink an answer that its caller is about to
+    /// poll for; answers younger than this are left for retention to bound.
+    var pruneGrace: TimeInterval = 5
+
+    func write<Value: Encodable>(_ value: Value, id: String, encoder: JSONEncoder, now: Date = Date()) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let data = try encoder.encode(value)
+        try data.write(to: file(for: id), options: .atomic)
+        prune(now: now)
+    }
+
+    func take<Value: Decodable>(_ type: Value.Type, id: String, decoder: JSONDecoder) throws -> Value? {
+        let path = file(for: id)
+        guard let data = try? Data(contentsOf: path) else { return nil }
+        let value = try decoder.decode(type, from: data)
+        try? FileManager.default.removeItem(at: path)
+        return value
+    }
+
+    func file(for id: String) -> URL {
+        directory.appendingPathComponent("\(id).json", isDirectory: false)
+    }
+
+    private func prune(now: Date) {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        var survivors: [(url: URL, modified: Date)] = []
+        for url in entries {
+            guard let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey])
+                .contentModificationDate else { continue }
+            if now.timeIntervalSince(modified) > retention {
+                try? FileManager.default.removeItem(at: url)
+            } else {
+                survivors.append((url, modified))
+            }
+        }
+        guard survivors.count > maxEntries else { return }
+        survivors.sort { $0.modified < $1.modified }
+        var excess = survivors.count - maxEntries
+        for entry in survivors {
+            guard excess > 0 else { break }
+            guard now.timeIntervalSince(entry.modified) >= pruneGrace else { break }
+            try? FileManager.default.removeItem(at: entry.url)
+            excess -= 1
+        }
     }
 }
 
@@ -529,8 +619,14 @@ public struct BotBrowserService: Sendable {
             title: title,
             threadID: callerThreadID
         )
+        // Wake on the app's answer file instead of sampling the mailbox every
+        // 30 ms; the fallback stays bounded so a missed event cannot stall.
+        try? FileManager.default.createDirectory(at: store.actionResultsDirectory, withIntermediateDirectories: true)
+        let watcher = DirectoryChangeWatcher(directory: store.actionResultsDirectory)
+        defer { watcher?.cancel() }
         try BotBrowserHost.requestAction(store: store, action: pending)
         let deadline = Date().addingTimeInterval(max(0.2, timeoutMS / 1000))
+        var fallbackInterval: TimeInterval = 0.02
         while Date() < deadline {
             if let result = try store.takeActionResult(id: pending.id) {
                 if !result.error.isEmpty {
@@ -542,7 +638,14 @@ public struct BotBrowserService: Sendable {
                 }
                 return ["payload": result.payload]
             }
-            Thread.sleep(forTimeInterval: 0.03)
+            let wait = min(deadline.timeIntervalSinceNow, fallbackInterval)
+            if wait <= 0 { break }
+            if let watcher {
+                _ = watcher.wait(timeout: wait)
+            } else {
+                Thread.sleep(forTimeInterval: wait)
+            }
+            fallbackInterval = min(fallbackInterval * 2, 0.25)
         }
         throw BotBrowserError.invalid("Bot browser is not available. Keep the MacCode app running and try again.")
     }

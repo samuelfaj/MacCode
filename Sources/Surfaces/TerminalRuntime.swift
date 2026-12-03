@@ -631,8 +631,14 @@ enum TerminalPTYProcessRuntime {
         }
     }
 
-    static func suspendOwnedLiveChild(pid: pid_t) -> ChildSuspensionResult {
-        childReapQueue.sync {
+    static func suspendOwnedLiveChild(
+        pid: pid_t,
+        processStatusReader: ((pid_t) -> OwnedProcessStatusSnapshot)? = nil
+    ) -> ChildSuspensionResult {
+        // Ownership proof and SIGSTOP stay in one reaper-queue critical section:
+        // the unreaped child retains its numeric PID between them, so SIGSTOP
+        // cannot target a reused process.
+        let signed: ChildSuspensionResult? = childReapQueue.sync {
             switch observeOwnedChildWithoutReaping(pid: pid) {
             case .alive:
                 break
@@ -641,30 +647,28 @@ enum TerminalPTYProcessRuntime {
             case .exited, .unknown:
                 return .failed
             }
-            // The unreaped child retains its numeric PID between this ownership
-            // proof and kill, so SIGSTOP cannot target a reused process.
-            guard Darwin.kill(pid, SIGSTOP) == 0 else { return .failed }
+            return Darwin.kill(pid, SIGSTOP) == 0 ? nil : .failed
+        }
+        if let signed { return signed }
 
-            // Darwin's waitid(... WSTOPPED | WNOWAIT) does not reliably surface
-            // CLD_STOPPED when the host process suppresses stopped-child SIGCHLD.
-            // The WNOWAIT ownership proof above pins the PID, so proc_pidinfo can
-            // safely confirm Darwin's SSTOP state without consuming child status.
-            // waitpid(WUNTRACED) remains a fallback; it consumes only a stop
-            // notification, but can reap an exit that races the stop request.
-            let deadline = DispatchTime.now().uptimeNanoseconds + 1_000_000_000
-            var nextStopRetry = DispatchTime.now().uptimeNanoseconds + 10_000_000
-            while DispatchTime.now().uptimeNanoseconds < deadline {
-                var processInfo = proc_bsdinfo()
-                let processInfoSize = Int32(MemoryLayout<proc_bsdinfo>.size)
-                let processInfoResult = proc_pidinfo(
-                    pid,
-                    PROC_PIDTBSDINFO,
-                    0,
-                    &processInfo,
-                    processInfoSize
-                )
-                if processInfoResult == processInfoSize,
-                   processInfo.pbi_status == UInt32(SSTOP) {
+        // Darwin's waitid(... WSTOPPED | WNOWAIT) does not reliably surface
+        // CLD_STOPPED when the host process suppresses stopped-child SIGCHLD.
+        // The WNOWAIT ownership proof above pins the PID, so proc_pidinfo can
+        // safely confirm Darwin's SSTOP state without consuming child status.
+        // waitpid(WUNTRACED) remains a fallback; it consumes only a stop
+        // notification, but can reap an exit that races the stop request.
+        //
+        // Each probe visits the reaper queue only for its syscalls. Sleeping
+        // there instead would keep the process-global reaper unavailable to
+        // every other terminal's close/reap for the whole wait.
+        let readProcessStatus = processStatusReader ?? ownedProcessStatusSnapshot
+        let deadline = DispatchTime.now().uptimeNanoseconds + 1_000_000_000
+        var nextStopRetry = DispatchTime.now().uptimeNanoseconds + 10_000_000
+        while DispatchTime.now().uptimeNanoseconds < deadline {
+            let outcome: ChildSuspensionResult? = childReapQueue.sync {
+                if case .snapshot(let parentPID, let status) = readProcessStatus(pid),
+                   parentPID == UInt32(getpid()),
+                   status == UInt32(SSTOP) {
                     return .suspended
                 }
 
@@ -682,7 +686,7 @@ enum TerminalPTYProcessRuntime {
                    stopInfo.si_status == SIGSTOP {
                     return .suspended
                 }
-                if stopResult < 0, errno == EINTR { continue }
+                if stopResult < 0, errno == EINTR { return nil }
                 if stopResult < 0, errno == ECHILD { return .ownershipConsumed }
                 if stopResult < 0 { return .failed }
 
@@ -695,7 +699,7 @@ enum TerminalPTYProcessRuntime {
                     if stopped, stopSignal == SIGSTOP { return .suspended }
                     return stopped ? .failed : .ownershipConsumed
                 }
-                if result < 0, errno == EINTR { continue }
+                if result < 0, errno == EINTR { return nil }
                 if result < 0, errno == ECHILD { return .ownershipConsumed }
                 if result < 0 { return .failed }
 
@@ -703,14 +707,18 @@ enum TerminalPTYProcessRuntime {
                 if now >= nextStopRetry {
                     // Signal generation can precede observable delivery. Reassert
                     // it at a low bounded cadence until the owned child is proven
-                    // stopped; the WNOWAIT proof keeps this PID unreusable.
+                    // stopped. The snapshot above must report this process as
+                    // parent, and this block observed no ECHILD, so a reused PID
+                    // cannot receive the signal.
                     guard Darwin.kill(pid, SIGSTOP) == 0 else { return .failed }
                     nextStopRetry = now + 10_000_000
                 }
-                usleep(500)
+                return nil
             }
-            return .failed
+            if let outcome { return outcome }
+            usleep(500)
         }
+        return .failed
     }
 
     static func resumeOwnedLiveChild(
@@ -718,7 +726,9 @@ enum TerminalPTYProcessRuntime {
         processStatusReader: ((pid_t) -> OwnedProcessStatusSnapshot)? = nil,
         waitObservationReader: ((pid_t) -> StoppedChildWaitObservation)? = nil
     ) -> Bool {
-        childReapQueue.sync {
+        // Ownership proof and SIGCONT stay atomic: the stopped child is still a
+        // direct child, so its numeric PID cannot be reused between them.
+        let signed = childReapQueue.sync {
             guard ownsStoppedChildWhileReaperSerialized(
                 pid: pid,
                 processStatusReader: processStatusReader,
@@ -726,12 +736,16 @@ enum TerminalPTYProcessRuntime {
             ) else {
                 return false
             }
-            // The stopped child is still a direct child, so its numeric PID cannot
-            // be reused between this proc-table ownership proof and SIGCONT.
-            guard Darwin.kill(pid, SIGCONT) == 0 else { return false }
-            let readProcessStatus = processStatusReader ?? ownedProcessStatusSnapshot
-            let deadline = DispatchTime.now().uptimeNanoseconds + 1_000_000_000
-            while DispatchTime.now().uptimeNanoseconds < deadline {
+            return Darwin.kill(pid, SIGCONT) == 0
+        }
+        guard signed else { return false }
+
+        // Poll between short reaper-queue visits so another terminal's
+        // close/reap never waits out this surface's resume.
+        let readProcessStatus = processStatusReader ?? ownedProcessStatusSnapshot
+        let deadline = DispatchTime.now().uptimeNanoseconds + 1_000_000_000
+        while DispatchTime.now().uptimeNanoseconds < deadline {
+            let outcome: Bool? = childReapQueue.sync {
                 switch readProcessStatus(pid) {
                 case .snapshot(let parentPID, let status):
                     guard parentPID == UInt32(getpid()) else { return false }
@@ -745,10 +759,12 @@ enum TerminalPTYProcessRuntime {
                         break
                     }
                 }
-                usleep(500)
+                return nil
             }
-            return false
+            if let outcome { return outcome }
+            usleep(500)
         }
+        return false
     }
 
     /// Starts an app/restart disposition. All terminal workers start concurrently
@@ -1562,6 +1578,48 @@ public final class TerminalPreparedPTYRuntime: @unchecked Sendable {
         case .ownershipConsumed:
             // waitpid may have reaped an exit while confirming SIGSTOP. Remove
             // all authority to signal the raw PID before deinit closes the FD.
+            pid = -1
+            return false
+        case .failed:
+            return false
+        }
+    }
+
+    /// Asynchronous form for MainActor restart flows. The ownership proof,
+    /// SIGSTOP and bounded stop poll run off the caller's executor; the
+    /// prepared runtime re-checks its PID under the lock afterwards, so a
+    /// concurrent discard wins and no stale authority is restored.
+    public func suspendIfOwnedAndAliveAsync() async -> Bool {
+        lock.lock()
+        let ownedPID = pid
+        let alreadySuspended = suspended
+        let hasLease = lease != nil
+        lock.unlock()
+        guard ownedPID > 0, hasLease else { return false }
+
+        let result: TerminalPTYProcessRuntime.ChildSuspensionResult
+        if alreadySuspended {
+            result = TerminalPTYProcessRuntime.ownsStoppedChild(pid: ownedPID)
+                ? .suspended
+                : .failed
+        } else {
+            result = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    continuation.resume(
+                        returning: TerminalPTYProcessRuntime.suspendOwnedLiveChild(pid: ownedPID)
+                    )
+                }
+            }
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+        guard pid == ownedPID else { return false }
+        switch result {
+        case .suspended:
+            suspended = true
+            return true
+        case .ownershipConsumed:
             pid = -1
             return false
         case .failed:

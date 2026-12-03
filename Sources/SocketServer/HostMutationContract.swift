@@ -883,8 +883,46 @@ public enum HostMutationContract {
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return encoder
     }()
+    /// Hashing runs here, not on the caller's actor: the dispatcher is
+    /// `@MainActor` and a large params payload (attachment base64, patch) must
+    /// not encode and SHA-256 on the main thread. One serial queue keeps the
+    /// shared encoder safe and the digest bytes unchanged.
+    private static let paramsHashQueue = DispatchQueue(
+        label: "io.remotecode.host-mutation-params-hash",
+        qos: .userInitiated
+    )
+    /// Test probe: proves the digest was computed off the caller's actor.
+    /// The closure pointer is read on `paramsHashQueue` and written by tests on
+    /// another thread, so both sides go through the lock.
+    private static let paramsHashProbeLock = NSLock()
+    nonisolated(unsafe) private static var paramsHashProbeStorage: (() -> Void)?
+    public static var paramsHashWillRunForTesting: (() -> Void)? {
+        get {
+            paramsHashProbeLock.lock(); defer { paramsHashProbeLock.unlock() }
+            return paramsHashProbeStorage
+        }
+        set {
+            paramsHashProbeLock.lock()
+            paramsHashProbeStorage = newValue
+            paramsHashProbeLock.unlock()
+        }
+    }
 
     public static func paramsHash(
+        method: String,
+        _ params: [String: JSONValue]
+    ) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            paramsHashQueue.async {
+                paramsHashWillRunForTesting?()
+                continuation.resume(with: Result { try paramsHashSync(method: method, params) })
+            }
+        }
+    }
+
+    /// Byte-identical digest contract: `rc-command-v1`, method, then the
+    /// sorted-key, unescaped-slash encoding of the business params.
+    static func paramsHashSync(
         method: String,
         _ params: [String: JSONValue]
     ) throws -> String {
@@ -1006,12 +1044,25 @@ extension CommandReceiptStateRouting {
     public var commandReceiptOffMainWriter: (any CommandReceiptOffMainWriting)? { nil }
 }
 
+/// Resolves the repository key that serializes git mutations.
+///
+/// Worktrees and subdirectories of one repository share the same
+/// git common dir, so they must share one mutation tail; a workspace
+/// outside git falls back to its own id.
+@MainActor
+public protocol GitMutationRepositoryRouting {
+    func gitMutationRepositoryKey(workspace: WorkspaceID) async -> String
+}
+
 /// Durable receipt store that is safe to use off MainActor (C6).
 ///
 /// `claim` and `commit` resume when their transaction has landed.
-/// `finalizeTransaction` only builds the receipt + event transaction; the
-/// caller hands it to `EventBus.enqueuePersistedCommit`, which runs it exactly
-/// once on the delivery lane with the reserved sequence floor.
+/// `deferredFinalizeTransaction` returns the commit closure that encodes the
+/// result and event payloads and builds the receipt + event transaction. The
+/// caller hands that closure and the event intents to
+/// `EventBus.enqueuePersistedCommit(reserving:)` in the same synchronous step
+/// as the mutation effect: the bus reserves the sequence range there, then runs
+/// the encode and SQLite on the persistence-order queue.
 public protocol CommandReceiptOffMainWriting: Sendable {
     func claim(
         method: String,
@@ -1026,7 +1077,25 @@ public protocol CommandReceiptOffMainWriting: Sendable {
         paramsHash: String,
         result: JSONValue
     ) async throws
-    func finalizeTransaction(
+    /// Receipt status polled by clients. Async so the SQLite lookup runs on the
+    /// receipt queue instead of blocking the dispatcher's MainActor, and so it
+    /// stays ordered behind any earlier claim/commit on that same queue.
+    func status(
+        method: String,
+        clientRequestId: String,
+        ownerFingerprint: String
+    ) async throws -> CommandReceiptStatusResult
+    /// Durable receipt for a replayed legacy mutation. Async so the SQLite
+    /// read runs on the receipt queue instead of blocking the dispatcher's
+    /// MainActor, and so it stays ordered behind any earlier claim/commit on
+    /// that same queue.
+    func receipt(method: String, clientRequestId: String) async -> JSONValue?
+    /// Commit closure for the receipt and its events. Encoding and SQLite run
+    /// when the closure is invoked on the persistence-order queue; callers must
+    /// hand it to `EventBus.enqueuePersistedCommit(reserving:_:)` together with
+    /// the event intents and without an intervening suspension, or a later
+    /// publish can reserve a lower sequence.
+    func deferredFinalizeTransaction(
         method: String,
         clientRequestId: String,
         ownerFingerprint: String,

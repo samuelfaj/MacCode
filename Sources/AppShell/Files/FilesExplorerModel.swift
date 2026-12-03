@@ -181,6 +181,8 @@ extension FilesViewModel {
     /// Re-list loaded directories without losing expansion or selection. `directories` limits the
     /// refresh to those paths (and the root); nil refreshes everything loaded.
     func refreshTree(directories: Set<String>? = nil) {
+        // Invalidate any in-flight off-main pass: this synchronous read is newer.
+        treeRefreshGeneration &+= 1
         let loaded = Set(treeStore.cachedDirectoryPaths)
         let targets = directories.map { $0.intersection(loaded) } ?? loaded
         for path in targets {
@@ -200,6 +202,95 @@ extension FilesViewModel {
         if alive != expandedPaths { expandedPaths = alive }
         treeRevision &+= 1
         refreshGitStatus()
+    }
+
+    /// FSEvents arrive in bursts — one agent save can report hundreds of paths.
+    /// Coalesce them so a burst costs one listing pass instead of one per event.
+    func explorerDidObserveChanges(_ dirs: Set<String>) {
+        guard !dirs.isEmpty else { return }
+        pendingWatcherDirs.formUnion(dirs)
+        watcherRefreshTimer?.invalidate()
+        watcherRefreshTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.flushWatcherRefresh() }
+        }
+    }
+
+    func flushWatcherRefresh() {
+        watcherRefreshTimer = nil
+        let dirs = pendingWatcherDirs
+        pendingWatcherDirs = []
+        guard !dirs.isEmpty else { return }
+        refreshTreeOffMain(directories: dirs)
+    }
+
+    /// Latest-wins watcher refresh. Directory listings run off the MainActor in
+    /// bounded parallel batches; the cache is only touched if no newer pass
+    /// started while they were in flight.
+    func refreshTreeOffMain(directories: Set<String>) {
+        guard let router else { return }
+        let loaded = Set(treeStore.cachedDirectoryPaths)
+        let targets = directories.intersection(loaded)
+        let refreshCurrentDirectory = directories.contains(currentDirectory)
+        let expanded = expandedPaths
+        let workspace = workspaceID
+        let rootPath = root
+        let currentDirectoryPath = currentDirectory
+        treeRefreshGeneration &+= 1
+        let generation = treeRefreshGeneration
+        // Single-flight: cancel the previous pass so a burst of watcher events
+        // cannot pile slow listings on top of each other.
+        treeRefreshTask?.cancel()
+        treeRefreshTask = Task { @MainActor [weak self] in
+            var listings: [String: JSONValue?] = [:]
+            var pending = targets
+            if refreshCurrentDirectory { pending.insert(currentDirectoryPath) }
+            let pendingPaths = Array(pending)
+            var index = 0
+            while index < pendingPaths.count {
+                if Task.isCancelled { return }
+                let chunk = Array(pendingPaths[index..<min(index + 8, pendingPaths.count)])
+                index += 8
+                let batch = await withTaskGroup(of: (String, JSONValue?).self) { group in
+                    for path in chunk {
+                        group.addTask {
+                            (path, try? await router.fsWorkspaceListOffMain(workspace: workspace, path: path))
+                        }
+                    }
+                    var results: [(String, JSONValue?)] = []
+                    for await result in group { results.append(result) }
+                    return results
+                }
+                for (path, value) in batch { listings[path] = value }
+            }
+            if Task.isCancelled { return }
+            let alive = await Task.detached(priority: .utility) {
+                expanded.filter { path in
+                    FileManager.default.fileExists(atPath: (rootPath as NSString).appendingPathComponent(path))
+                }
+            }.value
+            guard let self, !Task.isCancelled,
+                  generation == self.treeRefreshGeneration,
+                  self.currentDirectory == currentDirectoryPath else { return }
+            for (path, value) in listings {
+                guard let value else {
+                    self.treeStore.invalidate(path: path)
+                    continue
+                }
+                let items = self.mapEntries(value)
+                self.treeStore.setCachedChildren(items, for: path)
+                if path == currentDirectoryPath && refreshCurrentDirectory {
+                    self.entries = items
+                    self.treeStore.replaceRoots(items)
+                }
+            }
+            // Drop expansion only for folders the snapshot saw disappear; folders
+            // the user expanded while the pass was in flight stay expanded.
+            let dead = expanded.subtracting(alive)
+            let nextExpanded = self.expandedPaths.subtracting(dead)
+            if nextExpanded != self.expandedPaths { self.expandedPaths = nextExpanded }
+            self.treeRevision &+= 1
+            self.refreshGitStatus()
+        }
     }
 
     func scheduleExpansionPersist() {
@@ -242,7 +333,7 @@ extension FilesViewModel {
                 if dirs == [".git"] {
                     self.refreshGitStatus()
                 } else {
-                    self.refreshTree(directories: dirs.subtracting([".git"]))
+                    self.explorerDidObserveChanges(dirs.subtracting([".git"]))
                 }
             }
         }

@@ -3,6 +3,7 @@ import CoreModel
 import Persistence
 import SocketServer
 import Surfaces
+import AgentRuntime
 
 /// FilesSurfaceRouting adapter that points FilesViewModel at a bot home.
 /// Does not register a workspace, so fsWorkspace* cannot edit the advertised cwd.
@@ -47,6 +48,17 @@ final class BotHomeFilesRouter: FilesSurfaceRouting {
         return locksBotHomeProjections ? Self.lockProjections(listed) : listed
     }
 
+    /// The bot-home watcher refresh must not list directories on the MainActor;
+    /// the protocol default would fall back to the synchronous listing.
+    func fsWorkspaceListOffMain(workspace: WorkspaceID, path: String?) async throws -> JSONValue {
+        let root = self.root
+        let locksProjections = self.locksBotHomeProjections
+        let listed = try await ProviderCLIProbe.runOffCooperativePool {
+            Result { try WorkspaceFileService().list(root: root, path: path) }
+        }.get()
+        return locksProjections ? Self.lockProjections(listed) : listed
+    }
+
     func filesStateUpdate(
         surface: SurfaceID,
         patch: [String: JSONValue],
@@ -78,8 +90,8 @@ final class BotHomeFilesRouter: FilesSurfaceRouting {
         return locksBotHomeProjections ? Self.lockReadProjection(read, path: path) : read
     }
 
-    func filesEditSave(sessionID: String) throws -> JSONValue {
-        let result = try FileEditSessionStore.shared.save(sessionID: sessionID)
+    func filesEditSave(sessionID: String) async throws -> JSONValue {
+        let result = try await FileEditSessionStore.shared.save(sessionID: sessionID)
         if let body = result.objectValue,
            let path = body["path"]?.stringValue,
            let content = body["content"]?.stringValue {
@@ -92,11 +104,11 @@ final class BotHomeFilesRouter: FilesSurfaceRouting {
         try FileEditSessionStore.shared.discard(sessionID: sessionID)
     }
 
-    func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) throws -> JSONValue {
+    func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) async throws -> JSONValue {
         try files.createFile(root: root, path: path, content: content)
     }
 
-    func fsWorkspaceCreateDirectory(workspace: WorkspaceID, path: String) throws -> JSONValue {
+    func fsWorkspaceCreateDirectory(workspace: WorkspaceID, path: String) async throws -> JSONValue {
         try files.createDirectory(root: root, path: path)
     }
 
@@ -104,7 +116,7 @@ final class BotHomeFilesRouter: FilesSurfaceRouting {
         workspace: WorkspaceID,
         sourcePath: String,
         destinationDirectoryPath: String
-    ) throws -> JSONValue {
+    ) async throws -> JSONValue {
         try files.moveItem(
             root: root,
             sourcePath: sourcePath,
@@ -112,7 +124,7 @@ final class BotHomeFilesRouter: FilesSurfaceRouting {
         )
     }
 
-    func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) throws -> JSONValue {
+    func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) async throws -> JSONValue {
         try files.rename(root: root, path: path, newName: newName)
     }
 

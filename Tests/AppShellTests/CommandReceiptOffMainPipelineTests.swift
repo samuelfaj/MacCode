@@ -134,6 +134,61 @@ final class CommandReceiptOffMainPipelineTests: XCTestCase {
             "durable rows are written in sequence order")
     }
 
+    /// WHY: the receipt event and its sequence must be reserved in the same
+    /// synchronous step as the effect. When finalization is prepared off-main,
+    /// a publish that runs while the encode is in flight gets a lower sequence
+    /// than the receipt, so a client applying events in sequence order applies
+    /// the effect's event before the state it followed.
+    func test_publishWhileFinalizeEncodeIsInFlightKeepsReceiptEffectOrder() async throws {
+        let fixture = try make()
+        let writer = CommandReceiptOffMainWriter(repo: fixture.context.commandReceiptRepo)
+        fixture.router.commandReceiptOffMainWriterOverrideForTesting = writer
+
+        let encodeStarted = expectation(description: "finalize encode started")
+        let releaseEncode = DispatchSemaphore(value: 0)
+        let firstEncode = Flag()
+        writer.encodeProbe.setHooks(before: {
+            guard !firstEncode.isSet else { return }
+            firstEncode.set()
+            encodeStarted.fulfill()
+            _ = releaseEncode.wait(timeout: .now() + 5)
+        })
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.2) {
+            releaseEncode.signal()
+        }
+
+        let mutation = Task { @MainActor in
+            await self.rename(fixture, requestId: "order-vs-publish", to: "Ordered")
+        }
+        await fulfillment(of: [encodeStarted], timeout: 5)
+
+        // MainActor is free while the finalize encode runs: this publish must
+        // return without waiting for the mutation's JSON work, and still sort
+        // after the receipt's event.
+        let publishBegin = Date()
+        EventBus.shared.publish(kind: .workspaceUpdated, payload: .object([
+            "marker": .string("after-effect"),
+        ]))
+        let publishSeconds = Date().timeIntervalSince(publishBegin)
+        let afterPublish = EventBus.shared.currentSeq
+        XCTAssertLessThan(
+            publishSeconds,
+            0.1,
+            "a publish must not block on the finalize encode that is still in flight"
+        )
+        XCTAssertFalse(writer.encodeProbe.ranOnMainThread, "the receipt encode must run off MainActor")
+
+        let response = await mutation.value
+        XCTAssertNil(response.error, "\(String(describing: response.error))")
+        let receiptSeqs = try receiptEventRows(fixture, "order-vs-publish").map(\.seq)
+        XCTAssertEqual(receiptSeqs.count, 1)
+        XCTAssertLessThan(
+            receiptSeqs[0],
+            afterPublish,
+            "a publish made after the effect must sort after the receipt's event"
+        )
+    }
+
     func test_rapidRenamesAToB_lastDeliveredEventMatchesHostState() async throws {
         let fixture = try make()
         let recorder = EventRecorder(kind: "workspace.renamed")

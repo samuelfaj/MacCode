@@ -1252,6 +1252,181 @@ final class AttachmentUploadV3Tests: XCTestCase {
         )
     }
 
+    // MARK: - Lock scope
+
+    func test_slowProtectedChunkWriteDoesNotBlockOtherChunkAuthorization()
+        throws
+    {
+        // WHY: decrypt + v2 chunk fsync used to run under the v3 root lock, so
+        // a granted capability for another device waited for it.
+        let hook = AttachmentUploadV2SlowDurabilityHook()
+        let hookedPlaintext = AttachmentUploadV2Store(
+            root: plaintextStore.root,
+            attachmentStore: AgentAttachmentStore(
+                root: root.appendingPathComponent(
+                    "attachments",
+                    isDirectory: true
+                )
+            ),
+            durabilityHook: { try hook.handle($0) }
+        )
+        let slowStore = AttachmentUploadV3Store(
+            root: store.root,
+            plaintextStore: hookedPlaintext
+        )
+        let slowId = UUID().uuidString.lowercased()
+        let slowVector = try makeVector(
+            uploadId: slowId,
+            plaintext: Data(repeating: 0x41, count: 1)
+        )
+        _ = try slowStore.prepare(
+            uploadId: slowId,
+            authorizedOwnerFingerprint: owner,
+            request: slowVector.request
+        )
+        let slowAuthorization = try slowStore.authorizeChunk(
+            uploadId: slowId,
+            chunkIndex: 0,
+            capabilityBase64URL: base64URL(slowVector.capability),
+            sealedSHA256: sha256Hex(slowVector.sealed),
+            sealedBytes: slowVector.sealed.count,
+            idempotencyKey: AttachmentUploadV3Store.idempotencyKey(
+                uploadId: slowId,
+                chunkIndex: 0,
+                sealedSHA256: sha256Hex(slowVector.sealed)
+            ),
+            ownerIsActive: { _ in true }
+        )
+        let otherId = UUID().uuidString.lowercased()
+        let otherVector = try makeVector(
+            uploadId: otherId,
+            plaintext: Data("authorize-target".utf8)
+        )
+        _ = try store.prepare(
+            uploadId: otherId,
+            authorizedOwnerFingerprint: owner,
+            request: otherVector.request
+        )
+
+        hook.arm(kind: .chunk, point: .beforeFileSync, delay: 2)
+        let finished = expectation(description: "slow protected chunk")
+        DispatchQueue.global().async {
+            _ = try? slowStore.putProtectedChunk(
+                authorization: slowAuthorization,
+                sealedData: slowVector.sealed,
+                ownerIsActive: { _ in true }
+            )
+            finished.fulfill()
+        }
+        XCTAssertTrue(hook.waitUntilStarted(timeout: 5))
+
+        let started = Date()
+        _ = try store.authorizeChunk(
+            uploadId: otherId,
+            chunkIndex: 0,
+            capabilityBase64URL: base64URL(otherVector.capability),
+            sealedSHA256: sha256Hex(otherVector.sealed),
+            sealedBytes: otherVector.sealed.count,
+            idempotencyKey: AttachmentUploadV3Store.idempotencyKey(
+                uploadId: otherId,
+                chunkIndex: 0,
+                sealedSHA256: sha256Hex(otherVector.sealed)
+            ),
+            ownerIsActive: { _ in true }
+        )
+        let elapsed = Date().timeIntervalSince(started)
+
+        XCTAssertLessThan(
+            elapsed,
+            1,
+            "an in-flight protected chunk held the v3 root lock for \(elapsed)s"
+        )
+        wait(for: [finished], timeout: 10)
+    }
+
+    func test_prepareSweepDoesNotBlockChunkAuthorizationOnTheSameRoot()
+        throws
+    {
+        // WHY: the bounded orphan sweep runs up to 128 v2 status reads; it used
+        // to hold the v3 root lock for the whole sweep, stalling every other
+        // device's authorize/PUT/status.
+        let targetId = UUID().uuidString.lowercased()
+        let targetVector = try makeVector(
+            uploadId: targetId,
+            plaintext: Data("sweep-target".utf8)
+        )
+        _ = try store.prepare(
+            uploadId: targetId,
+            authorizedOwnerFingerprint: owner,
+            request: targetVector.request
+        )
+        // Only the sweep's v2 status read of the target blocks; this device's
+        // own prepare/begin must stay fast so the measurement isolates the
+        // sweep's lock scope.
+        let slowFileManager = SlowPathFileManager()
+        slowFileManager.arm(marker: targetId, delay: 2)
+        let slowPlaintextStore = AttachmentUploadV2Store(
+            root: plaintextStore.root,
+            attachmentStore: AgentAttachmentStore(
+                root: root.appendingPathComponent(
+                    "attachments",
+                    isDirectory: true
+                )
+            ),
+            fileManager: slowFileManager
+        )
+        let slowStore = AttachmentUploadV3Store(
+            root: store.root,
+            plaintextStore: slowPlaintextStore
+        )
+        let prepareId = UUID().uuidString.lowercased()
+        let prepareVector = try makeVector(
+            uploadId: prepareId,
+            plaintext: Data("sweep-trigger".utf8)
+        )
+        // Pre-create the idempotent upload so the repeated prepare skips the
+        // global budget scan (which also reads the target manifest) and only
+        // the sweep touches the slow path.
+        _ = try store.prepare(
+            uploadId: prepareId,
+            authorizedOwnerFingerprint: owner,
+            request: prepareVector.request
+        )
+        let finished = expectation(description: "slow prepare sweep")
+        DispatchQueue.global().async {
+            _ = try? slowStore.prepare(
+                uploadId: prepareId,
+                authorizedOwnerFingerprint: self.owner,
+                request: prepareVector.request
+            )
+            finished.fulfill()
+        }
+        XCTAssertTrue(slowFileManager.waitUntilStarted(timeout: 5))
+
+        let started = Date()
+        _ = try store.authorizeChunk(
+            uploadId: targetId,
+            chunkIndex: 0,
+            capabilityBase64URL: base64URL(targetVector.capability),
+            sealedSHA256: sha256Hex(targetVector.sealed),
+            sealedBytes: targetVector.sealed.count,
+            idempotencyKey: AttachmentUploadV3Store.idempotencyKey(
+                uploadId: targetId,
+                chunkIndex: 0,
+                sealedSHA256: sha256Hex(targetVector.sealed)
+            ),
+            ownerIsActive: { _ in true }
+        )
+        let elapsed = Date().timeIntervalSince(started)
+
+        XCTAssertLessThan(
+            elapsed,
+            1,
+            "prepare held the v3 root lock during its sweep for \(elapsed)s"
+        )
+        wait(for: [finished], timeout: 10)
+    }
+
     private func makeVector(
         uploadId: String,
         plaintext: Data,
@@ -1406,5 +1581,88 @@ final class AttachmentUploadV3Tests: XCTestCase {
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
+    }
+}
+
+private final class AttachmentUploadV2SlowDurabilityHook: @unchecked Sendable {
+    private let lock = NSLock()
+    private var targetKind: AttachmentUploadV2DurabilityKind?
+    private var targetPoint: AttachmentUploadV2DurabilityPoint?
+    private var delay: TimeInterval = 0
+    private var started = false
+
+    func arm(
+        kind: AttachmentUploadV2DurabilityKind,
+        point: AttachmentUploadV2DurabilityPoint,
+        delay: TimeInterval
+    ) {
+        lock.lock()
+        targetKind = kind
+        targetPoint = point
+        self.delay = delay
+        started = false
+        lock.unlock()
+    }
+
+    func handle(_ event: AttachmentUploadV2DurabilityEvent) throws {
+        lock.lock()
+        let matches = event.kind == targetKind && event.point == targetPoint
+        if matches { started = true }
+        let delay = self.delay
+        lock.unlock()
+        if matches, delay > 0 {
+            Thread.sleep(forTimeInterval: delay)
+        }
+    }
+
+    func waitUntilStarted(timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            lock.lock()
+            let value = started
+            lock.unlock()
+            if value { return true }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        return false
+    }
+}
+
+private final class SlowPathFileManager: FileManager, @unchecked Sendable {
+    private let stateLock = NSLock()
+    private var marker: String?
+    private var delay: TimeInterval = 0
+    private var started = false
+
+    func arm(marker: String, delay: TimeInterval) {
+        stateLock.lock()
+        self.marker = marker
+        self.delay = delay
+        started = false
+        stateLock.unlock()
+    }
+
+    override func fileExists(atPath path: String) -> Bool {
+        stateLock.lock()
+        let shouldSleep = marker.map(path.contains) == true && !started
+        if shouldSleep { started = true }
+        let delay = self.delay
+        stateLock.unlock()
+        if shouldSleep, delay > 0 {
+            Thread.sleep(forTimeInterval: delay)
+        }
+        return super.fileExists(atPath: path)
+    }
+
+    func waitUntilStarted(timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            stateLock.lock()
+            let value = started
+            stateLock.unlock()
+            if value { return true }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        return false
     }
 }

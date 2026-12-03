@@ -7,7 +7,13 @@ import RemoteCodeTreaty
 /// `events.subscribe` notifications can be pushed back over the same
 /// socket as line-delimited frames.
 public final class EventBus: @unchecked Sendable {
-    public static let shared = EventBus()
+    /// The process-wide bus runs subscriber callbacks off the delivery lane for
+    /// subscribers that opt into async fan-out (network transports whose
+    /// handlers encode and queue frames). Every other subscriber is called
+    /// inline, so replay and live delivery stay observable on return from
+    /// `publish`/`subscribe`. Instances built without the flag deliver
+    /// everything inline.
+    public static let shared = EventBus(asynchronousFanout: true)
 
     /// Posted on the main queue after a new live subscriber is installed so
     /// AppShell can re-emit sticky glanceable state (the account usage digest) to
@@ -129,6 +135,46 @@ public final class EventBus: @unchecked Sendable {
     private let snapshotBarrierLock = NSLock()
     private let deliveryQueue = DispatchQueue(label: "com.remotecode.eventbus.delivery")
     private let deliveryQueueKey = DispatchSpecificKey<UInt8>()
+    /// Callbacks of subscribers that opted into async fan-out run here, in the
+    /// sequence order the delivery lane reserved them. Publishers never wait
+    /// for this lane; inline subscribers run on the delivery lane instead.
+    private let fanoutQueue = DispatchQueue(
+        label: "com.remotecode.eventbus.fanout",
+        qos: .userInitiated
+    )
+    private let fanoutQueueKey = DispatchSpecificKey<UInt8>()
+    private let asynchronousFanout: Bool
+    /// Cap on fan-out batches retained behind a slow subscriber. Past it a
+    /// publisher waits for the backlog to drain instead of letting the queue
+    /// (and the payloads it retains) grow without bound. The main thread never
+    /// waits: it schedules the drain and relies on the byte cap below.
+    private let maxPendingFanoutBatches: Int
+    /// Hard cap on payload bytes retained by queued fan-out batches. A batch
+    /// that would exceed it while work is already pending is shed (the event
+    /// stays in the ring and event log) so a slow subscriber cannot pin
+    /// gigabytes of drafts or patches.
+    private let maxPendingFanoutBytes: Int
+    private let pendingFanoutLock = NSLock()
+    private var pendingFanoutBatches = 0
+    private var pendingFanoutBytes = 0
+    private var shedFanoutBatches = 0
+    private var fanoutDrainScheduled = false
+    /// Cooperative drains of an over-cap fan-out backlog. Used when a
+    /// publisher runs on the main thread: it must not wait for a subscriber.
+    private let fanoutDrainQueue = DispatchQueue(
+        label: "com.remotecode.eventbus.fanout-drain",
+        qos: .utility
+    )
+    /// Runs a persisted-commit transaction. Event-log writes use the same
+    /// serial queue so a receipt's durable rows stay in sequence order.
+    private let persistedCommitQueue = DispatchQueue(
+        label: "com.remotecode.eventbus.persisted-commit",
+        qos: .userInitiated
+    )
+    private var persistenceOrderExecutor: ((@escaping @Sendable () -> Void) -> Void)?
+    /// Replay gates for subscriptions whose backlog is being streamed off the
+    /// delivery lane; live events wait in the gate until replay finishes.
+    private var replayGates: [UUID: SubscriptionReplayGate] = [:]
     private var lastSeq: Int64 = 0
     private var domainRevisions = ConnectionDomainRevisions(
         shell: 0, surfaces: 0, agentThreads: 0, browser: 0, files: 0
@@ -188,11 +234,108 @@ public final class EventBus: @unchecked Sendable {
             RemoteCodeEventKind.agentActivityChanged.rawValue,
         ])
     private struct Subscriber {
+        let id: UUID
         var filter: EventStreamFilter
+        /// Network transport subscribers opt in: their handlers encode and
+        /// queue frames, so a publisher must not wait for them. Every other
+        /// subscriber is called inline on the delivery lane, before the
+        /// publishing call returns.
+        let asynchronous: Bool
         /// Called with the seq of an event this subscriber's filter dropped,
         /// so per-connection gap detection can account for the hole.
         let onFilteredEvent: (Int64) -> Void
         let handler: (Event) -> Void
+    }
+
+    /// Ordered hold for a new subscription whose backlog is replayed off the
+    /// delivery lane: live items the lane fans out meanwhile are buffered and
+    /// released after the replayed backlog, so the client always sees replay
+    /// before live and never twice.
+    final class SubscriptionReplayGate: @unchecked Sendable {
+        enum Item {
+            case event(Event)
+            case filtered(Int64)
+        }
+
+        /// Replayed events per fan-out slice. Cancellation is re-checked between
+        /// slices, so an unsubscribed connection stops streaming its old backlog
+        /// and the replay never builds a full mapped copy of it.
+        static let replaySliceSize = 64
+
+        private let lock = NSLock()
+        private var buffered: [Item] = []
+        private var live = false
+        private var cancelled = false
+        private let deliver: ([Item]) -> Void
+
+        init(handler: @escaping (Event) -> Void, onFilteredEvent: @escaping (Int64) -> Void) {
+            deliver = { items in
+                for item in items {
+                    switch item {
+                    case .event(let event): handler(event)
+                    case .filtered(let sequence): onFilteredEvent(sequence)
+                    }
+                }
+            }
+        }
+
+        /// Called by the delivery lane for an event or filtered hole that the
+        /// installed subscriber sees while its backlog is still replaying.
+        func receive(_ item: Item) {
+            lock.lock()
+            if live {
+                lock.unlock()
+                deliver([item])
+                return
+            }
+            guard !cancelled else {
+                lock.unlock()
+                return
+            }
+            buffered.append(item)
+            lock.unlock()
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            buffered.removeAll()
+            lock.unlock()
+        }
+
+        /// Delivers one replayed slice unless the subscription was cancelled.
+        /// Runs on the fan-out lane, so each handler call stays serialized with
+        /// live fan-out and with any other replay for this bus.
+        func deliverReplaySlice(_ items: [Item]) {
+            lock.lock()
+            let stopped = cancelled
+            if stopped { buffered.removeAll() }
+            lock.unlock()
+            guard !stopped else { return }
+            deliver(items)
+        }
+
+        /// Delivers the live items buffered during the replay, then switches to
+        /// direct delivery.
+        func finishReplay() {
+            while true {
+                lock.lock()
+                if cancelled {
+                    buffered.removeAll()
+                    lock.unlock()
+                    return
+                }
+                if buffered.isEmpty {
+                    live = true
+                    lock.unlock()
+                    return
+                }
+                let batch = buffered
+                buffered.removeAll()
+                lock.unlock()
+                deliver(batch)
+            }
+        }
     }
 
     // MARK: C8 durable replay state (all guarded by `lock`)
@@ -243,6 +386,9 @@ public final class EventBus: @unchecked Sendable {
 #if DEBUG
     /// Test seam: increments only when `encodedData(for:)` actually encodes.
     private(set) var encodeCountForTesting = 0
+    /// Test seam: runs once inside the next payload byte walk of this bus, so a
+    /// concurrent publish on another bus cannot consume it.
+    var sizeWalkProbeForTesting: (() -> Void)?
 #endif
 
     // QA-002: injectable clock so event timestamps (ts field) are deterministic
@@ -310,16 +456,26 @@ public final class EventBus: @unchecked Sendable {
     /// otherwise evict the required prefix between baselineRequired and
     /// events.recent, forcing an endless full-snapshot loop under host churn.
     public static let defaultRecentByteLimit = 2 * 1_024 * 1_024
+    /// Payload bytes allowed in queued fan-out work. A receipt payload can be
+    /// several MB, so the batch count alone does not bound retained memory.
+    public static let defaultPendingFanoutByteLimit = 16 * 1_024 * 1_024
 
     public init(
         recentLimit: Int = EventBus.defaultRecentLimit,
         recentByteLimit: Int = EventBus.defaultRecentByteLimit,
-        clock: @escaping @Sendable () -> Date = { Date() }
+        clock: @escaping @Sendable () -> Date = { Date() },
+        asynchronousFanout: Bool = false,
+        maxPendingFanoutBatches: Int = 256,
+        maxPendingFanoutBytes: Int = EventBus.defaultPendingFanoutByteLimit
     ) {
         self.recentLimit = max(0, recentLimit)
         self.recentByteLimit = max(0, recentByteLimit)
         self.clock = clock
+        self.asynchronousFanout = asynchronousFanout
+        self.maxPendingFanoutBatches = max(1, maxPendingFanoutBatches)
+        self.maxPendingFanoutBytes = max(1, maxPendingFanoutBytes)
         deliveryQueue.setSpecific(key: deliveryQueueKey, value: 1)
+        fanoutQueue.setSpecific(key: fanoutQueueKey, value: 1)
     }
 
     /// QA-002: inject a fixed or advancing clock so event timestamps are
@@ -355,9 +511,10 @@ public final class EventBus: @unchecked Sendable {
                     publishRawSerialized(kind: kind.rawValue, payload: payload)
                 }
             } else {
-                _ = deliveryQueue.sync {
+                let published = deliveryQueue.sync {
                     publishRawSerialized(kind: kind.rawValue, payload: payload)
                 }
+                if published.waitForFanout { applyFanoutBackpressure() }
             }
             return nil
 #else
@@ -381,13 +538,50 @@ public final class EventBus: @unchecked Sendable {
                 )
             }
         }
+        // The ring byte cost walks the whole payload. Compute it here, off the
+        // delivery lane and outside the state lock, so a large event (files.edit
+        // draft text, agent diff) cannot stall subscribe/recentEvents readers.
+        // Only events the ring keeps are walked: a kind it replaces with a
+        // stand-in (`surface.output`) is accounted at the stand-in's size, and a
+        // per-scalar walk of terminal output on the publisher's thread is waste.
+        let payloadBytes = retainsPayloadInRing(kind: kind.rawValue, payload: objectPayload)
+            ? payloadByteWalk(.object(objectPayload))
+            : nil
         if DispatchQueue.getSpecific(key: deliveryQueueKey) != nil {
             deliveryQueue.async { [self] in
-                publishSerialized(kind: kind, payload: objectPayload)
+                publishSerialized(kind: kind, payload: objectPayload, payloadBytes: payloadBytes)
             }
             return nil
         }
-        return deliveryQueue.sync { publishSerialized(kind: kind, payload: objectPayload) }
+        let published = deliveryQueue.sync {
+            publishSerialized(kind: kind, payload: objectPayload, payloadBytes: payloadBytes)
+        }
+        if published.waitForFanout { applyFanoutBackpressure() }
+        return published.seq
+    }
+
+    /// True when the ring keeps this event's payload, so its exact byte cost is
+    /// worth walking. Evaluated before the sequence is reserved: the predicate
+    /// sees a synthetic event (seq 0), and a predicate that answered `false` for
+    /// an event the ring then keeps only costs a walk under the lock in
+    /// `retainRecent`, never a wrong retained size.
+    private func retainsPayloadInRing(kind: String, payload: [String: JSONValue]) -> Bool {
+        lock.lock()
+        let predicate = shouldRetainRecentEvent
+        lock.unlock()
+        guard let predicate else { return true }
+        return predicate(Event(seq: 0, kind: kind, payload: .object(payload), ts: 0))
+    }
+
+    private func payloadByteWalk(_ value: JSONValue) -> Int {
+#if DEBUG
+        lock.lock()
+        let probe = sizeWalkProbeForTesting
+        sizeWalkProbeForTesting = nil
+        lock.unlock()
+        probe?()
+#endif
+        return Self.jsonValueByteCount(value)
     }
 
 #if DEBUG
@@ -397,7 +591,8 @@ public final class EventBus: @unchecked Sendable {
         if DispatchQueue.getSpecific(key: deliveryQueueKey) != nil {
             deliveryQueue.async { [self] in publishRawSerialized(kind: kind, payload: payload) }
         } else {
-            _ = deliveryQueue.sync { publishRawSerialized(kind: kind, payload: payload) }
+            let published = deliveryQueue.sync { publishRawSerialized(kind: kind, payload: payload) }
+            if published.waitForFanout { applyFanoutBackpressure() }
         }
     }
 #endif
@@ -418,9 +613,23 @@ public final class EventBus: @unchecked Sendable {
         _ commit: (Int64) throws -> [Event]
     ) throws -> [Event] {
         precondition(DispatchQueue.getSpecific(key: deliveryQueueKey) == nil)
-        return try deliveryQueue.sync {
-            try performPersistedCommitOnDeliveryQueue(commit)
+        guard asynchronousFanout else {
+            return try deliveryQueue.sync {
+                try performPersistedCommitOnDeliveryQueue(commit)
+            }
         }
+        // Fanout runs off the delivery lane; wait for it here so the caller
+        // still returns with its events delivered, without blocking publishers.
+        let done = DispatchSemaphore(value: 0)
+        var outcome: Result<[Event], Error>!
+        _ = try deliveryQueue.sync {
+            try performPersistedCommitOnDeliveryQueue(commit) { result in
+                outcome = result
+                done.signal()
+            }
+        }
+        done.wait()
+        return try outcome.get()
     }
 
     /// Completion token for one `enqueuePersistedCommit` batch. It resolves
@@ -461,9 +670,10 @@ public final class EventBus: @unchecked Sendable {
     /// C6: the same receipt commit as `commitPersistedEvents`, without blocking
     /// the caller. The commit is queued on the delivery lane before this
     /// returns, so a publish the caller makes afterwards still gets a later
-    /// sequence (sequence order keeps matching effect order); the fence, the
-    /// SQLite transaction and fanout then run on the delivery lane at
-    /// `.userInitiated`. Await the ticket for the outcome.
+    /// sequence (sequence order keeps matching effect order); the fence and the
+    /// SQLite transaction then run on the delivery lane at `.userInitiated`,
+    /// and the committed events fan out on the fan-out lane. The ticket resolves
+    /// after that fan-out.
     public func enqueuePersistedCommit(
         _ commit: @escaping @Sendable (Int64) throws -> [Event]
     ) -> PersistedCommitTicket {
@@ -474,15 +684,303 @@ public final class EventBus: @unchecked Sendable {
         lock.unlock()
 #endif
         deliveryQueue.async(qos: .userInitiated) { [self] in
-            let result = Result { try performPersistedCommitOnDeliveryQueue(commit) }
+            do {
+                _ = try performPersistedCommitOnDeliveryQueue(commit) { result in
 #if DEBUG
-            lock.lock()
-            pendingPersistedCommitCount -= 1
-            lock.unlock()
+                    self.lock.lock()
+                    self.pendingPersistedCommitCount -= 1
+                    self.lock.unlock()
 #endif
-            ticket.resolve(result)
+                    ticket.resolve(result)
+                }
+            } catch {
+                // The completion above already carried the failure.
+            }
         }
         return ticket
+    }
+
+    /// Reserves the event sequence range and queues the fan-out gate in the same
+    /// synchronous step as the mutation effect, then runs the commit (encode and
+    /// SQLite) on the persistence-order queue. A publish made after the effect
+    /// still gets a later sequence, while the delivery lane is never held for
+    /// the mutation's JSON work.
+    public func enqueuePersistedCommit(
+        reserving intents: [MutationEventIntent],
+        _ commit: @escaping @Sendable (Int64) throws -> [Event]
+    ) -> PersistedCommitTicket {
+        let ticket = PersistedCommitTicket()
+#if DEBUG
+        lock.lock()
+        pendingPersistedCommitCount += 1
+        lock.unlock()
+#endif
+        let reservation = onDeliveryLane { reservePersistedCommit(intents) }
+        let run: @Sendable () -> Void = { [self] in
+            do {
+                let events = try commit(reservation.floor)
+                completePersistedCommit(reservation, events: events, ticket: ticket)
+            } catch {
+                failPersistedCommit(reservation, error: error)
+                resolvePersistedCommitTicket(ticket, result: .failure(error))
+            }
+        }
+        if let executor = persistenceOrderExecutorLocked() {
+            executor(run)
+        } else {
+            persistedCommitQueue.async(execute: run)
+        }
+        return ticket
+    }
+
+    /// Installs the serial queue that also receives event-log writes, so a
+    /// receipt's durable rows are inserted after earlier events and before
+    /// later publishes.
+    public func setPersistenceOrderExecutor(
+        _ executor: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void
+    ) {
+        lock.lock()
+        persistenceOrderExecutor = executor
+        lock.unlock()
+    }
+
+    private func persistenceOrderExecutorLocked() -> ((@escaping @Sendable () -> Void) -> Void)? {
+        lock.lock(); defer { lock.unlock() }
+        return persistenceOrderExecutor
+    }
+
+    private final class PersistedCommitReservation: @unchecked Sendable {
+        let floor: Int64
+        let events: [Event]
+        let subscribers: [Subscriber]
+        let lastReservedSeq: Int64
+        let byteEstimate: Int
+        /// Runs on the fan-out lane after the reserved events are delivered, so
+        /// a caller that awaits the ticket observes the same delivery contract
+        /// as before.
+        private var deliveryCompletion: (() -> Void)?
+        private let condition = NSCondition()
+        private var settled = false
+        private var result: Result<[(event: Event, subscribers: [Subscriber], bytes: Int)], Error>?
+
+        init(
+            floor: Int64,
+            events: [Event],
+            subscribers: [Subscriber],
+            lastReservedSeq: Int64,
+            byteEstimate: Int
+        ) {
+            self.floor = floor
+            self.events = events
+            self.subscribers = subscribers
+            self.lastReservedSeq = lastReservedSeq
+            self.byteEstimate = byteEstimate
+        }
+
+        func resolve(
+            _ deliveries: [(event: Event, subscribers: [Subscriber], bytes: Int)],
+            completion: @escaping () -> Void
+        ) {
+            condition.lock()
+            result = .success(deliveries)
+            deliveryCompletion = completion
+            settled = true
+            condition.broadcast()
+            condition.unlock()
+        }
+
+        func resolveFailure(_ error: Error) {
+            condition.lock()
+            result = .failure(error)
+            settled = true
+            condition.broadcast()
+            condition.unlock()
+        }
+
+        /// Blocks the fan-out lane only for this reservation's position: later
+        /// publishes queued behind it must land after it anyway.
+        func waitUntilReady() -> (
+            deliveries: [(event: Event, subscribers: [Subscriber], bytes: Int)],
+            completion: (() -> Void)?
+        )? {
+            condition.lock()
+            while !settled { condition.wait() }
+            let settledResult = result
+            let completion = deliveryCompletion
+            condition.unlock()
+            guard case .success(let deliveries) = settledResult else { return nil }
+            return (deliveries, completion)
+        }
+    }
+
+    /// Delivery lane: builds the events, reserves their sequences, inserts them
+    /// into the ring in order, and queues the gated fan-out before returning.
+    private func reservePersistedCommit(
+        _ intents: [MutationEventIntent]
+    ) -> PersistedCommitReservation {
+        snapshotBarrierLock.lock()
+        lock.lock()
+        let floor = lastSeq
+        let tracksDurability = persister != nil && durableReplaySourceStorage != nil
+        var events: [Event] = []
+        events.reserveCapacity(intents.count)
+        var invalidateResumeRecord: (() -> Void)?
+        var byteEstimate = 0
+        for intent in intents {
+            lastSeq += 1
+            let event = Event(
+                seq: lastSeq,
+                kind: intent.kind.rawValue,
+                payload: intent.payload,
+                ts: intent.createdAt.timeIntervalSince1970
+            )
+            invalidateResumeRecord = invalidateResumeRecord
+                ?? takeResumeRecordInvalidationLocked(kind: event.kind)
+            domainRevisions = Self.revisions(after: event, current: domainRevisions)
+            advanceSnapshotStateRevisionLocked(after: event)
+            // The exact byte walk happens on the commit queue; a rough size
+            // here keeps a multi-MB draft off the delivery lane while still
+            // bounding the ring.
+            let roughBytes = Self.roughJSONByteCount(event.payload)
+            encodedSizeCache[event.seq] = roughBytes
+            retainRecentOrStandIn(event, knownBytes: roughBytes)
+            if tracksDurability, !Self.liveOnlyStreamEventKinds.contains(event.kind) {
+                pendingDurableSeqs.append(event.seq)
+            }
+            events.append(event)
+            byteEstimate += roughBytes
+        }
+        let subscribers = subscribersSnapshot
+        let lastReservedSeq = lastSeq
+        lock.unlock()
+        snapshotBarrierLock.unlock()
+        invalidateResumeRecord?()
+
+        let reservation = PersistedCommitReservation(
+            floor: floor,
+            events: events,
+            subscribers: subscribers,
+            lastReservedSeq: lastReservedSeq,
+            byteEstimate: byteEstimate
+        )
+        guard !events.isEmpty else { return reservation }
+
+        let admitsFanout = asynchronousFanout
+            ? reserveFanoutBatch(bytes: reservation.byteEstimate)
+            : false
+        fanoutQueue.async { [self] in
+            if let outcome = reservation.waitUntilReady() {
+                if asynchronousFanout {
+                    let split = splitByDeliveryLane(outcome.deliveries)
+                    // The commit has landed; in-process subscribers run on the
+                    // delivery lane, before the ticket resolves, so they stay
+                    // serialized with every other inline delivery.
+                    deliveryQueue.sync { deliver(split.inline, skipUnsubscribed: true) }
+                    if admitsFanout {
+                        deliver(split.queued, skipUnsubscribed: true)
+                    }
+                } else {
+                    deliveryQueue.sync { deliver(outcome.deliveries) }
+                }
+                outcome.completion?()
+            }
+            if admitsFanout {
+                finishFanoutBatch(bytes: reservation.byteEstimate)
+            }
+        }
+        return reservation
+    }
+
+    private func completePersistedCommit(
+        _ reservation: PersistedCommitReservation,
+        events: [Event],
+        ticket: PersistedCommitTicket
+    ) {
+        let expected = reservation.events.map(\.seq)
+        guard events.map(\.seq) == expected else {
+            failPersistedCommit(
+                reservation,
+                error: JSONRPCError.internalError
+            )
+            resolvePersistedCommitTicket(ticket, result: .failure(JSONRPCError.internalError))
+            return
+        }
+        let byteCounts = Dictionary(
+            uniqueKeysWithValues: events.map { ($0.seq, Self.retainedJSONByteCount($0)) }
+        )
+        lock.lock()
+        let retainedSeqs = Set(recent.map(\.seq))
+        for event in events where retainedSeqs.contains(event.seq) {
+            let bytes = byteCounts[event.seq] ?? 0
+            let rough = encodedSizeCache[event.seq] ?? 0
+            encodedSizeCache[event.seq] = bytes
+            recentBytes = max(0, recentBytes - rough + bytes)
+        }
+        trimRecent()
+        lock.unlock()
+        if !events.isEmpty {
+            acknowledgeDurablePersistence(sequences: events.map(\.seq), succeeded: true)
+        }
+        guard !events.isEmpty else {
+            resolvePersistedCommitTicket(ticket, result: .success(events))
+            return
+        }
+        reservation.resolve(
+            events.map { event in
+                (
+                    event: event,
+                    subscribers: reservation.subscribers,
+                    bytes: byteCounts[event.seq] ?? Self.roughJSONByteCount(event.payload)
+                )
+            },
+            completion: { [self] in
+                resolvePersistedCommitTicket(ticket, result: .success(events))
+            }
+        )
+    }
+
+    private func failPersistedCommit(_ reservation: PersistedCommitReservation, error: Error) {
+        var rolledBack = false
+        lock.lock()
+        if !reservation.events.isEmpty {
+            let seqs = Set(reservation.events.map(\.seq))
+            recent = EventReplayRing(recent.filter { !seqs.contains($0.seq) })
+            for seq in seqs {
+                if let bytes = encodedSizeCache.removeValue(forKey: seq) {
+                    recentBytes = max(0, recentBytes - bytes)
+                }
+            }
+            // With no later publish the reservation is still the sequence tail,
+            // so the failed commit can release it and leave no gap.
+            if lastSeq == reservation.lastReservedSeq {
+                lastSeq = reservation.floor
+                rolledBack = true
+                while let seq = pendingDurableSeqs.last, seq > reservation.floor {
+                    pendingDurableSeqs.removeLast()
+                }
+                pendingDurableHead = min(pendingDurableHead, pendingDurableSeqs.count)
+            }
+        }
+        lock.unlock()
+        if !rolledBack, !reservation.events.isEmpty {
+            acknowledgeDurablePersistence(
+                sequences: reservation.events.map(\.seq),
+                succeeded: false
+            )
+        }
+        reservation.resolveFailure(error)
+    }
+
+    private func resolvePersistedCommitTicket(
+        _ ticket: PersistedCommitTicket,
+        result: Result<[Event], Error>
+    ) {
+#if DEBUG
+        lock.lock()
+        pendingPersistedCommitCount = max(0, pendingPersistedCommitCount - 1)
+        lock.unlock()
+#endif
+        ticket.resolve(result)
     }
 
 #if DEBUG
@@ -495,7 +993,8 @@ public final class EventBus: @unchecked Sendable {
 #endif
 
     private func performPersistedCommitOnDeliveryQueue(
-        _ commit: (Int64) throws -> [Event]
+        _ commit: (Int64) throws -> [Event],
+        completion: ((Result<[Event], Error>) -> Void)? = nil
     ) throws -> [Event] {
         let fence: (() -> Void)?
         lock.lock()
@@ -509,7 +1008,14 @@ public final class EventBus: @unchecked Sendable {
         lock.unlock()
         do {
             let events = try commit(floor)
-            var deliveries: [(Event, [Subscriber])] = []
+            // The ring byte walk is the only per-event CPU outside the lock
+            // hold; keep it ahead of the lock so lock takers never wait on it.
+            var byteCounts: [Int64: Int] = [:]
+            byteCounts.reserveCapacity(events.count)
+            for event in events {
+                byteCounts[event.seq] = Self.retainedJSONByteCount(event)
+            }
+            var deliveries: [(event: Event, subscribers: [Subscriber], bytes: Int)] = []
             lock.lock()
             var invalidateResumeRecord: (() -> Void)?
             for event in events {
@@ -519,45 +1025,224 @@ public final class EventBus: @unchecked Sendable {
                 lastSeq = event.seq
                 domainRevisions = Self.revisions(after: event, current: domainRevisions)
                 advanceSnapshotStateRevisionLocked(after: event)
-                retainRecentOrStandIn(event)
-                deliveries.append((event, subscribersSnapshot))
+                retainRecentOrStandIn(event, knownBytes: byteCounts[event.seq])
+                deliveries.append((
+                    event: event,
+                    subscribers: subscribersSnapshot,
+                    bytes: byteCounts[event.seq] ?? Self.roughJSONByteCount(event.payload)
+                ))
             }
             lock.unlock()
             snapshotBarrierLock.unlock()
             invalidateResumeRecord?()
-            for (event, subscribers) in deliveries {
-                for subscriber in subscribers {
-                    guard let mapped = subscriber.filter.map(event) else {
-                        subscriber.onFilteredEvent(event.seq)
-                        continue
-                    }
-                    subscriber.handler(mapped)
-                }
+            _ = fanOut(deliveries) {
+                completion?(.success(events))
             }
             return events
         } catch {
             snapshotBarrierLock.unlock()
+            completion?(.failure(error))
             throw error
         }
+    }
+
+    /// Runs each subscriber's filter and handler in reservation order. On the
+    /// production bus only the subscribers that opted into async fan-out go to
+    /// the fan-out lane; every other subscriber runs inline, so its handler has
+    /// completed when the publishing call returns. `completion` runs after the
+    /// last queued handler of this batch, never under the state lock.
+    private func fanOut(
+        _ deliveries: [(event: Event, subscribers: [Subscriber], bytes: Int)],
+        completion: (() -> Void)? = nil
+    ) -> Bool {
+        guard asynchronousFanout else {
+            deliver(deliveries)
+            completion?()
+            return false
+        }
+        let split = splitByDeliveryLane(deliveries)
+        // Synchronous subscribers see the event before `publish` returns; they
+        // are never queued behind a slow transport connection.
+        deliver(split.inline, skipUnsubscribed: false)
+        let queued = split.queued
+        guard !queued.isEmpty else {
+            completion?()
+            return false
+        }
+        let batchBytes = queued.reduce(0) { $0 + $1.bytes }
+        let work: () -> Void = { [self] in
+            defer { finishFanoutBatch(bytes: batchBytes) }
+            deliver(queued, skipUnsubscribed: true)
+            completion?()
+        }
+        guard reserveFanoutBatch(bytes: batchBytes) else {
+            // Shed fan-out, not the event: the ring and the event log still
+            // hold it, so a reconnect replays it. A slow subscriber must not
+            // pin every submission's payload behind it. The completion still
+            // resolves so a persisted commit's waiter never hangs.
+            completion?()
+            return false
+        }
+        fanoutQueue.async(execute: work)
+        // The caller waits for the backlog once it is off the delivery lane;
+        // waiting here would block the lane a handler may need.
+        return fanoutBacklogIsOverCap
+    }
+
+    /// Splits one ordered batch into the subscribers that run inline on the
+    /// delivery lane and the ones whose handlers go to the fan-out lane. Both
+    /// keep the batch's sequence order; `asynchronousFanout` already guarantees
+    /// the bus has the lane.
+    private func splitByDeliveryLane(
+        _ deliveries: [(event: Event, subscribers: [Subscriber], bytes: Int)]
+    ) -> (
+        inline: [(event: Event, subscribers: [Subscriber], bytes: Int)],
+        queued: [(event: Event, subscribers: [Subscriber], bytes: Int)]
+    ) {
+        var inline: [(event: Event, subscribers: [Subscriber], bytes: Int)] = []
+        var queued: [(event: Event, subscribers: [Subscriber], bytes: Int)] = []
+        for delivery in deliveries {
+            let synchronous = delivery.subscribers.filter { !$0.asynchronous }
+            let asynchronous = delivery.subscribers.filter { $0.asynchronous }
+            if !synchronous.isEmpty {
+                inline.append((delivery.event, synchronous, delivery.bytes))
+            }
+            if !asynchronous.isEmpty {
+                queued.append((delivery.event, asynchronous, delivery.bytes))
+            }
+        }
+        return (inline, queued)
+    }
+
+    private func deliver(
+        _ deliveries: [(event: Event, subscribers: [Subscriber], bytes: Int)],
+        skipUnsubscribed: Bool = false
+    ) {
+        for delivery in deliveries {
+            for subscriber in delivery.subscribers {
+                if skipUnsubscribed, !isSubscribed(subscriber.id) { continue }
+                guard let mapped = subscriber.filter.map(delivery.event) else {
+                    subscriber.onFilteredEvent(delivery.event.seq)
+                    continue
+                }
+                subscriber.handler(mapped)
+            }
+        }
+    }
+
+    /// Admits one batch under the byte cap. Returns false when it was shed, so
+    /// publishers and reserved commits share the same bound and a shed batch
+    /// never inflates the backlog counters.
+    private func reserveFanoutBatch(bytes: Int) -> Bool {
+        pendingFanoutLock.lock()
+        let wouldExceedBytes = pendingFanoutBytes > 0
+            && pendingFanoutBytes + bytes > maxPendingFanoutBytes
+        if wouldExceedBytes {
+            shedFanoutBatches += 1
+            pendingFanoutLock.unlock()
+            return false
+        }
+        pendingFanoutBatches += 1
+        pendingFanoutBytes += bytes
+        pendingFanoutLock.unlock()
+        return true
+    }
+
+    private func finishFanoutBatch(bytes: Int) {
+        pendingFanoutLock.lock()
+        pendingFanoutBatches = max(0, pendingFanoutBatches - 1)
+        pendingFanoutBytes = max(0, pendingFanoutBytes - bytes)
+        pendingFanoutLock.unlock()
+    }
+
+    private var fanoutBacklogIsOverCap: Bool {
+        pendingFanoutLock.lock()
+        defer { pendingFanoutLock.unlock() }
+        return pendingFanoutBatches > maxPendingFanoutBatches
+    }
+
+    /// Bounded backpressure for publishers: once the fan-out backlog is over the
+    /// cap, wait for it to drain so a slow subscriber cannot retain payloads
+    /// without bound. The main thread never waits: freezing the UI until a
+    /// subscriber returns is worse than letting the byte cap shed this batch.
+    private func applyFanoutBackpressure() {
+        guard DispatchQueue.getSpecific(key: deliveryQueueKey) == nil,
+              DispatchQueue.getSpecific(key: fanoutQueueKey) == nil else { return }
+        if Thread.isMainThread {
+            pendingFanoutLock.lock()
+            let schedule = !fanoutDrainScheduled
+            fanoutDrainScheduled = true
+            pendingFanoutLock.unlock()
+            guard schedule else { return }
+            fanoutDrainQueue.async { [self] in
+                fanoutQueue.sync {}
+                pendingFanoutLock.lock()
+                fanoutDrainScheduled = false
+                pendingFanoutLock.unlock()
+            }
+            return
+        }
+        fanoutQueue.sync {}
+    }
+
+    /// True while the subscription is still installed. A queued fan-out batch
+    /// must not call a handler whose connection already unsubscribed.
+    private func isSubscribed(_ id: UUID) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return subscribers[id] != nil
+    }
+
+    /// Drains callbacks already queued on the fan-out lane. A durable replay
+    /// calls this before going live so a buffered live event cannot arrive
+    /// after the switch and duplicate a replayed one.
+    public func flushFanout() {
+        guard asynchronousFanout else { return }
+        precondition(DispatchQueue.getSpecific(key: deliveryQueueKey) == nil)
+        if DispatchQueue.getSpecific(key: fanoutQueueKey) != nil { return }
+        fanoutQueue.sync {}
+    }
+
+    /// Waits for queued fan-out work with a deadline. A stuck subscriber must
+    /// not hold a disconnecting connection's teardown open forever.
+    @discardableResult
+    public func flushFanout(timeout: TimeInterval) -> Bool {
+        guard asynchronousFanout else { return true }
+        guard timeout > 0 else { return false }
+        precondition(DispatchQueue.getSpecific(key: deliveryQueueKey) == nil)
+        if DispatchQueue.getSpecific(key: fanoutQueueKey) != nil { return true }
+        let group = DispatchGroup()
+        group.enter()
+        fanoutQueue.async { group.leave() }
+        return group.wait(timeout: .now() + timeout) == .success
     }
 
     @discardableResult
     private func publishSerialized(
         kind: RemoteCodeEventKind,
-        payload: [String: JSONValue]
-    ) -> Int64 {
-        publishRawSerialized(kind: kind.rawValue, payload: .object(payload))
+        payload: [String: JSONValue],
+        payloadBytes: Int? = nil
+    ) -> (seq: Int64, waitForFanout: Bool) {
+        publishRawSerialized(kind: kind.rawValue, payload: .object(payload), payloadBytes: payloadBytes)
     }
 
     @discardableResult
-    private func publishRawSerialized(kind: String, payload: JSONValue) -> Int64 {
+    private func publishRawSerialized(
+        kind: String,
+        payload: JSONValue,
+        payloadBytes: Int? = nil
+    ) -> (seq: Int64, waitForFanout: Bool) {
         snapshotBarrierLock.lock()
         lock.lock()
         lastSeq += 1
         let ev = Event(seq: lastSeq, kind: kind, payload: payload, ts: clock().timeIntervalSince1970)
         domainRevisions = Self.revisions(after: ev, current: domainRevisions)
         advanceSnapshotStateRevisionLocked(after: ev)
-        retainRecentOrStandIn(ev)
+        // The payload walk already ran off the lane; only the small envelope
+        // arithmetic is left for the lock hold.
+        let retainedBytes = payloadBytes.map {
+            Self.retainedJSONByteCount(ev, payloadBytes: $0)
+        }
+        retainRecentOrStandIn(ev, knownBytes: retainedBytes)
         let subs = subscribersSnapshot
         let p = persister
         if p != nil, durableReplaySourceStorage != nil,
@@ -568,15 +1253,13 @@ public final class EventBus: @unchecked Sendable {
         lock.unlock()
         snapshotBarrierLock.unlock()
         invalidateResumeRecord?()
-        for s in subs {
-            guard let mapped = s.filter.map(ev) else {
-                s.onFilteredEvent(ev.seq)
-                continue
-            }
-            s.handler(mapped)
-        }
+        let waitForFanout = fanOut([(
+            event: ev,
+            subscribers: subs,
+            bytes: payloadBytes ?? Self.roughJSONByteCount(ev.payload)
+        )])
         p?(ev)
-        return ev.seq
+        return (ev.seq, waitForFanout)
     }
 
     public func reloadFromPersistence(lastSeq: Int64, recent: [Event]) {
@@ -626,54 +1309,104 @@ public final class EventBus: @unchecked Sendable {
     }
 
     @discardableResult
-    public func subscribe(since: Int64?, filter: EventStreamFilter = .full, _ handler: @escaping (Event) -> Void) -> UUID {
-        if DispatchQueue.getSpecific(key: deliveryQueueKey) != nil {
-            return subscribeSerialized(since: since, filter: filter, handler)
+    public func subscribe(
+        since: Int64?,
+        filter: EventStreamFilter = .full,
+        asynchronous: Bool = false,
+        _ handler: @escaping (Event) -> Void
+    ) -> UUID {
+        let register = { [self] in
+            installSubscriber(
+                since: since ?? 0,
+                detectExpiry: false,
+                filter: filter,
+                asynchronous: asynchronous,
+                onFilteredEvent: { _ in },
+                handler: handler
+            )
         }
-        return deliveryQueue.sync {
-            subscribeSerialized(since: since, filter: filter, handler)
+        let installed: SubscriptionInstall
+        if asynchronousFanout, asynchronous {
+            installed = onDeliveryLane { register().install }
+            replayBacklog(
+                installed,
+                filter: filter,
+                onFilteredEvent: { _ in },
+                handler: handler,
+                onReplayExpired: nil
+            )
+        } else {
+            // Inline delivery: install and replay in one lane pass, so a
+            // concurrent publisher cannot deliver a live event ahead of a
+            // backlog the client has not seen yet.
+            installed = onDeliveryLane {
+                let installed = register().install
+                replayBacklog(
+                    installed,
+                    filter: filter,
+                    onFilteredEvent: { _ in },
+                    handler: handler,
+                    onReplayExpired: nil
+                )
+                return installed
+            }
         }
+        Self.notifySubscriberAdded()
+        return installed.id
     }
 
     /// Installs a subscriber and reports an expired replay cursor before any
-    /// future event can be delivered. The callback runs on the delivery queue,
-    /// so callers can enqueue baselineRequired ahead of the live stream.
+    /// future event can be delivered. The replayed backlog and the callback run
+    /// ahead of every live event: on the delivery lane when the bus delivers
+    /// inline, otherwise in slices on the fan-out lane behind a replay gate.
     @discardableResult
     public func subscribeDetectingReplayExpiry(
         since: Int64,
         filter: EventStreamFilter = .full,
+        asynchronous: Bool = false,
         onReplayExpired: @escaping (SnapshotMetadata) -> Void,
         onFilteredEvent: @escaping (Int64) -> Void = { _ in },
         _ handler: @escaping (Event) -> Void
     ) -> UUID {
         let register = { [self] in
-            lock.lock()
-            let metadata = snapshotMetadataLocked()
-            let replayFloor = replayFloorLocked()
-            let replayExpired = since < replayFloor
-            let subscriptionCursor = replayExpired ? lastSeq : since
-            let id = UUID()
-            subscribers[id] = Subscriber(
-                filter: filter, onFilteredEvent: onFilteredEvent, handler: handler
+            installSubscriber(
+                since: since,
+                detectExpiry: true,
+                filter: filter,
+                asynchronous: asynchronous,
+                onFilteredEvent: onFilteredEvent,
+                handler: handler
             )
-            subscribersSnapshot = Array(subscribers.values)
-            let backlog = recent.filter { $0.seq > subscriptionCursor }
-            lock.unlock()
-            if replayExpired { onReplayExpired(metadata) }
-            for event in backlog {
-                guard let mapped = filter.map(event) else {
-                    onFilteredEvent(event.seq)
-                    continue
-                }
-                handler(mapped)
+        }
+        let registration: (
+            install: SubscriptionInstall,
+            replayExpired: Bool,
+            metadata: SnapshotMetadata,
+            cursor: Int64
+        )
+        let replay: (SubscriptionInstall, Bool, SnapshotMetadata) -> Void = { [self] install, expired, metadata in
+            replayBacklog(
+                install,
+                filter: filter,
+                onFilteredEvent: onFilteredEvent,
+                handler: handler,
+                onReplayExpired: expired ? { onReplayExpired(metadata) } : nil
+            )
+        }
+        if asynchronousFanout, asynchronous {
+            registration = onDeliveryLane { register() }
+            replay(registration.install, registration.replayExpired, registration.metadata)
+        } else {
+            // Inline delivery: install and replay in one lane pass so the
+            // reanchor callback and the backlog run before any live event.
+            registration = onDeliveryLane {
+                let registration = register()
+                replay(registration.install, registration.replayExpired, registration.metadata)
+                return registration
             }
-            Self.notifySubscriberAdded()
-            return id
         }
-        if DispatchQueue.getSpecific(key: deliveryQueueKey) != nil {
-            return register()
-        }
-        return deliveryQueue.sync(execute: register)
+        Self.notifySubscriberAdded()
+        return registration.install.id
     }
 
     /// Atomically captures the current sequence and installs a live subscriber.
@@ -685,35 +1418,179 @@ public final class EventBus: @unchecked Sendable {
         _ handler: @escaping (Event) -> Void
     ) -> (id: UUID, cursor: Int64) {
         let register = { [self] in
-            let cursor = currentSeq
-            let id = subscribeSerialized(since: cursor, filter: filter, handler)
-            return (id: id, cursor: cursor)
+            let registration = installSubscriber(
+                since: 0,
+                detectExpiry: false,
+                fromCurrent: true,
+                filter: filter,
+                asynchronous: false,
+                onFilteredEvent: { _ in },
+                handler: handler
+            )
+            return (id: registration.install.id, cursor: registration.cursor)
         }
+        let registered: (id: UUID, cursor: Int64)
         if DispatchQueue.getSpecific(key: deliveryQueueKey) != nil {
-            return register()
+            registered = register()
+        } else {
+            registered = deliveryQueue.sync(execute: register)
         }
-        return deliveryQueue.sync(execute: register)
+        Self.notifySubscriberAdded()
+        return registered
     }
 
-    private func subscribeSerialized(
-        since: Int64?,
+    private struct SubscriptionInstall {
+        let id: UUID
+        /// Raw retained events after the cursor; mapped by the replay step.
+        let backlog: [Event]
+        /// Non-nil when live events must wait for an off-lane replay.
+        let gate: SubscriptionReplayGate?
+    }
+
+    /// One lock hold: captures the replay backlog and metadata, then installs the
+    /// subscriber. Live events that arrive afterwards are either gated or see the
+    /// installed subscriber directly; nothing published before the install can
+    /// reach it, because the fan-out batch captured its subscriber snapshot first.
+    private func installSubscriber(
+        since rawSince: Int64,
+        detectExpiry: Bool,
+        fromCurrent: Bool = false,
         filter: EventStreamFilter,
-        _ handler: @escaping (Event) -> Void
-    ) -> UUID {
-        let id = UUID()
+        asynchronous: Bool,
+        onFilteredEvent: @escaping (Int64) -> Void,
+        handler: @escaping (Event) -> Void
+    ) -> (
+        install: SubscriptionInstall,
+        replayExpired: Bool,
+        metadata: SnapshotMetadata,
+        cursor: Int64
+    ) {
         lock.lock()
-        subscribers[id] = Subscriber(
-            filter: filter, onFilteredEvent: { _ in }, handler: handler
-        )
+        let metadata = snapshotMetadataLocked()
+        let replayExpired = detectExpiry && rawSince < replayFloorLocked()
+        let cursor: Int64
+        if fromCurrent {
+            cursor = lastSeq
+        } else {
+            cursor = replayExpired ? lastSeq : rawSince
+        }
+        let backlog = recent.filter { $0.seq > cursor }
+        let id = UUID()
+        let gate: SubscriptionReplayGate?
+        // An expired cursor reanchors the client's watermark from `onReplayExpired`
+        // before anything live may be enqueued, so it needs the gate even with an
+        // empty backlog.
+        if asynchronousFanout, asynchronous, (replayExpired || !backlog.isEmpty) {
+            let replayGate = SubscriptionReplayGate(
+                handler: handler,
+                onFilteredEvent: onFilteredEvent
+            )
+            gate = replayGate
+            replayGates[id] = replayGate
+            subscribers[id] = Subscriber(
+                id: id,
+                filter: filter,
+                asynchronous: true,
+                onFilteredEvent: { replayGate.receive(.filtered($0)) },
+                handler: { replayGate.receive(.event($0)) }
+            )
+        } else {
+            gate = nil
+            subscribers[id] = Subscriber(
+                id: id,
+                filter: filter,
+                asynchronous: asynchronous,
+                onFilteredEvent: onFilteredEvent,
+                handler: handler
+            )
+        }
         subscribersSnapshot = Array(subscribers.values)
-        let backlog = recent.compactMap { event -> Event? in
-            guard event.seq > (since ?? 0) else { return nil }
-            return filter.map(event)
+        lock.unlock()
+        return (
+            SubscriptionInstall(id: id, backlog: backlog, gate: gate),
+            replayExpired,
+            metadata,
+            cursor
+        )
+    }
+
+    /// Delivers the captured backlog and then goes live. Without a gate this runs
+    /// inline (same lane and order as before). With a gate the backlog is mapped
+    /// and delivered in slices on the fan-out lane while live events buffer in
+    /// the gate: the delivery lane never waits for a replay, and every handler
+    /// call for this bus stays serialized with live fan-out.
+    private func replayBacklog(
+        _ install: SubscriptionInstall,
+        filter: EventStreamFilter,
+        onFilteredEvent: @escaping (Int64) -> Void,
+        handler: @escaping (Event) -> Void,
+        onReplayExpired: (() -> Void)?
+    ) {
+        guard let gate = install.gate else {
+            onReplayExpired?()
+            for event in install.backlog {
+                guard let mapped = filter.map(event) else {
+                    onFilteredEvent(event.seq)
+                    continue
+                }
+                handler(mapped)
+            }
+            return
+        }
+        onReplayExpired?()
+        let backlog = install.backlog
+        var start = backlog.startIndex
+        while start < backlog.endIndex {
+            let end = backlog.index(
+                start,
+                offsetBy: SubscriptionReplayGate.replaySliceSize,
+                limitedBy: backlog.endIndex
+            ) ?? backlog.endIndex
+            let slice = backlog[start..<end]
+            start = end
+            fanoutQueue.async { [self] in
+                // Resolve the filter per slice: an interest update can arrive
+                // while the backlog is still replaying, and it must apply to
+                // the slices that have not been mapped yet.
+                let sliceFilter = currentSubscriberFilter(install.id) ?? filter
+                var items: [SubscriptionReplayGate.Item] = []
+                items.reserveCapacity(slice.count)
+                for event in slice {
+                    guard let mapped = sliceFilter.map(event) else {
+                        items.append(.filtered(event.seq))
+                        continue
+                    }
+                    items.append(.event(mapped))
+                }
+                gate.deliverReplaySlice(items)
+            }
+        }
+        fanoutQueue.async { [weak self] in
+            gate.finishReplay()
+            self?.releaseReplayGate(install.id, gate)
+        }
+    }
+
+    private func releaseReplayGate(_ id: UUID, _ gate: SubscriptionReplayGate) {
+        lock.lock()
+        if let stored = replayGates[id], stored === gate {
+            replayGates.removeValue(forKey: id)
         }
         lock.unlock()
-        for ev in backlog { handler(ev) }
-        Self.notifySubscriberAdded()
-        return id
+    }
+
+    /// Filter currently installed for `id`, or nil once it unsubscribed.
+    private func currentSubscriberFilter(_ id: UUID) -> EventStreamFilter? {
+        lock.lock(); defer { lock.unlock() }
+        return subscribers[id]?.filter
+    }
+
+    /// Runs `work` on the delivery lane, direct when the caller already owns it.
+    private func onDeliveryLane<Value>(_ work: () -> Value) -> Value {
+        if DispatchQueue.getSpecific(key: deliveryQueueKey) != nil {
+            return work()
+        }
+        return deliveryQueue.sync(execute: work)
     }
 
     private static func notifySubscriberAdded() {
@@ -755,8 +1632,12 @@ public final class EventBus: @unchecked Sendable {
     private func unsubscribeSerialized(_ id: UUID) {
         lock.lock()
         subscribers.removeValue(forKey: id)
+        let gate = replayGates.removeValue(forKey: id)
         subscribersSnapshot = Array(subscribers.values)
         lock.unlock()
+        // A replay still streaming this subscription's backlog must not deliver
+        // events for a connection that already went away.
+        gate?.cancel()
     }
 
     public func snapshot() -> (lastSeq: Int64, recent: [Event]) {
@@ -1325,7 +2206,11 @@ public final class EventBus: @unchecked Sendable {
             let id = UUID()
             let subscription = DurableReplaySubscription(id: id, plan: plan, bus: self)
             subscribers[id] = Subscriber(
+                id: id,
                 filter: filter,
+                // Network transport: live frames buffer here rather than on
+                // the delivery lane.
+                asynchronous: true,
                 onFilteredEvent: { [weak subscription] seq in subscription?.receive(.filtered(seq)) },
                 handler: { [weak subscription] event in subscription?.receive(.event(event)) }
             )
@@ -1409,8 +2294,9 @@ public final class EventBus: @unchecked Sendable {
         )
     }
 
-    private func retainRecentOrStandIn(_ ev: Event) {
+    private func retainRecentOrStandIn(_ ev: Event, knownBytes: Int? = nil) {
         if shouldRetainRecentEvent?(ev) ?? true {
+            if let knownBytes { encodedSizeCache[ev.seq] = knownBytes }
             retainRecent(ev)
         } else if let standIn = recentReplayStandIn?(ev), standIn.seq == ev.seq {
             retainRecent(standIn)
@@ -1442,6 +2328,7 @@ public final class EventBus: @unchecked Sendable {
             encodedSizeCache.removeAll(keepingCapacity: true)
             recent.append(ev)
             recentBytes = bytes
+            encodedSizeCache[ev.seq] = bytes
             return
         }
         recent.append(ev)
@@ -1514,13 +2401,19 @@ public final class EventBus: @unchecked Sendable {
     /// allocating `Data`. Must stay equal to `encoder.encode(ev).count` so ring
     /// eviction and `recentEvents` truncation match the previous encode path.
     nonisolated static func retainedJSONByteCount(_ ev: Event) -> Int {
+        retainedJSONByteCount(ev, payloadBytes: jsonValueByteCount(ev.payload))
+    }
+
+    /// Same cost with the payload walk already done by the publisher, off the
+    /// delivery lane and outside the state lock.
+    nonisolated static func retainedJSONByteCount(_ ev: Event, payloadBytes: Int) -> Int {
         // Auto-synthesized Codable keys, sorted: kind, payload, seq, ts.
         var count = 2 // {}
         count += 7 // "kind":
         count += jsonStringByteCount(ev.kind)
         count += 1 // ,
         count += 10 // "payload":
-        count += jsonValueByteCount(ev.payload)
+        count += payloadBytes
         count += 1 // ,
         count += 6 // "seq":
         count += jsonInt64ByteCount(ev.seq)
@@ -1557,7 +2450,54 @@ public final class EventBus: @unchecked Sendable {
         }
     }
 
+#if DEBUG
+    private static let payloadWalkCountKey = "io.remotecode.EventBus.payloadWalkCount"
+    /// Test seam: payload byte walks this thread has performed.
+    nonisolated static var jsonValueWalkCountForTesting: Int {
+        (Thread.current.threadDictionary[payloadWalkCountKey] as? Int) ?? 0
+    }
+#endif
+
+    /// Cheap byte estimate for fan-out backlog accounting. Unlike
+    /// `jsonValueByteCount` it does not walk every Unicode scalar of a large
+    /// string (terminal output is base64 and gigabytes would make the exact
+    /// walk a publisher stall). Close enough to bound retained memory.
+    nonisolated static func roughJSONByteCount(_ value: JSONValue) -> Int {
+        switch value {
+        case .null:
+            return 4
+        case .bool(true):
+            return 4
+        case .bool(false):
+            return 5
+        case .number(let number):
+            return jsonNumberByteCount(number)
+        case .string(let string):
+            return string.utf8.count + 2
+        case .array(let items):
+            return 2 + items.reduce(0) { $0 + roughJSONByteCount($1) + 1 }
+        case .object(let object):
+            return 2 + object.reduce(0) { sum, entry in
+                sum + entry.key.utf8.count + 3 + roughJSONByteCount(entry.value) + 1
+            }
+        }
+    }
+
+#if DEBUG
+    /// Test probe: fan-out batches dropped because the byte backlog was full.
+    var shedFanoutBatchesForTesting: Int {
+        pendingFanoutLock.lock(); defer { pendingFanoutLock.unlock() }
+        return shedFanoutBatches
+    }
+#endif
+
     nonisolated static func jsonValueByteCount(_ value: JSONValue) -> Int {
+#if DEBUG
+        // Test seam: counts payload walks per thread, so a walk from another
+        // suite running in parallel cannot perturb a caller's own count.
+        let walks = (Thread.current.threadDictionary[payloadWalkCountKey] as? Int) ?? 0
+        Thread.current.threadDictionary[payloadWalkCountKey] = walks + 1
+#endif
         switch value {
         case .null:
             return 4

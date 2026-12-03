@@ -176,7 +176,9 @@ public final class DurableReplaySubscription: @unchecked Sendable {
         self.bus = bus
     }
 
-    /// Called on the EventBus delivery queue.
+    /// Called on the EventBus fan-out lane: the delivery lane only reserves the
+    /// sequence, so a slow replaying connection adds its byte walk and buffering
+    /// to the lane that serves every subscriber.
     func receive(_ item: Item) {
         lock.lock()
         if isLive, let deliver {
@@ -191,6 +193,8 @@ public final class DurableReplaySubscription: @unchecked Sendable {
         }
         buffered.append(item)
         if case .event(let event) = item {
+            // Per-scalar payload walk, on the fan-out lane: the bound is worth
+            // more than the walk, but it is real CPU on a shared lane.
             bufferedBytes += EventBus.retainedJSONByteCount(event)
         }
         if buffered.count > Self.maximumBufferedItems || bufferedBytes > Self.maximumBufferedBytes {
@@ -219,9 +223,9 @@ public final class DurableReplaySubscription: @unchecked Sendable {
     /// On overflow, `onOverflow` runs before any later live event is
     /// delivered, with the newest dropped seq.
     ///
-    /// No closure runs under `lock`: `receive` takes it on the EventBus
-    /// delivery queue, and `onOverflow` / `deliver` can publish to the bus
-    /// (pressure diagnostics), which waits on that queue.
+    /// No closure runs under `lock`: `receive` takes it on the EventBus fan-out
+    /// lane, and `onOverflow` / `deliver` can publish to the bus, which waits on
+    /// that lane.
     ///
     /// `afterBufferedBatch` runs on the caller's thread after every
     /// `bufferedDeliveryBatch` buffered items, never once live.
@@ -231,6 +235,10 @@ public final class DurableReplaySubscription: @unchecked Sendable {
         onOverflow: (Int64) -> Void,
         afterBufferedBatch: () -> Void = {}
     ) -> GoLiveOutcome {
+        // Live events reserved before this point may still be queued on the
+        // fan-out lane. Draining them into the buffer first keeps an event that
+        // the replay already covered from arriving after the switch.
+        bus?.flushFanout()
         var overflowedAt: Int64?
         var bufferedDelivered = 0
         while true {

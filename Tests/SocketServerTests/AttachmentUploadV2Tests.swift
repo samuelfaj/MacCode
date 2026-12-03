@@ -1237,4 +1237,291 @@ final class AttachmentUploadV2Tests: XCTestCase {
         XCTAssertEqual(mid.chunkCount, 2)
         XCTAssertNil(mid.result)
     }
+
+    // MARK: - Lock scope
+
+    func test_slowChunkWriteDoesNotBlockAnotherUploadsStatus() throws {
+        // WHY: one device's 512 KiB chunk write + fsync used to hold the
+        // shared root lock, so every other device's PUT/status on the same
+        // store waited for it. Only manifest mutation should serialize.
+        let uploadRoot = root.appendingPathComponent(
+            "lock-scope-upload-v2",
+            isDirectory: true
+        )
+        let hook = AttachmentUploadV2SlowDurabilityHook()
+        let measuredStore = AttachmentUploadV2Store(
+            root: uploadRoot,
+            attachmentStore: AgentAttachmentStore(
+                root: root.appendingPathComponent("lock-scope-managed")
+            ),
+            durabilityHook: { try hook.handle($0) }
+        )
+        let quickPayload = Data("status-target".utf8)
+        let quickUploadId = try measuredStore.begin(
+            ownerFingerprint: owner,
+            uploadId: UUID().uuidString,
+            workspaceId: workspaceId,
+            filename: "quick.bin",
+            mimeType: "application/octet-stream",
+            sizeBytes: quickPayload.count,
+            sha256: sha256Hex(quickPayload)
+        ).uploadId
+        let chunk = AttachmentUploadV2Policy.rawChunkBytes
+        let slowPayload = Data(repeating: 0x5a, count: chunk + 1)
+        let slowUploadId = try measuredStore.begin(
+            ownerFingerprint: owner,
+            uploadId: UUID().uuidString,
+            workspaceId: workspaceId,
+            filename: "slow.bin",
+            mimeType: "application/octet-stream",
+            sizeBytes: slowPayload.count,
+            sha256: sha256Hex(slowPayload)
+        ).uploadId
+        let firstChunk = slowPayload.subdata(in: 0..<chunk)
+
+        hook.arm(kind: .chunk, point: .beforeFileSync, delay: 2)
+        let finished = expectation(description: "slow chunk write finished")
+        DispatchQueue.global().async {
+            _ = try? measuredStore.putChunk(
+                ownerFingerprint: self.owner,
+                uploadId: slowUploadId,
+                chunkIndex: 0,
+                data: firstChunk,
+                sha256: self.sha256Hex(firstChunk)
+            )
+            finished.fulfill()
+        }
+        XCTAssertTrue(hook.waitUntilStarted(timeout: 5))
+
+        let started = Date()
+        let status = try measuredStore.status(
+            ownerFingerprint: owner,
+            uploadId: quickUploadId,
+            workspaceId: workspaceId
+        )
+        let elapsed = Date().timeIntervalSince(started)
+
+        XCTAssertEqual(status.phase, .receiving)
+        XCTAssertLessThan(
+            elapsed,
+            1,
+            "an in-flight chunk fsync held the shared root lock for \(elapsed)s"
+        )
+        wait(for: [finished], timeout: 10)
+    }
+
+    func test_slowFinalizeDoesNotBlockAnotherUploadsStatus() throws {
+        // WHY: assembling and hashing one 25 MiB upload used to run under the
+        // shared root lock, stalling every other device's status/PUT.
+        let uploadRoot = root.appendingPathComponent(
+            "lock-scope-finalize-v2",
+            isDirectory: true
+        )
+        let hook = AttachmentUploadV2SlowDurabilityHook()
+        let measuredStore = AttachmentUploadV2Store(
+            root: uploadRoot,
+            attachmentStore: AgentAttachmentStore(
+                root: root.appendingPathComponent("lock-scope-finalize-managed")
+            ),
+            durabilityHook: { try hook.handle($0) }
+        )
+        let quickPayload = Data("status-target".utf8)
+        let quickUploadId = try measuredStore.begin(
+            ownerFingerprint: owner,
+            uploadId: UUID().uuidString,
+            workspaceId: workspaceId,
+            filename: "quick.bin",
+            mimeType: "application/octet-stream",
+            sizeBytes: quickPayload.count,
+            sha256: sha256Hex(quickPayload)
+        ).uploadId
+        let chunk = AttachmentUploadV2Policy.rawChunkBytes
+        let payload = Data(repeating: 0x6b, count: chunk + 1)
+        let slowUploadId = try measuredStore.begin(
+            ownerFingerprint: owner,
+            uploadId: UUID().uuidString,
+            workspaceId: workspaceId,
+            filename: "slow.bin",
+            mimeType: "application/octet-stream",
+            sizeBytes: payload.count,
+            sha256: sha256Hex(payload)
+        ).uploadId
+        let firstChunk = payload.subdata(in: 0..<chunk)
+        _ = try measuredStore.putChunk(
+            ownerFingerprint: owner,
+            uploadId: slowUploadId,
+            chunkIndex: 0,
+            data: firstChunk,
+            sha256: sha256Hex(firstChunk)
+        )
+
+        hook.arm(
+            kind: .assembledAttachment,
+            point: .beforeFileSync,
+            delay: 2
+        )
+        let lastChunk = payload.subdata(in: chunk..<payload.count)
+        let finished = expectation(description: "slow finalize finished")
+        DispatchQueue.global().async {
+            _ = try? measuredStore.putChunk(
+                ownerFingerprint: self.owner,
+                uploadId: slowUploadId,
+                chunkIndex: 1,
+                data: lastChunk,
+                sha256: self.sha256Hex(lastChunk)
+            )
+            finished.fulfill()
+        }
+        XCTAssertTrue(hook.waitUntilStarted(timeout: 5))
+
+        let started = Date()
+        let status = try measuredStore.status(
+            ownerFingerprint: owner,
+            uploadId: quickUploadId,
+            workspaceId: workspaceId
+        )
+        let elapsed = Date().timeIntervalSince(started)
+
+        XCTAssertEqual(status.phase, .receiving)
+        XCTAssertLessThan(
+            elapsed,
+            1,
+            "an in-flight finalize held the shared root lock for \(elapsed)s"
+        )
+        wait(for: [finished], timeout: 10)
+    }
+
+    func test_concurrentPreChecksWithStatusAndCancelKeepEveryUploadCorrect() throws {
+        // WHY: putChunk decides whether staging a chunk body is worthwhile
+        // before it takes the root lock. That pre-check must not borrow the
+        // cancellation state owned by the under-lock status/begin/cancel reads
+        // of other uploads: those run on other threads, and the store keeps one
+        // codec pair for the under-lock paths. Chunks staged in parallel for one
+        // upload must also leave every other upload's status intact.
+        let store = self.store!
+        let owner = self.owner
+        let workspaceId = self.workspaceId
+        // The pre-check must keep its own codec: the shared one is only read
+        // under the root lock, so any shared decode here is a regression.
+        AttachmentUploadV2Store.resetSharedDecoderProbeForTesting()
+        defer { AttachmentUploadV2Store.resetSharedDecoderProbeForTesting() }
+        let chunkSize = AttachmentUploadV2Policy.rawChunkBytes
+        let payload = Data(repeating: 0x7a, count: chunkSize * 3 + 17)
+        // The per-owner budget is four active jobs; cancel one to keep three.
+        let cancelledUploadId = try beginUpload(payload: payload).uploadId
+        _ = try store.cancel(
+            ownerFingerprint: owner,
+            uploadId: cancelledUploadId,
+            workspaceId: workspaceId
+        )
+        let uploadIds = try (0..<3).map { _ in
+            try beginUpload(payload: payload).uploadId
+        }
+
+        let lock = NSLock()
+        var failures: [String] = []
+        for chunkIndex in 0..<3 {
+            DispatchQueue.concurrentPerform(iterations: uploadIds.count) { index in
+                let uploadId = uploadIds[index]
+                let statusTarget = uploadIds[(index + 1) % uploadIds.count]
+                let start = chunkIndex * chunkSize
+                let slice = payload.subdata(in: start..<(start + chunkSize))
+                do {
+                    let put = try store.putChunk(
+                        ownerFingerprint: owner,
+                        uploadId: uploadId,
+                        chunkIndex: chunkIndex,
+                        data: slice,
+                        sha256: self.sha256Hex(slice)
+                    )
+                    let seen = try store.status(
+                        ownerFingerprint: owner,
+                        uploadId: statusTarget,
+                        workspaceId: workspaceId
+                    )
+                    if !put.receivedChunkIndices.contains(chunkIndex) || seen.phase != .receiving {
+                        lock.lock()
+                        failures.append(
+                            "upload \(uploadId) put=\(put.receivedChunkIndices) seen=\(seen.phase)"
+                        )
+                        lock.unlock()
+                    }
+                } catch {
+                    lock.lock()
+                    failures.append("upload \(uploadId) threw \(error)")
+                    lock.unlock()
+                }
+            }
+        }
+
+        XCTAssertEqual(failures, [])
+        XCTAssertEqual(
+            AttachmentUploadV2Store.sharedDecoderDecodesOutsideLockForTesting,
+            0,
+            "putChunk pre-check decoded through the shared decoder outside the root lock"
+        )
+        for uploadId in uploadIds {
+            let status = try store.status(
+                ownerFingerprint: owner,
+                uploadId: uploadId,
+                workspaceId: workspaceId
+            )
+            XCTAssertEqual(status.receivedChunkIndices, [0, 1, 2])
+        }
+        // A cancelled upload must keep rejecting a staged chunk body.
+        let cancelledChunk = payload.subdata(in: 0..<chunkSize)
+        XCTAssertThrowsError(try store.putChunk(
+            ownerFingerprint: owner,
+            uploadId: cancelledUploadId,
+            chunkIndex: 0,
+            data: cancelledChunk,
+            sha256: sha256Hex(cancelledChunk)
+        )) { error in
+            XCTAssertEqual(error as? AttachmentUploadV2Error, .uploadCancelled)
+        }
+    }
+}
+
+private final class AttachmentUploadV2SlowDurabilityHook: @unchecked Sendable {
+    private let lock = NSLock()
+    private var targetKind: AttachmentUploadV2DurabilityKind?
+    private var targetPoint: AttachmentUploadV2DurabilityPoint?
+    private var delay: TimeInterval = 0
+    private var started = false
+
+    func arm(
+        kind: AttachmentUploadV2DurabilityKind,
+        point: AttachmentUploadV2DurabilityPoint,
+        delay: TimeInterval
+    ) {
+        lock.lock()
+        targetKind = kind
+        targetPoint = point
+        self.delay = delay
+        started = false
+        lock.unlock()
+    }
+
+    func handle(_ event: AttachmentUploadV2DurabilityEvent) throws {
+        lock.lock()
+        let matches = event.kind == targetKind && event.point == targetPoint
+        if matches { started = true }
+        let delay = self.delay
+        lock.unlock()
+        if matches, delay > 0 {
+            Thread.sleep(forTimeInterval: delay)
+        }
+    }
+
+    func waitUntilStarted(timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            lock.lock()
+            let value = started
+            lock.unlock()
+            if value { return true }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        return false
+    }
 }

@@ -40,7 +40,7 @@ final class FilesEditorPersistenceTests: XCTestCase {
         )
     }
 
-    func test_editingAndSavingWritesTheNewContentToDisk() throws {
+    func test_editingAndSavingWritesTheNewContentToDisk() async throws {
         let file = root.appendingPathComponent("main.swift")
         try "let value = 1\n".write(to: file, atomically: true, encoding: .utf8)
 
@@ -55,19 +55,19 @@ final class FilesEditorPersistenceTests: XCTestCase {
         XCTAssertEqual(model.draftText, "let value = 42\n", "the binding must match typed text before a caret update redraws the editor")
         XCTAssertTrue(model.isDirty, "Save must be enabled on the first keystroke")
 
-        model.save()
+        await model.save()
 
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "let value = 42\n",
             "Save must persist the editor draft through the real edit session, not just clear the dirty flag")
         XCTAssertFalse(model.isDirty)
     }
 
-    func test_newFileLandsOnDiskAndOpensAnEditableTab() throws {
+    func test_newFileLandsOnDiskAndOpensAnEditableTab() async throws {
         let model = makeModel()
         defer { model.close() }
         model.loadDirectory("")
 
-        model.createFile(named: "Notes.txt")
+        await model.createFile(named: "Notes.txt")
 
         let onDisk = root.appendingPathComponent("Notes.txt")
         XCTAssertTrue(FileManager.default.fileExists(atPath: onDisk.path),
@@ -77,7 +77,7 @@ final class FilesEditorPersistenceTests: XCTestCase {
             "the created file must open in an editor tab")
     }
 
-    func test_failedPatchPreservesDraftAndSaveRetriesBeforeWriting() throws {
+    func test_failedPatchPreservesDraftAndSaveRetriesBeforeWriting() async throws {
         let file = root.appendingPathComponent("a.swift")
         try "original".write(to: file, atomically: true, encoding: .utf8)
         let model = makeModel()
@@ -86,7 +86,7 @@ final class FilesEditorPersistenceTests: XCTestCase {
         model.select(try XCTUnwrap(model.entries.first))
         router?.rejectPatches = true
         model.editorChanged("edited")
-        model.save()
+        await model.save()
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         XCTAssertEqual(model.draftText, "edited")
         XCTAssertTrue(model.isDirty)
@@ -95,13 +95,13 @@ final class FilesEditorPersistenceTests: XCTestCase {
         XCTAssertEqual(router?.saveCount, 0, "Save must not write the old host text after a patch failure")
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "original")
         router?.rejectPatches = false
-        model.save()
+        await model.save()
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "edited")
         XCTAssertNil(model.saveError)
         XCTAssertFalse(model.isDirty)
     }
 
-    func test_switchingFilesImmediatelyKeepsBufferedTypingInItsOwnFile() throws {
+    func test_switchingFilesImmediatelyKeepsBufferedTypingInItsOwnFile() async throws {
         try "first".write(to: root.appendingPathComponent("a.swift"), atomically: true, encoding: .utf8)
         try "second".write(to: root.appendingPathComponent("b.swift"), atomically: true, encoding: .utf8)
         let model = makeModel()
@@ -116,7 +116,7 @@ final class FilesEditorPersistenceTests: XCTestCase {
         XCTAssertEqual(model.draftText, "second", "a pending patch must never enter the next file")
         model.select(a)
         XCTAssertEqual(model.draftText, "first edited")
-        model.save()
+        await model.save()
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("a.swift"), encoding: .utf8), "first edited")
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("b.swift"), encoding: .utf8), "second")
     }
@@ -139,7 +139,7 @@ final class FilesEditorPersistenceTests: XCTestCase {
         XCTAssertFalse(model.isDirty)
     }
 
-    func test_hostedEditorPreservesContinuousTypingAcrossSwiftUIUpdatesAndSaveReopen() throws {
+    func test_hostedEditorPreservesContinuousTypingAcrossSwiftUIUpdatesAndSaveReopen() async throws {
         let file = root.appendingPathComponent("main.swift")
         try "let café = \"🧑🏽‍💻\"\n".write(to: file, atomically: true, encoding: .utf8)
         let model = makeModel()
@@ -173,7 +173,7 @@ final class FilesEditorPersistenceTests: XCTestCase {
             XCTAssertEqual(editor.selectedRange(), NSRange(location: editor.string.utf16.count, length: 0))
             XCTAssertEqual(model.draftText, editor.string)
         }
-        model.save()
+        await model.save()
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), initial + typed)
         model.loadFile(entry)
         XCTAssertEqual(model.draftText, initial + typed, "reopening must read the text persisted by the hosted editor")
@@ -184,6 +184,11 @@ final class FilesEditorPersistenceTests: XCTestCase {
         XCTAssertEqual(editor.string, "other")
         let line = (editor.string as NSString).substring(to: editor.selectedRange().location)
             .components(separatedBy: "\n").count
+        // The caret is published on a later main-queue turn; yield so that turn runs.
+        let caretDeadline = Date().addingTimeInterval(2)
+        while model.caretLine != line, Date() < caretDeadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
         XCTAssertEqual(model.caretLine, line, "status bar caret must describe the newly shown file, not the previous one")
         XCTAssertFalse(editor.undoManager?.canUndo ?? false, "a reused editor must never apply the previous file's undo history to this file")
 
@@ -234,7 +239,7 @@ final class FilesEditorPersistenceTests: XCTestCase {
         XCTAssertTrue(model.isDirty, "Save and tab-close must see unsaved typing immediately")
     }
 
-    func test_saveImmediatelyAfterTypingPersistsFinalKeystroke() throws {
+    func test_saveImmediatelyAfterTypingPersistsFinalKeystroke() async throws {
         let file = root.appendingPathComponent("main.swift")
         try "old".write(to: file, atomically: true, encoding: .utf8)
         let model = makeModel()
@@ -243,7 +248,7 @@ final class FilesEditorPersistenceTests: XCTestCase {
         model.select(try XCTUnwrap(model.entries.first { $0.relativePath == "main.swift" }))
 
         model.editorChanged("new 🧑🏽‍💻")
-        model.save()
+        await model.save()
 
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "new 🧑🏽‍💻",
             "Cmd+S must flush the final local edit, not save the pre-debounce session")
@@ -251,7 +256,7 @@ final class FilesEditorPersistenceTests: XCTestCase {
         XCTAssertFalse(model.isDirty)
     }
 
-    func test_switchingFilesWithinTypingDebounceKeepsEachDraftInItsOwnSession() throws {
+    func test_switchingFilesWithinTypingDebounceKeepsEachDraftInItsOwnSession() async throws {
         try "first".write(to: root.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         try "second".write(to: root.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
         let model = makeModel()
@@ -266,12 +271,12 @@ final class FilesEditorPersistenceTests: XCTestCase {
         XCTAssertEqual(model.draftText, "second", "a timer for the old file must never patch the newly selected file")
         model.select(first)
         XCTAssertEqual(model.draftText, "edited first")
-        model.save()
+        await model.save()
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("a.txt"), encoding: .utf8), "edited first")
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("b.txt"), encoding: .utf8), "second")
     }
 
-    func test_renameMovesTheFileOnDiskAndTheTabFollows() throws {
+    func test_renameMovesTheFileOnDiskAndTheTabFollows() async throws {
         let file = root.appendingPathComponent("old.swift")
         try "let a = 1".write(to: file, atomically: true, encoding: .utf8)
         let model = makeModel()
@@ -280,7 +285,7 @@ final class FilesEditorPersistenceTests: XCTestCase {
         let entry = try XCTUnwrap(model.entries.first { $0.relativePath == "old.swift" })
         model.select(entry)
 
-        model.rename(entry, to: "new.swift")
+        await model.rename(entry, to: "new.swift")
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path),
             "rename must move the original file")
@@ -358,9 +363,9 @@ private final class DiskRouter: FilesSurfaceRouting {
         try service.read(root: root.path, path: path, maxBytes: maxBytes)
     }
 
-    func filesEditSave(sessionID: String) throws -> JSONValue {
+    func filesEditSave(sessionID: String) async throws -> JSONValue {
         saveCount += 1
-        return try FileEditSessionStore.shared.save(sessionID: sessionID)
+        return try await FileEditSessionStore.shared.save(sessionID: sessionID)
     }
 
     func filesEditDiscard(sessionID: String) throws -> JSONValue {
@@ -379,19 +384,19 @@ private final class DiskRouter: FilesSurfaceRouting {
         )
     }
 
-    func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) throws -> JSONValue {
+    func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) async throws -> JSONValue {
         try service.createFile(root: root.path, path: path, content: content)
     }
 
-    func fsWorkspaceCreateDirectory(workspace: WorkspaceID, path: String) throws -> JSONValue {
+    func fsWorkspaceCreateDirectory(workspace: WorkspaceID, path: String) async throws -> JSONValue {
         try service.createDirectory(root: root.path, path: path)
     }
 
-    func fsWorkspaceMoveItem(workspace: WorkspaceID, sourcePath: String, destinationDirectoryPath: String) throws -> JSONValue {
+    func fsWorkspaceMoveItem(workspace: WorkspaceID, sourcePath: String, destinationDirectoryPath: String) async throws -> JSONValue {
         try service.moveItem(root: root.path, sourcePath: sourcePath, destinationDirectoryPath: destinationDirectoryPath)
     }
 
-    func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) throws -> JSONValue {
+    func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) async throws -> JSONValue {
         try service.rename(root: root.path, path: path, newName: newName)
     }
 

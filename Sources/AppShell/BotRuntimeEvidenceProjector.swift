@@ -151,10 +151,12 @@ final class BotRuntimeEvidenceProjector: @unchecked Sendable {
         lock.unlock()
 
         if isReplayedReceipt {
-            let replaySubscriptionID = eventBus.subscribe(since: 0) { [weak self] event in
-                self?.receiveReplayed(event)
+            // One-shot snapshot: the shared bus replays a backlog on its fan-out
+            // lane, so a subscribe immediately followed by unsubscribe would
+            // cancel the replay before it ran.
+            for event in eventBus.recentEvents(since: 0, maxBytes: nil).events {
+                receiveReplayed(event)
             }
-            eventBus.unsubscribe(replaySubscriptionID)
         }
 
         let ring = eventBus.healthCounters()

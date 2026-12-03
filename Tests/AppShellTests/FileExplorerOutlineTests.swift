@@ -2,6 +2,7 @@ import XCTest
 import AppKit
 import SwiftUI
 import Foundation
+import Darwin
 import CoreModel
 import SocketServer
 @testable import AppShell
@@ -88,7 +89,7 @@ final class FileExplorerOutlineTests: XCTestCase {
         XCTAssertTrue(model.expandedPaths.contains("src"), "AppKit expansion must flow into the model")
     }
 
-    func test_createInNestedFolderRenameAndMoveHitDiskAndKeepExpansion() throws {
+    func test_createInNestedFolderRenameAndMoveHitDiskAndKeepExpansion() async throws {
         let model = makeModel()
         defer { model.close() }
         model.loadInitialState()
@@ -97,19 +98,19 @@ final class FileExplorerOutlineTests: XCTestCase {
         defer { window.close() }
 
         let lib = try XCTUnwrap(model.childEntries(for: try XCTUnwrap(model.entries.first { $0.name == "src" })).first { $0.name == "lib" })
-        model.createFile(named: "new.js", in: model.explorerTargetDirectory(for: lib))
+        await model.createFile(named: "new.js", in: model.explorerTargetDirectory(for: lib))
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("src/lib/new.js").path))
         pump()
         XCTAssertTrue(rowNames(outline).contains("new.js"), "new file must appear without collapsing the tree")
         XCTAssertEqual(model.expandedPaths, ["src", "src/lib"])
 
         let created = try XCTUnwrap(model.allKnownEntry(relativePath: "src/lib/new.js"))
-        model.rename(created, to: "renamed.js")
+        await model.rename(created, to: "renamed.js")
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("src/lib/renamed.js").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("src/lib/new.js").path))
 
         let renamed = try XCTUnwrap(model.allKnownEntry(relativePath: "src/lib/renamed.js"))
-        model.moveEntry(renamed, intoDirWithPath: "")
+        await model.moveEntry(renamed, intoDirWithPath: "")
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("renamed.js").path))
         pump()
         XCTAssertTrue(rowNames(outline).contains("renamed.js"))
@@ -178,6 +179,39 @@ final class FileExplorerOutlineTests: XCTestCase {
         XCTAssertEqual(parsed["a"], .containsChanges)
     }
 
+    /// PERF: FSEvents bursts used to re-list every loaded directory synchronously
+    /// on the MainActor, which is the same actor that serves every RPC.
+    func test_watcherBurstCoalescesToListingOnceOffTheMainActor() throws {
+        let model = makeModel()
+        defer { model.close() }
+        model.loadInitialState()
+        model.expandedPaths = ["src", "src/lib"]
+        let src = try XCTUnwrap(model.entries.first { $0.name == "src" })
+        _ = model.childEntries(for: src)
+        let lib = try XCTUnwrap(model.childEntries(for: src).first { $0.name == "lib" })
+        _ = model.childEntries(for: lib)
+        XCTAssertTrue(model.allKnownEntry(relativePath: "src/lib/stores") != nil)
+        router.resetListTracking()
+
+        // Three separate FSEvents bursts inside one debounce window.
+        model.explorerDidObserveChanges(["src/lib"])
+        model.explorerDidObserveChanges(["src/lib"])
+        model.explorerDidObserveChanges(["src/lib"])
+        try "c".write(to: root.appendingPathComponent("src/lib/added.js"), atomically: true, encoding: .utf8)
+
+        XCTAssertTrue(waitUntil { self.router.asyncListPaths.contains("src/lib") },
+                      "the coalesced watcher refresh must list the changed directory")
+        XCTAssertTrue(waitUntil { model.allKnownEntry(relativePath: "src/lib/added.js") != nil },
+                      "refreshed listings must be applied to the tree")
+        pump()
+        XCTAssertEqual(router.asyncListPaths.filter { $0 == "src/lib" }.count, 1,
+                       "a burst of watcher events must cost one listing per directory")
+        XCTAssertEqual(router.syncListCallCount, 0,
+                       "watcher refreshes must not walk directories on the MainActor")
+        XCTAssertFalse(router.asyncListRanOnMainThread,
+                       "off-main refresh listings must not run on the MainActor")
+    }
+
     func test_copyIntoFolderNeverOverwrites() throws {
         let outside = FileManager.default.temporaryDirectory.appendingPathComponent("drop-\(UUID().uuidString).json")
         try "dropped".write(to: outside, atomically: true, encoding: .utf8)
@@ -212,8 +246,54 @@ private final class ExplorerDiskRouter: FilesSurfaceRouting {
         return .object(state)
     }
 
+    private let trackingLock = NSLock()
+    private var asyncListPathsStorage: [String] = []
+    private var asyncListRanOnMainThreadStorage = false
+    private var syncListCountStorage = 0
+
+    var asyncListPaths: [String] {
+        trackingLock.lock(); defer { trackingLock.unlock() }
+        return asyncListPathsStorage
+    }
+
+    var asyncListRanOnMainThread: Bool {
+        trackingLock.lock(); defer { trackingLock.unlock() }
+        return asyncListRanOnMainThreadStorage
+    }
+
+    var syncListCallCount: Int {
+        trackingLock.lock(); defer { trackingLock.unlock() }
+        return syncListCountStorage
+    }
+
+    func resetListTracking() {
+        trackingLock.lock(); defer { trackingLock.unlock() }
+        asyncListPathsStorage = []
+        asyncListRanOnMainThreadStorage = false
+        syncListCountStorage = 0
+    }
+
     func fsWorkspaceList(workspace: WorkspaceID, path: String?) throws -> JSONValue {
-        try service.list(root: root.path, path: path)
+        trackingLock.lock(); syncListCountStorage += 1; trackingLock.unlock()
+        return try service.list(root: root.path, path: path)
+    }
+
+    func fsWorkspaceListOffMain(workspace: WorkspaceID, path: String?) async throws -> JSONValue {
+        let listing = service
+        let rootPath = root.path
+        // pthread_main_np reports real isolation without the async-context
+        // ban on Thread.isMainThread.
+        let listed = try await Task.detached(priority: .userInitiated) { () throws -> (JSONValue, Bool) in
+            (try listing.list(root: rootPath, path: path), pthread_main_np() != 0)
+        }.value
+        recordAsyncList(path: path ?? "", ranOnMain: listed.1)
+        return listed.0
+    }
+
+    private func recordAsyncList(path: String, ranOnMain: Bool) {
+        trackingLock.lock(); defer { trackingLock.unlock() }
+        asyncListPathsStorage.append(path)
+        asyncListRanOnMainThreadStorage = asyncListRanOnMainThreadStorage || ranOnMain
     }
 
     func filesEditOpen(surface: SurfaceID, path: String) throws -> JSONValue {
@@ -224,8 +304,8 @@ private final class ExplorerDiskRouter: FilesSurfaceRouting {
         try service.read(root: root.path, path: path, maxBytes: maxBytes)
     }
 
-    func filesEditSave(sessionID: String) throws -> JSONValue {
-        try FileEditSessionStore.shared.save(sessionID: sessionID)
+    func filesEditSave(sessionID: String) async throws -> JSONValue {
+        try await FileEditSessionStore.shared.save(sessionID: sessionID)
     }
 
     func filesEditDiscard(sessionID: String) throws -> JSONValue {
@@ -243,19 +323,19 @@ private final class ExplorerDiskRouter: FilesSurfaceRouting {
         )
     }
 
-    func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) throws -> JSONValue {
+    func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) async throws -> JSONValue {
         try service.createFile(root: root.path, path: path, content: content)
     }
 
-    func fsWorkspaceCreateDirectory(workspace: WorkspaceID, path: String) throws -> JSONValue {
+    func fsWorkspaceCreateDirectory(workspace: WorkspaceID, path: String) async throws -> JSONValue {
         try service.createDirectory(root: root.path, path: path)
     }
 
-    func fsWorkspaceMoveItem(workspace: WorkspaceID, sourcePath: String, destinationDirectoryPath: String) throws -> JSONValue {
+    func fsWorkspaceMoveItem(workspace: WorkspaceID, sourcePath: String, destinationDirectoryPath: String) async throws -> JSONValue {
         try service.moveItem(root: root.path, sourcePath: sourcePath, destinationDirectoryPath: destinationDirectoryPath)
     }
 
-    func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) throws -> JSONValue {
+    func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) async throws -> JSONValue {
         try service.rename(root: root.path, path: path, newName: newName)
     }
 

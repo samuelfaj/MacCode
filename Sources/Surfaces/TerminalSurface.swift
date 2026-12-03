@@ -1662,6 +1662,9 @@ public final class TerminalSurface: NSObject, Surface, TerminalHistoryCoordinato
     /// Post-close probe: ANSI mirror ring must shrink after eager close release.
     var ansiMirrorScrollbackRowsForTesting: Int { renderer.scrollbackCount }
 
+    /// Read paths must never build the attributed snapshot; they read plain text.
+    var attributedSnapshotBuildCountForTesting: Int { renderer.attributedSnapshotBuildCount }
+
     /// Post-close probe: readTextSnapshot cache must not retain transcript text.
     var cachedTextSnapshotRetainedForTesting: Bool { cachedTextSnapshot != nil }
 
@@ -3272,7 +3275,7 @@ public final class TerminalSurface: NSObject, Surface, TerminalHistoryCoordinato
                 outputPartialReason: outputPartialReason
             )
             var snap = TerminalTextSnapshot(
-                text: renderer.snapshot().string,
+                text: renderer.plainSnapshot(),
                 ansiText: renderer.ansiSnapshot(includeScrollback: true),
                 complete: complete,
                 source: "ansi_fallback",
@@ -3304,7 +3307,7 @@ public final class TerminalSurface: NSObject, Surface, TerminalHistoryCoordinato
         }
         var snap: TerminalTextSnapshot
         if let text = currentViewportText {
-            let rendererText = renderer.snapshot().string
+            let rendererText = renderer.plainSnapshot()
             let complete = diagnostics.canRender && Self.readTextComplete(
                 outputPartial: outputPartial,
                 outputPendingBytes: outputPendingBytes,
@@ -3346,7 +3349,7 @@ public final class TerminalSurface: NSObject, Surface, TerminalHistoryCoordinato
             }
         } else {
             snap = TerminalTextSnapshot(
-                text: renderer.snapshot().string,
+                text: renderer.plainSnapshot(),
                 ansiText: renderer.ansiSnapshot(includeScrollback: true),
                 complete: false,
                 source: "ansi_fallback",
@@ -4419,7 +4422,7 @@ public final class TerminalSurface: NSObject, Surface, TerminalHistoryCoordinato
         case .ansi:
             content = renderer.ansiSnapshot(includeScrollback: true)
         case .txt:
-            content = renderer.snapshot().string
+            content = renderer.plainSnapshot()
         }
         try content.write(to: url, atomically: true, encoding: .utf8)
     }

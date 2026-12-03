@@ -261,11 +261,101 @@ final class BotComputerStoreTests: XCTestCase {
                 )
             )
         }
+        // Age the abandoned answers so the count cap, not the fresh-answer
+        // grace, is what bounds them.
+        let now = Date()
+        for index in 0..<40 {
+            let url = store.resultsDirectory.appendingPathComponent("result-\(index).json")
+            try FileManager.default.setAttributes(
+                [.modificationDate: now.addingTimeInterval(-200 + Double(index))],
+                ofItemAtPath: url.path
+            )
+        }
+        try store.writeResult(
+            BotComputerActionResult(id: "trigger", botID: "bot", payload: "x", error: "")
+        )
 
-        let data = try Data(contentsOf: store.rootDirectory.appendingPathComponent("results.json"))
-        let results = try JSONDecoder().decode([BotComputerActionResult].self, from: data)
-        XCTAssertEqual(results.count, 32)
-        XCTAssertEqual(results.map(\.id), (8..<40).map { "result-\($0)" })
+        let retained = try FileManager.default.contentsOfDirectory(atPath: store.resultsDirectory.path)
+        XCTAssertEqual(retained.count, 32)
+        XCTAssertNil(try store.takeResult(id: "result-0"), "the oldest answers are pruned")
+        XCTAssertEqual(try store.takeResult(id: "result-39")?.id, "result-39", "the newest answers stay")
+        XCTAssertEqual(try store.takeResult(id: "trigger")?.id, "trigger")
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: store.rootDirectory.appendingPathComponent("results.json").path
+            ),
+            "answers live in per-id files, not the legacy shared file"
+        )
+    }
+
+    func test_freshUnreadAnswerSurvivesPrune_becauseWaiterPollsAfterWrite() throws {
+        // WHY: the count cap used to unlink the oldest answer even when a live
+        // caller was about to poll for it.
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = BotComputerStore(appSupportDirectory: root)
+        for index in 0..<40 {
+            try store.writeResult(
+                BotComputerActionResult(
+                    id: "fresh-\(index)",
+                    botID: "bot",
+                    payload: String(repeating: "x", count: 16),
+                    error: ""
+                )
+            )
+        }
+
+        XCTAssertEqual(try store.takeResult(id: "fresh-0")?.id, "fresh-0",
+                       "a fresh answer must survive the count cap until its caller takes it")
+        XCTAssertEqual(try store.takeResult(id: "fresh-39")?.id, "fresh-39")
+    }
+
+    func test_legacyAnswersAreMigratedOnceInsteadOfDecodedOnEveryPoll() throws {
+        // WHY: the legacy fallback decoded the whole results.json on every poll
+        // under the store flock; migrate it once and keep every answer reachable.
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = BotComputerStore(appSupportDirectory: root)
+        try FileManager.default.createDirectory(at: store.rootDirectory, withIntermediateDirectories: true)
+        let legacyURL = store.rootDirectory.appendingPathComponent("results.json")
+        let legacy = [
+            BotComputerActionResult(id: "legacy-1", botID: "bot", payload: "one", error: ""),
+            BotComputerActionResult(id: "legacy-2", botID: "bot", payload: "two", error: ""),
+        ]
+        try JSONEncoder().encode(legacy).write(to: legacyURL)
+
+        XCTAssertEqual(try store.takeResult(id: "legacy-1")?.payload, "one")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path),
+                       "the legacy mailbox must be migrated once, not decoded on every poll")
+        XCTAssertEqual(try store.takeResult(id: "legacy-2")?.payload, "two",
+                       "other legacy answers must stay reachable after migration")
+    }
+
+    func test_oneBigAnswerIsNotCoLocatedWithEveryOtherAnswer_becauseEachPollDecodedThemAll() throws {
+        // WHY: every 100 ms poll decoded all 32 retained results, including
+        // multi-MB screenshot payloads, under the store's flock.
+        let root = tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = BotComputerStore(appSupportDirectory: root)
+        for index in 0..<8 {
+            try store.writeResult(
+                BotComputerActionResult(
+                    id: "shot-\(index)",
+                    botID: "bot",
+                    payload: String(repeating: "A", count: 256_000),
+                    error: ""
+                )
+            )
+        }
+
+        XCTAssertEqual(try store.takeResult(id: "shot-7")?.id, "shot-7")
+        XCTAssertNil(try store.takeResult(id: "shot-7"), "taking an answer is still take-once")
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: store.rootDirectory.appendingPathComponent("results.json").path
+            ),
+            "big answers must not share one file that every poll has to decode"
+        )
     }
 
     private func tempRoot() -> URL {

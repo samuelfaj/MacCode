@@ -248,9 +248,10 @@ final class NonBlockingWriteTests: XCTestCase {
         XCTAssertEqual(received, payload, "final bytes must be identical to the serial payload")
     }
 
-    func test_writeAll_waitForWritableUsesDispatchSourceWrite() throws {
-        // WHY: prove the production wait path (DispatchSourceWrite) unblocks
-        // once a peer drains the send buffer — not only the injected test double.
+    func test_writeAll_waitForWritableUnblocksAfterPeerDrainWithPoll() throws {
+        // WHY: prove the production wait path (one poll(2) with the remaining
+        // deadline) unblocks once a peer drains the send buffer — not only the
+        // injected test double.
         var fds: [Int32] = [0, 0]
         XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
         let writer = fds[0]
@@ -286,7 +287,7 @@ final class NonBlockingWriteTests: XCTestCase {
                 }
             }
             let ready = DirectHTTPServer.waitForWritable(fd: writer, timeout: 5)
-            XCTAssertTrue(ready, "DispatchSourceWrite must fire after peer drain")
+            XCTAssertTrue(ready, "poll readiness must fire after peer drain")
             unlocked.fulfill()
         }
         wait(for: [unlocked], timeout: 10)

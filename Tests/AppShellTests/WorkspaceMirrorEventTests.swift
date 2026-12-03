@@ -40,6 +40,9 @@ final class WorkspaceMirrorEventTests: XCTestCase {
         }
         defer { EventBus.shared.unsubscribe(token) }
         try body()
+        // The production bus fans subscriber callbacks out on its own lane;
+        // drain it so the capture sees this body's events before returning.
+        EventBus.shared.flushFanout()
         return events
     }
 
@@ -223,6 +226,8 @@ final class WorkspaceMirrorEventTests: XCTestCase {
         _ = try await dispatch(8, "workspace.reorder", ["id": .string(thirdID), "position": .number(1)])
         _ = try await dispatch(9, "workspace.close", ["id": .string(secondID)])
 
+        // Production fans subscriber callbacks out on the bus's own lane.
+        EventBus.shared.flushFanout()
         let counts = Dictionary(grouping: events, by: \.kind).mapValues(\.count)
         XCTAssertEqual(counts["workspace.created"], 3,
                        "each RPC-created workspace must emit one created event; duplicate host events make paired sidebars add duplicate rows")

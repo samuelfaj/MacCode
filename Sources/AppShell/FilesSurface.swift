@@ -317,6 +317,11 @@ final class FileTreeStore<Item: FileTreeItem> {
         childCache.removeValue(forKey: path)
     }
 
+    /// Seed a cached listing fetched off the MainActor, without touching nodes.
+    func setCachedChildren(_ items: [Item], for path: String) {
+        Self.noteChildCacheEntry(&childCache, path: path, items: items, countLimit: cacheCountLimit)
+    }
+
     /// Expand a directory node, fetching its children the first time only. A node already carrying
     /// `children` is not re-fetched (`force` re-lists, e.g. after a mutation in that directory).
     /// Returns false and stays collapsed if the lazy fetch throws, so a failed listing doesn't
@@ -409,15 +414,19 @@ protocol FilesSurfaceRouting: AnyObject {
     func filesEditClose(sessionID: String) throws -> JSONValue
     func filesStateGet(surface: SurfaceID) throws -> JSONValue
     func fsWorkspaceList(workspace: WorkspaceID, path: String?) throws -> JSONValue
+    /// Async listing for refreshes that must not walk directories on the MainActor.
+    func fsWorkspaceListOffMain(workspace: WorkspaceID, path: String?) async throws -> JSONValue
     func filesStateUpdate(surface: SurfaceID, patch: [String: JSONValue], baseRevision: Int?, deviceID: String?) throws -> JSONValue
     func filesEditOpen(surface: SurfaceID, path: String) throws -> JSONValue
     func fsWorkspaceRead(workspace: WorkspaceID, path: String, maxBytes: Int?) throws -> JSONValue
-    func filesEditSave(sessionID: String) throws -> JSONValue
+    /// Mutations and saves are async so a Files UI action never parks the
+    /// MainActor on the per-root mutation gate.
+    func filesEditSave(sessionID: String) async throws -> JSONValue
     func filesEditDiscard(sessionID: String) throws -> JSONValue
-    func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) throws -> JSONValue
-    func fsWorkspaceCreateDirectory(workspace: WorkspaceID, path: String) throws -> JSONValue
-    func fsWorkspaceMoveItem(workspace: WorkspaceID, sourcePath: String, destinationDirectoryPath: String) throws -> JSONValue
-    func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) throws -> JSONValue
+    func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) async throws -> JSONValue
+    func fsWorkspaceCreateDirectory(workspace: WorkspaceID, path: String) async throws -> JSONValue
+    func fsWorkspaceMoveItem(workspace: WorkspaceID, sourcePath: String, destinationDirectoryPath: String) async throws -> JSONValue
+    func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) async throws -> JSONValue
     func filesOpenTab(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, path: String) throws -> SurfaceDescriptor
     func filesSplitTab(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, direction: SplitDirection, path: String) throws -> SurfaceDescriptor
     func filesEditApplyPatch(sessionID: String, baseDraftRevision: Int, rangeLocation: Int, rangeLength: Int, replacement: String, deviceID: String?) throws -> JSONValue
@@ -427,6 +436,9 @@ extension AppCommandRouter: FilesSurfaceRouting {}
 
 extension FilesSurfaceRouting {
     func filesEditSession(sessionID: String) throws -> JSONValue { throw JSONRPCError.notSupported("files.edit.session") }
+    func fsWorkspaceListOffMain(workspace: WorkspaceID, path: String?) async throws -> JSONValue {
+        try fsWorkspaceList(workspace: workspace, path: path)
+    }
 }
 
 // MARK: - Pure per-extension icon helper (no AppKit, no MainActor; tested in FileExtensionIconTests)
@@ -1116,7 +1128,9 @@ final class FilesViewModel: ObservableObject {
     weak var editorTextView: CodeEditorTextView?
     var openAISettings: (() -> Void)?
     @Published var inlineSuggestionState: InlineSuggestionState = .idle
-    @Published var currentDirectory = ""
+    @Published var currentDirectory = "" {
+        didSet { treeRefreshGeneration &+= 1 }
+    }
     @Published var entries: [FileEntry] = []
     @Published var selectedEntry: FileEntry?
     /// VS Code-style open file tabs. Explorer activation adds to this list;
@@ -1147,6 +1161,10 @@ final class FilesViewModel: ObservableObject {
     var restoringExpansion = false
     var fileWatcher: ExplorerFileWatcher?
     var gitGeneration = 0
+    var watcherRefreshTimer: Timer?
+    var pendingWatcherDirs: Set<String> = []
+    var treeRefreshGeneration = 0
+    var treeRefreshTask: Task<Void, Never>?
     @Published var caretLine = 1
     @Published var caretColumn = 1
     /// Status-bar values read from the edit session on load: "LF"/"CRLF" and the file encoding id.
@@ -1239,6 +1257,10 @@ final class FilesViewModel: ObservableObject {
         if let sessionID { _ = try? router?.filesEditClose(sessionID: sessionID) }
         fileWatcher?.stop()
         fileWatcher = nil
+        watcherRefreshTimer?.invalidate()
+        watcherRefreshTimer = nil
+        treeRefreshTask?.cancel()
+        treeRefreshTask = nil
         expansionPersistTimer?.invalidate()
         persistExpansionNow()
     }
@@ -1583,12 +1605,12 @@ final class FilesViewModel: ObservableObject {
         if applying { pendingText = text } else { applyFullDraft(text) }
     }
 
-    func save() {
+    func save() async {
         flushPendingEditorChange()
         guard pendingDebounceText == nil, pendingText == nil else { return }
         guard let sessionID else { return }
         do {
-            let result = try router?.filesEditSave(sessionID: sessionID)
+            let result = try await router?.filesEditSave(sessionID: sessionID)
             saveError = nil
             applyEditPayload(result?.objectValue ?? [:], remote: false)
         } catch {
@@ -1615,11 +1637,11 @@ final class FilesViewModel: ObservableObject {
         }
     }
 
-    func createFile(named rawName: String, in parent: String? = nil) {
+    func createFile(named rawName: String, in parent: String? = nil) async {
         let parent = parent ?? currentDirectory
         guard let path = newFileTargetPath(parent: parent, rawName: rawName) else { return }
         do {
-            let result = try router?.fsWorkspaceCreateFile(workspace: workspaceID, path: path, content: "")
+            let result = try await router?.fsWorkspaceCreateFile(workspace: workspaceID, path: path, content: "")
             let created = result.flatMap(FileEntry.init(value:))
             if !parent.isEmpty, parent != currentDirectory { expandedPaths.insert(parent) }
             refreshTree()
@@ -1632,7 +1654,7 @@ final class FilesViewModel: ObservableObject {
         }
     }
 
-    func createFolder(named rawName: String, in parent: String? = nil) {
+    func createFolder(named rawName: String, in parent: String? = nil) async {
         let parent = parent ?? currentDirectory
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
@@ -1640,7 +1662,7 @@ final class FilesViewModel: ObservableObject {
         let existingNames = Set(siblings.map(\.name))
         let path = newFolderTargetPath(parent: parent, name: name, existingNames: existingNames)
         do {
-            _ = try router?.fsWorkspaceCreateDirectory(workspace: workspaceID, path: path)
+            _ = try await router?.fsWorkspaceCreateDirectory(workspace: workspaceID, path: path)
             if !parent.isEmpty, parent != currentDirectory { expandedPaths.insert(parent) }
             refreshTree()
         } catch {
@@ -1651,7 +1673,7 @@ final class FilesViewModel: ObservableObject {
     /// Move `entry` into `destinationDirectory`. Validates that the move does not create a cycle
     /// (moving a dir into itself or a descendant) before calling the router. The `root` param is
     /// the workspace's absolute root path, used only for the cycle check.
-    func moveEntry(_ entry: FileEntry, intoDirWithPath destRelativePath: String) {
+    func moveEntry(_ entry: FileEntry, intoDirWithPath destRelativePath: String) async {
         let absRoot = root
         // Build absolute paths for the cycle/workspace check.
         let absSrc = entry.path
@@ -1666,7 +1688,7 @@ final class FilesViewModel: ObservableObject {
             closeSessionIfSelected(path: entry.relativePath)
         }
         do {
-            _ = try router?.fsWorkspaceMoveItem(workspace: workspaceID, sourcePath: entry.relativePath, destinationDirectoryPath: destRelativePath)
+            _ = try await router?.fsWorkspaceMoveItem(workspace: workspaceID, sourcePath: entry.relativePath, destinationDirectoryPath: destRelativePath)
             if selectedEntry?.id == entry.id {
                 selectedEntry = nil
                 setDraft("")
@@ -1679,12 +1701,12 @@ final class FilesViewModel: ObservableObject {
         }
     }
 
-    func rename(_ entry: FileEntry, to rawName: String) {
+    func rename(_ entry: FileEntry, to rawName: String) async {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
         closeSessionIfSelected(path: entry.relativePath)
         do {
-            let result = try router?.fsWorkspaceRename(workspace: workspaceID, path: entry.relativePath, newName: name)
+            let result = try await router?.fsWorkspaceRename(workspace: workspaceID, path: entry.relativePath, newName: name)
             let renamed = result.flatMap(FileEntry.init(value:))
             if entry.isDirectory, expandedPaths.contains(entry.relativePath), let renamed {
                 expandedPaths.remove(entry.relativePath)
@@ -2157,7 +2179,7 @@ struct FilesSurfaceRoot: View {
                     Button(L("New File…")) { newItemDirectory = model.currentDirectory; newFileName = ""; showNewFileDialog = true }
                     Button(L("New Folder…")) { newItemDirectory = model.currentDirectory; newFolderName = ""; showNewFolderDialog = true }
                     Divider()
-                    Button(L("Save")) { model.save() }.disabled(!model.isDirty)
+                    Button(L("Save")) { Task { await model.save() } }.disabled(!model.isDirty)
                     Button(L("Discard Changes…")) { confirmDiscard = true }.disabled(!model.isDirty)
                     Button(L("Close File")) { if let entry = model.selectedEntry { requestCloseFile(entry) } }
                         .disabled(model.openTabs.isEmpty)
@@ -2274,8 +2296,11 @@ struct FilesSurfaceRoot: View {
         }
         .alert(L("Save Changes Before Closing?"), isPresented: $confirmCloseFile) {
             Button(L("Save")) {
-                model.save()
-                if !model.isDirty, let closingFile { model.closeTab(closingFile) }
+                let closing = closingFile
+                Task {
+                    await model.save()
+                    if !model.isDirty, let closing { model.closeTab(closing) }
+                }
             }
             Button(L("Don't Save"), role: .destructive) {
                 model.discard()
@@ -2503,13 +2528,17 @@ struct FilesSurfaceRoot: View {
     }
 
     private func createNewFile() {
-        model.createFile(named: newFileName, in: newItemDirectory)
+        let name = newFileName
+        let parent = newItemDirectory
         newFileName = ""
+        Task { await model.createFile(named: name, in: parent) }
     }
 
     private func createNewFolder() {
-        model.createFolder(named: newFolderName, in: newItemDirectory)
+        let name = newFolderName
+        let parent = newItemDirectory
         newFolderName = ""
+        Task { await model.createFolder(named: name, in: parent) }
     }
 
     private func beginDelete(_ entries: [FileEntry]) {
@@ -2665,7 +2694,7 @@ struct FilesSurfaceRoot: View {
             Button(L("Dismiss")) { model.dismissSaveError() }
                 .help(L("Dismiss this error"))
                 .accessibilityIdentifier("files.saveError.dismiss")
-            Button(L("Retry")) { model.save() }
+            Button(L("Retry")) { Task { await model.save() } }
                 .help(L("Try saving again"))
                 .accessibilityIdentifier("files.saveError.retry")
         }
@@ -2759,7 +2788,7 @@ struct FilesSurfaceRoot: View {
                     .accessibilityIdentifier("files.readerMode.picker")
                 }
                 if canEdit {
-                    readerActionButton("square.and.arrow.down", help: L("Save (Command-S)"), enabled: model.isDirty) { model.save() }
+                    readerActionButton("square.and.arrow.down", help: L("Save (Command-S)"), enabled: model.isDirty) { Task { await model.save() } }
                         .keyboardShortcut("s", modifiers: .command)
                         .accessibilityLabel(L("Save file"))
                         .accessibilityIdentifier("files.save.button")

@@ -25,11 +25,12 @@ final class ActivityService: @unchecked Sendable {
     @MainActor
     init(
         context: AppContext,
+        readDB: SQLiteDB? = nil,
         activeRunIDProvider: ((AgentThreadID) -> AgentRunID?)? = nil,
         resumesAfterBackgroundWait: ((AgentThreadID, AgentProvider) -> Bool)? = nil
     ) {
         db = context.db
-        readDB = context.readDB
+        self.readDB = readDB ?? context.readDB
         let colors = context.state.workspaces.compactMapValues { TabColor.from($0.metadata["color"])?.rawValue }
         workspaceNames = context.state.workspaces.mapValues(\.name)
         workspaceColors = colors

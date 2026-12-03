@@ -102,29 +102,85 @@ public final class CommandReceiptPersistenceGateway: @unchecked Sendable {
 
 /// C6: the dispatcher's off-MainActor receipt writer. Claim and commit await
 /// the receipt queue; finalize builds the transaction `EventBus` runs on its
-/// delivery lane. Encoding uses sorted keys, like the router's synchronous
-/// methods, so stored result and payload bytes are unchanged.
+/// delivery lane. The dispatcher queues that transaction in the effect's
+/// synchronous step and the lane encodes there, so a publish made after the
+/// effect cannot reserve a lower sequence.
+/// Encoding uses sorted keys, like the router's synchronous methods, so stored
+/// result and payload bytes are unchanged.
 struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
     private final class RepositoryBox: @unchecked Sendable {
         let repo: CommandReceiptRepository
         init(_ repo: CommandReceiptRepository) { self.repo = repo }
     }
 
+    /// Records the encodes this writer issued. Instance-scoped so a concurrent
+    /// writer in another suite cannot consume or misreport them.
+    final class EncodeProbe: @unchecked Sendable {
+        private let lock = NSLock()
+        private var encodeCount = 0
+        private var lastEncodeOnMainThread = false
+        private var beforeEncode: (() -> Void)?
+        private var afterEncode: (() -> Void)?
+
+        var count: Int {
+            lock.lock(); defer { lock.unlock() }
+            return encodeCount
+        }
+
+        var ranOnMainThread: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return lastEncodeOnMainThread
+        }
+
+        /// Test seam: runs on the encoding thread before and after each encode.
+        func setHooks(before: (() -> Void)?, after: (() -> Void)? = nil) {
+            lock.lock()
+            beforeEncode = before
+            afterEncode = after
+            lock.unlock()
+        }
+
+        func record() {
+            lock.lock()
+            encodeCount += 1
+            lastEncodeOnMainThread = Thread.isMainThread
+            let before = beforeEncode
+            let after = afterEncode
+            lock.unlock()
+            before?()
+            after?()
+        }
+    }
+
     private let box: RepositoryBox
     private let gateway: CommandReceiptPersistenceGateway
+    let encodeProbe = EncodeProbe()
 
     init(repo: CommandReceiptRepository, gateway: CommandReceiptPersistenceGateway = .shared) {
         self.box = RepositoryBox(repo)
         self.gateway = gateway
     }
 
-    private static func sortedJSON<T: Encodable>(_ value: T) throws -> String {
+    private static func sortedJSON<T: Encodable>(_ value: T, probe: EncodeProbe) throws -> String {
+        probe.record()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard let json = String(data: try encoder.encode(value), encoding: .utf8) else {
             throw JSONRPCError.internalError
         }
         return json
+    }
+
+    private static func encodePayloads(
+        result: JSONValue,
+        events: [EventBus.MutationEventIntent],
+        probe: EncodeProbe
+    ) throws -> (resultJSON: String, payloadJSONs: [String]) {
+        let payloads = events.map(\.payload)
+        return (
+            try sortedJSON(result, probe: probe),
+            try payloads.map { try sortedJSON($0, probe: probe) }
+        )
     }
 
     func claim(
@@ -147,6 +203,30 @@ struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
         }
     }
 
+    func status(
+        method: String,
+        clientRequestId: String,
+        ownerFingerprint: String
+    ) async throws -> CommandReceiptStatusResult {
+        let box = box
+        return try await gateway.perform {
+            try box.repo.status(
+                method: method,
+                clientRequestId: clientRequestId,
+                ownerFingerprint: ownerFingerprint
+            )
+        }
+    }
+
+    func receipt(method: String, clientRequestId: String) async -> JSONValue? {
+        let box = box
+        return (try? await gateway.perform { () -> JSONValue? in
+            guard let json = try box.repo.get(method: method, clientRequestId: clientRequestId),
+                  let data = json.data(using: .utf8) else { return nil }
+            return JSONValue.decode(from: data)
+        }) ?? nil
+    }
+
     func commit(
         method: String,
         clientRequestId: String,
@@ -155,17 +235,20 @@ struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
         result: JSONValue
     ) async throws {
         let box = box
+        let probe = encodeProbe
         try await gateway.perform {
             try box.repo.commit(
                 method: method,
                 clientRequestId: clientRequestId,
                 ownerFingerprint: ownerFingerprint,
                 paramsHash: paramsHash,
-                resultJSON: try Self.sortedJSON(result)
+                resultJSON: try Self.sortedJSON(result, probe: probe)
             )
         }
     }
 
+    /// Encodes on the calling thread. Fallback for routers that run the commit
+    /// closure on the delivery lane themselves.
     func finalizeTransaction(
         method: String,
         clientRequestId: String,
@@ -173,6 +256,55 @@ struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
         paramsHash: String,
         result: JSONValue,
         events: [EventBus.MutationEventIntent]
+    ) throws -> @Sendable (Int64) throws -> [EventBus.Event] {
+        transaction(
+            method: method,
+            clientRequestId: clientRequestId,
+            ownerFingerprint: ownerFingerprint,
+            paramsHash: paramsHash,
+            events: events,
+            encoded: try Self.encodePayloads(result: result, events: events, probe: encodeProbe)
+        )
+    }
+
+    /// Returns the commit closure with the encode inside it. The dispatcher
+    /// hands the event intents to `EventBus.enqueuePersistedCommit` in the
+    /// effect's synchronous step, which reserves the sequence range there and
+    /// runs this closure later on the persistence-order queue. MainActor never
+    /// waits for the JSON work or the delivery lane.
+    func deferredFinalizeTransaction(
+        method: String,
+        clientRequestId: String,
+        ownerFingerprint: String,
+        paramsHash: String,
+        result: JSONValue,
+        events: [EventBus.MutationEventIntent]
+    ) -> @Sendable (Int64) throws -> [EventBus.Event] {
+        let writer = self
+        return { minimumEventSequence in
+            let encoded = try CommandReceiptOffMainWriter.encodePayloads(
+                result: result,
+                events: events,
+                probe: writer.encodeProbe
+            )
+            return try writer.transaction(
+                method: method,
+                clientRequestId: clientRequestId,
+                ownerFingerprint: ownerFingerprint,
+                paramsHash: paramsHash,
+                events: events,
+                encoded: encoded
+            )(minimumEventSequence)
+        }
+    }
+
+    private func transaction(
+        method: String,
+        clientRequestId: String,
+        ownerFingerprint: String,
+        paramsHash: String,
+        events: [EventBus.MutationEventIntent],
+        encoded: (resultJSON: String, payloadJSONs: [String])
     ) -> @Sendable (Int64) throws -> [EventBus.Event] {
         let box = box
         let gateway = gateway
@@ -180,11 +312,12 @@ struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
             let signposter = PerfSwitchMetrics.signposter
             let interval = signposter.beginInterval("receipt_finalize", id: signposter.makeSignpostID())
             defer { signposter.endInterval("receipt_finalize", interval) }
-            let resultJSON = try Self.sortedJSON(result)
-            let intents = try events.map { event in
+            let resultJSON = encoded.resultJSON
+            let payloadJSONs = encoded.payloadJSONs
+            let intents = events.enumerated().map { index, event in
                 CommandReceiptEventIntent(
                     kind: event.kind.rawValue,
-                    payloadJSON: try Self.sortedJSON(event.payload),
+                    payloadJSON: payloadJSONs[index],
                     createdAt: event.createdAt
                 )
             }
@@ -199,7 +332,22 @@ struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
                     minimumEventSequence: minimumEventSequence
                 )
             }
+            // Returned payloads are already in memory as MutationEventIntent
+            // values; match them to the finalized rows by their stored JSON
+            // instead of decoding every payload again on the lane.
+            var payloadByJSON: [String: JSONValue] = [:]
+            for (index, payloadJSON) in payloadJSONs.enumerated() {
+                payloadByJSON[payloadJSON] = events[index].payload
+            }
             return try persisted.map { event in
+                if let payload = payloadByJSON[event.payloadJSON] {
+                    return EventBus.Event(
+                        seq: event.seq,
+                        kind: event.kind,
+                        payload: payload,
+                        ts: event.createdAt.timeIntervalSince1970
+                    )
+                }
                 guard let payloadData = event.payloadJSON.data(using: .utf8),
                       let payload = JSONValue.decode(from: payloadData) else {
                     throw JSONRPCError.internalError
@@ -218,78 +366,141 @@ struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
 /// Off-MainActor owner for Agent App refresh/read RPC persistence work.
 ///
 /// The dispatcher and router are MainActor-isolated, but these RPCs can read
-/// large SQLite rows and decode provider JSON. Keep that work on one serial
-/// queue and return only immutable Sendable values to the actor boundary.
+/// large SQLite rows and decode provider JSON. Work runs on a small set of
+/// independent lanes, each with its own serial queue and its own WAL reader, so
+/// an approval poll or the thread list never waits behind a body-budget page or
+/// an activity scan. Only immutable Sendable values cross the actor boundary.
 public final class AgentAppReadGateway: @unchecked Sendable {
     public static let queueLabel = "io.remotecode.agent-app-read"
+    public static let messagesQueueLabel = "io.remotecode.agent-app-read.messages"
+    public static let approvalsQueueLabel = "io.remotecode.agent-app-read.approvals"
+    public static let activityQueueLabel = "io.remotecode.agent-app-read.activity"
+    public static let settingsQueueLabel = "io.remotecode.agent-app-read.settings"
+    public static let writeQueueLabel = "io.remotecode.agent-app-write"
 
     // MARK: - Test probes (executor proof, not latency alone)
 
     nonisolated(unsafe) public static var readWillRunForTesting: (() -> Void)?
     nonisolated(unsafe) public static var readDelayNanosecondsForTesting: UInt64 = 0
-    nonisolated(unsafe) public static private(set) var readCallCountForTesting = 0
-    nonisolated(unsafe) public static private(set) var readOnMainActorCountForTesting = 0
-    nonisolated(unsafe) public static private(set) var readOffMainActorCountForTesting = 0
-    nonisolated(unsafe) public static private(set) var readSkippedCancelledCountForTesting = 0
+    // Lanes run concurrently, so counters are read/written under `probeLock`.
+    private static let probeLock = NSLock()
+    nonisolated(unsafe) private static var probeReadCallCount = 0
+    nonisolated(unsafe) private static var probeReadOnMainActorCount = 0
+    nonisolated(unsafe) private static var probeReadOffMainActorCount = 0
+    nonisolated(unsafe) private static var probeReadSkippedCancelledCount = 0
+
+    public static var readCallCountForTesting: Int {
+        probeLock.lock(); defer { probeLock.unlock() }
+        return probeReadCallCount
+    }
+
+    public static var readOnMainActorCountForTesting: Int {
+        probeLock.lock(); defer { probeLock.unlock() }
+        return probeReadOnMainActorCount
+    }
+
+    public static var readOffMainActorCountForTesting: Int {
+        probeLock.lock(); defer { probeLock.unlock() }
+        return probeReadOffMainActorCount
+    }
+
+    public static var readSkippedCancelledCountForTesting: Int {
+        probeLock.lock(); defer { probeLock.unlock() }
+        return probeReadSkippedCancelledCount
+    }
 
     public static func resetExecutionProbesForTesting() {
         readWillRunForTesting = nil
         readDelayNanosecondsForTesting = 0
-        readCallCountForTesting = 0
-        readOnMainActorCountForTesting = 0
-        readOffMainActorCountForTesting = 0
-        readSkippedCancelledCountForTesting = 0
+        probeLock.lock()
+        probeReadCallCount = 0
+        probeReadOnMainActorCount = 0
+        probeReadOffMainActorCount = 0
+        probeReadSkippedCancelledCount = 0
+        probeLock.unlock()
     }
 
-    /// WAL reader. Every gateway method is a pure read, so paired-device
-    /// list/page reads never wait on the writer connection's operation gate.
-    private let readDB: SQLiteDB
-    private let queue: DispatchQueue
-    // PERF: listPendingCallbacks allocated JSONDecoder per off-MainActor poll.
-    // Gateway work is serial on `queue`, so one instance decoder is safe and
-    // avoids per-call codec construction while decode behavior is unchanged.
-    private let pendingCallbackDecoder = JSONDecoder()
+    /// One serial lane: its own queue, its own read-only connection, and its own
+    /// decoder. Gateway work is serial within a lane, so one decoder is safe.
+    private final class Lane: @unchecked Sendable {
+        let label: String
+        let queue: DispatchQueue
+        let db: SQLiteDB
+        let decoder = JSONDecoder()
+
+        init(label: String, db: SQLiteDB) {
+            self.label = label
+            self.queue = DispatchQueue(label: label, qos: .userInitiated)
+            self.db = db
+        }
+    }
+
+    private let threadsLane: Lane
+    private let messagesLane: Lane
+    private let approvalsLane: Lane
+    private let activityLane: Lane
+    /// Settings, plan-notes, checkpoint and scheduled-task reads.
+    private let settingsLane: Lane
+    /// Writer connection. Writes have their own serial queue so a write lock
+    /// wait never stalls paired-device reads queued behind it.
+    private let writeDB: SQLiteDB
+    private let writeQueue: DispatchQueue
+
+    /// WAL reader used by the settings lane's closures.
+    private var readDB: SQLiteDB { settingsLane.db }
 
     public init(db: SQLiteDB, readDB: SQLiteDB? = nil) {
-        self.readDB = readDB ?? db
-        self.queue = DispatchQueue(label: Self.queueLabel, qos: .userInitiated)
+        let reader = readDB ?? db
+        // Independent readers: a heavy page's statement decode cannot occupy the
+        // connection an approval prompt or the thread list needs.
+        self.threadsLane = Lane(label: Self.queueLabel, db: reader.makeReadOnlyPeer())
+        self.messagesLane = Lane(label: Self.messagesQueueLabel, db: reader.makeReadOnlyPeer())
+        self.approvalsLane = Lane(label: Self.approvalsQueueLabel, db: reader.makeReadOnlyPeer())
+        self.activityLane = Lane(label: Self.activityQueueLabel, db: reader.makeReadOnlyPeer())
+        self.settingsLane = Lane(label: Self.settingsQueueLabel, db: reader.makeReadOnlyPeer())
+        self.writeDB = db
+        self.writeQueue = DispatchQueue(label: Self.writeQueueLabel, qos: .userInitiated)
     }
 
+    /// Reader the activity lane runs on. ActivityService reads take it so an
+    /// activity scan does not fall back to the shared `readDB`.
+    var activityReadDB: SQLiteDB { activityLane.db }
+
     public func listThreads(workspaceId: WorkspaceID?, ids: Set<AgentThreadID>? = nil) async throws -> [AgentThread] {
-        try await execute {
-            try AgentThreadRepository(db: self.readDB).list(workspaceId: workspaceId, ids: ids)
+        try await execute(on: threadsLane) { db in
+            try AgentThreadRepository(db: db).list(workspaceId: workspaceId, ids: ids)
         }
     }
 
     func listActivity(service: ActivityService, params: [String: JSONValue]) async throws -> JSONValue {
-        try await execute { try service.list(params) }
+        try await execute(on: activityLane) { _ in try service.list(params) }
     }
 
     func activityCounts(service: ActivityService) async throws -> HostActivityCounts {
-        try await execute { try service.counts() }
+        try await execute(on: activityLane) { _ in try service.counts() }
     }
 
     public func message(id: AgentMessageID) async throws -> AgentMessage? {
-        try await execute {
-            try AgentMessageRepository(db: self.readDB).get(id: id)
+        try await execute(on: messagesLane) { db in
+            try AgentMessageRepository(db: db).get(id: id)
         }
     }
 
     public func threadIdsWithMessages(ids: Set<AgentThreadID>? = nil) async throws -> Set<AgentThreadID> {
-        try await execute {
-            try AgentMessageRepository(db: self.readDB).threadIdsWithMessages(ids: ids)
+        try await execute(on: messagesLane) { db in
+            try AgentMessageRepository(db: db).threadIdsWithMessages(ids: ids)
         }
     }
 
     public func guestRuntimesByThread(ids: Set<AgentThreadID>? = nil) async throws -> [AgentThreadID: String] {
-        try await execute {
-            try AgentThreadRepository(db: self.readDB).guestRuntimesByThread(ids: ids)
+        try await execute(on: threadsLane) { db in
+            try AgentThreadRepository(db: db).guestRuntimesByThread(ids: ids)
         }
     }
 
     public func listMessages(threadId: AgentThreadID, limit: Int) async throws -> [AgentMessage] {
-        try await execute {
-            try AgentMessageRepository(db: self.readDB).listRecent(
+        try await execute(on: messagesLane) { db in
+            try AgentMessageRepository(db: db).listRecent(
                 threadId: threadId,
                 limit: max(0, min(limit, 500))
             )
@@ -302,8 +513,8 @@ public final class AgentAppReadGateway: @unchecked Sendable {
         before: AgentMessageCursor?,
         after: AgentMessageCursor?
     ) async throws -> AgentMessagePage {
-        try await execute {
-            try AgentMessageRepository(db: self.readDB).listPage(
+        try await execute(on: messagesLane) { db in
+            try AgentMessageRepository(db: db).listPage(
                 threadId: threadId,
                 limit: max(0, min(limit, 500)),
                 before: before,
@@ -320,8 +531,8 @@ public final class AgentAppReadGateway: @unchecked Sendable {
         budget: Int,
         contentLimit: Int
     ) async throws -> AgentMessageBodyBudgetResult {
-        try await execute {
-            try AgentMessageRepository(db: self.readDB).listPageWithinBodyBudget(
+        try await execute(on: messagesLane) { db in
+            try AgentMessageRepository(db: db).listPageWithinBodyBudget(
                 threadId: threadId,
                 limit: max(1, min(limit, 500)),
                 before: before,
@@ -336,16 +547,17 @@ public final class AgentAppReadGateway: @unchecked Sendable {
     }
 
     public func listQueuedMessages(threadId: AgentThreadID) async throws -> [AgentQueuedMessage] {
-        try await execute {
-            try AgentQueuedMessageRepository(db: self.readDB).list(threadId: threadId)
+        try await execute(on: approvalsLane) { db in
+            try AgentQueuedMessageRepository(db: db).list(threadId: threadId)
         }
     }
 
     public func listPendingCallbacks(threadId: AgentThreadID) async throws -> AssistantPendingCallbacksSnapshot {
-        try await execute {
+        let decoder = approvalsLane.decoder
+        return try await execute(on: approvalsLane) { db in
             PendingCallbackSnapshotMapper.snapshot(
-                from: try ProviderPendingCallbackRepository(db: self.readDB).listVisible(threadId: threadId),
-                decoder: self.pendingCallbackDecoder
+                from: try ProviderPendingCallbackRepository(db: db).listVisible(threadId: threadId),
+                decoder: decoder
             )
         }
     }
@@ -360,37 +572,69 @@ public final class AgentAppReadGateway: @unchecked Sendable {
         func cancel() { lock.lock(); cancelled = true; lock.unlock() }
     }
 
+    private func execute<T: Sendable>(
+        on lane: Lane,
+        _ work: @escaping @Sendable (SQLiteDB) throws -> T
+    ) async throws -> T {
+        let db = lane.db
+        return try await run(on: db, queue: lane.queue) { try work(db) }
+    }
+
     private func execute<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await run(on: settingsLane.db, queue: settingsLane.queue, work)
+    }
+
+    /// Work that mixes several connections (scheduled-task list reads the
+    /// settings table, bots, routines, and the system directory): the queue hop
+    /// alone keeps it off MainActor without gating it behind one connection.
+    private func executeUnscoped<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await run(on: nil, queue: settingsLane.queue, work)
+    }
+
+    private func executeWrite<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await run(on: writeDB, queue: writeQueue, work)
+    }
+
+    private func run<T: Sendable>(
+        on db: SQLiteDB?,
+        queue: DispatchQueue,
+        _ work: @escaping @Sendable () throws -> T
+    ) async throws -> T {
         let pending = PendingRead()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                enqueue(work, pending: pending, continuation: continuation)
+                enqueue(queue: queue, db: db, work, pending: pending, continuation: continuation)
             }
         } onCancel: {
             pending.cancel()
         }
     }
 
-    /// The queue is serial: a read whose caller was cancelled while it waited is
-    /// skipped, so superseded refreshes do not delay the reads queued behind them
-    /// (the paired device's snapshot waits on this queue too).
+    /// Each lane is serial: a read whose caller was cancelled while it waited is
+    /// skipped, so superseded refreshes do not delay the reads queued behind them.
     private func enqueue<T: Sendable>(
+        queue: DispatchQueue,
+        db: SQLiteDB?,
         _ work: @escaping @Sendable () throws -> T,
         pending: PendingRead,
         continuation: CheckedContinuation<T, Error>
     ) {
         queue.async {
             guard !pending.isCancelled else {
-                Self.readSkippedCancelledCountForTesting += 1
+                Self.probeLock.lock()
+                Self.probeReadSkippedCancelledCount += 1
+                Self.probeLock.unlock()
                 continuation.resume(throwing: CancellationError())
                 return
             }
-            Self.readCallCountForTesting += 1
+            Self.probeLock.lock()
+            Self.probeReadCallCount += 1
             if Thread.isMainThread {
-                Self.readOnMainActorCountForTesting += 1
+                Self.probeReadOnMainActorCount += 1
             } else {
-                Self.readOffMainActorCountForTesting += 1
+                Self.probeReadOffMainActorCount += 1
             }
+            Self.probeLock.unlock()
             Self.readWillRunForTesting?()
             let delay = Self.readDelayNanosecondsForTesting
             if delay > 0 {
@@ -398,14 +642,238 @@ public final class AgentAppReadGateway: @unchecked Sendable {
             }
             do {
                 // The queue keeps the work off MainActor; performSync also
-                // takes the read connection's operation gate for the complete
+                // takes the connection's operation gate for the complete
                 // statement/decode sequence and resets its statements after,
                 // so no WAL read snapshot outlives the call.
-                let result = try self.readDB.performSync { _ in try work() }
+                let result: T
+                if let db {
+                    result = try db.performSync { _ in try work() }
+                } else {
+                    result = try work()
+                }
                 continuation.resume(returning: result)
             } catch {
                 continuation.resume(throwing: error)
             }
+        }
+    }
+
+    // MARK: - Paired-device reads/writes that used to run on MainActor
+
+    /// `settings.get`: every key is one SQLite point select.
+    public func settingsValues(keys: [String]) async throws -> [String: String] {
+        try await execute {
+            let repo = SettingsRepository(db: self.readDB)
+            var values: [String: String] = [:]
+            for key in keys {
+                // `titio_language` lives inside the AppSettings blob, not as its own row.
+                if key == TitioLanguageSetting.wireKey {
+                    values[key] = SettingsStore(db: self.readDB).load().titioLanguage
+                    continue
+                }
+                values[key] = (try? repo.get(key)) ?? ""
+            }
+            return values
+        }
+    }
+
+    /// `agent.plan.notes.get`: the whole body comes from the settings table.
+    public func planNotes(threadId: AgentThreadID) async throws -> String {
+        try await execute {
+            try PlanNotesStore(db: self.readDB).load(threadId: threadId)
+        }
+    }
+
+    /// `agent.checkpoint.diff`: full-row read of the diff blobs plus decode.
+    public func checkpointDiff(
+        threadId: AgentThreadID,
+        checkpointTurnCount: Int,
+        expectedRunID: UUID?,
+        path: String?
+    ) async throws -> String {
+        try await execute {
+            guard let checkpoint = try AgentTurnCheckpointRepository(db: self.readDB)
+                .get(threadId: threadId, checkpointTurnCount: checkpointTurnCount) else {
+                if expectedRunID != nil {
+                    throw JSONRPCError(code: -32013, message: "Checkpoint diff is unavailable for the expected run.")
+                }
+                throw LayoutError.workspaceNotFound
+            }
+            if let expectedRunID, checkpoint.runId.value != expectedRunID {
+                throw JSONRPCError(code: -32013, message: "Checkpoint diff is unavailable for the expected run.")
+            }
+            if let path {
+                return checkpoint.fileDiffs.first(where: { $0.path == path })?.patch ?? ""
+            }
+            return checkpoint.diffPatch ?? checkpoint.fileDiffs.map(\.patch).joined(separator: "\n")
+        }
+    }
+
+    /// `agent.thread.mark_read`: unread clear and finished-run viewed state in
+    /// one queued hop, in that order, on the writer connection.
+    public func markThreadRead(threadId: AgentThreadID) async throws -> AgentThreadReadMark {
+        // A transient lock retries the whole write block, and the unread clear
+        // from the failed attempt is already committed. Keep that attempt's
+        // answer so the retry's already-cleared read cannot hide the clear this
+        // request made from `publishAgentThreadRead` and the rail.
+        let attempt = MarkReadAttempt()
+        do {
+            return try await executeWrite {
+                guard let result = try AgentThreadRepository(db: self.writeDB)
+                    .markReadPreservingActivity(of: threadId) else {
+                    throw LayoutError.workspaceNotFound
+                }
+                let cleared = attempt.record(result)
+                let viewed: [AgentRunID]
+                do {
+                    viewed = try AgentRunResultRepository(db: self.writeDB)
+                        .markFinishedRunsViewed(threadId: threadId)
+                } catch let error as SQLiteError where error.isTransientLockContention {
+                    // Only the block's retry can finish the finished-run stamps; a
+                    // plain `try?` here dropped them on a contended writer.
+                    throw error
+                } catch {
+                    viewed = []
+                }
+                return AgentThreadReadMark(
+                    cleared: cleared,
+                    workspaceId: result.workspaceId,
+                    viewedRunIDs: viewed
+                )
+            }
+        } catch let error as SQLiteError where error.isTransientLockContention {
+            // The retry budget ran out after the unread clear already committed.
+            // Failing the RPC here would hide that clear from the rail reload
+            // and clients' unread badges, so report it with no viewed runs.
+            let committed = attempt.committedClear()
+            guard committed.cleared else { throw error }
+            return AgentThreadReadMark(
+                cleared: true,
+                workspaceId: committed.workspaceId,
+                viewedRunIDs: []
+            )
+        }
+    }
+
+    /// Which unread clears one `markThreadRead` call committed across retries.
+    private final class MarkReadAttempt: @unchecked Sendable {
+        private let lock = NSLock()
+        private var didClear = false
+        private var clearedWorkspace: WorkspaceID?
+
+        func record(_ result: AgentThreadRepository.MarkReadChrome) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            didClear = didClear || result.cleared
+            if result.cleared {
+                clearedWorkspace = result.workspaceId
+            }
+            return didClear
+        }
+
+        /// Whether this call committed an unread clear, and its workspace.
+        func committedClear() -> (cleared: Bool, workspaceId: WorkspaceID?) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (didClear, clearedWorkspace)
+        }
+    }
+
+    /// `agent.plan.notes.save`: load, CAS compare, save, and the compact
+    /// digest/preview event in one writer transaction. The body compared is the
+    /// body replaced, and no full-body hash runs on MainActor.
+    public func savePlanNotes(
+        threadId: AgentThreadID,
+        notes: String,
+        expectedContentDigest: String?,
+        expectedNotes: String?
+    ) async throws -> AgentPlanNotesSaveOutcome {
+        try await executeWrite {
+            try self.writeDB.transaction {
+                let store = PlanNotesStore(db: self.writeDB)
+                let current = try store.load(threadId: threadId)
+                if let expectedContentDigest {
+                    let currentDigest = PlanNotesProjectionV1.contentDigest(of: current)
+                    guard currentDigest == expectedContentDigest else {
+                        throw DefiniteMutationRejection(PlanNotesProjectionV1.saveDigestMismatchError(
+                            currentDigest: currentDigest,
+                            expectedDigest: expectedContentDigest
+                        ))
+                    }
+                } else if let expectedNotes, current != expectedNotes {
+                    throw DefiniteMutationRejection(JSONRPCError(
+                        code: -32009,
+                        message: "Plan notes changed on another device.",
+                        data: nil
+                    ))
+                }
+                try store.save(notes, threadId: threadId)
+                let digest = PlanNotesProjectionV1.contentDigest(of: notes)
+                return AgentPlanNotesSaveOutcome(
+                    result: expectedContentDigest == nil
+                        ? .bool(true)
+                        : PlanNotesProjectionV1.saveResult(notes: notes, digest: digest),
+                    event: PlanNotesProjectionV1.compactUpdateEvent(
+                        threadId: threadId,
+                        notes: notes,
+                        digest: digest
+                    )
+                )
+            }
+        }
+    }
+
+    public struct ScheduledWorkspaceRow: Sendable {
+        public let id: WorkspaceID
+        public let name: String
+        public let cwd: String
+
+        public init(id: WorkspaceID, name: String, cwd: String) {
+            self.id = id
+            self.name = name
+            self.cwd = cwd
+        }
+    }
+
+    /// `scheduled_task.list`: task rows, per-bot routines, the global flag, and
+    /// the system-user directory all read and encode off the main actor.
+    public func scheduledTasks(
+        workspaces: [ScheduledWorkspaceRow],
+        hostID: String
+    ) async throws -> JSONValue {
+        try await executeUnscoped {
+            let store = ScheduledTaskStore(db: self.readDB)
+            let active = Dictionary(
+                try store.listActiveRuns().map { ($0.taskID, $0.status) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            let names = Dictionary(uniqueKeysWithValues: workspaces.map { ($0.id, $0.name) })
+            let tasks = try store.list().map {
+                ScheduledTaskRemoteWire.encodeTask($0, workspaceName: names[$0.workspaceID], active: active[$0.id])
+            }
+            let botStore = BotStore(db: self.readDB)
+            var routines: [JSONValue] = []
+            for bot in try botStore.list() {
+                let workspaceID = SidebarViewModel.scheduleWorkspace(
+                    for: bot, botStore: botStore, hostID: hostID
+                )
+                routines += try botStore.listRoutines(botID: bot.id).map {
+                    ScheduledTaskRemoteWire.encodeRoutine($0, bot: bot, workspaceID: workspaceID)
+                }
+            }
+            return .object([
+                "tasks": .array(tasks),
+                "bot_tasks": .array(routines),
+                "scheduler_active": .bool(SettingsStore(db: self.readDB).load().scheduledTasksActive),
+                "workspaces": .array(workspaces.map {
+                    .object([
+                        "id": .string($0.id.value.uuidString.lowercased()),
+                        "name": .string($0.name),
+                        "cwd": .string($0.cwd),
+                    ])
+                }),
+                "users": .array(ScheduledSystemUserCatalog.eligibleUsers().map { .string($0.name) }),
+            ])
         }
     }
 }
@@ -576,6 +1044,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     /// Runs on the background queue after guest provisioning, right before the bridge act (tests).
     var botBrowserBeforeBridgeActForTesting: (@Sendable () -> Void)?
     public private(set) var lastAgentAppHopTextForTesting: String?
+    /// Replaces the receipt writer in tests that gate claim/finalize timing.
+    var commandReceiptOffMainWriterOverrideForTesting: (any CommandReceiptOffMainWriting)?
     var destinationWindowIsKeyForTests: ((NSWindow) -> Bool)?
     var providerSignInTerminalInputSenderForTests: ((SurfaceID, String) -> TerminalInputStatus)?
     var terminalRestartRuntimePreparerForTesting: ((WorkspaceID, String, SurfaceID) -> TerminalPreparedPTYRuntime?)?
@@ -1181,7 +1651,12 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                         )
                         agent.viewModel.markThreadRead = { [weak self] threadID in
                             guard let self else { throw LayoutError.workspaceNotFound }
-                            try self.markAgentThreadRead(thread: threadID)
+                            // Selection stays on MainActor; the two writer
+                            // round-trips run on the gateway write queue so a
+                            // paired-device select never blocks RPC/UI.
+                            Task { @MainActor [weak self] in
+                                _ = try? await self?.markAgentThreadReadOffMain(thread: threadID)
+                            }
                         }
                         let queueSubscriptionToken = EventBus.shared.subscribe(
                             since: nil,
@@ -2196,14 +2671,20 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     }
 
     public func filesOpenTab(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, path: String) throws -> SurfaceDescriptor {
-        guard let ctx = context, let ws = ctx.state.workspaces[workspace] else { throw LayoutError.workspaceNotFound }
         let info = try fileTabInfo(workspace: workspace, path: path)
+        return try openFilesTab(workspace: workspace, sourceSurface: sourceSurface, paneID: paneID, relativePath: info.relativePath)
+    }
+
+    /// Opens the Files tab for an already-resolved path, so the caller can do the
+    /// path resolution off the MainActor.
+    func openFilesTab(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, relativePath: String) throws -> SurfaceDescriptor {
+        guard let ctx = context, let ws = ctx.state.workspaces[workspace] else { throw LayoutError.workspaceNotFound }
         let targetPane = paneID ?? sourceSurface.flatMap { paneIDContaining(surface: $0, in: ws.layout) }
         if let targetPane, ws.layout.find(paneID: targetPane) == nil { throw LayoutError.paneNotFound }
-        if let existing = try reuseFilesSurface(workspace: workspace, path: info.relativePath) {
+        if let existing = try reuseFilesSurface(workspace: workspace, path: relativePath) {
             return existing
         }
-        let desc = makeFilesSurface(workspace: workspace, cwd: ws.cwd, title: L("Files"), selectedPath: info.relativePath)
+        let desc = makeFilesSurface(workspace: workspace, cwd: ws.cwd, title: L("Files"), selectedPath: relativePath)
         try ctx.apply(.addSurface(workspace, paneID: targetPane, descriptor: desc))
         windowController?.refreshFromState()
         reconcileSurfaceVisibility()
@@ -2231,11 +2712,17 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     }
 
     public func filesSplitTab(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, direction: SplitDirection, path: String) throws -> SurfaceDescriptor {
-        guard let ctx = context, let ws = ctx.state.workspaces[workspace] else { throw LayoutError.workspaceNotFound }
         let info = try fileTabInfo(workspace: workspace, path: path)
+        return try splitFilesTab(workspace: workspace, sourceSurface: sourceSurface, paneID: paneID, direction: direction, relativePath: info.relativePath)
+    }
+
+    /// Splits the Files tab for an already-resolved path, so the caller can do
+    /// the path resolution off the MainActor.
+    func splitFilesTab(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, direction: SplitDirection, relativePath: String) throws -> SurfaceDescriptor {
+        guard let ctx = context, let ws = ctx.state.workspaces[workspace] else { throw LayoutError.workspaceNotFound }
         let targetPane = paneID ?? sourceSurface.flatMap { paneIDContaining(surface: $0, in: ws.layout) } ?? ws.focusedPaneID ?? ws.layout.paneIDs().first
         guard let targetPane else { throw LayoutError.paneNotFound }
-        let desc = try filesOpenTab(workspace: workspace, sourceSurface: sourceSurface, paneID: targetPane, path: info.relativePath)
+        let desc = try openFilesTab(workspace: workspace, sourceSurface: sourceSurface, paneID: targetPane, relativePath: relativePath)
         try splitFilesSurface(workspace: workspace, paneID: targetPane, surface: desc.id, direction: direction)
         return desc
     }
@@ -2607,7 +3094,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             appRouterLog.error("terminal.restart.blocked surface=\(surfaceID.value.uuidString, privacy: .public) reason=spawn_prepare_failed")
             return false
         }
-        guard initialPreparedRuntime.suspendIfOwnedAndAlive() else {
+        guard await initialPreparedRuntime.suspendIfOwnedAndAliveAsync() else {
             appRouterLog.error("terminal.restart.blocked surface=\(surfaceID.value.uuidString, privacy: .public) reason=prepared_child_not_alive")
             return false
         }
@@ -2694,11 +3181,16 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 )
                 preparedWorkspaceID = current.workspaceID
                 preparedCwd = currentCwd
-                if let candidateRuntime = preparedRuntime,
-                   !candidateRuntime.suspendIfOwnedAndAlive() {
-                    await discardPreparedRuntime(candidateRuntime)
-                    preparedRuntime = nil
-                    recoveryAttempt += 1
+                if let candidateRuntime = preparedRuntime {
+                    guard await candidateRuntime.suspendIfOwnedAndAliveAsync() else {
+                        await discardPreparedRuntime(candidateRuntime)
+                        preparedRuntime = nil
+                        recoveryAttempt += 1
+                        continue
+                    }
+                    // The await releases the MainActor; close/move/rename may
+                    // have landed. Re-read registry and layout at loop top
+                    // before the stale `current`/`oldRuntime` are used.
                     continue
                 }
             }
@@ -3470,7 +3962,12 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         )
         agent.viewModel.markThreadRead = { [weak self] threadID in
             guard let self else { throw LayoutError.workspaceNotFound }
-            try self.markAgentThreadRead(thread: threadID)
+            // Selection stays on MainActor; the two writer round-trips run on
+            // the gateway write queue so a paired-device select never blocks
+            // RPC/UI.
+            Task { @MainActor [weak self] in
+                _ = try? await self?.markAgentThreadReadOffMain(thread: threadID)
+            }
         }
         // Socket-driven thread mutations (create/rename/delete/read)
         // refresh this already-open surface — fixes the stale-VM gap.
@@ -4352,6 +4849,52 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         "bot.notice.read",
         "bot.notice.clear",
     ]
+    /// Mutations whose authority hooks touch no MainActor-owned state. They run
+    /// on the authority's serial lane, so their store write and durable sidecar
+    /// commit no longer hold the MainActor for the length of the request.
+    /// `bot.send`/`stop`/`guest.*`/`routine.run`/`browser.action`/`link.open`
+    /// stay on the MainActor: their hooks drive `BotsViewModel`, router layout
+    /// or the synchronous pending-open reconcile. `bot.create` stays too: its
+    /// `workspace_id` goes through `onVMWorkspaceExists`, which reads
+    /// `AppContext.state` on the MainActor.
+    /// Hooks must not touch MainActor-owned state: a write here runs on the
+    /// authority's lane, not on the MainActor. Both paths, and the MainActor-only
+    /// paired mutations (`bot.conversation.*`, teams and groups), claim the
+    /// authority's mutation turn synchronously before they suspend, so a request
+    /// keeps its arrival order across executors.
+    nonisolated static let pairedBotOffMainWritableMethods: Set<String> = [
+        "bot.save",
+        "bot.set_pinned",
+        "bot.set_hidden",
+        "bot.reorder",
+        "bot.duplicate",
+        "bot.settings.set",
+        "bot.queue.remove",
+        "bot.queue.update",
+        "bot.queue.reorder",
+        "bot.conversation.create",
+        "bot.conversation.select",
+        "bot.conversation.clear_all",
+        "bot.routine.create",
+        "bot.routine.update",
+        "bot.routine.enable",
+        "bot.routine.delete",
+        "bot.attachment.stage",
+        "bot.attachment.remove",
+        "bot.files.mutate",
+        "bot.files.location.set",
+        "bot.notify.set",
+        "bot.verbosity.set",
+        "bot.caveman.set",
+        "bot.factory_reset",
+        "bot.desktop.set",
+        "bot.avatar.set",
+        "bot.handle.set",
+        "bot.soul.set",
+        "bot.attention.ack",
+        "bot.peer.ask",
+        "bot.self_config",
+    ]
     nonisolated static let pairedBotMainActorReadMethods: Set<String> = [
         "bot.attention.list",
         "bot.conversation.list",
@@ -4464,13 +5007,22 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                     data: .object(["domain": .string("bot_group"), "kind": .string("runtime_unavailable")])
                 ))
             }
-            return try await ctx.botTeamGroupService.dispatchRemote(method: method, params: params)
+            if BotTeamGroupService.readMethods.contains(method) {
+                return try await ctx.botTeamGroupService.dispatchRemote(method: method, params: params)
+            }
+            return try await withPairedBotMutationTurn {
+                try await ctx.botTeamGroupService.dispatchRemote(method: method, params: params)
+            }
         }
         if method == "bot.conversation.fork" {
-            return try await forkPairedBotConversation(params: params)
+            return try await withPairedBotMutationTurn {
+                try await forkPairedBotConversation(params: params)
+            }
         }
         if ["bot.conversation.set_pinned", "bot.conversation.rename", "bot.conversation.delete"].contains(method) {
-            return try await mutatePairedBotConversation(method: method, params: params)
+            return try await withPairedBotMutationTurn {
+                try await mutatePairedBotConversation(method: method, params: params)
+            }
         }
         let authority = try pairedBotAuthority()
         var foundation = Self.foundationObject(params)
@@ -4492,6 +5044,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
            Self.pairedBotOffMainReadMethods.contains(method) || Self.pairedBotOffMainMutationMethods.contains(method) {
             return try await dispatchPairedBotRead(authority: authority, method: method, params: foundation)
         }
+        if Self.pairedBotOffMainWritableMethods.contains(method) {
+            return try await dispatchPairedBotMutation(authority: authority, method: method, params: foundation)
+        }
         do {
             if observesGuest {
                 let observed = try await pairedGuestObserveCoordinator(authority).state(params: foundation)
@@ -4509,7 +5064,11 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             defer {
                 if let sendAckInterval { signposter.endInterval("bot_send_ack", sendAckInterval) }
             }
-            var result = try authority.dispatch(method: method, params: foundation)
+            var result = try await dispatchPairedBotMainActorMutation(
+                authority: authority,
+                method: method,
+                params: foundation
+            )
             if method == "bot.stop" || method == "bot.force_stop",
                result["status"] as? String == BotRemoteControlAuthority.Status.accepted.rawValue,
                let requestID = foundation["client_request_id"] as? String {
@@ -4589,6 +5148,61 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         case .failure(let error):
             throw error
         }
+    }
+
+    /// A mutation from `pairedBotOffMainWritableMethods`: the authority runs it
+    /// on its serial lane, so the MainActor stays free while SQLite and the
+    /// durable sidecar commit finish. The error contract matches the
+    /// MainActor write path: a failed receipt answers instead of a JSON-RPC error.
+    private func dispatchPairedBotMutation(
+        authority: BotRemoteControlAuthority,
+        method: String,
+        params: [String: Any]
+    ) async throws -> JSONValue {
+        let ticket = authority.claimMutationTurn()
+        defer { authority.endMutationTurn() }
+        do {
+            let result = try await authority.dispatchOffMain(turn: ticket, method: method, params: params)
+            reloadPairedBotQueue(params: params)
+            return JSONValue.from(result)
+        } catch let error as BotRemoteControlAuthority.Error {
+            if let requestID = params["client_request_id"] as? String,
+               let failed = try? authority.dispatch(
+                   method: "bot.receipt.status",
+                   params: ["client_request_id": requestID]
+               ),
+               failed["status"] as? String == BotRemoteControlAuthority.Status.failed.rawValue {
+                return JSONValue.from(failed)
+            }
+            throw JSONRPCError(code: error.code, message: error.message)
+        }
+    }
+
+    /// A paired-Bot mutation whose hooks need the MainActor. It still takes the
+    /// authority's mutation turn, so it cannot run ahead of an earlier write the
+    /// off-main lane already queued (`bot.conversation.select`, `bot.save`).
+    private func dispatchPairedBotMainActorMutation(
+        authority: BotRemoteControlAuthority,
+        method: String,
+        params: [String: Any]
+    ) async throws -> [String: Any] {
+        let ticket = authority.claimMutationTurn()
+        defer { authority.endMutationTurn() }
+        if let ticket { await ticket.wait() }
+        return try authority.dispatch(method: method, params: params)
+    }
+
+    /// Runs a paired-Bot mutation that stays on the MainActor under the same
+    /// arrival-order turn. The claim is synchronous, before the first
+    /// suspension, so registration order matches the order requests arrived.
+    private func withPairedBotMutationTurn<T>(
+        _ body: () async throws -> T
+    ) async throws -> T {
+        let authority = try pairedBotAuthority()
+        let ticket = authority.claimMutationTurn()
+        defer { authority.endMutationTurn() }
+        if let ticket { await ticket.wait() }
+        return try await body()
     }
 
     private func enrichPairedBotAssistant(params: [String: Any], result: [String: Any]) -> [String: Any] {
@@ -6575,6 +7189,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         return try PlanNotesStore(db: ctx.db).load(threadId: thread)
     }
 
+    public func agentPlanNotesOffMain(thread: AgentThreadID) async throws -> String {
+        try await agentAppReadGateway.planNotes(threadId: thread)
+    }
+
     public func saveAgentPlanNotes(thread: AgentThreadID, notes: String) throws {
         guard let ctx = context else { throw LayoutError.workspaceNotFound }
         try PlanNotesStore(db: ctx.db).save(notes, threadId: thread)
@@ -6585,6 +7203,29 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             agent.viewModel.applyMirroredPlanNotes(notes, threadId: thread)
         }
         publishAgentPlanNotesUpdated(thread: thread, notes: notes)
+    }
+
+    /// `agent.plan.notes.save` off MainActor: CAS, write and the compact event
+    /// digest/preview share one writer transaction; only surface refresh and
+    /// event publication happen here.
+    public func saveAgentPlanNotesOffMain(
+        thread: AgentThreadID,
+        notes: String,
+        expectedContentDigest: String?,
+        expectedNotes: String?
+    ) async throws -> AgentPlanNotesSaveOutcome {
+        let outcome = try await agentAppReadGateway.savePlanNotes(
+            threadId: thread,
+            notes: notes,
+            expectedContentDigest: expectedContentDigest,
+            expectedNotes: expectedNotes
+        )
+        for s in SurfaceRegistry.shared.all() {
+            guard let agent = s as? AgentAppSurface, agent.viewModel.selectedThreadId == thread else { continue }
+            agent.viewModel.applyMirroredPlanNotes(notes, threadId: thread)
+        }
+        EventBus.shared.publish(kind: .agentPlanNotesUpdated, payload: outcome.event)
+        return outcome
     }
 
     public func sendAgentMessage(thread: AgentThreadID, text: String, provider: AgentProvider?, model: String?, permissionMode: AgentPermissionMode?, reasoningEffort: AgentReasoningEffort?, serviceTier: AgentServiceTier? = nil, interactionMode: AgentInteractionMode? = nil, modelSelection: AgentModelSelection? = nil, providerInstanceId: String? = nil, attachments: [AgentAttachment] = []) async throws -> AgentMessageSendResult {
@@ -7830,6 +8471,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     }
 
     public var commandReceiptOffMainWriter: (any CommandReceiptOffMainWriting)? {
+        if let commandReceiptOffMainWriterOverrideForTesting {
+            return commandReceiptOffMainWriterOverrideForTesting
+        }
         guard let context else { return nil }
         return CommandReceiptOffMainWriter(repo: context.commandReceiptRepo)
     }
@@ -8006,25 +8650,30 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 }
             }.value
         }
-        // Legacy: unbounded (or optional count-only) decode path.
-        let sqlLimit = eventRowLimit.map { max(1, $0) + 1 } ?? Int.max
-        return try ctx.coordinator.withMirrorEventSnapshot(threadId: thread, limit: sqlLimit) { loaded in
-            let hadOlder: Bool
-            let events: [AssistantEvent]
-            if let eventRowLimit, loaded.count > eventRowLimit {
-                hadOlder = true
-                events = Array(loaded.suffix(eventRowLimit))
-            } else {
-                hadOlder = false
-                events = loaded
+        // Legacy: unbounded (or optional count-only) decode path. Same detached
+        // hop as v1: the mirror barrier can wait on a long stream flush and the
+        // SQLite decode is not MainActor work.
+        let coordinator = ctx.coordinator
+        return try await Task.detached(priority: .userInitiated) {
+            let sqlLimit = eventRowLimit.map { max(1, $0) + 1 } ?? Int.max
+            return try coordinator.withMirrorEventSnapshot(threadId: thread, limit: sqlLimit) { loaded in
+                let hadOlder: Bool
+                let events: [AssistantEvent]
+                if let eventRowLimit, loaded.count > eventRowLimit {
+                    hadOlder = true
+                    events = Array(loaded.suffix(eventRowLimit))
+                } else {
+                    hadOlder = false
+                    events = loaded
+                }
+                return AgentThreadMirrorSnapshot(
+                    events: events,
+                    eventWatermark: EventBus.shared.currentSeq,
+                    sourceHadOlderEvents: hadOlder,
+                    blockedEvent: nil
+                )
             }
-            return AgentThreadMirrorSnapshot(
-                events: events,
-                eventWatermark: EventBus.shared.currentSeq,
-                sourceHadOlderEvents: hadOlder,
-                blockedEvent: nil
-            )
-        }
+        }.value
     }
 
     public func rollbackAgentThread(thread: AgentThreadID, toTurnId: String) async throws {
@@ -8068,6 +8717,20 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             return checkpoint.fileDiffs.first(where: { $0.path == path })?.patch ?? ""
         }
         return checkpoint.diffPatch ?? checkpoint.fileDiffs.map(\.patch).joined(separator: "\n")
+    }
+
+    public func agentCheckpointDiffOffMain(
+        thread: AgentThreadID,
+        checkpointTurnCount: Int,
+        expectedRunID: UUID?,
+        path: String?
+    ) async throws -> String {
+        try await agentAppReadGateway.checkpointDiff(
+            threadId: thread,
+            checkpointTurnCount: checkpointTurnCount,
+            expectedRunID: expectedRunID,
+            path: path
+        )
     }
 
     public func revertAgentThreadToCheckpoint(thread: AgentThreadID, checkpointTurnCount: Int) async throws -> AgentTurnCheckpointSummary {
@@ -8327,6 +8990,33 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 "reason": .string("viewed")
             ]))
         }
+    }
+
+    /// `agent.thread.mark_read` off the dispatcher actor: both writes run on the
+    /// read gateway's serial queue (unread clear, then finished-run viewed), and
+    /// the same MainActor events publish after them.
+    public func markAgentThreadReadOffMain(thread: AgentThreadID) async throws -> AgentThreadReadMark {
+        let mark = try await agentAppReadGateway.markThreadRead(threadId: thread)
+        if mark.cleared {
+            NSLog(
+                "[AgentOpen] mark_read wrote unread=false thread=%@",
+                String(thread.value.uuidString.prefix(8))
+            )
+            if let wid = mark.workspaceId {
+                AgentWorkspaceRailReloadCoordinator.shared.requestCoalescedReload(workspaceID: wid)
+            }
+            publishAgentThreadRead(thread)
+        }
+        // Seen here is seen in Activity: its finished runs leave Just finished.
+        if !mark.viewedRunIDs.isEmpty {
+            let ids = mark.viewedRunIDs.map { "run:\($0.value.uuidString.lowercased())" }
+            EventBus.shared.publish(kind: .notificationRead, payload: .object([
+                "id": .string("activity:\(ids[0])"),
+                "activity_item_ids": .array(ids.map(JSONValue.string)),
+                "reason": .string("viewed")
+            ]))
+        }
+        return mark
     }
 
     public func listAgentModels(provider: AgentProvider) async -> [AgentModelDescriptor] {
@@ -9318,11 +10008,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     }
 
     private func fileTabInfo(workspace: WorkspaceID, path: String) throws -> (relativePath: String, title: String) {
-        let read = try WorkspaceFileService().read(root: try workspaceCwd(workspace), path: path, maxBytes: 0)
-        guard let object = read.objectValue,
-              let relativePath = object["relative_path"]?.stringValue else {
-            throw JSONRPCError(code: -32602, message: "file path unavailable", data: .string(path))
-        }
+        // Only the path and title are needed; reading up to 2 MiB of the file here
+        // ran on the MainActor for every tab open.
+        let relativePath = try WorkspaceFileService()
+            .relativePathOfExistingFile(root: try workspaceCwd(workspace), path: path)
         let title = (relativePath as NSString).lastPathComponent
         return (relativePath, title.isEmpty ? L("Files") : title)
     }
@@ -9381,49 +10070,51 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         try await runGit(workspace) { GitDiff.deliver(in: $0, copy: copy, environment: nil) }
     }
 
-    public func uploadAgentAttachment(workspace: WorkspaceID, filename: String, mimeType: String?, dataBase64: String) throws -> AgentAttachmentUploadResult {
+    public func uploadAgentAttachment(workspace: WorkspaceID, filename: String, mimeType: String?, dataBase64: String) async throws -> AgentAttachmentUploadResult {
         guard let decodedSize = Self.decodedBase64Size(dataBase64),
               decodedSize <= AgentAttachmentStore.maximumSizeBytes else {
             throw JSONRPCError(code: -32602, message: "Attachment exceeds the 25 MB limit or has invalid data.")
         }
-        guard let data = Data(base64Encoded: dataBase64), !data.isEmpty else {
-            throw JSONRPCError(code: -32602, message: "Invalid attachment data.")
-        }
         let safeName = Self.safeAttachmentFilename(filename)
         let metadata = try Self.uploadAttachmentMetadata(filename: safeName, mimeType: mimeType)
-        let attachment = try agentAttachmentStore().stage(
-            data: data,
-            displayName: safeName,
-            kind: metadata.kind,
-            mimeType: metadata.mimeType
-        )
-        guard let reference = AgentAttachmentReference(attachment) else {
-            throw JSONRPCError(code: -32000, message: "Attachment staging produced incomplete metadata.")
-        }
-        // iOS (and other paired clients) insert this host path into the composer
-        // as ordinary text — same UX as macOS Finder drop/paste. Prefer a
-        // display-name hardlink so the path keeps a recognizable filename.
-        let insertionPath = (try? Self.composerInsertionPath(for: attachment, store: agentAttachmentStore()))
-            ?? attachment.path
-        return AgentAttachmentUploadResult(reference, composerInsertionText: insertionPath)
+        let store = try agentAttachmentStore()
+        // PERF: the 25 MB base64 decode, hashing and durable write run off the
+        // main actor. Validation above already rejected oversized or malformed
+        // input before any disk work.
+        return try await Task.detached(priority: .userInitiated) {
+            guard let data = Data(base64Encoded: dataBase64), !data.isEmpty else {
+                throw JSONRPCError(code: -32602, message: "Invalid attachment data.")
+            }
+            let attachment = try store.stage(
+                data: data,
+                displayName: safeName,
+                kind: metadata.kind,
+                mimeType: metadata.mimeType
+            )
+            guard let reference = AgentAttachmentReference(attachment) else {
+                throw JSONRPCError(code: -32000, message: "Attachment staging produced incomplete metadata.")
+            }
+            // iOS (and other paired clients) insert this host path into the composer
+            // as ordinary text — same UX as macOS Finder drop/paste. Prefer a
+            // display-name hardlink so the path keeps a recognizable filename.
+            let insertionPath = (try? Self.composerInsertionPath(for: attachment, store: store))
+                ?? attachment.path
+            return AgentAttachmentUploadResult(reference, composerInsertionText: insertionPath)
+        }.value
     }
 
     /// Message lookup and file/image work both run off the main actor.
     public func getAgentAttachment(_ request: AgentAttachmentGetWire.Request) async throws -> JSONValue {
         let store = try agentAttachmentStore()
         let message = try await agentAppReadGateway.message(id: request.messageID)
-        return try await Task.detached(priority: .userInitiated) {
-            try AgentAttachmentGetWire.load(request, message: message, store: store)
-        }.value
+        return try await AgentAttachmentGetWire.loadCoalesced(request, message: message, store: store)
     }
 
     /// Message lookup on the read gateway; file checks, decode and encode off
     /// the main actor.
     public func getAgentMessageImage(_ request: AgentMessageImageGetWire.Request) async throws -> JSONValue {
         let message = try await agentAppReadGateway.message(id: request.messageID)
-        return try await Task.detached(priority: .userInitiated) {
-            try AgentMessageImageGetWire.load(request, message: message)
-        }.value
+        return try await AgentMessageImageGetWire.loadCoalesced(request, message: message)
     }
 
     /// Reads the stored usage file off the main actor; never probes a provider.
@@ -9436,36 +10127,43 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         }.value
     }
 
-    public func importAgentAttachment(workspace: WorkspaceID, relativePath: String) throws -> AgentAttachmentUploadResult {
+    public func importAgentAttachment(workspace: WorkspaceID, relativePath: String) async throws -> AgentAttachmentUploadResult {
         let raw = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty, !raw.hasPrefix("/"), !raw.split(separator: "/").contains("..") else {
             throw JSONRPCError(code: -32602, message: "Attachment import path must be workspace-relative.")
         }
-        let root = URL(fileURLWithPath: try workspaceCwd(workspace))
-            .standardizedFileURL.resolvingSymlinksInPath()
-        let target = root.appendingPathComponent(raw)
-            .standardizedFileURL.resolvingSymlinksInPath()
-        let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        var isDirectory: ObjCBool = false
-        guard target.path.hasPrefix(prefix),
-              FileManager.default.fileExists(atPath: target.path, isDirectory: &isDirectory),
-              !isDirectory.boolValue,
-              FileManager.default.isReadableFile(atPath: target.path) else {
-            throw JSONRPCError(code: -32602, message: "Attachment import target is not a readable workspace file.")
-        }
-        let attributes = try? FileManager.default.attributesOfItem(atPath: target.path)
-        if let size = (attributes?[.size] as? NSNumber)?.int64Value,
-           size > Int64(AgentAttachmentStore.maximumSizeBytes) {
-            throw JSONRPCError(code: -32602, message: "Attachment exceeds the 25 MB limit.")
-        }
-        // Prefer the original workspace path for composer insertion so agents
-        // see a stable project path. Still stage a managed copy for any legacy
-        // structured-attachment consumers of the opaque id.
-        let attachment = try agentAttachmentStore().stage(path: target.path)
-        guard let reference = AgentAttachmentReference(attachment) else {
-            throw JSONRPCError(code: -32000, message: "Attachment import produced incomplete metadata.")
-        }
-        return AgentAttachmentUploadResult(reference, composerInsertionText: target.path)
+        let rootPath = try workspaceCwd(workspace)
+        let store = try agentAttachmentStore()
+        // PERF: symlink resolution, the stat/containment check and the staged
+        // copy (up to 25 MB) run off the main actor. Path containment is still
+        // checked before any copy.
+        return try await Task.detached(priority: .userInitiated) {
+            let root = URL(fileURLWithPath: rootPath)
+                .standardizedFileURL.resolvingSymlinksInPath()
+            let target = root.appendingPathComponent(raw)
+                .standardizedFileURL.resolvingSymlinksInPath()
+            let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+            var isDirectory: ObjCBool = false
+            guard target.path.hasPrefix(prefix),
+                  FileManager.default.fileExists(atPath: target.path, isDirectory: &isDirectory),
+                  !isDirectory.boolValue,
+                  FileManager.default.isReadableFile(atPath: target.path) else {
+                throw JSONRPCError(code: -32602, message: "Attachment import target is not a readable workspace file.")
+            }
+            let attributes = try? FileManager.default.attributesOfItem(atPath: target.path)
+            if let size = (attributes?[.size] as? NSNumber)?.int64Value,
+               size > Int64(AgentAttachmentStore.maximumSizeBytes) {
+                throw JSONRPCError(code: -32602, message: "Attachment exceeds the 25 MB limit.")
+            }
+            // Prefer the original workspace path for composer insertion so agents
+            // see a stable project path. Still stage a managed copy for any legacy
+            // structured-attachment consumers of the opaque id.
+            let attachment = try store.stage(path: target.path)
+            guard let reference = AgentAttachmentReference(attachment) else {
+                throw JSONRPCError(code: -32000, message: "Attachment import produced incomplete metadata.")
+            }
+            return AgentAttachmentUploadResult(reference, composerInsertionText: target.path)
+        }.value
     }
 
     private func agentAttachmentStore() throws -> AgentAttachmentStore {
@@ -9477,7 +10175,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
 
     /// Hardlink the content-addressed blob under a display-name path so paired
     /// clients can insert a human-recognizable absolute path into the composer.
-    private static func composerInsertionPath(
+    private nonisolated static func composerInsertionPath(
         for attachment: AgentAttachment,
         store: AgentAttachmentStore
     ) throws -> String {
@@ -10507,19 +11205,22 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
 
     public func activityListOffMain(params: [String: JSONValue]) async throws -> JSONValue {
         guard let context else { throw JSONRPCError.internalError }
-        return try await agentAppReadGateway.listActivity(service: ActivityService(context: context), params: params)
+        let service = ActivityService(context: context, readDB: agentAppReadGateway.activityReadDB)
+        return try await agentAppReadGateway.listActivity(service: service, params: params)
     }
 
     func activityCountsOffMain() async throws -> HostActivityCounts {
         guard let context else { throw JSONRPCError.internalError }
-        return try await agentAppReadGateway.activityCounts(service: ActivityService(context: context))
+        return try await agentAppReadGateway.activityCounts(
+            service: ActivityService(context: context, readDB: agentAppReadGateway.activityReadDB)
+        )
     }
 
     /// The full projection takes seconds on large histories; on the main actor it
     /// froze the app and every RPC behind it. The service snapshots main-actor
     /// state here and the projection runs on the read gateway queue.
     private func observeActivityChangesOffMain(_ context: AppContext) {
-        let service = ActivityService(context: context)
+        let service = ActivityService(context: context, readDB: agentAppReadGateway.activityReadDB)
         let gateway = agentAppReadGateway
         Task.detached(priority: .utility) { _ = try? await gateway.activityCounts(service: service) }
     }
@@ -10853,6 +11554,23 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         return values
     }
 
+    public func settingsGetOffMain(keys: [String]) async throws -> [String: String] {
+        try await agentAppReadGateway.settingsValues(keys: keys)
+    }
+
+    /// `scheduled_task.list` off the main actor. Workspace names/cwds are the
+    /// only MainActor state; everything else reads and encodes on the gateway.
+    public func listScheduledTasksRemoteOffMain() async throws -> JSONValue {
+        guard let context else { throw JSONRPCError.internalError }
+        let workspaces = context.state.workspaces.values
+            .sorted { $0.name < $1.name }
+            .map { AgentAppReadGateway.ScheduledWorkspaceRow(id: $0.id, name: $0.name, cwd: $0.cwd) }
+        return try await agentAppReadGateway.scheduledTasks(
+            workspaces: workspaces,
+            hostID: context.liveActivityHostIdentity.serverId
+        )
+    }
+
     public func settingsSet(key: String, value: String) throws {
         guard let ctx = context else { return }
         if key == TitioLanguageSetting.wireKey {
@@ -10881,24 +11599,139 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         try WorkspaceFileService().previewURL(root: try workspaceCwd(workspace), path: path)
     }
 
-    public func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) throws -> JSONValue {
-        try WorkspaceFileService().createFile(root: try workspaceCwd(workspace), path: path, content: content)
+    public func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) async throws -> JSONValue {
+        try await runWorkspaceFileMutation(workspace) { root in
+            Result { try WorkspaceFileService().createFile(root: root, path: path, content: content) }
+        }
     }
 
-    public func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) throws -> JSONValue {
-        try WorkspaceFileService().rename(root: try workspaceCwd(workspace), path: path, newName: newName)
+    public func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) async throws -> JSONValue {
+        try await runWorkspaceFileMutation(workspace) { root in
+            Result { try WorkspaceFileService().rename(root: root, path: path, newName: newName) }
+        }
     }
 
-    public func fsWorkspaceDelete(workspace: WorkspaceID, paths: [String]) throws -> JSONValue {
-        try WorkspaceFileService().delete(root: try workspaceCwd(workspace), paths: paths)
+    public func fsWorkspaceDelete(workspace: WorkspaceID, paths: [String]) async throws -> JSONValue {
+        try await runWorkspaceFileMutation(workspace) { root in
+            Result { try WorkspaceFileService().delete(root: root, paths: paths) }
+        }
     }
 
-    public func fsWorkspaceCreateDirectory(workspace: WorkspaceID, path: String) throws -> JSONValue {
-        try WorkspaceFileService().createDirectory(root: try workspaceCwd(workspace), path: path)
+    public func fsWorkspaceCreateDirectory(workspace: WorkspaceID, path: String) async throws -> JSONValue {
+        try await runWorkspaceFileMutation(workspace) { root in
+            Result { try WorkspaceFileService().createDirectory(root: root, path: path) }
+        }
     }
 
-    public func fsWorkspaceMoveItem(workspace: WorkspaceID, sourcePath: String, destinationDirectoryPath: String) throws -> JSONValue {
-        try WorkspaceFileService().moveItem(root: try workspaceCwd(workspace), sourcePath: sourcePath, destinationDirectoryPath: destinationDirectoryPath)
+    public func fsWorkspaceMoveItem(workspace: WorkspaceID, sourcePath: String, destinationDirectoryPath: String) async throws -> JSONValue {
+        try await runWorkspaceFileMutation(workspace) { root in
+            Result { try WorkspaceFileService().moveItem(root: root, sourcePath: sourcePath, destinationDirectoryPath: destinationDirectoryPath) }
+        }
+    }
+
+    // MARK: - Workspace file RPCs off the MainActor
+
+    /// Listings, reads, creates, renames and deletes blocked the MainActor
+    /// dispatcher, so a slow directory or a large read stalled every request and
+    /// window. They now run on their own thread; path containment and the
+    /// symlink checks stay inside `WorkspaceFileService`, before any I/O.
+    private func workspaceFileRoot(_ workspace: WorkspaceID) throws -> String {
+        (try workspaceCwd(workspace) as NSString).standardizingPath
+    }
+
+    private func runWorkspaceFileRead<T: Sendable>(
+        _ workspace: WorkspaceID,
+        _ body: @escaping @Sendable (String) -> Result<T, Error>
+    ) async throws -> T {
+        let root = try workspaceFileRoot(workspace)
+        return try await ProviderCLIProbe.runOffCooperativePool { body(root) }.get()
+    }
+
+    /// Mutations keep the dispatcher's per-workspace ordering through the gate.
+    /// Every caller awaits the gate, so no MainActor thread is ever parked on it.
+    /// The gate is released on the worker thread; release never needs the MainActor.
+    private func runWorkspaceFileMutation<T: Sendable>(
+        _ workspace: WorkspaceID,
+        _ body: @escaping @Sendable (String) -> Result<T, Error>
+    ) async throws -> T {
+        let root = try workspaceFileRoot(workspace)
+        await WorkspaceFileMutationGate.shared.acquire(root)
+        let result = await ProviderCLIProbe.runOffCooperativePool {
+            let result = body(root)
+            WorkspaceFileMutationGate.shared.release(root)
+            return result
+        }
+        return try result.get()
+    }
+
+    public func fsWorkspaceListOffMain(workspace: WorkspaceID, path: String?) async throws -> JSONValue {
+        try await runWorkspaceFileRead(workspace) { root in
+            Result { try WorkspaceFileService().list(root: root, path: path) }
+        }
+    }
+
+    public func fsWorkspaceReadOffMain(workspace: WorkspaceID, path: String, maxBytes: Int?) async throws -> JSONValue {
+        try await runWorkspaceFileRead(workspace) { root in
+            Result { try WorkspaceFileService().read(root: root, path: path, maxBytes: maxBytes) }
+        }
+    }
+
+    public func fsWorkspacePreviewURLOffMain(workspace: WorkspaceID, path: String) async throws -> JSONValue {
+        try await runWorkspaceFileRead(workspace) { root in
+            Result { try WorkspaceFileService().previewURL(root: root, path: path) }
+        }
+    }
+
+    public func fsWorkspaceCreateFileOffMain(workspace: WorkspaceID, path: String, content: String) async throws -> JSONValue {
+        try await runWorkspaceFileMutation(workspace) { root in
+            Result { try WorkspaceFileService().createFile(root: root, path: path, content: content) }
+        }
+    }
+
+    public func fsWorkspaceRenameOffMain(workspace: WorkspaceID, path: String, newName: String) async throws -> JSONValue {
+        try await runWorkspaceFileMutation(workspace) { root in
+            Result { try WorkspaceFileService().rename(root: root, path: path, newName: newName) }
+        }
+    }
+
+    public func fsWorkspaceDeleteOffMain(workspace: WorkspaceID, paths: [String]) async throws -> JSONValue {
+        try await runWorkspaceFileMutation(workspace) { root in
+            Result { try WorkspaceFileService().delete(root: root, paths: paths) }
+        }
+    }
+
+    public func filesOpenTabOffMain(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, path: String) async throws -> SurfaceDescriptor {
+        let root = try workspaceFileRoot(workspace)
+        let relativePath = try await ProviderCLIProbe.runOffCooperativePool {
+            Result { try WorkspaceFileService().relativePathOfExistingFile(root: root, path: path) }
+        }.get()
+        return try withSuppressedLayoutEvents {
+            try openFilesTab(workspace: workspace, sourceSurface: sourceSurface, paneID: paneID, relativePath: relativePath)
+        }
+    }
+
+    public func filesSplitTabOffMain(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, direction: SplitDirection, path: String) async throws -> SurfaceDescriptor {
+        let root = try workspaceFileRoot(workspace)
+        let relativePath = try await ProviderCLIProbe.runOffCooperativePool {
+            Result { try WorkspaceFileService().relativePathOfExistingFile(root: root, path: path) }
+        }.get()
+        return try withSuppressedLayoutEvents {
+            try splitFilesTab(workspace: workspace, sourceSurface: sourceSurface, paneID: paneID, direction: direction, relativePath: relativePath)
+        }
+    }
+
+    public func sshFilesLocalListOffMain(path: String?) async throws -> JSONValue {
+        let fallback = context?.state.workspaces.values.first?.cwd ?? NSHomeDirectory()
+        return try await ProviderCLIProbe.runOffCooperativePool {
+            Result { try Self.makeLocalSSHFileListingBlocking(path: path, fallbackDirectory: fallback) }
+        }.get()
+    }
+
+    public func projectOpenInEditorOffMain(workspace: WorkspaceID) async throws -> String {
+        let cwd = try workspaceCwd(workspace)
+        return try await ProviderCLIProbe.runOffCooperativePool {
+            Result { try ProjectScripts.openInEditor(cwd: cwd) }
+        }.get()
     }
 
     public func filesStateGet(surface: SurfaceID) throws -> JSONValue {
@@ -10998,8 +11831,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         return result
     }
 
-    public func filesEditSave(sessionID: String) throws -> JSONValue {
-        let result = try FileEditSessionStore.shared.save(sessionID: sessionID)
+    public func filesEditSave(sessionID: String) async throws -> JSONValue {
+        let result = try await FileEditSessionStore.shared.save(sessionID: sessionID)
         if let body = result.objectValue,
            let sid = body["surface_id"]?.stringValue.flatMap(UUID.init).map(SurfaceID.init),
            let path = body["path"]?.stringValue {
@@ -11509,9 +12342,17 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     }
 
     private func makeLocalSSHFileListing(path rawPath: String?) throws -> JSONValue {
+        try Self.makeLocalSSHFileListingBlocking(
+            path: rawPath,
+            fallbackDirectory: context?.state.workspaces.values.first?.cwd ?? NSHomeDirectory()
+        )
+    }
+
+    /// Local directory listing for the SSH files browser. `fallbackDirectory`
+    /// is resolved by the caller so this can run off the MainActor.
+    nonisolated static func makeLocalSSHFileListingBlocking(path rawPath: String?, fallbackDirectory: String) throws -> JSONValue {
         let fm = FileManager.default
-        let fallback = context?.state.workspaces.values.first?.cwd ?? NSHomeDirectory()
-        let input = (rawPath?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? rawPath! : fallback
+        let input = (rawPath?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? rawPath! : fallbackDirectory
         let path = ((input as NSString).expandingTildeInPath as NSString).standardizingPath
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
@@ -11521,10 +12362,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         // parent (e.g. ~/OrbStack NFS) — that re-triggers Network Volumes TCC.
         let listed = try HostSafeDirectoryListing.list(path: path, fileManager: fm)
         var entries: [JSONValue] = []
-        if let parent = makeParentEntry(for: path) { entries.append(parent) }
+        if let parent = Self.makeParentEntry(for: path) { entries.append(parent) }
         let children = listed.map { entry -> JSONValue in
-            makeLocalEntry(from: entry)
-        }.sorted(by: sortSSHEntries)
+            Self.makeLocalEntry(from: entry)
+        }.sorted(by: Self.sortSSHEntries)
         return .object([
             "path": .string(path),
             "parent_path": path == "/" ? .null : .string((path as NSString).deletingLastPathComponent),
@@ -11532,7 +12373,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         ])
     }
 
-    private func makeParentEntry(for path: String) -> JSONValue? {
+    nonisolated private static func makeParentEntry(for path: String) -> JSONValue? {
         guard path != "/" else { return nil }
         return .object([
             "name": .string(".."),
@@ -11544,12 +12385,12 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         ])
     }
 
-    private func makeLocalEntry(_ url: URL) -> JSONValue {
+    nonisolated private static func makeLocalEntry(_ url: URL) -> JSONValue {
         let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
         let isDirectory = values?.isDirectory == true
         let size = isDirectory ? "" : "\(values?.fileSize ?? 0)"
         let modified = values?.contentModificationDate.map(Self.shortDateFormatter.string(from:)) ?? ""
-        let type = isDirectory ? L("File folder") : fileType(for: url.lastPathComponent)
+        let type = isDirectory ? L("File folder") : Self.fileType(for: url.lastPathComponent)
         return .object([
             "name": .string(url.lastPathComponent),
             "path": .string(url.path),
@@ -11562,12 +12403,12 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
 
     /// Listing entry that never requires a second resourceValues pass (and never
     /// forces Network Volumes TCC for opaque NFS mount children of a local parent).
-    private func makeLocalEntry(from entry: HostSafeDirectoryListing.Entry) -> JSONValue {
+    nonisolated private static func makeLocalEntry(from entry: HostSafeDirectoryListing.Entry) -> JSONValue {
         let size = entry.isDirectory ? "" : "\(entry.fileSize ?? 0)"
         let modified = entry.contentModificationDate.map(Self.shortDateFormatter.string(from:)) ?? ""
         let type = entry.isDirectory
             ? (entry.isNetworkVolume ? L("Network volume") : L("File folder"))
-            : fileType(for: entry.name)
+            : Self.fileType(for: entry.name)
         return .object([
             "name": .string(entry.name),
             "path": .string(entry.path),
@@ -11599,10 +12440,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 "path": .string(child),
                 "kind": .string(kind),
                 "size": .string(parts[2]),
-                "file_type": .string(kind == "directory" ? L("File folder") : fileType(for: name)),
+                "file_type": .string(kind == "directory" ? L("File folder") : Self.fileType(for: name)),
                 "modified": .string(parts[3])
             ])
-        }.sorted(by: sortSSHEntries)
+        }.sorted(by: Self.sortSSHEntries)
         return .object([
             "path": .string(path),
             "parent_path": path == "/" ? .null : .string((path as NSString).deletingLastPathComponent),
@@ -11610,7 +12451,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         ])
     }
 
-    private func sortSSHEntries(_ lhs: JSONValue, _ rhs: JSONValue) -> Bool {
+    nonisolated private static func sortSSHEntries(_ lhs: JSONValue, _ rhs: JSONValue) -> Bool {
         let lo = lhs.objectValue ?? [:]
         let ro = rhs.objectValue ?? [:]
         let ln = lo["name"]?.stringValue ?? ""
@@ -11623,7 +12464,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         return ln.localizedCaseInsensitiveCompare(rn) == .orderedAscending
     }
 
-    private func fileType(for name: String) -> String {
+    nonisolated private static func fileType(for name: String) -> String {
         Self.fileTypeLabel(for: name)
     }
 
@@ -12025,4 +12866,17 @@ private struct PairedBotReadRequest: @unchecked Sendable {
 private enum PairedBotReadOutcome: @unchecked Sendable {
     case value([String: Any])
     case failure(Error)
+}
+
+/// Git mutations serialize per repository, not per window: two workspaces can
+/// share one index (same repository, or a subdirectory of it).
+extension AppCommandRouter: GitMutationRepositoryRouting {
+    public func gitMutationRepositoryKey(workspace: WorkspaceID) async -> String {
+        let workspaceKey = "workspace:\(workspace.value.uuidString)"
+        guard let cwd = try? workspaceCwd(workspace) else { return workspaceKey }
+        return await ProviderCLIProbe.runOffCooperativePool { () -> String in
+            guard let identity = GitDiff.repoIdentity(in: cwd) else { return workspaceKey }
+            return "repo:\(identity.gitCommonDir)"
+        }
+    }
 }
