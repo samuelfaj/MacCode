@@ -205,6 +205,22 @@ final class WorkspaceFileServiceTests: XCTestCase {
                        "a rejected save must never replace the file with the stale draft bytes")
     }
 
+    func testSavingEditableFileLargerThanPreviewPreservesItsTail() async throws {
+        let file = root.appendingPathComponent("large.txt")
+        let original = String(repeating: "a", count: WorkspaceFileLimits.previewThresholdBytes) + "tail"
+        try Data(original.utf8).write(to: file)
+        let preview = try service.read(root: root.path, path: "large.txt")
+        XCTAssertEqual(preview.objectValue?["truncated"]?.boolValue, true)
+        let store = FileEditSessionStore.shared
+        let opened = try store.open(surfaceID: SurfaceID(), workspaceID: WorkspaceID(), root: root.path, path: "large.txt")
+        let id = try XCTUnwrap(opened.objectValue?["session_id"]?.stringValue)
+        _ = try store.applyPatch(sessionID: id, baseDraftRevision: 1, rangeLocation: 0,
+                                 rangeLength: 1, replacement: "b", deviceID: nil)
+        _ = try await store.save(sessionID: id)
+        XCTAssertTrue(try Data(contentsOf: file) == Data(("b" + original.dropFirst()).utf8),
+                      "Saving an edit must not replace the file with its display preview")
+    }
+
     func testReopeningDocumentSharesUnsavedHostDraft() throws {
         try "let value = 1".write(to: root.appendingPathComponent("a.swift"), atomically: true, encoding: .utf8)
         let store = FileEditSessionStore.shared

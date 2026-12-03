@@ -139,6 +139,17 @@ public struct WorkspaceFileService: Sendable {
         }
     }
 
+    fileprivate func editableFile(root: String, path: String) throws -> (url: URL, relativePath: String, identity: FileIdentity) {
+        let rootURL = try safeRoot(root)
+        let file = try resolve(root: rootURL, path: path, mustExist: true)
+        let identity = try classify(root: rootURL, path: file.path)
+        guard identity.isEditable else {
+            let details = try read(root: root, path: path, maxBytes: WorkspaceFileLimits.editBytes)
+            throw JSONRPCError(code: -32602, message: identity.editabilityReason, data: details)
+        }
+        return (file, relativePath(root: rootURL, url: file), identity)
+    }
+
     public func previewURL(root: String, path: String) throws -> JSONValue {
         let rootURL = try safeRoot(root)
         let file = try resolve(root: rootURL, path: path, mustExist: true)
@@ -610,18 +621,10 @@ public final class FileEditSessionStore: @unchecked Sendable {
     }
 
     public func open(surfaceID: SurfaceID, workspaceID: WorkspaceID, root: String, path: String) throws -> JSONValue {
-        let read = try service.read(root: root, path: path, maxBytes: WorkspaceFileLimits.editBytes)
-        guard let body = read.objectValue,
-              let identity = body["identity"]?.objectValue,
-              identity["is_editable"]?.boolValue == true,
-              let content = body["content"]?.stringValue,
-              let absPath = body["path"]?.stringValue,
-              let relPath = body["relative_path"]?.stringValue else {
-            let reason = read.objectValue?["identity"]?.objectValue?["editability_reason"]?.stringValue ?? "file is not editable"
-            throw JSONRPCError(code: -32602, message: reason, data: read)
-        }
-        let encoding = body["encoding"]?.stringValue ?? "utf-8"
+        let file = try service.editableFile(root: root, path: path)
+        let absPath = file.url.path
         let data = try readEditableFileData(path: absPath)
+        let decoded = try decodeText(data)
         let id = UUID().uuidString
         let session = Session(
             id: id,
@@ -629,14 +632,14 @@ public final class FileEditSessionStore: @unchecked Sendable {
             workspaceID: workspaceID,
             root: root,
             path: absPath,
-            relativePath: relPath,
+            relativePath: file.relativePath,
             baseHash: hash(data),
-            baseModifiedAt: (try? FileManager.default.attributesOfItem(atPath: absPath)[.modificationDate]) as? Date,
+            baseModifiedAt: file.identity.modifiedAt,
             openedAt: currentTime(),
             draftRevision: 1,
-            draftText: content,
-            encoding: encoding,
-            language: identity["language"]?.stringValue,
+            draftText: decoded.text,
+            encoding: decoded.encoding,
+            language: file.identity.language,
             dirty: false,
             activeWriterDevice: nil
         )
