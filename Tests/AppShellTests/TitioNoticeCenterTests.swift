@@ -878,6 +878,31 @@ final class TitioNoticeHookTests: XCTestCase {
         XCTAssertEqual(row.facts.title, "Build")
     }
 
+    func testApprovalAndInputNoticesKeepTheirOwnPublishedSequence() async throws {
+        let (context, _) = try makeContext()
+        context.titioNoticeCenter.start(subscribeToEvents: false)
+        XCTAssertTrue(context.titioNoticeCenter.isEnabled(SettingsStore(db: context.db).load()))
+        let thread = AgentThread(title: "Review", provider: .distill, model: "m")
+        try context.threadRepo.upsert(thread)
+        let run = AgentRun(threadId: thread.id, provider: .distill, model: "m")
+        try context.runRepo.upsert(run)
+        let since = EventBus.shared.currentSeq
+        context.coordinator.onAssistantEvent?(.requestOpened(AssistantPendingRequest(
+            id: "approval", turnId: "turn", kind: .commandExecution, title: "Review", createdAtMs: 1
+        )), thread.id, run.id)
+        context.coordinator.onAssistantEvent?(.userInputRequested(AssistantUserInputRequest(
+            id: "input", turnId: "turn", prompt: "Continue?", options: [], createdAtMs: 2
+        )), thread.id, run.id)
+        await context.titioNoticeCenter.idle()
+        let events = EventBus.shared.recentEvents(since: since, maxBytes: nil).events
+        for (id, kind) in [("approval", "agent.request.opened"), ("input", "agent.user_input.requested")] {
+            let event = try XCTUnwrap(events.first { $0.kind == kind && $0.payload.objectValue?["request_id"]?.stringValue == id })
+            let key = TitioNoticeIDs.threadAttention(threadId: thread.id.value.uuidString, requestId: id, runId: run.id.value.uuidString)
+            let notice = try XCTUnwrap(TitioNoticeRepository(db: context.db).get(key: key))
+            XCTAssertEqual(notice.source.eventSeq, event.seq, "The alert and the silent wake must describe the same occurrence")
+        }
+    }
+
     func test_requestFactsCarryTheRealRequestAndATitioThreadKeepsTheLegacyBanner() async throws {
         // WHY: today's push discarded the request title; the notice must print
         // the real one, offer only actions the provider supports, and never
