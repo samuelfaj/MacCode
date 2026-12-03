@@ -1966,19 +1966,20 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         let target: PrivatePushTarget
         let hostID: String?
         let hostHint: String
-        let payload: SilentCatchUpV1
+        var payload: SilentCatchUpV1
         var delta: [String: String]
-        let eventKey: String?
+        let idempotencyKey: String
 
-        func merging(_ prior: Self?) -> Self {
-            guard let prior, let hostID, prior.hostID == hostID, prior.session.user.id == session.user.id,
-                  target.hasSameAlertRoute(as: prior.target), let epoch = payload.bootEpoch.flatMap(UInt64.init),
-                  let oldEpoch = prior.payload.bootEpoch.flatMap(UInt64.init) else { return self }
-            guard epoch == oldEpoch else { return epoch > oldEpoch ? self : prior }
-            let incoming = (delta["seq"] ?? payload.sinceSeq).flatMap(UInt64.init) ?? 0
+        func coalescing(_ prior: Self?) -> Self {
+            guard let prior, let hostID, hostID == prior.hostID, session.user.id == prior.session.user.id,
+                  target.hasSameAlertRoute(as: prior.target), let boot = payload.bootEpoch.flatMap(UInt64.init),
+                  let previousBoot = prior.payload.bootEpoch.flatMap(UInt64.init) else { return self }
+            if boot != previousBoot { return boot > previousBoot ? self : prior }
             let previous = (prior.delta["seq"] ?? prior.payload.sinceSeq).flatMap(UInt64.init) ?? 0
-            var newest = incoming < previous ? prior : self
-            newest.delta = PushConnectionHints.coalescing(incoming < previous ? delta : prior.delta, into: newest.delta)
+            let incoming = (delta["seq"] ?? payload.sinceSeq).flatMap(UInt64.init) ?? 0
+            var newest = incoming >= previous ? self : prior
+            newest.delta = PushConnectionHints.coalescing(incoming >= previous ? prior.delta : delta, into: newest.delta)
+            newest.payload.watermark = [payload.watermark, prior.payload.watermark].compactMap { $0.flatMap(UInt64.init) }.max().map(String.init)
             return newest
         }
     }
@@ -1999,7 +2000,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         let timer = UUID()
         let (needsTimer, delayOverride) = trailingWakeLock.withLock { () -> (Bool, TimeInterval?) in
             let existing = trailingWakes[lane]?.0
-            trailingWakes[lane] = (existing ?? timer, wake.merging(trailingWakes[lane]?.1))
+            trailingWakes[lane] = (existing ?? timer, wake.coalescing(trailingWakes[lane]?.1))
             return (existing == nil, trailingWakeDelayOverride)
         }
         guard needsTimer else { return }
@@ -2215,17 +2216,15 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
             defaults.set(decision.updatedBuckets, forKey: Self.silentCatchUpBucketsKey)
             return nil
         }
-        let wake = TrailingSilentWake(session: session, target: target, hostID: host, hostHint: hostHint,
-                                      payload: contract, delta: delta, eventKey: eventKey)
-        func record(for wake: TrailingSilentWake) -> SilentWakeOutboxRecord {
+        let wake = TrailingSilentWake(session: session, target: target, hostID: host, hostHint: hostHint, payload: contract,
+            delta: delta, idempotencyKey: eventKey ?? "catchup.\(coalesceClass.rawValue).\(UUID().uuidString)")
+        func record(_ wake: TrailingSilentWake) -> SilentWakeOutboxRecord {
             SilentWakeOutboxRecord(coalesceClass: coalesceClass, hostHint: wake.hostHint, force: force, payload: wake.payload,
-                idempotencyKey: wake.eventKey ?? "catchup.\(coalesceClass.rawValue).\(UUID().uuidString)", nextAttemptAt: deferred,
-                delta: wake.delta, recipient: recipient)
+                idempotencyKey: wake.idempotencyKey, nextAttemptAt: deferred, delta: wake.delta, recipient: recipient)
         }
         if recipient != nil, ConnectionFeatureFlags.wakeOutboxEnabled {
-            let record = record(for: wake)
             do {
-                try silentWakeOutbox.accept(record)
+                try silentWakeOutbox.accept(record(wake))
             } catch { Self.log.error("Silent wake persistence failed: \(String(describing: error), privacy: .public)") }
             return
         }
@@ -2234,10 +2233,10 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
                 coalesceClass: coalesceClass, lane: lane, now: now)
             return
         }
-        let selected = trailingWakeLock.withLock { wake.merging(trailingWakes.removeValue(forKey: lane)?.1) }
+        let admitted = trailingWakeLock.withLock { wake.coalescing(trailingWakes.removeValue(forKey: lane)?.1) }
         do {
             guard try alertTargets(session).contains(where: { $0.hasSameAlertRoute(as: target) }) else { recordWakeNotSent(reason: "target_changed"); return }
-            try await sendSilentWake(record(for: selected), session: session, target: target)
+            try await sendSilentWake(record(admitted), session: session, target: target)
         } catch { Self.log.info("Silent catch-up not delivered: \(String(describing: error), privacy: .public)") }
     }
 

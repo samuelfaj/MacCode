@@ -35,14 +35,14 @@ final class SilentWakeTrailingCoalesceTests: XCTestCase {
         return (bridge, api)
     }
 
-    private func wake(_ seq: String, state: String, on bridge: PrivateNotificationBridge) async {
+    private func wake(_ seq: String, state: String, thread: String = "10000000-0000-0000-0000-000000000001", on bridge: PrivateNotificationBridge) async {
         await bridge.deliverSilentCatchUp(
             hostHint: "agent.\(state)",
             force: false,
             payload: SilentCatchUpV1(sinceSeq: seq, reason: "attention"),
             coalesceClass: .attention,
             delta: PushConnectionHints.delta(
-                threadId: "10000000-0000-0000-0000-000000000001", workspaceId: nil,
+                threadId: thread, workspaceId: nil,
                 state: state, kind: nil, preview: nil, seq: seq
             )
         )
@@ -88,6 +88,23 @@ final class SilentWakeTrailingCoalesceTests: XCTestCase {
         XCTAssertEqual(api.requests.count, 2)
         XCTAssertEqual(api.requests.last?.data["thread_id"], "next")
         XCTAssertEqual(api.requests.last?.data[PushConnectionHints.threadSequencesKey], "new=3,other=2")
+    }
+
+    func testCollapsedThreadsReachBothTrailingAndNewlyAdmittedWake() async throws {
+        for admitted in [false, true] {
+            UserDefaults.standard.removeObject(forKey: Self.bucketsKey)
+            let (bridge, api) = try makeBridge()
+            bridge.setConnectionHintSources(hostId: { "host" }, bootEpoch: { "4" })
+            await wake("10", state: "attention", on: bridge)
+            await wake("11", state: "attention", thread: "a", on: bridge)
+            if admitted { UserDefaults.standard.removeObject(forKey: Self.bucketsKey) }
+            await wake("12", state: "failed", thread: "b", on: bridge)
+            UserDefaults.standard.removeObject(forKey: Self.bucketsKey)
+            try await waitFor(2, api)
+            XCTAssertEqual(api.requests.count, 2)
+            XCTAssertEqual(api.requests.last?.data["thread_id"], "b")
+            XCTAssertEqual(api.requests.last?.data["rc2_thread_seqs"], "a=11")
+        }
     }
 
     // WHY: a wake admitted after the bucket turned is newer than the one
