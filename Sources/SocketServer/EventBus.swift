@@ -276,7 +276,7 @@ public final class EventBus: @unchecked Sendable {
 
         private let lock = NSLock()
         let completion = DispatchGroup()
-        private var buffered: [Item] = []
+        private var buffered = EventReplayRing<(item: Item, bytes: Int)>()
         private var bufferedBytes = 0
         private weak var bus: EventBus?
         private var live = false
@@ -313,7 +313,7 @@ public final class EventBus: @unchecked Sendable {
             // The fan-out batch releases its charge when receive returns.
             bus?.adjustFanoutBacklog(batches: 1, bytes: bytes)
             bufferedBytes += bytes
-            buffered.append(item)
+            buffered.append((item, bytes))
             lock.unlock()
         }
 
@@ -332,33 +332,28 @@ public final class EventBus: @unchecked Sendable {
         func deliverReplaySlice(_ items: [Item]) {
             lock.lock()
             let stopped = cancelled
-            if stopped { buffered.removeAll() }
             lock.unlock()
             guard !stopped else { return }
             deliver(items)
         }
 
-        /// Delivers the live items buffered during the replay, then switches to
-        /// direct delivery.
-        func finishReplay() {
-            while true {
-                lock.lock()
-                if cancelled {
-                    buffered.removeAll()
-                    lock.unlock()
-                    return
-                }
-                if buffered.isEmpty {
-                    live = true
-                    lock.unlock()
-                    return
-                }
-                let batch = buffered, bytes = bufferedBytes
-                buffered.removeAll()
-                bufferedBytes = 0
-                lock.unlock()
-                deliver(batch)
-                bus?.adjustFanoutBacklog(batches: -batch.count, bytes: -bytes)
+        /// Drains at most one turn of held live items. New arrivals stay behind
+        /// this batch until its handlers return, including reentrant publishes.
+        func finishReplaySlice() -> Bool {
+            lock.lock()
+            var batch: [Item] = [], bytes = 0
+            for _ in 0..<min(buffered.count, Self.replaySliceSize) {
+                let next = buffered.removeFirst()
+                batch.append(next.item)
+                bytes += next.bytes
+            }
+            bufferedBytes -= bytes
+            lock.unlock()
+            deliver(batch)
+            bus?.adjustFanoutBacklog(batches: -batch.count, bytes: -bytes)
+            return lock.withLock {
+                if buffered.isEmpty { live = !cancelled }
+                return live || cancelled
             }
         }
     }
@@ -1595,6 +1590,7 @@ public final class EventBus: @unchecked Sendable {
             let end = min(start + SubscriptionReplayGate.replaySliceSize, install.backlog.endIndex)
             let deliverSlice = { [self] in
                 guard let filter = currentSubscriberFilter(install.id) else { return false }
+                guard start < end else { return !gate.finishReplaySlice() }
                 let items: [SubscriptionReplayGate.Item] = install.backlog[start..<end].compactMap { event in
                     let confirmed: Event
                     if let proof = install.proofs[event.seq] {
@@ -1606,13 +1602,12 @@ public final class EventBus: @unchecked Sendable {
                     return filter.map(confirmed).map(SubscriptionReplayGate.Item.event) ?? .filtered(confirmed.seq)
                 }
                 gate.deliverReplaySlice(items)
-                return end < install.backlog.endIndex
+                return true
             }
             if install.inline ? deliveryQueue.sync(execute: deliverSlice) : deliverSlice() {
                 enqueueReplaySlice(install, gate: gate, start: end)
                 return
             }
-            if install.inline { deliveryQueue.sync { gate.finishReplay() } } else { gate.finishReplay() }
             releaseReplayGate(install.id, gate)
             gate.completion.leave()
         }

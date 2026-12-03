@@ -479,6 +479,29 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
         XCTAssertEqual(replay.all, (1...193).map(Int64.init))
     }
 
+    func test_dec03LiveHoldYieldsWhileFinishingReplay() {
+        let bus = EventBus(asynchronousFanout: true)
+        for _ in 1...128 { bus.publish(kind: .workspaceUpdated, payload: .object([:])) }
+        let seen = SequenceLog(), markerAt = SequenceLog()
+        let started = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+        _ = bus.subscribe(since: 128, asynchronous: true) { event in
+            if event.seq == 289 { markerAt.append(Int64(seen.all.count)) }
+        }
+        _ = bus.subscribe(since: 0, asynchronous: true) { event in
+            seen.append(event.seq)
+            if event.seq == 1 || event.seq == 129 { started.signal(); _ = resume.wait(timeout: .now() + 5) }
+        }
+        XCTAssertEqual(started.wait(timeout: .now() + 3), .success)
+        for _ in 129...288 { bus.publish(kind: .workspaceUpdated, payload: .object([:])) }
+        resume.signal()
+        XCTAssertEqual(started.wait(timeout: .now() + 3), .success)
+        bus.publish(kind: .workspaceUpdated, payload: .object([:]))
+        resume.signal()
+        XCTAssertTrue(bus.flushFanout(timeout: 5))
+        XCTAssertEqual(markerAt.all, [192], "the live hold drains one slice, not all 160 items")
+        XCTAssertEqual(seen.all, (1...289).map(Int64.init))
+    }
+
     func test_dec03UnsubscribeReleasesInterleavedReplayPressure() {
         let bus = EventBus(recentLimit: 256, asynchronousFanout: true, maxPendingFanoutBytes: 256)
         for _ in 1...192 { bus.publish(kind: .workspaceUpdated, payload: .object([:])) }
@@ -568,14 +591,14 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
         }
 
         let replayStarted = expectation(description: "replay started")
-        let replayDone = expectation(description: "replay done")
+        let liveDone = expectation(description: "live event after replay")
         let seen = SequenceLog()
         let begin = Date()
         let id = bus.subscribe(since: 0, asynchronous: true) { event in
             seen.append(event.seq)
             if event.seq == 1 { replayStarted.fulfill() }
             Thread.sleep(forTimeInterval: 0.02)
-            if event.seq == 40 { replayDone.fulfill() }
+            if event.seq == 41 { liveDone.fulfill() }
         }
         let subscribeSeconds = Date().timeIntervalSince(begin)
 
@@ -595,7 +618,7 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
             "a live publish must not queue behind another connection's backlog replay"
         )
 
-        wait(for: [replayDone], timeout: 10)
+        wait(for: [liveDone], timeout: 10)
         let expected = (1...41).map(Int64.init)
         XCTAssertEqual(seen.all, expected, "replayed backlog must reach the subscriber before live events, in sequence order")
         bus.unsubscribe(id)
