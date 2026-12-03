@@ -41,6 +41,51 @@ final class FilesEditorIntelligenceTests: XCTestCase {
             "identifiers already in the document are valid local completions")
     }
 
+    /// Word completions run on the main thread for every identifier keystroke,
+    /// over the whole document (editable up to 2 MiB). They must cost about as
+    /// much as finding the words, not building a String for every word in it.
+    func test_largeDocumentCompletionsCostAboutAsMuchAsFindingTheWords() {
+        var text = ""
+        var line = 0
+        while text.utf16.count < 1_000_000 {
+            text += "let value\(line) = compute(alpha\(line % 97), beta: zebra\(line % 13)) // note \(line)\n"
+            line += 1
+        }
+        text += "zeb"
+        let ns = text as NSString
+        func fastest(_ body: () -> Void) -> TimeInterval {
+            (0..<5).map { _ in
+                let start = Date()
+                body()
+                return Date().timeIntervalSince(start)
+            }.min() ?? 0
+        }
+        let findWords = fastest {
+            ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length), options: [.byWords, .substringNotRequired]) { _, _, _, _ in }
+        }
+        var items: [FileCompletionItem] = []
+        let complete = fastest {
+            items = FileCompletionEngine.completions(in: text, caret: ns.length, language: "swift")
+        }
+
+        XCTAssertEqual(items.map(\.insertText), (0..<13).map { "zebra\($0)" },
+            "every document word with the typed prefix, once, in document order")
+        XCTAssertLessThan(complete, findWords * 3,
+            "completions took \(Int(complete * 1000)) ms; finding the words takes \(Int(findWords * 1000)) ms")
+    }
+
+    /// The fast skip compares ASCII only; accented and decomposed words must
+    /// still match case-insensitively.
+    func test_nonASCIIDocumentWordsStillMatchTheirPrefix() {
+        let text = "Ébène ébauche Cafe\u{301}Bar cafard\néb"
+        let items = FileCompletionEngine.completions(in: text, caret: caret(at: text), language: nil)
+        XCTAssertEqual(items.map(\.insertText), ["Ébène", "ébauche"])
+
+        let decomposed = "Cafe\u{301}Bar cafard\ncaf"
+        let cafItems = FileCompletionEngine.completions(in: decomposed, caret: caret(at: decomposed), language: nil)
+        XCTAssertEqual(cafItems.map(\.insertText), ["Cafe\u{301}Bar", "cafard"])
+    }
+
     func test_emptyPrefixReturnsNoCompletions() {
         XCTAssertTrue(FileCompletionEngine.completions(in: "let x = ", caret: 8, language: "swift").isEmpty,
             "whitespace caret must not pop the completion list")
