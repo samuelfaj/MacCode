@@ -946,13 +946,13 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         let run = ("10000000-0000-0000-0000-000000000001", "20000000-0000-0000-0000-000000000001")
         sync.submit(active([run]), cause: .started)
         await sync.flush()
-        let drifted = PrivatePushTargetRecord(
-            deviceId: "device-1", serverId: "untrusted-ios-host", purpose: .activityUpdate,
-            environment: .sandbox, token: "update-token", activityGeneration: 999,
-            activityId: "activity-1", contractVersion: 2, capabilities: ["live_activity_v2"]
-        )
-
-        let bound = try sync.submitTokenRegistration(drifted)
+        func drifted(_ serverId: String) -> PrivatePushTargetRecord {
+            PrivatePushTargetRecord(deviceId: "device-1", serverId: serverId, purpose: .activityUpdate,
+                environment: .sandbox, token: "update-token", activityGeneration: 999,
+                activityId: "activity-1", contractVersion: 2, capabilities: ["live_activity_v2"])
+        }
+        XCTAssertThrowsError(try sync.submitTokenRegistration(drifted("untrusted-ios-host")))
+        let bound = try sync.submitTokenRegistration(drifted("server-1"))
         await sync.flush()
 
         XCTAssertEqual(bound.ownership, LiveActivityTokenOwnership(

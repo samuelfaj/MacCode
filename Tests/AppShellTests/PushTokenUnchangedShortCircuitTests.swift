@@ -184,6 +184,17 @@ final class PushTokenUnchangedShortCircuitTests: XCTestCase {
         )
     }
 
+    func testCorruptLegacyMirrorCannotBeRepairedFromAnotherDevice() async throws {
+        let (context, _, dispatcher) = try make()
+        let params = typedAlert(token: "apns-alert")
+        let first = await send(dispatcher, requestId: "mirror-owner", params)
+        XCTAssertNil(first.error)
+        try context.settingsRepo.set("private.push.target", "{not json")
+        let store = PrivatePushTargetStore(repo: context.settingsRepo)
+        XCTAssertThrowsError(try store.save(pushToken: "apns-alert", pushTokenType: "apns", liveActivityToken: nil, deviceId: "other"))
+        XCTAssertEqual(try context.settingsRepo.get("private.push.target"), "{not json")
+    }
+
     func test_requestTheProbeCannotVouchForTakesTheFullPathUnchanged() async throws {
         let (context, _, dispatcher) = try make()
         var params = typedAlert(token: "apns-alert")

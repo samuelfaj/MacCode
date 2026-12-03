@@ -1085,12 +1085,20 @@ public final class PrivatePushTargetStore: @unchecked Sendable {
         defer { Self.lock.unlock() }
         // A swallowed read failure would drop `previous` and clear the stored
         // Live Activity token with nil — the case the contract above forbids.
-        var legacyTargets = try legacyTargetsUnlocked()
         let device = deviceId.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
-        let previous = legacyTargets.last { row in
+        func sameOwner(_ row: PrivatePushTarget) -> Bool {
             row.accountID == accountID && row.serverID == serverID && row.pairingOwner == pairingOwner
                 && (device.map { id in id == row.deviceId } ?? (row.pushToken == pushToken))
         }
+        var legacyTargets: [PrivatePushTarget]
+        do {
+            legacyTargets = try legacyTargetsUnlocked()
+        } catch let error as DecodingError {
+            // Repair only a malformed compatibility mirror backed by the same durable route.
+            legacyTargets = try loadLegacyTargetsUnlocked()
+            guard legacyTargets.contains(where: { sameOwner($0) && $0.pushToken == pushToken && $0.pushTokenType == pushTokenType }) else { throw error }
+        }
+        let previous = legacyTargets.last(where: sameOwner)
         let resolvedLiveActivityToken = liveActivityToken.flatMap {
             $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
         } ?? previous?.liveActivityToken

@@ -628,7 +628,7 @@ final class AppIdentityNotificationTests: XCTestCase {
             deviceID: "device-1",
             tokenPurpose: "activity_update",
             environment: "sandbox",
-            serverID: "untrusted-ios-host",
+            serverID: ctx.liveActivityHostIdentity.serverId,
             activityGeneration: 999,
             activityID: "activity-1",
             registrationRevision: 17,
