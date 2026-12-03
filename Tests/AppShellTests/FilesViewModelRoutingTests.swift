@@ -65,7 +65,7 @@ final class FilesViewModelRoutingTests: XCTestCase {
             return .object(payload)
         }
 
-        func filesEditSave(sessionID: String) throws -> JSONValue {
+        func filesEditSave(sessionID: String) async throws -> JSONValue {
             .object(["session_id": .string(sessionID), "dirty": .bool(false)])
         }
 
@@ -73,7 +73,7 @@ final class FilesViewModelRoutingTests: XCTestCase {
             .object(["session_id": .string(sessionID), "dirty": .bool(false)])
         }
 
-        func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) throws -> JSONValue {
+        func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) async throws -> JSONValue {
             operations.append("create:\(path)")
             contents[path] = content
             let parent = parentPath(for: path)
@@ -82,19 +82,19 @@ final class FilesViewModelRoutingTests: XCTestCase {
             return created
         }
 
-        func fsWorkspaceCreateDirectory(workspace: WorkspaceID, path: String) throws -> JSONValue {
+        func fsWorkspaceCreateDirectory(workspace: WorkspaceID, path: String) async throws -> JSONValue {
             let created = Self.fileEntry(path, isDirectory: true)
             listings[parentPath(for: path), default: []].append(created)
             listings[path] = []
             return created
         }
 
-        func fsWorkspaceMoveItem(workspace: WorkspaceID, sourcePath: String, destinationDirectoryPath: String) throws -> JSONValue {
+        func fsWorkspaceMoveItem(workspace: WorkspaceID, sourcePath: String, destinationDirectoryPath: String) async throws -> JSONValue {
             operations.append("move:\(sourcePath)->\(destinationDirectoryPath)")
             return .object(["ok": .bool(true)])
         }
 
-        func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) throws -> JSONValue {
+        func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) async throws -> JSONValue {
             let parent = parentPath(for: path)
             let renamedPath = parent.isEmpty ? newName : "\(parent)/\(newName)"
             operations.append("rename:\(path)->\(renamedPath)")
@@ -335,14 +335,14 @@ final class FilesViewModelRoutingTests: XCTestCase {
         )
     }
 
-    func test_createFileTrimsNameCreatesUnderCurrentDirectoryAndOpensIt() {
+    func test_createFileTrimsNameCreatesUnderCurrentDirectoryAndOpensIt() async {
         let router = FakeFilesRouter()
         router.listings["docs"] = []
         let model = makeModel(router: router)
         defer { model.close() }
 
         model.loadDirectory("docs")
-        model.createFile(named: " notes.md ")
+        await model.createFile(named: " notes.md ")
 
         XCTAssertTrue(router.operations.contains("create:docs/notes.md"),
             "createFile must trim dialog input and call create under currentDirectory")
@@ -352,7 +352,7 @@ final class FilesViewModelRoutingTests: XCTestCase {
             "directory entries should refresh after createFile")
     }
 
-    func test_renameOpenFileClosesSessionBeforeRenameAndReopensRenamedEntry() {
+    func test_renameOpenFileClosesSessionBeforeRenameAndReopensRenamedEntry() async {
         let router = FakeFilesRouter()
         router.listings[""] = [FakeFilesRouter.fileEntry("old.txt")]
         router.contents["old.txt"] = "old"
@@ -364,7 +364,7 @@ final class FilesViewModelRoutingTests: XCTestCase {
         model.selectedEntry = entry
         model.loadFile(entry)
         router.operations.removeAll()
-        model.rename(entry, to: "new.txt")
+        await model.rename(entry, to: "new.txt")
 
         XCTAssertEqual(Array(router.operations.prefix(2)), ["close:session-old.txt", "rename:old.txt->new.txt"],
             "renaming the open file must close its edit session before filesystem rename")

@@ -6295,7 +6295,7 @@ final class BotsWindowTests: XCTestCase {
         )
     }
 
-    func test_soulFileSavePublishesSameRevisionAsStudioSave() throws {
+    func test_soulFileSavePublishesSameRevisionAsStudioSave() async throws {
         // WHY: Files SOUL.md must not fork a second soul from Save Bot.
         let context = try makeContext()
         let vm = BotsViewModel(context: context)
@@ -6329,7 +6329,7 @@ final class BotsWindowTests: XCTestCase {
             replacement: "From FilesSurface.",
             deviceID: "test"
         )
-        _ = try router.filesEditSave(sessionID: sessionID)
+        _ = try await router.filesEditSave(sessionID: sessionID)
         XCTAssertEqual(vm.selectedRevision?.soul, "From FilesSurface.")
         XCTAssertEqual(try home.readSoul(), "From FilesSurface.")
         _ = try? router.filesEditClose(sessionID: sessionID)
@@ -6363,7 +6363,7 @@ final class BotsWindowTests: XCTestCase {
         )
     }
 
-    func test_studioDockerFilesSurfaceUsesPersistentGuestHome() throws {
+    func test_studioDockerFilesSurfaceUsesPersistentGuestHome() async throws {
         // WHY: Docker's real home is the existing /home/remotecode bind.
         // Studio must edit that exact host directory, including ordinary
         // files whose names are generated projections only in Bot files.
@@ -6379,7 +6379,7 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertEqual(vm.studioFilesLocation, .dockerHome)
         XCTAssertEqual(model.root, expected.path)
 
-        _ = try router.fsWorkspaceCreateFile(
+        _ = try await router.fsWorkspaceCreateFile(
             workspace: router.workspaceID,
             path: BotHome.identityName,
             content: "ordinary docker file"
@@ -6401,7 +6401,7 @@ final class BotsWindowTests: XCTestCase {
             replacement: "edited through Files",
             deviceID: "test"
         )
-        _ = try router.filesEditSave(sessionID: sessionID)
+        _ = try await router.filesEditSave(sessionID: sessionID)
         XCTAssertEqual(
             try String(contentsOf: expected.appendingPathComponent(BotHome.identityName), encoding: .utf8),
             "edited through Files"
@@ -6469,7 +6469,7 @@ final class BotsWindowTests: XCTestCase {
         let (context, vm, bot, docker) = try makeDockerStudio()
         vm.attachHomeFilesSurface(for: bot)
         let router = try XCTUnwrap(vm.homeFilesRouterForTesting)
-        _ = try router.fsWorkspaceCreateFile(
+        _ = try await router.fsWorkspaceCreateFile(
             workspace: router.workspaceID,
             path: "sentinel.txt",
             content: "keep me"

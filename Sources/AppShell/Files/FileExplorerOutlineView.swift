@@ -340,7 +340,7 @@ struct FileExplorerOutline: NSViewRepresentable {
                 field.stringValue = entry.name
                 return
             }
-            model.rename(entry, to: field.stringValue)
+            Task { await model.rename(entry, to: field.stringValue) }
             outline?.window?.makeFirstResponder(outline)
         }
 
@@ -442,11 +442,17 @@ struct FileExplorerOutline: NSViewRepresentable {
             let pasteboard = info.draggingPasteboard
             let moved = (pasteboard.pasteboardItems ?? []).compactMap { $0.string(forType: ExplorerOutlineView.movePasteboardType) }
             if !moved.isEmpty {
+                var movedEntries: [FileEntry] = []
                 for path in moved {
                     guard let entry = nodes[path]?.entry ?? model.allKnownEntry(relativePath: path) else { continue }
                     let currentParent = (path as NSString).deletingLastPathComponent
                     if (currentParent == "." ? "" : currentParent) == destination { continue }
-                    model.moveEntry(entry, intoDirWithPath: destination)
+                    movedEntries.append(entry)
+                }
+                Task {
+                    for entry in movedEntries {
+                        await model.moveEntry(entry, intoDirWithPath: destination)
+                    }
                 }
                 return true
             }

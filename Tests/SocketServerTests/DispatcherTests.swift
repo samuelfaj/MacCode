@@ -1153,9 +1153,9 @@ class FakeRouter: CommandRouting, TerminalCommandRouting {
     }
     func fsWorkspaceRead(workspace: WorkspaceID, path: String, maxBytes: Int?) throws -> JSONValue { try WorkspaceFileService().read(root: projectCwd, path: path, maxBytes: maxBytes) }
     func fsWorkspacePreviewURL(workspace: WorkspaceID, path: String) throws -> JSONValue { try WorkspaceFileService().previewURL(root: projectCwd, path: path) }
-    func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) throws -> JSONValue { try WorkspaceFileService().createFile(root: projectCwd, path: path, content: content) }
-    func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) throws -> JSONValue { try WorkspaceFileService().rename(root: projectCwd, path: path, newName: newName) }
-    func fsWorkspaceDelete(workspace: WorkspaceID, paths: [String]) throws -> JSONValue { try WorkspaceFileService().delete(root: projectCwd, paths: paths) }
+    func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) async throws -> JSONValue { try WorkspaceFileService().createFile(root: projectCwd, path: path, content: content) }
+    func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) async throws -> JSONValue { try WorkspaceFileService().rename(root: projectCwd, path: path, newName: newName) }
+    func fsWorkspaceDelete(workspace: WorkspaceID, paths: [String]) async throws -> JSONValue { try WorkspaceFileService().delete(root: projectCwd, paths: paths) }
     var fsDeleteOffMainCallCount = 0
     func fsWorkspaceDeleteOffMain(workspace: WorkspaceID, paths: [String]) async throws -> JSONValue {
         fsDeleteOffMainCallCount += 1
@@ -1174,7 +1174,7 @@ class FakeRouter: CommandRouting, TerminalCommandRouting {
     func filesEditApplyPatch(sessionID: String, baseDraftRevision: Int, rangeLocation: Int, rangeLength: Int, replacement: String, deviceID: String?) throws -> JSONValue {
         try FileEditSessionStore.shared.applyPatch(sessionID: sessionID, baseDraftRevision: baseDraftRevision, rangeLocation: rangeLocation, rangeLength: rangeLength, replacement: replacement, deviceID: deviceID)
     }
-    func filesEditSave(sessionID: String) throws -> JSONValue { try FileEditSessionStore.shared.save(sessionID: sessionID) }
+    func filesEditSave(sessionID: String) async throws -> JSONValue { try await FileEditSessionStore.shared.save(sessionID: sessionID) }
     func filesEditDiscard(sessionID: String) throws -> JSONValue { try FileEditSessionStore.shared.discard(sessionID: sessionID) }
     func filesEditClose(sessionID: String) throws -> JSONValue { try FileEditSessionStore.shared.close(sessionID: sessionID) }
     func paneList(workspace: WorkspaceID) throws -> [[String: JSONValue]] { [] }
@@ -6662,24 +6662,35 @@ final class WorkspaceFileMutationGateTests: XCTestCase {
         XCTAssertEqual(probe.peakConcurrency, 2, "the gate keys on the workspace root, not globally")
     }
 
-    /// A synchronous MainActor UI mutation must wait for an in-flight off-main
-    /// mutation on the same root; they share one gate.
-    func test_blockingAcquireWaitsForAsyncHolder() async {
+    /// WHY: a MainActor mutation must suspend while the root is busy. The gate
+    /// used to expose a semaphore acquire for MainActor callers; when a
+    /// continuation waiter queued ahead of it, the release resumed the
+    /// continuation onto the parked MainActor and the key was never handed back.
+    @MainActor
+    func test_queuedWaitersKeepArrivalOrderWithoutParkingTheMainActor() async {
         let gate = WorkspaceFileMutationGate()
         let probe = OverlapProbe()
         await gate.acquire("/workspace")
-        let blockedAcquireFinished = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .userInitiated).async {
-            gate.acquireBlocking("/workspace")
+        let first = Task { @MainActor in
+            await gate.acquire("/workspace")
             probe.enter()
-            gate.release("/workspace")
+            try? await Task.sleep(nanoseconds: 50_000_000)
             probe.exit()
-            blockedAcquireFinished.signal()
+            gate.release("/workspace")
         }
-        try? await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertEqual(probe.peakConcurrency, 0, "a blocking acquire must wait for the async holder")
+        let second = Task { @MainActor in
+            await gate.acquire("/workspace")
+            probe.enter()
+            probe.exit()
+            gate.release("/workspace")
+        }
+        // The MainActor stays free while both tasks wait for the holder.
+        let mainActorRan = await Task { @MainActor in true }.value
+        XCTAssertTrue(mainActorRan, "a queued gate waiter must not park the MainActor")
+        XCTAssertEqual(probe.peakConcurrency, 0)
         gate.release("/workspace")
-        XCTAssertEqual(blockedAcquireFinished.wait(timeout: .now() + 2), .success)
-        XCTAssertEqual(probe.peakConcurrency, 1, "the blocking holder runs only after the async holder released")
+        await first.value
+        await second.value
+        XCTAssertEqual(probe.peakConcurrency, 1)
     }
 }
