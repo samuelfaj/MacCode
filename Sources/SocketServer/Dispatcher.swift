@@ -172,6 +172,7 @@ public protocol CommandRouting: AnyObject {
     func sshTransferDownload(surface: SurfaceID, remotePath: String, localPath: String) throws -> JSONValue
     func sshTransferUploadAsync(surface: SurfaceID, localPath: String, remotePath: String) async throws -> JSONValue
     func sshTransferDownloadAsync(surface: SurfaceID, remotePath: String, localPath: String) async throws -> JSONValue
+    func sshTransferCreateOnly(surface: SurfaceID, upload: Bool, localPath: String, remotePath: String) async throws -> JSONValue
     func sshFilesLocalList(path: String?) throws -> JSONValue
     func sshFilesLocalListOffMain(path: String?) async throws -> JSONValue
     func sshFilesRemoteList(surface: SurfaceID, path: String?) throws -> JSONValue
@@ -653,6 +654,9 @@ public extension CommandRouting {
         throw JSONRPCError.notSupported("agent.thread.btw")
     }
 
+    func sshTransferCreateOnly(surface: SurfaceID, upload: Bool, localPath: String, remotePath: String) async throws -> JSONValue {
+        throw JSONRPCError.notSupported("ssh.transfer.create_only_v1")
+    }
     func sshTransferUploadAsync(surface: SurfaceID, localPath: String, remotePath: String) async throws -> JSONValue {
         try sshTransferUpload(surface: surface, localPath: localPath, remotePath: remotePath)
     }
@@ -3635,38 +3639,28 @@ public final class JSONRPCDispatcher {
                     "status": .string("disconnected")
                 ]))
                 return .init(id: id, result: .bool(true))
-            case "ssh.transfer.upload":
+            case "ssh.transfer.upload", "ssh.transfer.download":
+                let upload = req.method == "ssh.transfer.upload"
+                let guarded = params["create_only_path_v1"] != nil
+                if guarded { try HostMutationContract.preflight(method: req.method, params: params) }
                 guard let sid = params["surface_id"]?.stringValue.flatMap(UUID.init).map(SurfaceID.init) ?? params["id"]?.stringValue.flatMap(UUID.init).map(SurfaceID.init),
-                      let local = params["local_path"]?.stringValue,
-                      let remote = params["remote_path"]?.stringValue else { throw JSONRPCError.invalidParams }
+                      let local = params[guarded && !upload ? "create_only_path_v1" : "local_path"]?.stringValue,
+                      let remote = params[guarded && upload ? "create_only_path_v1" : "remote_path"]?.stringValue else { throw JSONRPCError.invalidParams }
+                let direction = upload ? "upload" : "download"
                 EventBus.shared.publish(kind: .sshTransferStarted, payload: .object([
-                    "surface_id": .string(sid.value.uuidString),
-                    "direction": .string("upload"),
-                    "local_path": .string(local),
-                    "remote_path": .string(remote)
+                    "surface_id": .string(sid.value.uuidString), "direction": .string(direction),
+                    "local_path": .string(local), "remote_path": .string(remote)
                 ]))
-                let result = try await router.sshTransferUploadAsync(surface: sid, localPath: local, remotePath: remote)
+                let result: JSONValue
+                if guarded {
+                    result = try await router.sshTransferCreateOnly(surface: sid, upload: upload, localPath: local, remotePath: remote)
+                } else if upload {
+                    result = try await router.sshTransferUploadAsync(surface: sid, localPath: local, remotePath: remote)
+                } else {
+                    result = try await router.sshTransferDownloadAsync(surface: sid, remotePath: remote, localPath: local)
+                }
                 EventBus.shared.publish(kind: .sshTransferFinished, payload: .object([
-                    "surface_id": .string(sid.value.uuidString),
-                    "direction": .string("upload"),
-                    "result": result
-                ]))
-                return .init(id: id, result: result)
-            case "ssh.transfer.download":
-                guard let sid = params["surface_id"]?.stringValue.flatMap(UUID.init).map(SurfaceID.init) ?? params["id"]?.stringValue.flatMap(UUID.init).map(SurfaceID.init),
-                      let remote = params["remote_path"]?.stringValue,
-                      let local = params["local_path"]?.stringValue else { throw JSONRPCError.invalidParams }
-                EventBus.shared.publish(kind: .sshTransferStarted, payload: .object([
-                    "surface_id": .string(sid.value.uuidString),
-                    "direction": .string("download"),
-                    "local_path": .string(local),
-                    "remote_path": .string(remote)
-                ]))
-                let result = try await router.sshTransferDownloadAsync(surface: sid, remotePath: remote, localPath: local)
-                EventBus.shared.publish(kind: .sshTransferFinished, payload: .object([
-                    "surface_id": .string(sid.value.uuidString),
-                    "direction": .string("download"),
-                    "result": result
+                    "surface_id": .string(sid.value.uuidString), "direction": .string(direction), "result": result
                 ]))
                 return .init(id: id, result: result)
             case "ssh.files.local.list":

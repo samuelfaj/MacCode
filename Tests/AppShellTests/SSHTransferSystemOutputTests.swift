@@ -147,3 +147,62 @@ final class SSHTransferSystemOutputTests: XCTestCase {
         XCTAssertTrue(surface.terminal.readText().contains("[ssh download completed]"))
     }
 }
+
+extension SSHTransferSystemOutputTests {
+    func testCreateOnlyTransferNeverReplacesAnOccupiedDestinationOnRetry() throws {
+        let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("source")
+        let bytes = Data((0...255).map(UInt8.init))
+        try bytes.write(to: source)
+        for upload in [true, false] {
+            let dest = root.appendingPathComponent("a 'quoted' file " + String(upload))
+            let local = upload ? source : dest, remote = upload ? dest : source
+            let args = SSHGuardedTransfer.arguments(upload: upload, local: local.path, remote: remote.path,
+                                                    profile: SSHHostProfile(label: "fixture", destination: "unused.invalid"))
+            let sshIndex = try XCTUnwrap(args.firstIndex(of: "/usr/bin/ssh"))
+            func run() throws -> Int32 {
+                try AppCommandRouter.runCommandBlocking(executable: "/usr/bin/python3",
+                    arguments: Array(args[..<sshIndex]) + ["/bin/sh", "-c"], password: nil).exitCode
+            }
+            XCTAssertEqual(try run(), 0)
+            XCTAssertEqual(try Data(contentsOf: dest), bytes)
+            let edited = Data("independent edit".utf8)
+            try edited.write(to: dest)
+            XCTAssertEqual(try run(), 73)
+            XCTAssertEqual(try Data(contentsOf: dest), edited)
+            try FileManager.default.removeItem(at: dest)
+            try FileManager.default.createSymbolicLink(at: dest, withDestinationURL: source)
+            XCTAssertEqual(try run(), 73)
+            XCTAssertEqual(try Data(contentsOf: source), bytes)
+        }
+    }
+
+    func testGuardedPublicationRejectsLateCollisionAndIncompleteInput() throws {
+        let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let program = SSHGuardedTransfer.endpoint + #"""
+
+import io
+path = sys.argv[1]
+packet = b'RCF1' + (1).to_bytes(8, 'big') + b'a' + hashlib.sha256(b'a').digest()
+try: receive(path, io.BytesIO(packet[:-1]), lambda: True)
+except ValueError: pass
+else: raise AssertionError('incomplete file published')
+assert not os.path.lexists(path)
+def race():
+    with open(path, 'xb') as other: other.write(b'other')
+    return True
+try: receive(path, io.BytesIO(packet), race)
+except FileExistsError: pass
+else: raise AssertionError('late destination overwritten')
+"""#
+        let dest = root.appendingPathComponent("destination")
+        let result = try AppCommandRouter.runCommandBlocking(executable: "/usr/bin/python3", arguments: ["-I", "-c", program, dest.path], password: nil)
+        XCTAssertEqual(result.exitCode, 0, result.output)
+        XCTAssertEqual(try Data(contentsOf: dest), Data("other".utf8))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["destination"])
+    }
+}
