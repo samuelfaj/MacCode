@@ -53,7 +53,7 @@ final class NotificationPetProjectionEventTests: XCTestCase {
         XCTAssertTrue(encoded.contains(id))
     }
 
-    func test_notificationMutationsPublishSafeProjectionRefreshEvents() throws {
+    func test_notificationMutationsPublishSafeProjectionRefreshEvents() async throws {
         let directory = NSTemporaryDirectory() + "RC2NotificationPet-\(UUID().uuidString)"
         let context = try AppContext(channel: .debug, appSupportOverride: directory)
         let router = AppCommandRouter(context: context)
@@ -71,7 +71,8 @@ final class NotificationPetProjectionEventTests: XCTestCase {
             body: "token=hunter2",
             category: PetNotificationCategory.gitCompleted.rawValue
         )
-        let row = try XCTUnwrap(try router.notificationList(workspaceId: workspace.id, unreadOnly: true).first { $0["id"]?.stringValue == id })
+        let rows = try await router.notificationList(workspaceId: workspace.id, unreadOnly: true)
+        let row = try XCTUnwrap(rows.first { $0["id"]?.stringValue == id })
         XCTAssertEqual(row["title"]?.stringValue, "private prompt")
         XCTAssertEqual(row["body"]?.stringValue, "token=hunter2", "Content belongs in the scoped read, not the shared refresh event")
         try router.notificationMarkRead(id: id)
