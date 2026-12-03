@@ -1918,8 +1918,22 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         let target: PrivatePushTarget
         let hostID: String?
         let hostHint: String
-        let payload: SilentCatchUpV1
-        let delta: [String: String]
+        var payload: SilentCatchUpV1
+        var delta: [String: String]
+        let idempotencyKey: String
+
+        func coalescing(_ prior: Self?) -> Self {
+            guard let prior, let hostID, hostID == prior.hostID, session.user.id == prior.session.user.id,
+                  target.hasSameAlertRoute(as: prior.target), let boot = payload.bootEpoch.flatMap(UInt64.init),
+                  let previousBoot = prior.payload.bootEpoch.flatMap(UInt64.init) else { return self }
+            if boot != previousBoot { return boot > previousBoot ? self : prior }
+            let previous = (prior.delta["seq"] ?? prior.payload.sinceSeq).flatMap(UInt64.init) ?? 0
+            let incoming = (delta["seq"] ?? payload.sinceSeq).flatMap(UInt64.init) ?? 0
+            var newest = incoming >= previous ? self : prior
+            newest.delta = PushConnectionHints.coalescing(incoming >= previous ? prior.delta : delta, into: newest.delta)
+            newest.payload.watermark = [payload.watermark, prior.payload.watermark].compactMap { $0.flatMap(UInt64.init) }.max().map(String.init)
+            return newest
+        }
     }
     private let trailingWakeLock = NSLock()
     /// Newest refused wake per class; one pending timer per entry.
@@ -1938,7 +1952,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         let timer = UUID()
         let (needsTimer, delayOverride) = trailingWakeLock.withLock { () -> (Bool, TimeInterval?) in
             let existing = trailingWakes[lane]?.0
-            trailingWakes[lane] = (existing ?? timer, wake)
+            trailingWakes[lane] = (existing ?? timer, wake.coalescing(trailingWakes[lane]?.1))
             return (existing == nil, trailingWakeDelayOverride)
         }
         guard needsTimer else { return }
@@ -2152,24 +2166,27 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
             defaults.set(decision.updatedBuckets, forKey: Self.silentCatchUpBucketsKey)
             return nil
         }
-        let record = SilentWakeOutboxRecord(coalesceClass: coalesceClass, hostHint: hostHint, force: force, payload: contract,
-            idempotencyKey: eventKey ?? "catchup.\(coalesceClass.rawValue).\(UUID().uuidString)", nextAttemptAt: deferred,
-            delta: delta, recipient: recipient)
+        let wake = TrailingSilentWake(session: session, target: target, hostID: host, hostHint: hostHint, payload: contract,
+            delta: delta, idempotencyKey: eventKey ?? "catchup.\(coalesceClass.rawValue).\(UUID().uuidString)")
+        func record(_ wake: TrailingSilentWake) -> SilentWakeOutboxRecord {
+            SilentWakeOutboxRecord(coalesceClass: coalesceClass, hostHint: wake.hostHint, force: force, payload: wake.payload,
+                idempotencyKey: wake.idempotencyKey, nextAttemptAt: deferred, delta: wake.delta, recipient: recipient)
+        }
         if recipient != nil, ConnectionFeatureFlags.wakeOutboxEnabled {
             do {
-                try silentWakeOutbox.accept(record)
+                try silentWakeOutbox.accept(record(wake))
             } catch { Self.log.error("Silent wake persistence failed: \(String(describing: error), privacy: .public)") }
             return
         }
         if deferred != nil {
-            deferToNextBucket(TrailingSilentWake(session: session, target: target, hostID: host, hostHint: hostHint, payload: contract, delta: delta),
+            deferToNextBucket(wake,
                 coalesceClass: coalesceClass, lane: lane, now: now)
             return
         }
-        trailingWakeLock.withLock { _ = trailingWakes.removeValue(forKey: lane) }
+        let admitted = trailingWakeLock.withLock { wake.coalescing(trailingWakes.removeValue(forKey: lane)?.1) }
         do {
             guard try alertTargets(session).contains(where: { $0.hasSameAlertRoute(as: target) }) else { recordWakeNotSent(reason: "target_changed"); return }
-            try await sendSilentWake(record, session: session, target: target)
+            try await sendSilentWake(record(admitted), session: session, target: target)
         } catch { Self.log.info("Silent catch-up not delivered: \(String(describing: error), privacy: .public)") }
     }
 
