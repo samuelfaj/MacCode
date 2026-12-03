@@ -75,7 +75,7 @@ enum FileCompletionEngine {
         for item in snippets(for: language) where item.label.lowercased().hasPrefix(prefix) {
             append(item)
         }
-        for word in documentWords(in: text, excluding: range)
+        for word in documentWords(in: text, excluding: range, prefix: prefix)
         where word.count >= 2 && word.lowercased().hasPrefix(prefix) && seen.contains(word) == false {
             append(FileCompletionItem(word, kind: .variable, detail: L("Document")))
         }
@@ -95,12 +95,27 @@ enum FileCompletionEngine {
         return CharacterSet.alphanumerics.contains(value) || value == "_" || value == "$"
     }
 
-    private static func documentWords(in text: String, excluding range: NSRange) -> [String] {
+    /// `prefix` is lowercased. Words that cannot start with it are skipped
+    /// before a String is built for them: this runs on main for every keystroke
+    /// over the whole document.
+    private static func documentWords(in text: String, excluding range: NSRange, prefix: String) -> [String] {
         var words: [String] = []
         var seen = Set<String>()
         let ns = text as NSString
+        let prefixUnits = Array(prefix.utf16)
         ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length), options: [.byWords, .substringNotRequired]) { _, wordRange, _, _ in
             guard NSIntersectionRange(wordRange, range).length == 0 else { return }
+            // Compare leading ASCII units only; any non-ASCII unit leaves the
+            // word to the exact Unicode check in `completions`.
+            var offset = 0
+            while offset < prefixUnits.count, offset < wordRange.length {
+                let unit = ns.character(at: wordRange.location + offset)
+                let wanted = prefixUnits[offset]
+                guard unit < 0x80, wanted < 0x80 else { break }
+                let lower = unit >= 0x41 && unit <= 0x5A ? unit + 0x20 : unit
+                if lower != wanted { return }
+                offset += 1
+            }
             let word = ns.substring(with: wordRange)
             guard word.count >= 2, word.count <= 80,
                   word.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "$" }),
