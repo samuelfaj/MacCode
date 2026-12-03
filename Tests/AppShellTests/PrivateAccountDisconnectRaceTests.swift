@@ -29,6 +29,8 @@ final class PrivateAccountDisconnectRaceTests: XCTestCase {
 
         let disconnect = Task { await vm.disconnectPrivateAccount() }
         try await waitUntil { api.logoutStarted }
+        XCTAssertTrue(api.logoutStarted, "fixture: Disconnect must be waiting on logout")
+        XCTAssertTrue(vm.privateAccountBusy, "the panel must be busy while Disconnect logs out")
         let refresh = Task { await vm.refreshPrivateAccount() }
         // Let the refresh run as far as it can before the logout returns.
         try await waitUntil(orTimeout: 0.3) { api.currentUserStarted }
