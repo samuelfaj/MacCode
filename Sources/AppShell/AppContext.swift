@@ -736,8 +736,15 @@ public final class AppContext {
             watermarkProvider: { String(EventBus.shared.currentSeq) }
         )
         let settingsRepo = self.settingsRepo
+        // Survive Mac app updates/relaunches: keep stored iOS push-to-start
+        // tokens bound to this host identity before the sync coordinator boots.
+        let reboundPushToStart = (try? privatePushTargetStore.rebindDurableTokens(
+            toHostServerId: liveActivityIdentity.serverId
+        )) ?? []
+        let registrations = LiveActivityStartRegistrations(restoring: reboundPushToStart)
         let liveActivityAcceptanceOutbox = LiveActivityAcceptanceOutbox(
             store: LiveActivityAcceptanceOutboxStore(settings: settingsRepo),
+            canSend: { registrations.permits($0) },
             onError: { error, delivery in
                 NSLog("Live Activity outbox error key=\(delivery?.idempotencyKey ?? "unknown"): \(error)")
             }
@@ -745,11 +752,6 @@ public final class AppContext {
             try await privateNotificationBridge.sendLiveActivityAcceptance(record)
         }
         self.liveActivityAcceptanceOutbox = liveActivityAcceptanceOutbox
-        // Survive Mac app updates/relaunches: keep stored iOS push-to-start
-        // tokens bound to this host identity before the sync coordinator boots.
-        let reboundPushToStart = (try? privatePushTargetStore.rebindDurableTokens(
-            toHostServerId: liveActivityIdentity.serverId
-        )) ?? []
         do {
             _ = try privatePushTargetStore.pruneStaleActivityUpdateTargets()
         } catch {
@@ -762,8 +764,20 @@ public final class AppContext {
             initialTokenTargets: try privatePushTargetStore.records(),
             hasLegacyActivityTarget: liveActivityIdentity.activityGeneration == 0 &&
                 (try? privatePushTargetStore.liveActivityLegacyTargets(hostID: liveActivityIdentity.serverId).isEmpty) != true,
+            prepareRegistration: { target in
+                let version = try registrations.prepare(target) {
+                    if !privatePushTargetStore.containsCurrentRecord(target) { try privatePushTargetStore.upsert(target) }
+                }
+                return .init(isCurrent: { registrations.isPending(target, version: version) }, accept: {
+                    guard registrations.registered(target, version: version) else { return false }
+                    liveActivityAcceptanceOutbox.registrationReady()
+                    return true
+                })
+            },
             registerToken: { target in
-                try privatePushTargetStore.upsert(target)
+                guard privatePushTargetStore.containsCurrentRecord(target) else {
+                    throw LiveActivityAcceptanceOutboxError.targetNotOwned
+                }
                 try await privateNotificationBridge.registerLiveActivityTokenV2(target)
             },
             onTokenRegistrationError: { error, target in

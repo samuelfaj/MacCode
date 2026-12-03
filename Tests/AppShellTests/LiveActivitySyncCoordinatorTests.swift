@@ -461,34 +461,73 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
                        "activity generations must survive host restarts instead of reusing an old session identity")
     }
 
-    func testTokenRotationsSerializeBeforeImmediateStartDelivery() async throws {
-        let recorder = OrderedSyncRecorder()
-        let sync = LiveActivitySyncCoordinator(
-            serverId: "server-1",
-            bootEpoch: 2,
-            registerToken: { target in recorder.append("register:\(target.token)") },
-            targets: macLiveFixtureTargets, deliver: { delivery, _ in recorder.append("deliver:\(delivery.event.rawValue)") },
-            heartbeatIntervalNanoseconds: 60_000_000_000_000
-        )
-        let old = PrivatePushTargetRecord(
-            deviceId: "device-1", serverId: "server-1", purpose: .pushToStart,
-            environment: .sandbox, token: "old-token", contractVersion: 2,
-            capabilities: ["live_activity_v2"]
-        )
-        let newest = PrivatePushTargetRecord(
-            deviceId: "device-1", serverId: "server-1", purpose: .pushToStart,
-            environment: .sandbox, token: "new-token", contractVersion: 2,
-            capabilities: ["live_activity_v2"]
-        )
-        let run = ("10000000-0000-0000-0000-000000000001", "20000000-0000-0000-0000-000000000001")
+    func testMacLiveRotatedRegistrationRequiresNewestOwnReceipt() throws {
+        let gate = LiveActivityStartRegistrations()
+        let delivery = makeDelivery(event: .start, generation: 3, revision: 1)
+        guard case .v2(let old) = makeTarget(for: delivery, token: "old"),
+              case .v2(let new) = makeTarget(for: delivery, token: "new") else { return XCTFail() }
+        let record = LiveActivityAcceptanceRecord(delivery: delivery, target: .v2(old))
+        let first = gate.prepare(old) {}
+        let second = gate.prepare(new) {}
+        XCTAssertFalse(gate.registered(old, version: first))
+        XCTAssertFalse(gate.permits(record), "the request resolves by device, so old bytes cannot bypass rotation")
+        XCTAssertThrowsError(try gate.prepare(old) { throw OutboxTestError.persistence })
+        XCTAssertTrue(gate.registered(new, version: second))
+        XCTAssertTrue(gate.permits(record))
+    }
 
-        try sync.submitTokenRegistration(old)
-        try sync.submitTokenRegistration(newest)
-        sync.submit(active([run]), cause: .started, now: Date(timeIntervalSince1970: 100))
-        await sync.flush()
-
-        XCTAssertEqual(recorder.events, ["register:old-token", "register:new-token", "deliver:start"],
-                       "the backend must persist the newest token before an immediate lifecycle delivery selects it")
+    func testMacLiveParkedRegistrationDoesNotDelayReadyRecipientsFirstStart() async throws {
+        let path = NSTemporaryDirectory() + "rc2-activity-lanes-" + UUID().uuidString
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: path).run()
+        let gate = LiveActivityStartRegistrations()
+        let sent = OrderedSyncRecorder()
+        let outbox = LiveActivityAcceptanceOutbox(store: .init(settings: SettingsRepository(db: db)),
+            maximumConcurrentLanes: 1, canSend: { gate.permits($0) }, send: { record in
+                guard case .v2(let target) = record.target else { throw OutboxTestError.persistence }
+                sent.append("\(record.delivery.activityGeneration):\(record.delivery.event.rawValue):\(target.deviceId)")
+                return .init(id: record.recordID, status: "queued", attempts: 0, nextAttemptAt: nil)
+            })
+        let held = TokenRegistrationGate()
+        let attempts = DeliveryAttemptCounter()
+        let targets = TargetRegistrationRecorder()
+        let worker = LiveActivitySyncCoordinator(serverId: "host", bootEpoch: 1,
+            prepareRegistration: { target in
+                let id = gate.prepare(target) { targets.append(target) }
+                return .init(isCurrent: { gate.isPending(target, version: id) }, accept: {
+                    guard gate.registered(target, version: id) else { return false }
+                    outbox.registrationReady()
+                    return true
+                })
+            }, registerToken: { target in
+                if target.deviceId == "a" {
+                    let attempt = attempts.increment()
+                    if attempt == 1 { await held.waitForRelease() }
+                    if attempt <= LiveActivitySyncCoordinator.registrationMaxAttempts { throw OutboxTestError.persistence }
+                }
+            },
+            targets: { _ in targets.targets.map(LiveActivityAcceptanceTarget.v2) },
+            deliver: { try outbox.accept($0, targets: $1) }, heartbeatIntervalNanoseconds: 60_000_000_000,
+            registrationRetryDelayNanoseconds: { _ in 0 })
+        for id in ["a", "b"] {
+            try worker.submitTokenRegistration(.init(deviceId: id, serverId: "host", purpose: .pushToStart,
+                environment: .sandbox, token: id, contractVersion: 2, capabilities: ["live_activity_v2"]))
+        }
+        worker.submit(active([(UUID().uuidString, UUID().uuidString)]), cause: .started)
+        let readyStarted = await Self.waitUntil(timeout: 2) { sent.events == ["1:start:b"] }
+        held.release()
+        XCTAssertTrue(readyStarted, "a pending token must not consume the only send slot")
+        await worker.flush()
+        await outbox.flush()
+        XCTAssertEqual(sent.events, ["1:start:b"], "exhausting one registration batch is not acceptance")
+        worker.submitHeartbeat()
+        await worker.flush()
+        await outbox.flush()
+        XCTAssertEqual(sent.events.filter { $0.hasSuffix(":a") }, ["1:start:a", "1:update:a"])
+        worker.submit(active([]), cause: .finished(.completed))
+        await worker.flush()
+        await outbox.flush()
+        XCTAssertEqual(Set(sent.events.suffix(2)), ["1:end:a", "1:end:b"])
     }
 
     func testAcceptanceOutboxReplaysPersistedDeliveryAfterRelaunch() async throws {
@@ -2726,18 +2765,6 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         let recorder = DeliveryRecorder()
         let gate = TokenRegistrationGate()
         let deviceARegistrations = DeliveryAttemptCounter()
-        let sync = LiveActivitySyncCoordinator(
-            serverId: "server-1",
-            bootEpoch: 7,
-            registerToken: { target in
-                if target.deviceId == "device-a", deviceARegistrations.increment() > 1 {
-                    await gate.waitForRelease()
-                }
-            },
-            targets: macLiveFixtureTargets, deliver: { delivery, _ in await recorder.append(delivery) },
-            heartbeatIntervalNanoseconds: 60_000_000_000_000
-        )
-        let run = ("10000000-0000-0000-0000-000000000001", "20000000-0000-0000-0000-000000000001")
         let deviceA = PrivatePushTargetRecord(
             deviceId: "device-a", serverId: "server-1", purpose: .pushToStart,
             environment: .sandbox, token: "start-a", contractVersion: 2,
@@ -2749,6 +2776,20 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
             capabilities: ["live_activity_v2"]
         )
 
+        let sync = LiveActivitySyncCoordinator(
+            serverId: "server-1",
+            bootEpoch: 7,
+            registerToken: { target in
+                if target.deviceId == "device-a", deviceARegistrations.increment() > 1 {
+                    await gate.waitForRelease()
+                }
+            },
+            targets: { _ in [.v2(deviceA), .v2(deviceB)] }, deliver: { delivery, targets in
+                if targets.contains(.v2(deviceB)) { await recorder.append(delivery) }
+            },
+            heartbeatIntervalNanoseconds: 60_000_000_000_000
+        )
+        let run = ("10000000-0000-0000-0000-000000000001", "20000000-0000-0000-0000-000000000001")
         try sync.submitTokenRegistration(deviceA)
         try sync.submitTokenRegistration(deviceB)
         sync.submit(active([run]), cause: .started, now: Date(timeIntervalSince1970: 10))

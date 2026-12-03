@@ -322,10 +322,20 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
     public typealias Delivery = @Sendable (LiveActivitySyncDelivery, [LiveActivityAcceptanceTarget]) async throws -> Void
     public typealias DeliveryError = @Sendable (Error, LiveActivitySyncDelivery) -> Void
     public typealias TokenRegistration = @Sendable (PrivatePushTargetRecord) async throws -> Void
+    public struct RegistrationReceipt: Sendable {
+        let isCurrent: @Sendable () -> Bool
+        let accept: @Sendable () -> Bool
+        public init(isCurrent: @escaping @Sendable () -> Bool, accept: @escaping @Sendable () -> Bool) {
+            self.isCurrent = isCurrent
+            self.accept = accept
+        }
+    }
+    public typealias PrepareRegistration = @Sendable (PrivatePushTargetRecord) throws -> RegistrationReceipt
     public typealias TokenRegistrationError = @Sendable (Error, PrivatePushTargetRecord) -> Void
 
     private enum Command: @unchecked Sendable {
-        case registerToken(PrivatePushTargetRecord)
+        case registerToken(PrivatePushTargetRecord, RegistrationReceipt)
+        case registrationFailed(PrivatePushTargetRecord, RegistrationReceipt)
         /// The backend now holds this device lane's token version.
         case laneRegistered(String)
         case projection(ActiveRunProjection, LiveActivitySyncCause, Date)
@@ -339,6 +349,8 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
     }
 
     private let continuation: AsyncStream<Command>.Continuation
+    private let serverId: String
+    private let prepareRegistration: PrepareRegistration
     private let tokenScopeBinder: LiveActivityTokenScopeBinder
     private let heartbeatScheduler: LiveActivityHeartbeatScheduler
     private var worker: Task<Void, Never>?
@@ -394,6 +406,7 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
         initialActivityGeneration: UInt64 = 0,
         initialTokenTargets: [PrivatePushTargetRecord] = [],
         hasLegacyActivityTarget: Bool = false,
+        prepareRegistration: @escaping PrepareRegistration = { _ in .init(isCurrent: { true }, accept: { true }) },
         registerToken: @escaping TokenRegistration = { _ in },
         onTokenRegistrationError: @escaping TokenRegistrationError = { _, _ in },
         onDeliveryError: @escaping DeliveryError = { _, _ in },
@@ -413,6 +426,8 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
             initialGeneration: initialActivityGeneration,
             initialTargets: initialTokenTargets
         )
+        self.serverId = serverId
+        self.prepareRegistration = prepareRegistration
         self.tokenScopeBinder = tokenScopeBinder
         let maxAttempts = max(1, deliveryMaxAttempts)
         let maxRegistrationAttempts = max(1, Self.registrationMaxAttempts)
@@ -455,6 +470,7 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
             var startedAt: Date?
             /// Lanes whose start for the current generation was accepted.
             var startedLanes = Set<String>()
+            var failedRegistrations: [String: (PrivatePushTargetRecord, RegistrationReceipt)] = [:]
             var registrationTasks: [String: Task<Void, Never>] = [:]
 
             func presentNow() -> Bool {
@@ -554,16 +570,6 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                 return nil
             }
 
-            /// A start selects the newest push-to-start token per lane, so those
-            /// writes must be durable first. Every other event stays unblocked;
-            /// a slow registration for one device must not stall another device's
-            /// end or update.
-            func awaitPendingRegistrations() async {
-                for task in registrationTasks.values {
-                    await task.value
-                }
-            }
-
             /// Shared start/update/end decision for projection, surface, and
             /// heartbeat. Heartbeat is not present-only: it retries a stranded
             /// terminal and a failed start as well.
@@ -609,7 +615,6 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                         return
                     }
                     if nowPresent {
-                        await awaitPendingRegistrations()
                         lastFinishedStatus = nil
                         activityGeneration &+= 1
                         tokenScopeBinder.recordGeneration(activityGeneration)
@@ -636,38 +641,47 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                 }
             }
 
-            for await command in stream {
-                switch command {
-                case .registerToken(let target):
-                    let lane = LiveActivitySyncCoordinator.laneKey(
-                        deviceId: target.deviceId,
-                        environment: target.environment
-                    )
-                    guard target.serverId == serverId, target.supportsLiveActivityV2, target.purpose != .alert else { continue }
-                    let recipient = LiveActivityAcceptanceTarget.v2(target).recipientLane
-                    // Remote registration runs off the mailbox, serialized per
-                    // lane so token versions register in order without holding
-                    // every other device's lifecycle behind them.
-                    let previous = registrationTasks[lane]
-                    registrationTasks[lane] = Task {
-                        await previous?.value
-                        for attempt in 0..<maxRegistrationAttempts {
-                            do {
-                                try await registerToken(target)
-                                commandContinuation.yield(.laneRegistered(recipient))
-                                return
-                            } catch {
-                                if attempt + 1 < maxRegistrationAttempts {
-                                    let delay = registrationRetryDelayNanoseconds(attempt)
-                                    if delay > 0 {
-                                        try? await Task.sleep(nanoseconds: delay)
-                                    }
-                                } else {
-                                    onTokenRegistrationError(error, target)
+            func register(_ target: PrivatePushTargetRecord, receipt: RegistrationReceipt) {
+                let lane = LiveActivitySyncCoordinator.laneKey(
+                    deviceId: target.deviceId,
+                    environment: target.environment
+                )
+                let recipient = LiveActivityAcceptanceTarget.v2(target).recipientLane
+                // Remote registration runs off the mailbox, serialized per
+                // lane so token versions register in order without holding
+                // every other device's lifecycle behind them.
+                let previous = registrationTasks[lane]
+                registrationTasks[lane] = Task {
+                    await previous?.value
+                    for attempt in 0..<maxRegistrationAttempts {
+                        guard receipt.isCurrent() else { return }
+                        do {
+                            try await registerToken(target)
+                            guard receipt.accept() else { return }
+                            commandContinuation.yield(.laneRegistered(recipient))
+                            return
+                        } catch {
+                            if attempt + 1 < maxRegistrationAttempts {
+                                let delay = registrationRetryDelayNanoseconds(attempt)
+                                if delay > 0 {
+                                    try? await Task.sleep(nanoseconds: delay)
                                 }
+                            } else {
+                                onTokenRegistrationError(error, target)
+                                commandContinuation.yield(.registrationFailed(target, receipt))
                             }
                         }
                     }
+                }
+            }
+
+            for await command in stream {
+                switch command {
+                case .registerToken(let target, let receipt):
+                    failedRegistrations.removeValue(forKey: LiveActivityStartRegistrations.slot(target))
+                    register(target, receipt: receipt)
+                case .registrationFailed(let target, let receipt):
+                    if receipt.isCurrent() { failedRegistrations[LiveActivityStartRegistrations.slot(target)] = (target, receipt) }
                 case .laneRegistered(let lane):
                     // A start may never overtake a terminal that still owes the lane.
                     guard pendingTerminal == nil,
@@ -717,6 +731,13 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                     surface = content
                     await publishLifecycle(cause: .changed, now: now)
                 case .heartbeat(let now):
+                    if presentNow(), !failedRegistrations.isEmpty {
+                        let retries = failedRegistrations.values
+                        failedRegistrations.removeAll()
+                        for (target, receipt) in retries where receipt.isCurrent() {
+                            register(target, receipt: receipt)
+                        }
+                    }
                     await publishLifecycle(cause: .changed, heartbeat: true, now: now)
                 case .flush(let barrier):
                     for task in registrationTasks.values {
@@ -754,7 +775,11 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
     @discardableResult
     public func submitTokenRegistration(_ target: PrivatePushTargetRecord) throws -> PrivatePushTargetRecord {
         let bound = try tokenScopeBinder.bind(target)
-        continuation.yield(.registerToken(bound))
+        if bound.supportsLiveActivityV2, bound.purpose != .alert {
+            guard bound.serverId == serverId else { throw LiveActivityTokenBindingError.unknownAuthoritativeScope }
+            let registered = try prepareRegistration(bound)
+            continuation.yield(.registerToken(bound, registered))
+        }
         return bound
     }
 
