@@ -60,6 +60,74 @@ public struct BotRoutineRunSummary: Sendable, Equatable {
     public let count: Int
 }
 
+/// A mutation's registered place in the arrival order, returned by
+/// `BotRemoteControlAuthority.claimMutationTurn()`. Await `wait()` until the
+/// turn reaches this entry.
+public final class BotMutationTurnTicket: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var resumed = false
+
+    public func wait() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if resumed {
+                lock.unlock()
+                continuation.resume()
+                return
+            }
+            self.continuation = continuation
+            lock.unlock()
+        }
+    }
+
+    func resume() {
+        lock.lock()
+        resumed = true
+        let waiting = continuation
+        continuation = nil
+        lock.unlock()
+        waiting?.resume()
+    }
+}
+
+/// One FIFO turn at a time. A suspended waiter never holds a thread, so the
+/// MainActor can wait for a mutation that runs on the authority's lane.
+final class BotMutationTurns: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held = false
+    private var waiters: [BotMutationTurnTicket] = []
+
+    /// Enters the queue on the caller's executor, so registration order is the
+    /// order the caller received the requests. Nil means the turn was free and
+    /// is now held; otherwise await the ticket before dispatching.
+    func register() -> BotMutationTurnTicket? {
+        lock.lock()
+        defer { lock.unlock() }
+        if !held {
+            held = true
+            return nil
+        }
+        let ticket = BotMutationTurnTicket()
+        waiters.append(ticket)
+        return ticket
+    }
+
+    func release() {
+        lock.lock()
+        if waiters.isEmpty {
+            held = false
+            lock.unlock()
+        } else {
+            // The turn passes straight to the oldest waiter: `held` stays true
+            // so a newcomer queues behind it.
+            let next = waiters.removeFirst()
+            lock.unlock()
+            next.resume()
+        }
+    }
+}
+
 /// Host-authoritative paired Bot remote-control engine.
 ///
 /// Mutations succeed only with a logical request id plus receipt/status/readback.
@@ -214,6 +282,11 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     private let sidecarQueue = DispatchQueue(label: "io.remotecode.bot-sidecar", qos: .userInitiated)
     /// Serial lane for paired-Bot mutations that touch no MainActor-owned state.
     private let workQueue = DispatchQueue(label: "io.remotecode.bot-remote-control", qos: .userInitiated)
+    /// One ordering point for every paired-Bot mutation except the Titio
+    /// notice writes (the hub claims those in SQLite on their own thread):
+    /// whether a write runs on `workQueue` or on the MainActor, it registers
+    /// here first, so arrival order holds across both.
+    private let mutationTurns = BotMutationTurns()
     /// Guards `persistedSidecarJSON` and the receipt fragment cache: the sidecar
     /// lane updates them while a rollback under the state lock restores them.
     private let sidecarStateLock = NSLock()
@@ -423,9 +496,17 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
 
     /// A paired-Bot mutation whose hooks touch no MainActor-owned state runs on
     /// this serial lane, so its store write and durable sidecar commit no longer
-    /// occupy the MainActor for the length of the request. FIFO keeps order.
-    public func dispatchOffMain(method: String, params: [String: Any], now: Date = Date()) async throws -> [String: Any] {
-        try await withCheckedThrowingContinuation { continuation in
+    /// occupy the MainActor for the length of the request. The caller claims the
+    /// turn synchronously with `claimMutationTurn()` and passes the ticket here;
+    /// FIFO keeps order.
+    public func dispatchOffMain(
+        turn ticket: BotMutationTurnTicket?,
+        method: String,
+        params: [String: Any],
+        now: Date = Date()
+    ) async throws -> [String: Any] {
+        if let ticket { await ticket.wait() }
+        return try await withCheckedThrowingContinuation { continuation in
             workQueue.async {
                 do {
                     continuation.resume(returning: try self.dispatch(method: method, params: params, now: now))
@@ -434,6 +515,19 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
                 }
             }
         }
+    }
+
+    /// Claims this mutation's place in the arrival order and returns the ticket
+    /// to await before dispatching. Nil means the turn was free and is already
+    /// held. Call it synchronously on the actor that receives the request, so
+    /// two requests that arrive in that order cannot swap places here.
+    public func claimMutationTurn() -> BotMutationTurnTicket? {
+        mutationTurns.register()
+    }
+
+    /// Releases the turn claimed by `claimMutationTurn()`.
+    public func endMutationTurn() {
+        mutationTurns.release()
     }
 
     private func dispatchLocked(method: String, params: [String: Any], now: Date) throws -> [String: Any] {

@@ -331,26 +331,72 @@ private final class LockedLineBuffer: @unchecked Sendable {
 
 /// One serial queue per key. Work for the same bot keeps its order while a
 /// different bot never waits behind another bot's slow child or navigation.
+/// Idle lanes are evicted once the registry passes `maximumLanes`, so bot
+/// deletion and recreation churn cannot keep one queue per historical id.
 final class BotBrowserSerialLanes: @unchecked Sendable {
+    /// Comfortably above the 50 live Bots an account can hold: a live Bot keeps
+    /// its own lane, and only historical ids have to be evicted.
+    static let maximumLanes = 64
+
+    private struct Lane {
+        let queue: DispatchQueue
+        var inFlight = 0
+        var lastUsed = 0
+    }
+
     private let label: String
     private let lock = NSLock()
-    private var queues: [String: DispatchQueue] = [:]
+    private var lanes: [String: Lane] = [:]
+    private var useCount = 0
 
     init(label: String) {
         self.label = label
     }
 
+    /// Test seam: how many lanes the registry currently retains.
+    var laneCount: Int { lock.withLock { lanes.count } }
+
+    /// Test seam: whether the registry still holds a lane for `key`.
+    func retainsLane(for key: String) -> Bool { lock.withLock { lanes[key] != nil } }
+
     func sync<T>(key: String, _ body: () throws -> T) rethrows -> T {
-        try queue(for: key).sync(execute: body)
+        let queue = begin(key: key)
+        defer { end(key: key) }
+        return try queue.sync(execute: body)
     }
 
-    private func queue(for key: String) -> DispatchQueue {
+    private func begin(key: String) -> DispatchQueue {
         lock.lock()
         defer { lock.unlock() }
-        if let existing = queues[key] { return existing }
-        let created = DispatchQueue(label: "\(label).\(key)", qos: .utility)
-        queues[key] = created
-        return created
+        useCount += 1
+        var lane = lanes[key]
+            ?? Lane(queue: DispatchQueue(label: "\(label).\(key)", qos: .utility))
+        // Counted before the queue is entered, so a lane with queued work is
+        // never evicted: its next call must land on the same queue.
+        lane.inFlight += 1
+        lane.lastUsed = useCount
+        lanes[key] = lane
+        if lanes.count > Self.maximumLanes {
+            evictIdleLanes(keeping: key)
+        }
+        return lane.queue
+    }
+
+    private func end(key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var lane = lanes[key] else { return }
+        lane.inFlight -= 1
+        lanes[key] = lane
+    }
+
+    private func evictIdleLanes(keeping key: String) {
+        let idle = lanes
+            .filter { $0.key != key && $0.value.inFlight == 0 }
+            .sorted { $0.value.lastUsed < $1.value.lastUsed }
+        for (id, _) in idle where lanes.count > Self.maximumLanes {
+            lanes[id] = nil
+        }
     }
 }
 

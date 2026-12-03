@@ -652,4 +652,50 @@ final class BotBrowserPlaywrightBridgeTests: XCTestCase {
         XCTAssertEqual(typed["title"] as? String, "Home")
         XCTAssertEqual(typed["content"] as? String, "typed ok")
     }
+
+    func test_serialLanesForgetHistoricalBotsInsteadOfGrowingForever() {
+        // WHY: bot deletion and recreation leaves every old UUID behind. A
+        // lane per historical id would keep a queue per bot for the app's life.
+        let lanes = BotBrowserSerialLanes(label: "test.bot-browser-lanes")
+        let bot = BotID().value.uuidString
+        lanes.sync(key: bot) {}
+        for _ in 0..<(BotBrowserSerialLanes.maximumLanes * 4) {
+            lanes.sync(key: BotID().value.uuidString) {}
+        }
+        XCTAssertLessThanOrEqual(lanes.laneCount, BotBrowserSerialLanes.maximumLanes)
+
+        // A lane evicted while idle is recreated; one still working is kept so
+        // its queued work cannot be split onto a second queue.
+        let held = DispatchSemaphore(value: 0)
+        let arrived = DispatchSemaphore(value: 0)
+        let busy = BotID().value.uuidString
+        DispatchQueue.global(qos: .utility).async {
+            lanes.sync(key: busy) {
+                arrived.signal()
+                _ = held.wait(timeout: .now() + 5)
+            }
+        }
+        XCTAssertEqual(arrived.wait(timeout: .now() + 5), .success)
+        for _ in 0..<(BotBrowserSerialLanes.maximumLanes * 4) {
+            lanes.sync(key: BotID().value.uuidString) {}
+        }
+        XCTAssertTrue(lanes.retainsLane(for: busy), "a busy lane must survive idle-lane eviction")
+        let secondCallEntered = LockedFlag()
+        DispatchQueue.global(qos: .utility).async {
+            lanes.sync(key: busy) { secondCallEntered.value = true }
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertFalse(secondCallEntered.value, "the same bot's queued work must stay on one lane")
+        held.signal()
+    }
+
+    private final class LockedFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored = false
+
+        var value: Bool {
+            get { lock.withLock { stored } }
+            set { lock.withLock { stored = newValue } }
+        }
+    }
 }
