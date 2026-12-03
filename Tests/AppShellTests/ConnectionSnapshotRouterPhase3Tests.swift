@@ -206,6 +206,24 @@ final class ConnectionSnapshotRouterPhase3Tests: XCTestCase {
         )
     }
 
+    func testMacDispatchSnapshotReadsOnlyCapturedWorkspaceThreadsAndRuntimes() async throws {
+        let (context, router) = try make()
+        let workspace = try router.createWorkspace(name: "Included", cwd: NSTemporaryDirectory())
+        let included = AgentThread(workspaceId: workspace.id, title: "Included", provider: .distill, model: "m")
+        let orphan = AgentThread(workspaceId: nil, title: "Outside layout", provider: .distill, model: "m")
+        for thread in [included, orphan] {
+            try context.threadRepo.upsert(thread)
+            _ = try context.threadRepo.setGuestRuntime(id: thread.id, "test-runtime")
+        }
+        let rows = try await context.agentThreadListGateway.list(snapshotWorkspaces: [workspace.id])
+        let runtimes = try await context.agentThreadListGateway.guestRuntimesByThread(snapshotWorkspaces: [workspace.id])
+        XCTAssertTrue(rows.contains { $0.id == included.id })
+        XCTAssertTrue(rows.allSatisfy { $0.workspaceId == workspace.id })
+        XCTAssertEqual(runtimes, [included.id: "test-runtime"])
+        let full = try await context.agentThreadListGateway.list()
+        XCTAssertTrue(full.contains { $0.id == orphan.id })
+    }
+
     func test_realRouterSnapshot_propagatesRepositoryReadFailure() async throws {
         let (context, router) = try make()
         _ = try router.createWorkspace(name: "Broken", cwd: NSTemporaryDirectory())

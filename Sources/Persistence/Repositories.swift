@@ -1018,8 +1018,15 @@ public final class AgentThreadRepository {
         }
     }
 
-    public func list(workspaceId: WorkspaceID? = nil, ids: Set<AgentThreadID>? = nil) throws -> [AgentThread] {
-        if ids?.isEmpty == true { return [] }
+    // Keep the outer lookup on the workspace index while matching legacy UUID casing.
+    private static let snapshotWorkspaceKeys = """
+        SELECT DISTINCT workspace_id FROM agent_threads WHERE workspace_id IS NOT NULL
+        AND workspace_id COLLATE NOCASE IN (SELECT value FROM json_each(?))
+        """
+
+    public func list(workspaceId: WorkspaceID? = nil, ids: Set<AgentThreadID>? = nil,
+                     snapshotWorkspaces: [WorkspaceID]? = nil) throws -> [AgentThread] {
+        if ids?.isEmpty == true || snapshotWorkspaces?.isEmpty == true { return [] }
         durableListCountForTesting += 1
         // Rail order is pure last activity: most recently updated/completed
         // threads float to the top. Pin is a visual/retention marker only —
@@ -1035,6 +1042,10 @@ public final class AgentThreadRepository {
         let order = "ORDER BY t.updated_at DESC, t.id DESC"
         var arguments = workspaceId.map { [$0.value.uuidString] } ?? []
         var predicate = workspaceId == nil ? "" : " AND t.workspace_id = ?"
+        if let snapshotWorkspaces {
+            predicate += " AND t.workspace_id IN (\(Self.snapshotWorkspaceKeys))"
+            arguments.append(String(decoding: try JSONEncoder().encode(snapshotWorkspaces.map { $0.value.uuidString }), as: UTF8.self))
+        }
         if let ids {
             predicate += " AND t.id IN (" + Array(repeating: "?", count: ids.count).joined(separator: ",") + ")"
             arguments += ids.map { $0.value.uuidString }
@@ -2591,11 +2602,16 @@ public final class AgentThreadRepository {
 
     /// Every thread that carries a guest runtime marker, for batch thread
     /// payloads (`guest_runtime`). Threads without one are absent.
-    public func guestRuntimesByThread(ids: Set<AgentThreadID>? = nil) throws -> [AgentThreadID: String] {
-        let values = ids?.map { $0.value.uuidString }
-        let filter = values.map { " AND id IN (" + Array(repeating: "?", count: $0.count).joined(separator: ",") + ")" } ?? ""
+    public func guestRuntimesByThread(ids: Set<AgentThreadID>? = nil, snapshotWorkspaces: [WorkspaceID]? = nil) throws -> [AgentThreadID: String] {
+        if ids?.isEmpty == true || snapshotWorkspaces?.isEmpty == true { return [:] }
+        var values = ids?.map { $0.value.uuidString } ?? []
+        var filter = ids == nil ? "" : " AND id IN (" + Array(repeating: "?", count: values.count).joined(separator: ",") + ")"
+        if let snapshotWorkspaces {
+            filter += " AND workspace_id IN (\(Self.snapshotWorkspaceKeys))"
+            values.append(String(decoding: try JSONEncoder().encode(snapshotWorkspaces.map { $0.value.uuidString }), as: UTF8.self))
+        }
         let st = try db.prepare("SELECT id, guest_runtime FROM agent_threads WHERE guest_runtime IS NOT NULL AND guest_runtime != ''\(filter);")
-        for (index, id) in (values ?? []).enumerated() { try st.bind(Int32(index + 1), id) }
+        for (index, value) in values.enumerated() { try st.bind(Int32(index + 1), value) }
         var runtimes: [AgentThreadID: String] = [:]
         while try st.step() {
             guard let id = st.columnText(0).flatMap(UUID.init(uuidString:)),

@@ -2055,8 +2055,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         let pendingMacExecutions = pendingMacExecution
         signposter.endInterval("connection_snapshot_capture", captureInterval)
         // SQLite list/decode must never run on MainActor (Dispatcher is @MainActor).
-        let threads = try await ctx.agentThreadListGateway.list(workspaceId: nil)
-        let guestRuntimes = (try? await ctx.agentThreadListGateway.guestRuntimesByThread()) ?? [:]
+        let snapshotWorkspaces = workspaces.map(\.id)
+        let threads = try await ctx.agentThreadListGateway.list(snapshotWorkspaces: snapshotWorkspaces)
+        let guestRuntimes = (try? await ctx.agentThreadListGateway.guestRuntimesByThread(snapshotWorkspaces: snapshotWorkspaces)) ?? [:]
         let manualActionsByThread = pendingManualActions(for: threads, open: openManualActions)
         // Grouping and the per-row JSON round trip are pure work on the
         // captured values: run them detached so MainActor stays free.
@@ -2102,10 +2103,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         var browserStates: [ConnectionSnapshotSurfaceState] = []
         var filesStates: [ConnectionSnapshotSurfaceState] = []
 
+        let byWorkspace = Dictionary(grouping: threads, by: \.workspaceId)
         for workspace in workspaces {
             let descriptors = descriptorsByWorkspace[workspace.id.value.uuidString] ?? []
-            let workspaceThreads = threads
-                .filter { $0.workspaceId == workspace.id }
+            let workspaceThreads = (byWorkspace[workspace.id] ?? [])
                 .sorted { $0.id.value.uuidString < $1.id.value.uuidString }
             // Drop dangling selected_thread metadata so iOS snapshot validation
             // does not reject the whole connection when a bound thread is gone.
