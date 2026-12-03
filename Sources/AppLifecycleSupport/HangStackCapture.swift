@@ -57,9 +57,9 @@ public final class HangStackCapture: @unchecked Sendable {
         self.log = log
     }
 
-    /// Called on every watchdog tick. `episodeStart` is the last main
-    /// acknowledgement: it stays fixed for the whole hang and changes once main
-    /// answers again, which starts a new episode.
+    /// Called on every watchdog tick. `episodeStart` is when the unanswered
+    /// main ping was sent: it stays fixed for the whole hang and changes once
+    /// main answers and a new ping goes out, which starts a new episode.
     public func observe(gapSeconds: TimeInterval, kind: HangWatchdogGapKind, episodeStart: Date, now: Date = Date()) {
         guard kind == .hangLikely else { return }
         var runSample = false
