@@ -712,18 +712,70 @@ public final class AgentAppReadGateway: @unchecked Sendable {
     /// `agent.thread.mark_read`: unread clear and finished-run viewed state in
     /// one queued hop, in that order, on the writer connection.
     public func markThreadRead(threadId: AgentThreadID) async throws -> AgentThreadReadMark {
-        try await executeWrite {
-            guard let result = try AgentThreadRepository(db: self.writeDB)
-                .markReadPreservingActivity(of: threadId) else {
-                throw LayoutError.workspaceNotFound
+        // A transient lock retries the whole write block, and the unread clear
+        // from the failed attempt is already committed. Keep that attempt's
+        // answer so the retry's already-cleared read cannot hide the clear this
+        // request made from `publishAgentThreadRead` and the rail.
+        let attempt = MarkReadAttempt()
+        do {
+            return try await executeWrite {
+                guard let result = try AgentThreadRepository(db: self.writeDB)
+                    .markReadPreservingActivity(of: threadId) else {
+                    throw LayoutError.workspaceNotFound
+                }
+                let cleared = attempt.record(result)
+                let viewed: [AgentRunID]
+                do {
+                    viewed = try AgentRunResultRepository(db: self.writeDB)
+                        .markFinishedRunsViewed(threadId: threadId)
+                } catch let error as SQLiteError where error.isTransientLockContention {
+                    // Only the block's retry can finish the finished-run stamps; a
+                    // plain `try?` here dropped them on a contended writer.
+                    throw error
+                } catch {
+                    viewed = []
+                }
+                return AgentThreadReadMark(
+                    cleared: cleared,
+                    workspaceId: result.workspaceId,
+                    viewedRunIDs: viewed
+                )
             }
-            let viewed = (try? AgentRunResultRepository(db: self.writeDB)
-                .markFinishedRunsViewed(threadId: threadId)) ?? []
+        } catch let error as SQLiteError where error.isTransientLockContention {
+            // The retry budget ran out after the unread clear already committed.
+            // Failing the RPC here would hide that clear from the rail reload
+            // and clients' unread badges, so report it with no viewed runs.
+            let committed = attempt.committedClear()
+            guard committed.cleared else { throw error }
             return AgentThreadReadMark(
-                cleared: result.cleared,
-                workspaceId: result.workspaceId,
-                viewedRunIDs: viewed
+                cleared: true,
+                workspaceId: committed.workspaceId,
+                viewedRunIDs: []
             )
+        }
+    }
+
+    /// Which unread clears one `markThreadRead` call committed across retries.
+    private final class MarkReadAttempt: @unchecked Sendable {
+        private let lock = NSLock()
+        private var didClear = false
+        private var clearedWorkspace: WorkspaceID?
+
+        func record(_ result: AgentThreadRepository.MarkReadChrome) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            didClear = didClear || result.cleared
+            if result.cleared {
+                clearedWorkspace = result.workspaceId
+            }
+            return didClear
+        }
+
+        /// Whether this call committed an unread clear, and its workspace.
+        func committedClear() -> (cleared: Bool, workspaceId: WorkspaceID?) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (didClear, clearedWorkspace)
         }
     }
 
