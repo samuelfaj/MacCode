@@ -9500,6 +9500,25 @@ public final class BotsViewModel: ObservableObject {
         return nil
     }
 
+    /// Refusal for a Distill thread whose pinned Main effort its model does not
+    /// offer. Mirrors the Agent App check, read from the thread that will run.
+    nonisolated static func distillMainEffortRefusal(
+        for thread: AgentThread?,
+        providers: [AgentProviderSnapshot]
+    ) -> String? {
+        guard let thread, thread.provider == .distill else { return nil }
+        let selection = thread.modelSelection
+        let model = selection.effectiveModel
+        guard model != "auto" else { return nil }
+        let main = selection.distillMainEffortSelection ?? .fixed(selection.reasoningEffort)
+        guard let effort = main.effort else { return nil }
+        let snapshot = providers.first(where: { $0.provider == .distill && $0.id == thread.providerInstanceId })
+            ?? providers.first { $0.provider == .distill }
+        let supported = snapshot?.models.first(where: { $0.id == model })?.supportedReasoningEfforts ?? []
+        guard !supported.isEmpty, !supported.contains(effort) else { return nil }
+        return L("Main effort %1$@ is unavailable for the selected Distill model. Choose Auto or a supported effort.", effort.displayName)
+    }
+
     public var deskSupportsDistillMainEffortAuto: Bool {
         let snapshot = providers.first(where: {
             $0.provider == deskRouting.provider && $0.id == deskRouting.providerInstanceID
@@ -12093,7 +12112,13 @@ public final class BotsViewModel: ObservableObject {
               let revision = try currentRevision(for: bot) else {
             throw BotDeskSendRefused(reason: L("Bot runtime is unavailable."))
         }
-        if selectedBotID == botID, let message = deskDistillEffortValidationMessage {
+        // The run uses its thread's own Main effort. The desk route is only the
+        // unlinked composer's copy and can be stale here (it refused a High run
+        // with "Main effort Medium is unavailable", 2026-12-03).
+        if let message = Self.distillMainEffortRefusal(
+            for: try? context.threadRepo.get(id: threadID),
+            providers: providers
+        ) {
             throw BotDeskSendRefused(reason: message)
         }
         do {

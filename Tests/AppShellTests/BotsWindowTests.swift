@@ -18873,6 +18873,67 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertEqual(restored.policyRevision, revoked.policyRevision + 1)
     }
 
+    /// WHY: the Bot desk composer showed "Main DeepSeek V4.1 Flash Eco · High"
+    /// and the send failed with "Main effort Medium is unavailable for the
+    /// selected Distill model" (2026-12-03). The embedded send runs its
+    /// thread's effort, but the refusal read the desk's separate, stale copy.
+    func test_embeddedDeskSendChecksTheThreadsEffortNotTheStaleDeskCopy() async throws {
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let vm = BotsViewModel(context: context, router: router)
+        vm.replaceProvidersForTests([
+            AgentProviderSnapshotFactory.snapshot(
+                provider: .distill,
+                models: [AgentModelDescriptor(id: "flash-eco", label: "DeepSeek V4.1 Flash Eco", provider: .distill,
+                                              supportsReasoning: true, supportedReasoningEfforts: [.low, .high])],
+                binaryPath: "/usr/bin/true",
+                authenticated: true,
+                id: "distill"
+            ),
+        ])
+        let bot = try vm.create(name: "Effort", title: "Effort")
+        let hostID = context.liveActivityHostIdentity.serverId
+        _ = try context.botStore.grantContext(
+            hostID: hostID, botID: bot.id, context: .general,
+            actions: [.read, .send], expectedRevision: nil
+        )
+        vm.openDesk(bot)
+        vm.deskRouting = BotDeskRouting(
+            provider: .distill, providerInstanceID: "distill", model: "flash-eco",
+            routingMode: .manual, runAsUser: .current()
+        )
+        XCTAssertTrue(vm.createDeskThread(in: .general), vm.errorMessage ?? "")
+        let threadID = try XCTUnwrap(vm.selectedConversation?.linkedAgentThreadID)
+        var thread = try XCTUnwrap(context.threadRepo.get(id: threadID))
+        thread.model = "flash-eco"
+        thread.providerInstanceId = "distill"
+        thread.modelSelection = AgentModelSelection(provider: .distill, modelId: "flash-eco", reasoningEffort: .high,
+                                                    distillMainEffortSelection: .fixed(.high))
+        try context.threadRepo.upsert(thread)
+        var stale = vm.deskRouting
+        stale.model = "flash-eco"
+        stale.distillMainEffortSelection = .fixed(.medium)
+        vm.deskRouting = stale
+        let staleRefusal = try XCTUnwrap(vm.deskDistillEffortValidationMessage, "precondition: the desk copy is stale")
+        let transform = try XCTUnwrap(vm.deskAgentVM?.embedding?.promptTransform)
+
+        do {
+            _ = try await transform("ship it", threadID, AgentRunID())
+        } catch let refused as BotsViewModel.BotDeskSendRefused {
+            XCTAssertNotEqual(refused.reason, staleRefusal, "a High thread must not be refused for the desk's Medium")
+        } catch {}
+
+        thread.modelSelection.distillMainEffortSelection = .fixed(.medium)
+        try context.threadRepo.upsert(thread)
+        do {
+            _ = try await transform("ship it", threadID, AgentRunID())
+            XCTFail("a thread pinned to an effort its model lacks must still be refused")
+        } catch let refused as BotsViewModel.BotDeskSendRefused {
+            XCTAssertEqual(refused.reason, staleRefusal, "the thread's own Medium is refused with the same message")
+        }
+    }
+
     func test_revokedPinnedDeskSendRejectsExactConversationBeforeProviderOrReceiptAndKeepsDraft() async throws {
         // WHY: the embedded Agent App transform must enforce the canonical
         // conversation pin, even if another conversation is selected later.
