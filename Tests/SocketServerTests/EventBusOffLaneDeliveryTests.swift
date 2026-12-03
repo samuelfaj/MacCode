@@ -67,7 +67,7 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
         let entered = DispatchSemaphore(value: 0)
         let release = DispatchSemaphore(value: 0)
         let first = Latch()
-        _ = bus.subscribe(since: 0) { _ in
+        _ = bus.subscribe(since: 0, asynchronous: true) { _ in
             guard first.claim() else { return }
             entered.signal()
             _ = release.wait(timeout: .now() + 5)
@@ -109,7 +109,7 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
         let entered = DispatchSemaphore(value: 0)
         let release = DispatchSemaphore(value: 0)
         let first = Latch()
-        _ = bus.subscribe(since: 0) { _ in
+        _ = bus.subscribe(since: 0, asynchronous: true) { _ in
             guard first.claim() else { return }
             entered.signal()
             _ = release.wait(timeout: .now() + 5)
@@ -147,7 +147,7 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
         let release = DispatchSemaphore(value: 0)
         let first = Latch()
         let delivered = SequenceLog()
-        _ = bus.subscribe(since: 0) { event in
+        _ = bus.subscribe(since: 0, asynchronous: true) { event in
             delivered.append(event.seq)
             guard first.claim() else { return }
             entered.signal()
@@ -189,7 +189,7 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
         let release = DispatchSemaphore(value: 0)
         let first = Latch()
         let delivered = SequenceLog()
-        let id = bus.subscribe(since: 0, filter: .full) { event in
+        let id = bus.subscribe(since: 0, filter: .full, asynchronous: true) { event in
             delivered.append(event.seq)
             if first.claim() {
                 entered.signal()
@@ -220,7 +220,7 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
     func test_slowSubscriberDoesNotDelayPublisher() {
         let bus = EventBus(asynchronousFanout: true)
         let delivered = expectation(description: "handler finished")
-        _ = bus.subscribe(since: 0) { _ in
+        _ = bus.subscribe(since: 0, asynchronous: true) { _ in
             Thread.sleep(forTimeInterval: 0.3)
             delivered.fulfill()
         }
@@ -238,6 +238,43 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
         XCTAssertEqual(bus.currentSeq, 1)
     }
 
+    /// WHY: async fan-out is per subscriber. A slow transport connection must
+    /// not delay a publisher whose in-process subscribers depend on seeing the
+    /// event before `publish` returns.
+    func test_inProcessSubscriberRunsBeforePublishReturnsWhileSlowTransportSubscriberDoesNotDelayIt() {
+        let bus = EventBus(asynchronousFanout: true)
+        let seenBeforeReturn = Flag()
+        let syncID = bus.subscribe(since: 0) { event in
+            guard event.kind == RemoteCodeEventKind.workspaceUpdated.rawValue else { return }
+            seenBeforeReturn.set()
+        }
+        defer { bus.unsubscribe(syncID) }
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let slowID = bus.subscribe(since: 0, asynchronous: true) { _ in
+            entered.signal()
+            _ = release.wait(timeout: .now() + 5)
+        }
+        defer { bus.unsubscribe(slowID) }
+
+        let begin = Date()
+        bus.publish(kind: .workspaceUpdated, payload: .object(["marker": .string("first")]))
+        let publishSeconds = Date().timeIntervalSince(begin)
+
+        XCTAssertTrue(
+            seenBeforeReturn.isSet,
+            "an in-process subscriber must run before publish returns"
+        )
+        XCTAssertLessThan(
+            publishSeconds,
+            0.1,
+            "a slow transport subscriber must not delay the publisher"
+        )
+        XCTAssertEqual(entered.wait(timeout: .now() + 3), .success)
+        release.signal()
+        bus.flushFanout()
+    }
+
     func test_backlogReplayRunsOffTheDeliveryLaneAndKeepsReplayBeforeLive() {
         let bus = EventBus(recentLimit: 64, asynchronousFanout: true)
         for index in 0..<40 {
@@ -248,7 +285,7 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
         let replayDone = expectation(description: "replay done")
         let seen = SequenceLog()
         let begin = Date()
-        let id = bus.subscribe(since: 0) { event in
+        let id = bus.subscribe(since: 0, asynchronous: true) { event in
             seen.append(event.seq)
             if event.seq == 1 { replayStarted.fulfill() }
             Thread.sleep(forTimeInterval: 0.02)
@@ -289,6 +326,7 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
         let liveDelivered = expectation(description: "live event delivered")
         _ = bus.subscribeDetectingReplayExpiry(
             since: 0,
+            asynchronous: true,
             onReplayExpired: { _ in
                 order.append(-1)
                 reanchoring.fulfill()

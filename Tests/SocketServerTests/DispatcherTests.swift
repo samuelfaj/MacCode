@@ -1159,10 +1159,8 @@ class FakeRouter: CommandRouting, TerminalCommandRouting {
     var fsDeleteOffMainCallCount = 0
     func fsWorkspaceDeleteOffMain(workspace: WorkspaceID, paths: [String]) async throws -> JSONValue {
         fsDeleteOffMainCallCount += 1
-        let root = projectCwd
-        return try await Task.detached(priority: .userInitiated) {
-            try WorkspaceFileService().delete(root: root, paths: paths)
-        }.value
+        // Route through the sync requirement so a subclass override is honored.
+        return try await fsWorkspaceDelete(workspace: workspace, paths: paths)
     }
     func filesEditSession(sessionID: String) throws -> JSONValue {
         guard let session = FileEditSessionStore.shared.session(sessionID: sessionID) else {

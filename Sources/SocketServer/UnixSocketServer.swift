@@ -560,7 +560,7 @@ public final class UnixSocketServer: @unchecked Sendable {
                             return replacement.generation
                         },
                         install: { streamGeneration in
-                            let id = EventBus.shared.subscribe(since: since) { ev in
+                            let id = EventBus.shared.subscribe(since: since, asynchronous: true) { ev in
                                 guard streamSubscription.isCurrent(streamGeneration) else { return }
                                 var nodeBudget = 128
                                 let weight = Self.estimatedStreamEventBytes(

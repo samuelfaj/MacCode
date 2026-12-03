@@ -3469,6 +3469,7 @@ public final class DirectHTTPServer: @unchecked Sendable {
                 id = EventBus.shared.subscribeDetectingReplayExpiry(
                     since: wsSinceSeq,
                     filter: wsFilter,
+                    asynchronous: true,
                     onReplayExpired: { metadata in requireBaseline(metadata.sequence) },
                     onFilteredEvent: deliverFiltered,
                     deliverEvent

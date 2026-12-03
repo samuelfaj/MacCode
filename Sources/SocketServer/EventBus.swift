@@ -7,10 +7,12 @@ import RemoteCodeTreaty
 /// `events.subscribe` notifications can be pushed back over the same
 /// socket as line-delimited frames.
 public final class EventBus: @unchecked Sendable {
-    /// The process-wide bus fans subscriber callbacks out on its own serial
-    /// lane so a publisher waits only for its sequence reservation. Instances
-    /// built without the flag deliver inline, which keeps replay and live
-    /// delivery observable on return from `publish`/`subscribe`.
+    /// The process-wide bus runs subscriber callbacks off the delivery lane for
+    /// subscribers that opt into async fan-out (network transports whose
+    /// handlers encode and queue frames). Every other subscriber is called
+    /// inline, so replay and live delivery stay observable on return from
+    /// `publish`/`subscribe`. Instances built without the flag deliver
+    /// everything inline.
     public static let shared = EventBus(asynchronousFanout: true)
 
     /// Posted on the main queue after a new live subscriber is installed so
@@ -133,8 +135,9 @@ public final class EventBus: @unchecked Sendable {
     private let snapshotBarrierLock = NSLock()
     private let deliveryQueue = DispatchQueue(label: "com.remotecode.eventbus.delivery")
     private let deliveryQueueKey = DispatchSpecificKey<UInt8>()
-    /// Subscriber callbacks run here, in the sequence order the delivery lane
-    /// reserved them. Publishers never wait for this lane.
+    /// Callbacks of subscribers that opted into async fan-out run here, in the
+    /// sequence order the delivery lane reserved them. Publishers never wait
+    /// for this lane; inline subscribers run on the delivery lane instead.
     private let fanoutQueue = DispatchQueue(
         label: "com.remotecode.eventbus.fanout",
         qos: .userInitiated
@@ -233,6 +236,11 @@ public final class EventBus: @unchecked Sendable {
     private struct Subscriber {
         let id: UUID
         var filter: EventStreamFilter
+        /// Network transport subscribers opt in: their handlers encode and
+        /// queue frames, so a publisher must not wait for them. Every other
+        /// subscriber is called inline on the delivery lane, before the
+        /// publishing call returns.
+        let asynchronous: Bool
         /// Called with the seq of an event this subscriber's filter dropped,
         /// so per-connection gap detection can account for the hole.
         let onFilteredEvent: (Int64) -> Void
@@ -860,7 +868,15 @@ public final class EventBus: @unchecked Sendable {
         beginFanoutBatch(bytes: byteEstimate)
         fanoutQueue.async { [self] in
             if let outcome = reservation.waitUntilReady() {
-                deliver(outcome.deliveries)
+                if asynchronousFanout {
+                    let split = splitByDeliveryLane(outcome.deliveries)
+                    // The commit has landed; in-process subscribers run here,
+                    // before the ticket that awaits this commit resolves.
+                    deliver(split.inline, skipUnsubscribed: true)
+                    deliver(split.queued, skipUnsubscribed: true)
+                } else {
+                    deliver(outcome.deliveries)
+                }
                 outcome.completion?()
             }
             finishFanoutBatch(bytes: reservation.byteEstimate)
@@ -1024,23 +1040,34 @@ public final class EventBus: @unchecked Sendable {
     }
 
     /// Runs each subscriber's filter and handler in reservation order. On the
-    /// production bus this happens on the fan-out lane, so a publisher returns
-    /// as soon as its sequence is reserved. `completion` runs after the last
-    /// handler of this batch, never under the state lock.
+    /// production bus only the subscribers that opted into async fan-out go to
+    /// the fan-out lane; every other subscriber runs inline, so its handler has
+    /// completed when the publishing call returns. `completion` runs after the
+    /// last queued handler of this batch, never under the state lock.
     private func fanOut(
         _ deliveries: [(event: Event, subscribers: [Subscriber], bytes: Int)],
         completion: (() -> Void)? = nil
     ) -> Bool {
-        let work: () -> Void = { [self] in
-            defer { if asynchronousFanout { finishFanoutBatch(bytes: deliveries.reduce(0) { $0 + $1.bytes }) } }
+        guard asynchronousFanout else {
             deliver(deliveries)
             completion?()
-        }
-        guard asynchronousFanout else {
-            work()
             return false
         }
-        let batchBytes = deliveries.reduce(0) { $0 + $1.bytes }
+        let split = splitByDeliveryLane(deliveries)
+        // Synchronous subscribers see the event before `publish` returns; they
+        // are never queued behind a slow transport connection.
+        deliver(split.inline, skipUnsubscribed: false)
+        let queued = split.queued
+        guard !queued.isEmpty else {
+            completion?()
+            return false
+        }
+        let work: () -> Void = { [self] in
+            defer { finishFanoutBatch(bytes: queued.reduce(0) { $0 + $1.bytes }) }
+            deliver(queued, skipUnsubscribed: true)
+            completion?()
+        }
+        let batchBytes = queued.reduce(0) { $0 + $1.bytes }
         pendingFanoutLock.lock()
         let wouldExceedBytes = pendingFanoutBytes > 0
             && pendingFanoutBytes + batchBytes > maxPendingFanoutBytes
@@ -1061,10 +1088,38 @@ public final class EventBus: @unchecked Sendable {
         return fanoutBacklogIsOverCap
     }
 
-    private func deliver(_ deliveries: [(event: Event, subscribers: [Subscriber], bytes: Int)]) {
+    /// Splits one ordered batch into the subscribers that run inline on the
+    /// delivery lane and the ones whose handlers go to the fan-out lane. Both
+    /// keep the batch's sequence order; `asynchronousFanout` already guarantees
+    /// the bus has the lane.
+    private func splitByDeliveryLane(
+        _ deliveries: [(event: Event, subscribers: [Subscriber], bytes: Int)]
+    ) -> (
+        inline: [(event: Event, subscribers: [Subscriber], bytes: Int)],
+        queued: [(event: Event, subscribers: [Subscriber], bytes: Int)]
+    ) {
+        var inline: [(event: Event, subscribers: [Subscriber], bytes: Int)] = []
+        var queued: [(event: Event, subscribers: [Subscriber], bytes: Int)] = []
+        for delivery in deliveries {
+            let synchronous = delivery.subscribers.filter { !$0.asynchronous }
+            let asynchronous = delivery.subscribers.filter { $0.asynchronous }
+            if !synchronous.isEmpty {
+                inline.append((delivery.event, synchronous, delivery.bytes))
+            }
+            if !asynchronous.isEmpty {
+                queued.append((delivery.event, asynchronous, delivery.bytes))
+            }
+        }
+        return (inline, queued)
+    }
+
+    private func deliver(
+        _ deliveries: [(event: Event, subscribers: [Subscriber], bytes: Int)],
+        skipUnsubscribed: Bool = false
+    ) {
         for delivery in deliveries {
             for subscriber in delivery.subscribers {
-                if asynchronousFanout, !isSubscribed(subscriber.id) { continue }
+                if skipUnsubscribed, !isSubscribed(subscriber.id) { continue }
                 guard let mapped = subscriber.filter.map(delivery.event) else {
                     subscriber.onFilteredEvent(delivery.event.seq)
                     continue
@@ -1241,18 +1296,24 @@ public final class EventBus: @unchecked Sendable {
     }
 
     @discardableResult
-    public func subscribe(since: Int64?, filter: EventStreamFilter = .full, _ handler: @escaping (Event) -> Void) -> UUID {
+    public func subscribe(
+        since: Int64?,
+        filter: EventStreamFilter = .full,
+        asynchronous: Bool = false,
+        _ handler: @escaping (Event) -> Void
+    ) -> UUID {
         let register = { [self] in
             installSubscriber(
                 since: since ?? 0,
                 detectExpiry: false,
                 filter: filter,
+                asynchronous: asynchronous,
                 onFilteredEvent: { _ in },
                 handler: handler
             )
         }
         let installed: SubscriptionInstall
-        if asynchronousFanout {
+        if asynchronousFanout, asynchronous {
             installed = onDeliveryLane { register().install }
             replayBacklog(
                 installed,
@@ -1289,6 +1350,7 @@ public final class EventBus: @unchecked Sendable {
     public func subscribeDetectingReplayExpiry(
         since: Int64,
         filter: EventStreamFilter = .full,
+        asynchronous: Bool = false,
         onReplayExpired: @escaping (SnapshotMetadata) -> Void,
         onFilteredEvent: @escaping (Int64) -> Void = { _ in },
         _ handler: @escaping (Event) -> Void
@@ -1298,6 +1360,7 @@ public final class EventBus: @unchecked Sendable {
                 since: since,
                 detectExpiry: true,
                 filter: filter,
+                asynchronous: asynchronous,
                 onFilteredEvent: onFilteredEvent,
                 handler: handler
             )
@@ -1317,7 +1380,7 @@ public final class EventBus: @unchecked Sendable {
                 onReplayExpired: expired ? { onReplayExpired(metadata) } : nil
             )
         }
-        if asynchronousFanout {
+        if asynchronousFanout, asynchronous {
             registration = onDeliveryLane { register() }
             replay(registration.install, registration.replayExpired, registration.metadata)
         } else {
@@ -1347,6 +1410,7 @@ public final class EventBus: @unchecked Sendable {
                 detectExpiry: false,
                 fromCurrent: true,
                 filter: filter,
+                asynchronous: false,
                 onFilteredEvent: { _ in },
                 handler: handler
             )
@@ -1379,6 +1443,7 @@ public final class EventBus: @unchecked Sendable {
         detectExpiry: Bool,
         fromCurrent: Bool = false,
         filter: EventStreamFilter,
+        asynchronous: Bool,
         onFilteredEvent: @escaping (Int64) -> Void,
         handler: @escaping (Event) -> Void
     ) -> (
@@ -1402,7 +1467,7 @@ public final class EventBus: @unchecked Sendable {
         // An expired cursor reanchors the client's watermark from `onReplayExpired`
         // before anything live may be enqueued, so it needs the gate even with an
         // empty backlog.
-        if asynchronousFanout, replayExpired || !backlog.isEmpty {
+        if asynchronousFanout, asynchronous, (replayExpired || !backlog.isEmpty) {
             let replayGate = SubscriptionReplayGate(
                 handler: handler,
                 onFilteredEvent: onFilteredEvent
@@ -1412,6 +1477,7 @@ public final class EventBus: @unchecked Sendable {
             subscribers[id] = Subscriber(
                 id: id,
                 filter: filter,
+                asynchronous: true,
                 onFilteredEvent: { replayGate.receive(.filtered($0)) },
                 handler: { replayGate.receive(.event($0)) }
             )
@@ -1420,6 +1486,7 @@ public final class EventBus: @unchecked Sendable {
             subscribers[id] = Subscriber(
                 id: id,
                 filter: filter,
+                asynchronous: asynchronous,
                 onFilteredEvent: onFilteredEvent,
                 handler: handler
             )
@@ -2128,6 +2195,9 @@ public final class EventBus: @unchecked Sendable {
             subscribers[id] = Subscriber(
                 id: id,
                 filter: filter,
+                // Network transport: live frames buffer here rather than on
+                // the delivery lane.
+                asynchronous: true,
                 onFilteredEvent: { [weak subscription] seq in subscription?.receive(.filtered(seq)) },
                 handler: { [weak subscription] event in subscription?.receive(.event(event)) }
             )
