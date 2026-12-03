@@ -6623,6 +6623,35 @@ final class WorkspaceFileMutationGateTests: XCTestCase {
         }
     }
 
+    private final class OrderRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var arrival: [Int] = []
+        private var run: [Int] = []
+
+        func arrived(_ id: Int) {
+            lock.lock(); arrival.append(id); lock.unlock()
+        }
+
+        func ran(_ id: Int) {
+            lock.lock(); run.append(id); lock.unlock()
+        }
+
+        var arrivedCount: Int {
+            lock.lock(); defer { lock.unlock() }
+            return arrival.count
+        }
+
+        var arrivalOrder: [Int] {
+            lock.lock(); defer { lock.unlock() }
+            return arrival
+        }
+
+        var runOrder: [Int] {
+            lock.lock(); defer { lock.unlock() }
+            return run
+        }
+    }
+
     func test_gateSerializesMutationsForOneRoot() async {
         let gate = WorkspaceFileMutationGate()
         let probe = OverlapProbe()
@@ -6669,28 +6698,31 @@ final class WorkspaceFileMutationGateTests: XCTestCase {
     @MainActor
     func test_queuedWaitersKeepArrivalOrderWithoutParkingTheMainActor() async {
         let gate = WorkspaceFileMutationGate()
-        let probe = OverlapProbe()
+        let recorder = OrderRecorder()
         await gate.acquire("/workspace")
         let first = Task { @MainActor in
+            recorder.arrived(1)
             await gate.acquire("/workspace")
-            probe.enter()
-            try? await Task.sleep(nanoseconds: 50_000_000)
-            probe.exit()
+            recorder.ran(1)
             gate.release("/workspace")
         }
         let second = Task { @MainActor in
+            recorder.arrived(2)
             await gate.acquire("/workspace")
-            probe.enter()
-            probe.exit()
+            recorder.ran(2)
             gate.release("/workspace")
         }
         // The MainActor stays free while both tasks wait for the holder.
         let mainActorRan = await Task { @MainActor in true }.value
         XCTAssertTrue(mainActorRan, "a queued gate waiter must not park the MainActor")
-        XCTAssertEqual(probe.peakConcurrency, 0)
+        let deadline = Date().addingTimeInterval(2)
+        while recorder.arrivedCount < 2, Date() < deadline { await Task.yield() }
+        XCTAssertEqual(recorder.arrivalOrder.count, 2, "both waiters must queue on the held key")
+        XCTAssertTrue(recorder.runOrder.isEmpty, "no queued waiter may run while the key is held")
         gate.release("/workspace")
         await first.value
         await second.value
-        XCTAssertEqual(probe.peakConcurrency, 1)
+        XCTAssertEqual(recorder.runOrder, recorder.arrivalOrder,
+                       "the gate must hand ownership to waiters in arrival order")
     }
 }

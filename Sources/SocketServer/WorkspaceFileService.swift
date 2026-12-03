@@ -689,12 +689,16 @@ public final class FileEditSessionStore: @unchecked Sendable {
         // inside the lock and after revalidating the snapshot, so a patch, a
         // competing save or a discard that lands mid-save is rejected before any
         // stale bytes reach the file.
+        //
+        // The root is fixed when the session opens; only the draft state is
+        // mutable. Read the root to pick the gate, then snapshot the draft after
+        // acquiring it so an ungated patch cannot move draftRevision between the
+        // snapshot and the write.
         lock.lock()
-        guard let snapshot = sessions[sessionID] else {
+        guard let root = sessions[sessionID]?.root else {
             lock.unlock()
             throw JSONRPCError(code: -32602, message: "edit session not found", data: .string(sessionID))
         }
-        let saveHook = onSaveDiskWorkForTests
         lock.unlock()
 
         // Disk writes serialize with off-main workspace mutations (rename/delete/
@@ -702,11 +706,22 @@ public final class FileEditSessionStore: @unchecked Sendable {
         // The gate suspends instead of blocking, so a queued UI mutation cannot
         // park the MainActor. Release before publishing so event delivery never
         // runs under the gate.
-        let mutationKey = (snapshot.root as NSString).standardizingPath
+        let mutationKey = (root as NSString).standardizingPath
         await WorkspaceFileMutationGate.shared.acquire(mutationKey)
         let payload: [String: JSONValue]
         do {
+            lock.lock()
+            guard let snapshot = sessions[sessionID] else {
+                lock.unlock()
+                throw JSONRPCError(code: -32602, message: "edit session not found", data: .string(sessionID))
+            }
+            let saveHook = onSaveDiskWorkForTests
+            lock.unlock()
             payload = try performSave(snapshot: snapshot, sessionID: sessionID, saveHook: saveHook)
+        } catch let conflict as DiskChangedConflict {
+            WorkspaceFileMutationGate.shared.release(mutationKey)
+            EventBus.shared.publish(kind: .filesEditConflict, payload: .object(conflict.payload.merging(["reason": .string("disk_changed")]) { _, new in new }))
+            throw JSONRPCError(code: -32013, message: "disk changed", data: .object(conflict.payload))
         } catch {
             WorkspaceFileMutationGate.shared.release(mutationKey)
             throw error
@@ -714,6 +729,13 @@ public final class FileEditSessionStore: @unchecked Sendable {
         WorkspaceFileMutationGate.shared.release(mutationKey)
         EventBus.shared.publish(kind: .filesEditSaved, payload: .object(payload))
         return .object(payload)
+    }
+
+    /// The on-disk hash no longer matches the session base. Carries the payload
+    /// out of `performSave` so `save` can publish the conflict after releasing
+    /// the mutation gate.
+    private struct DiskChangedConflict: Error {
+        let payload: [String: JSONValue]
     }
 
     /// Runs the disk read, validation and atomic write for `save` under the
@@ -726,9 +748,7 @@ public final class FileEditSessionStore: @unchecked Sendable {
         saveHook?()
         let currentData = try readEditableFileData(path: snapshot.path)
         guard hash(currentData) == snapshot.baseHash else {
-            let payload = sessionJSON(snapshot, includeContent: true)
-            EventBus.shared.publish(kind: .filesEditConflict, payload: .object(payload.merging(["reason": .string("disk_changed")]) { _, new in new }))
-            throw JSONRPCError(code: -32013, message: "disk changed", data: .object(payload))
+            throw DiskChangedConflict(payload: sessionJSON(snapshot, includeContent: true))
         }
         let data = encodeText(snapshot.draftText, encoding: snapshot.encoding)
         let writtenHash = hash(data)

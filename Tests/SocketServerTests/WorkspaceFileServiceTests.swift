@@ -128,6 +128,58 @@ final class WorkspaceFileServiceTests: XCTestCase {
         _ = await holder.value
     }
 
+    /// WHY: `save` must keep the per-root gate for the whole disk write. A
+    /// rename queued behind it must run only after the save commits, so it
+    /// observes the saved bytes; if the gate ended before the write, or save
+    /// skipped it, the rename could move the pre-save file.
+    @MainActor
+    func testSaveHoldsGateAcrossDiskWriteAndQueuedRenameSeesSavedBytes() async throws {
+        let file = root.appendingPathComponent("ordered.txt")
+        let renamedFile = root.appendingPathComponent("ordered-renamed.txt")
+        let rootPath = root.path
+        try "hello".write(to: file, atomically: true, encoding: .utf8)
+        let store = FileEditSessionStore.shared
+        let opened = try store.open(
+            surfaceID: SurfaceID(),
+            workspaceID: WorkspaceID(),
+            root: rootPath,
+            path: "ordered.txt"
+        )
+        let sessionID = try XCTUnwrap(opened.objectValue?["session_id"]?.stringValue)
+        _ = try store.applyPatch(
+            sessionID: sessionID, baseDraftRevision: 1,
+            rangeLocation: 5, rangeLength: 0, replacement: " world", deviceID: nil
+        )
+        defer { _ = try? store.close(sessionID: sessionID) }
+
+        let key = (rootPath as NSString).standardizingPath
+        let gate = WorkspaceFileMutationGate.shared
+        let holder = Task.detached {
+            await gate.acquire(key)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            gate.release(key)
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let save = Task { try await store.save(sessionID: sessionID) }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let rename = Task.detached { () -> JSONValue in
+            await gate.acquire(key)
+            defer { gate.release(key) }
+            return try WorkspaceFileService().rename(root: rootPath, path: "ordered.txt", newName: "ordered-renamed.txt")
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        // Save and rename are queued behind the holder: nothing may be written yet.
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "hello",
+                       "save must not write the file while another mutation holds the gate")
+        _ = await holder.value
+        let saved = try await save.value
+        XCTAssertEqual(saved.objectValue?["session_id"]?.stringValue, sessionID)
+        _ = try await rename.value
+        XCTAssertEqual(try String(contentsOf: renamedFile, encoding: .utf8), "hello world",
+                       "a rename queued behind the save must observe the bytes the save committed")
+    }
+
     /// A draft that changed while `save` was doing disk work must be reported as
     /// a conflict instead of being committed over the newer revision.
     func testSaveRejectsDraftChangedWhileDiskWorkRan() async throws {
