@@ -4911,6 +4911,45 @@ final class BotRemoteControlAuthorityTests: XCTestCase {
         )
     }
 
+    /// WHY: the MainActor write path and the off-main lane share this turn. A
+    /// waiter must suspend (never block a thread) and a later request must not
+    /// overtake one that already waited.
+    func test_mutationTurnSuspendsWaitersAndKeepsTheirArrivalOrder() async {
+        let turns = BotMutationTurns()
+        let order = LockedOrder()
+        await turns.acquire()
+
+        let first = Task {
+            await turns.acquire()
+            order.append(1)
+            turns.release()
+        }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        let second = Task {
+            await turns.acquire()
+            order.append(2)
+            turns.release()
+        }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(order.values, [], "a waiter must not run while the turn is held")
+
+        turns.release()
+        await first.value
+        await second.value
+        XCTAssertEqual(order.values, [1, 2])
+    }
+
+    private final class LockedOrder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [Int] = []
+
+        func append(_ item: Int) {
+            lock.withLock { items.append(item) }
+        }
+
+        var values: [Int] { lock.withLock { items } }
+    }
+
     private func webLinkParams(
         botID: String,
         requestID: String,

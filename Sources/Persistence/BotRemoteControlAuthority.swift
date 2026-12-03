@@ -60,6 +60,41 @@ public struct BotRoutineRunSummary: Sendable, Equatable {
     public let count: Int
 }
 
+/// One FIFO turn at a time. A suspended waiter never holds a thread, so the
+/// MainActor can wait for a mutation that runs on the authority's lane.
+final class BotMutationTurns: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async {
+        lock.lock()
+        if !held {
+            held = true
+            lock.unlock()
+            return
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            waiters.append(continuation)
+            lock.unlock()
+        }
+    }
+
+    func release() {
+        lock.lock()
+        if waiters.isEmpty {
+            held = false
+            lock.unlock()
+        } else {
+            // The turn passes straight to the oldest waiter: `held` stays true
+            // so a newcomer queues behind it.
+            let next = waiters.removeFirst()
+            lock.unlock()
+            next.resume()
+        }
+    }
+}
+
 /// Host-authoritative paired Bot remote-control engine.
 ///
 /// Mutations succeed only with a logical request id plus receipt/status/readback.
@@ -214,6 +249,9 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     private let sidecarQueue = DispatchQueue(label: "io.remotecode.bot-sidecar", qos: .userInitiated)
     /// Serial lane for paired-Bot mutations that touch no MainActor-owned state.
     private let workQueue = DispatchQueue(label: "io.remotecode.bot-remote-control", qos: .userInitiated)
+    /// One ordering point for every paired-Bot mutation, whether it runs on
+    /// `workQueue` or on the MainActor, so arrival order holds across both.
+    private let mutationTurns = BotMutationTurns()
     /// Guards `persistedSidecarJSON` and the receipt fragment cache: the sidecar
     /// lane updates them while a rollback under the state lock restores them.
     private let sidecarStateLock = NSLock()
@@ -425,7 +463,9 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     /// this serial lane, so its store write and durable sidecar commit no longer
     /// occupy the MainActor for the length of the request. FIFO keeps order.
     public func dispatchOffMain(method: String, params: [String: Any], now: Date = Date()) async throws -> [String: Any] {
-        try await withCheckedThrowingContinuation { continuation in
+        await mutationTurns.acquire()
+        defer { mutationTurns.release() }
+        return try await withCheckedThrowingContinuation { continuation in
             workQueue.async {
                 do {
                     continuation.resume(returning: try self.dispatch(method: method, params: params, now: now))
@@ -434,6 +474,17 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
                 }
             }
         }
+    }
+
+    /// A paired-Bot mutation that must run on the MainActor for its hooks takes
+    /// the same turn the off-main lane does, so a send cannot overtake a select
+    /// or save that arrived first and is still queued on that lane.
+    public func beginMutationTurn() async {
+        await mutationTurns.acquire()
+    }
+
+    public func endMutationTurn() {
+        mutationTurns.release()
     }
 
     private func dispatchLocked(method: String, params: [String: Any], now: Date) throws -> [String: Any] {

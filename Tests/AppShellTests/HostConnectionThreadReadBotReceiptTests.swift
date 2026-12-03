@@ -826,7 +826,7 @@ final class BotSendStageIntervalPlacementTests: XCTestCase {
                 #"signposter.beginInterval("bot_send_ack""#,
                 "defer {",
                 #"signposter.endInterval("bot_send_ack", sendAckInterval)"#,
-                "var result = try authority.dispatch(method: method, params: foundation)",
+                "var result = try await dispatchPairedBotMainActorMutation(",
                 "botRuntimeEvidenceProjector.registerCompletedSend(",
             ],
             in: router,

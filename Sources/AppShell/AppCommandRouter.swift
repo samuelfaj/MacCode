@@ -4812,6 +4812,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     /// or the synchronous pending-open reconcile. `bot.create` stays too: its
     /// `workspace_id` goes through `onVMWorkspaceExists`, which reads
     /// `AppContext.state` on the MainActor.
+    /// Hooks must not touch MainActor-owned state: a write here runs on the
+    /// authority's lane, not on the MainActor. Both paths take the authority's
+    /// mutation turn, so a request keeps its arrival order across them.
     nonisolated static let pairedBotOffMainWritableMethods: Set<String> = [
         "bot.save",
         "bot.set_pinned",
@@ -5005,7 +5008,11 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             defer {
                 if let sendAckInterval { signposter.endInterval("bot_send_ack", sendAckInterval) }
             }
-            var result = try authority.dispatch(method: method, params: foundation)
+            var result = try await dispatchPairedBotMainActorMutation(
+                authority: authority,
+                method: method,
+                params: foundation
+            )
             if method == "bot.stop" || method == "bot.force_stop",
                result["status"] as? String == BotRemoteControlAuthority.Status.accepted.rawValue,
                let requestID = foundation["client_request_id"] as? String {
@@ -5111,6 +5118,19 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             }
             throw JSONRPCError(code: error.code, message: error.message)
         }
+    }
+
+    /// A paired-Bot mutation whose hooks need the MainActor. It still takes the
+    /// authority's mutation turn, so it cannot run ahead of an earlier write the
+    /// off-main lane already queued (`bot.conversation.select`, `bot.save`).
+    private func dispatchPairedBotMainActorMutation(
+        authority: BotRemoteControlAuthority,
+        method: String,
+        params: [String: Any]
+    ) async throws -> [String: Any] {
+        await authority.beginMutationTurn()
+        defer { authority.endMutationTurn() }
+        return try authority.dispatch(method: method, params: params)
     }
 
     private func enrichPairedBotAssistant(params: [String: Any], result: [String: Any]) -> [String: Any] {
