@@ -7,6 +7,12 @@ import XCTest
 import CoreModel
 
 final class BrowserScreenshotInlineV1Tests: XCTestCase {
+    func testReadGrantAllowsBrowserAddressButNotStaticGrantOrScreenshot() {
+        XCTAssertTrue(JSONRPCDispatcher.isAuthorized(method: "browser.url.get", grantedCapabilities: "read"))
+        XCTAssertFalse(JSONRPCDispatcher.isAuthorized(method: "browser.mirror_url.get", grantedCapabilities: "read"))
+        XCTAssertFalse(JSONRPCDispatcher.isAuthorized(method: "browser.screenshot", grantedCapabilities: "read"))
+    }
+
     func testResponseIsStrictBoundedDownsampledJPEGWithIntegrityMetadata() throws {
         // WHY: the iPhone must receive one small, renderable payload on 3G,
         // never an unbounded source screenshot or a Mac-only path.

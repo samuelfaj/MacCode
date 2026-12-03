@@ -202,6 +202,7 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
     /// persist + EventBus publish so repeat KVO/didFinish/script callbacks
     /// for one navigation don't rewrite snapshots or spam the iOS mirror.
     private var lastPublishedNavigation: (url: String, title: String?)?
+    public private(set) var documentRevision = 0
     private var googleLegacyLayoutReloads = Set<String>()
     private var googleLegacyLayoutReloadOrder: [String] = []
     // internal (not private) so tests can assert the cap value without
@@ -1001,6 +1002,13 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
         hideError()
     }
 
+    public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard !isClosed, webView === self.webView, let url = webView.url else { return }
+        documentRevision += 1
+        lastPublishedNavigation = nil
+        publishNavigationChange(url: url, title: webView.title)
+    }
+
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Self.log.debug("nav finish host=\(webView.url?.host ?? "?", privacy: .public)")
         syncNavigationChrome(url: webView.url, title: webView.title, publish: true)
@@ -1260,7 +1268,9 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
     public func sendText(_ text: String) { /* not applicable for browser */ }
     public func readText() -> String { webView.url?.absoluteString ?? "" }
     public func snapshot() -> [String: String] {
-        ["url": webView.url?.absoluteString ?? "", "title": webView.title ?? ""]
+        var state = ["url": currentURL(), "title": currentTitle()]
+        if documentRevision > 0 { state["browser_document_revision"] = String(documentRevision) }
+        return state
     }
 }
 

@@ -431,6 +431,14 @@ final class ParserAndSequenceAuthorityTests: XCTestCase {
 
     // MARK: - Coalescing fences (outbound degrade pure contracts)
 
+    func testBrowserCommandCannotCoalesceAwayCommittedDocument() throws {
+        let commit = try eventJSON(seq: 1, kind: "surface.browser",
+                                   payload: ["surface_id": "a", "document_revision": 4])
+        let action = try eventJSON(seq: 2, kind: "surface.browser",
+                                   payload: ["surface_id": "a", "action": "stop"])
+        XCTAssertEqual(WebSocketOutboundQueue.coalesceApplicationFrames([commit, action]), [commit, action])
+    }
+
     func test_coalesceApplicationFrames_lwwSummaryAndConcatDeltaPreserveNonKeyedOrder() throws {
         // WHY: Degrade LWW for surface summaries is safe (geometry/counts) but
         // agent.item.delta must concatenate or tokens disappear. Non-keyed

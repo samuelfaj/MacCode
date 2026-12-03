@@ -5680,7 +5680,8 @@ public final class JSONRPCDispatcher {
                 try router.browserReload(surface: sid)
                 EventBus.shared.publish(kind: .surfaceBrowser, payload: .object([
                     "surface_id": .string(sid.value.uuidString),
-                    "action": .string("reload")
+                    "action": .string("reload"),
+                    "awaiting_document_commit": .bool(true)
                 ]))
                 return .init(id: id, result: .bool(true))
             case "browser.stop":

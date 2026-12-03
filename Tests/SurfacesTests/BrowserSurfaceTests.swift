@@ -140,6 +140,38 @@ final class BrowserSurfaceTests: XCTestCase {
             "a changed URL must still emit host state for the iOS mirror")
     }
 
+    func testSameFileReloadAdvancesDocumentRevisionButTitleUpdateDoesNot() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).html")
+        try Data("<title>Fixture</title><p>local</p>".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let surface = BrowserSurface(workspaceID: WorkspaceID(), initialURL: url)
+        defer { surface.close() }
+        var announced: [Int] = []
+        surface.onNavigationChange = { [weak surface] _, address, _ in
+            if address == url.absoluteString, let revision = surface?.documentRevision { announced.append(revision) }
+        }
+        let firstLoad = expectation(description: "First local document finished")
+        surface.onBusyStateChanged = { if !$0 { firstLoad.fulfill() } }
+        await fulfillment(of: [firstLoad], timeout: 10)
+        let first = try XCTUnwrap(surface.snapshot()["browser_document_revision"].flatMap(Int.init))
+        XCTAssertGreaterThan(first, 0)
+        XCTAssertTrue(announced.contains(first))
+        surface.publishNavigationChange(url: url, title: "New title")
+        XCTAssertEqual(surface.snapshot()["browser_document_revision"], String(first))
+        try Data("<title>Fixture</title><p>changed at same address</p>".utf8).write(to: url)
+        let reload = expectation(description: "Same local document reloaded")
+        surface.onBusyStateChanged = { if !$0 { reload.fulfill() } }
+        surface.reloadAction()
+        await fulfillment(of: [reload], timeout: 10)
+        XCTAssertEqual(surface.currentURL(), url.absoluteString)
+        XCTAssertEqual(surface.snapshot()["browser_document_revision"], String(first + 1))
+        XCTAssertEqual(announced.last, first + 1)
+        let text: String? = await withCheckedContinuation { continuation in
+            surface.evaluate("document.body.innerText") { value, _ in continuation.resume(returning: value as? String) }
+        }
+        XCTAssertEqual(text?.trimmingCharacters(in: .whitespacesAndNewlines), "changed at same address")
+    }
+
     private static func containsButtonTooltip(_ tooltip: String, in view: NSView) -> Bool {
         if let button = view as? NSButton, button.toolTip == tooltip {
             return true
