@@ -431,11 +431,9 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
         self.tokenScopeBinder = tokenScopeBinder
         let maxAttempts = max(1, deliveryMaxAttempts)
         let maxRegistrationAttempts = max(1, Self.registrationMaxAttempts)
-        let initialLanes = Set(initialTokenTargets.filter {
+        let hasInitialActivityTarget = initialTokenTargets.contains {
             $0.supportsLiveActivityV2 && $0.purpose != .alert && $0.serverId == serverId
-        }.map {
-            LiveActivityAcceptanceTarget.v2($0).recipientLane
-        })
+        }
         var capturedContinuation: AsyncStream<Command>.Continuation?
         let stream = AsyncStream<Command> { capturedContinuation = $0 }
         let commandContinuation = capturedContinuation!
@@ -552,7 +550,18 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                         let selected = candidates.filter { recipients?.contains($0.recipientLane) ?? true }
                         if selected.isEmpty, delivery.event == .start, lanes != nil { return [] }
                         guard !selected.isEmpty else { throw PrivateAccountAPIError.invalidResponse }
-                        try await deliver(delivery, selected)
+                        do {
+                            try await deliver(delivery, selected)
+                        } catch LiveActivityAcceptanceOutboxError.transitionNotDurable(let lost) where delivery.event == .start {
+                            let error = LiveActivityAcceptanceOutboxError.transitionNotDurable(recordIDs: lost)
+                            let lostIDs = Set(lost)
+                            let retained = selected.filter {
+                                !lostIDs.contains(LiveActivityAcceptanceRecord(delivery: delivery, target: $0).recordID)
+                            }
+                            guard !retained.isEmpty else { throw error }
+                            onDeliveryError(error, delivery)
+                            return Set(retained.map(\.recipientLane))
+                        }
                         return Set(selected.map(\.recipientLane))
                     } catch {
                         lastError = error
@@ -701,7 +710,7 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                     if cause == .launchReconciliation {
                         surface = nil
                         lastFinishedStatus = nil
-                        if activityGeneration == 0, initialLanes.isEmpty, !hasLegacyActivityTarget {
+                        if activityGeneration == 0, !hasInitialActivityTarget, !hasLegacyActivityTarget {
                             // No prior generation or activity target exists to correct.
                             await publishLifecycle(cause: .changed, now: now)
                             continue

@@ -66,14 +66,15 @@ public enum LiveActivityAcceptanceTarget: Codable, Equatable, Sendable {
                 target.bootEpoch.map(String.init) ?? "",
                 target.activityGeneration.map(String.init) ?? "",
                 target.activitySessionId ?? "",
-                target.token,
+                target.token, target.accountID ?? "", target.pairingOwner ?? "",
             ])
         case .legacy(let target):
             return Self.identity([
                 "legacy",
                 target.deviceId ?? "unknown",
                 target.pushTokenType,
-                target.liveActivityToken ?? "",
+                target.liveActivityToken ?? "", target.serverID ?? "", target.environment?.rawValue ?? "",
+                target.accountID ?? "", target.pairingOwner ?? "",
             ])
         }
     }

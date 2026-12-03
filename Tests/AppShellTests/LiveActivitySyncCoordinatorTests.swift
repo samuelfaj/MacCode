@@ -2537,6 +2537,50 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
                           "a material change not yet delivered keeps priority 10")
     }
 
+    func testMacLivePartialStartRetriesOnlyMissingRecipientInSameGeneration() async {
+        let selected: [LiveActivityAcceptanceTarget] = ["a", "b"].map { id in
+            .v2(.init(deviceId: id, serverId: "host", purpose: .pushToStart, environment: .sandbox, token: id))
+        }
+        let retained = OrderedSyncRecorder()
+        let attempts = DeliveryAttemptCounter()
+        let sync = LiveActivitySyncCoordinator(serverId: "host", bootEpoch: 2, targets: { _ in selected },
+            deliver: { delivery, targets in
+                if attempts.increment() == 1 {
+                    if case .v2(let kept) = targets.first {
+                        retained.append("\(delivery.activityGeneration):\(delivery.event.rawValue):\(kept.deviceId)")
+                    }
+                    throw LiveActivityAcceptanceOutboxError.transitionNotDurable(recordIDs: [
+                        LiveActivityAcceptanceRecord(delivery: delivery, target: selected[1]).recordID
+                    ])
+                }
+                for case let .v2(target) in targets {
+                    retained.append("\(delivery.activityGeneration):\(delivery.event.rawValue):\(target.deviceId)")
+                }
+            }, heartbeatIntervalNanoseconds: 60_000_000_000)
+        sync.submit(active([(UUID().uuidString, UUID().uuidString)]), cause: .started)
+        sync.submitHeartbeat()
+        await sync.flush()
+        XCTAssertEqual(retained.events, ["1:start:a", "1:start:b", "1:update:a", "1:update:b"])
+    }
+
+    func testMacLiveLateAckCannotDeleteStartForReplacementPairing() throws {
+        let path = NSTemporaryDirectory() + "rc2-pairing-start-" + UUID().uuidString
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: path).run()
+        let store = LiveActivityAcceptanceOutboxStore(settings: .init(db: db))
+        let start = makeDelivery(event: .start, generation: 1, revision: 1)
+        func target(_ owner: String) -> LiveActivityAcceptanceTarget {
+            .v2(.init(deviceId: "d", serverId: "server-1", purpose: .pushToStart, environment: .sandbox,
+                      token: "unchanged", accountID: "a", pairingOwner: owner))
+        }
+        try store.enqueue(start, targets: [target("old")])
+        let old = try XCTUnwrap(try store.pending().first)
+        let replacement = target("new")
+        try store.enqueue(start, targets: [replacement])
+        try store.acknowledge(old)
+        XCTAssertEqual(try store.pending().map(\.target), [replacement])
+    }
+
     func testMacLiveAlertCannotConsumeAnotherRecipientsStartReceipt() async throws {
         let a = PrivatePushTargetRecord(deviceId: "a", serverId: "host", purpose: .pushToStart,
             environment: .sandbox, token: "a", contractVersion: 2, capabilities: ["live_activity_v2"])
