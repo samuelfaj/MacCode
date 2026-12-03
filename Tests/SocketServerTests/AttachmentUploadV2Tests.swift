@@ -1390,6 +1390,87 @@ final class AttachmentUploadV2Tests: XCTestCase {
         )
         wait(for: [finished], timeout: 10)
     }
+
+    func test_concurrentPreChecksWithStatusAndCancelKeepEveryUploadCorrect() throws {
+        // WHY: putChunk decides whether staging a chunk body is worthwhile
+        // before it takes the root lock. That pre-check must not borrow the
+        // cancellation state owned by the under-lock status/begin/cancel reads
+        // of other uploads: those run on other threads, and the store keeps one
+        // codec pair for the under-lock paths. Chunks staged in parallel for one
+        // upload must also leave every other upload's status intact.
+        let store = self.store!
+        let owner = self.owner
+        let workspaceId = self.workspaceId
+        let chunkSize = AttachmentUploadV2Policy.rawChunkBytes
+        let payload = Data(repeating: 0x7a, count: chunkSize * 3 + 17)
+        // The per-owner budget is four active jobs; cancel one to keep three.
+        let cancelledUploadId = try beginUpload(payload: payload).uploadId
+        _ = try store.cancel(
+            ownerFingerprint: owner,
+            uploadId: cancelledUploadId,
+            workspaceId: workspaceId
+        )
+        let uploadIds = try (0..<3).map { _ in
+            try beginUpload(payload: payload).uploadId
+        }
+
+        let lock = NSLock()
+        var failures: [String] = []
+        for chunkIndex in 0..<3 {
+            DispatchQueue.concurrentPerform(iterations: uploadIds.count) { index in
+                let uploadId = uploadIds[index]
+                let statusTarget = uploadIds[(index + 1) % uploadIds.count]
+                let start = chunkIndex * chunkSize
+                let slice = payload.subdata(in: start..<(start + chunkSize))
+                do {
+                    let put = try store.putChunk(
+                        ownerFingerprint: owner,
+                        uploadId: uploadId,
+                        chunkIndex: chunkIndex,
+                        data: slice,
+                        sha256: self.sha256Hex(slice)
+                    )
+                    let seen = try store.status(
+                        ownerFingerprint: owner,
+                        uploadId: statusTarget,
+                        workspaceId: workspaceId
+                    )
+                    if !put.receivedChunkIndices.contains(chunkIndex) || seen.phase != .receiving {
+                        lock.lock()
+                        failures.append(
+                            "upload \(uploadId) put=\(put.receivedChunkIndices) seen=\(seen.phase)"
+                        )
+                        lock.unlock()
+                    }
+                } catch {
+                    lock.lock()
+                    failures.append("upload \(uploadId) threw \(error)")
+                    lock.unlock()
+                }
+            }
+        }
+
+        XCTAssertEqual(failures, [])
+        for uploadId in uploadIds {
+            let status = try store.status(
+                ownerFingerprint: owner,
+                uploadId: uploadId,
+                workspaceId: workspaceId
+            )
+            XCTAssertEqual(status.receivedChunkIndices, [0, 1, 2])
+        }
+        // A cancelled upload must keep rejecting a staged chunk body.
+        let cancelledChunk = payload.subdata(in: 0..<chunkSize)
+        XCTAssertThrowsError(try store.putChunk(
+            ownerFingerprint: owner,
+            uploadId: cancelledUploadId,
+            chunkIndex: 0,
+            data: cancelledChunk,
+            sha256: sha256Hex(cancelledChunk)
+        )) { error in
+            XCTAssertEqual(error as? AttachmentUploadV2Error, .uploadCancelled)
+        }
+    }
 }
 
 private final class AttachmentUploadV2SlowDurabilityHook: @unchecked Sendable {

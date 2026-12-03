@@ -471,8 +471,7 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
                 // owner does not write and fsync a discarded chunk body. The
                 // authoritative checks still run under the root lock.
                 try validateExistingOwnerBinding(owner: owner, uploadId: id)
-                if try loadCancellationDenyRecord(owner: owner, uploadId: id) == nil,
-                   try loadCancellationTombstone(owner: owner, uploadId: id) == nil {
+                if !seemsCancelledOutsideLock(owner: owner, uploadId: id) {
                     staged = try stageChunk(data, in: jobDir)
                 }
             }
@@ -1452,6 +1451,27 @@ public final class AttachmentUploadV2Store: @unchecked Sendable {
             return nil
         }
         return manifest
+    }
+
+    /// Non-authoritative cancellation read used only to decide whether staging
+    /// a chunk body is worthwhile; callers re-validate under the root lock.
+    /// This runs without the root lock, so it uses its own decoder instead of
+    /// the shared one, which is only read under that lock. A corrupt denylist
+    /// or a different owner answers "cancelled" here; the under-lock read then
+    /// fails with the precise error.
+    private func seemsCancelledOutsideLock(owner: String, uploadId: String) -> Bool {
+        if fileManager.fileExists(
+            atPath: cancellationTombstoneURL(owner: owner, uploadId: uploadId).path
+        ) {
+            return true
+        }
+        guard fileManager.fileExists(atPath: cancellationDenyIndexURL.path),
+              let data = try? Data(contentsOf: cancellationDenyIndexURL, options: .mappedIfSafe),
+              let index = try? JSONDecoder().decode(CancellationDenyIndex.self, from: data),
+              let record = index.records[uploadId] else {
+            return false
+        }
+        return record.expiresAtEpochSeconds > now().timeIntervalSince1970
     }
 
     private func stageChunk(_ data: Data, in jobDir: URL) throws -> StagedChunk {

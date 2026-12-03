@@ -721,18 +721,46 @@ public final class AgentAppReadGateway: @unchecked Sendable {
     /// `agent.thread.mark_read`: unread clear and finished-run viewed state in
     /// one queued hop, in that order, on the writer connection.
     public func markThreadRead(threadId: AgentThreadID) async throws -> AgentThreadReadMark {
-        try await executeWrite {
+        // A transient lock retries the whole write block, and the unread clear
+        // from the failed attempt is already committed. Keep that attempt's
+        // answer so the retry's already-cleared read cannot hide the clear this
+        // request made from `publishAgentThreadRead` and the rail.
+        let attempt = MarkReadAttempt()
+        return try await executeWrite {
             guard let result = try AgentThreadRepository(db: self.writeDB)
                 .markReadPreservingActivity(of: threadId) else {
                 throw LayoutError.workspaceNotFound
             }
-            let viewed = (try? AgentRunResultRepository(db: self.writeDB)
-                .markFinishedRunsViewed(threadId: threadId)) ?? []
+            let cleared = attempt.cleared(result.cleared)
+            let viewed: [AgentRunID]
+            do {
+                viewed = try AgentRunResultRepository(db: self.writeDB)
+                    .markFinishedRunsViewed(threadId: threadId)
+            } catch let error as SQLiteError where error.isTransientLockContention {
+                // Only the block's retry can finish the finished-run stamps; a
+                // plain `try?` here dropped them on a contended writer.
+                throw error
+            } catch {
+                viewed = []
+            }
             return AgentThreadReadMark(
-                cleared: result.cleared,
+                cleared: cleared,
                 workspaceId: result.workspaceId,
                 viewedRunIDs: viewed
             )
+        }
+    }
+
+    /// Which unread clears one `markThreadRead` call committed across retries.
+    private final class MarkReadAttempt: @unchecked Sendable {
+        private let lock = NSLock()
+        private var didClear = false
+
+        func cleared(_ cleared: Bool) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            didClear = didClear || cleared
+            return didClear
         }
     }
 
