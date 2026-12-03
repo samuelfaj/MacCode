@@ -1004,6 +1004,107 @@ final class UnixSocketServerTests: XCTestCase {
         XCTAssertTrue(reply.contains(#""id":"half""#), "a half-closed client keeps its reply: \(reply)")
     }
 
+    /// WHY: the shared bus streams a new subscription's replay in slices on its
+    /// fan-out lane after subscribe returns. EOF can arrive while the stream
+    /// slot is already emitted and the outbound queue is momentarily empty, so
+    /// the teardown must wait for that replay instead of dropping it.
+    @MainActor
+    func testHalfClosedStreamClientReceivesTheAsyncReplayBeforeTeardown() async throws {
+        let socketURL = URL(
+            fileURLWithPath: "/tmp/rc2-u-stream-eof-\(UUID().uuidString.prefix(8)).sock"
+        )
+        let server = UnixSocketServer(
+            socketPath: socketURL.path,
+            dispatcher: JSONRPCDispatcher(router: FakeRouter())
+        )
+        try server.start()
+        defer { server.stop() }
+
+        // Hold the shared fan-out lane so the client's replay is still queued
+        // when the server observes the half-close.
+        let holdEntered = DispatchSemaphore(value: 0)
+        let releaseHold = DispatchSemaphore(value: 0)
+        let first = UnixOnceGate()
+        let blocker = EventBus.shared.subscribe(since: EventBus.shared.currentSeq) { _ in
+            guard first.claim() else { return }
+            holdEntered.signal()
+            _ = releaseHold.wait(timeout: .now() + 5)
+        }
+        defer { EventBus.shared.unsubscribe(blocker) }
+
+        let startSeq = EventBus.shared.currentSeq
+        EventBus.shared.publish(kind: .workspaceUpdated, payload: .object(["marker": .string("hold")]))
+        XCTAssertEqual(holdEntered.wait(timeout: .now() + 3), .success, "the lane must be held")
+        for index in 0..<200 {
+            EventBus.shared.publish(kind: .workspaceUpdated, payload: .object([
+                "index": .number(Double(index)),
+            ]))
+        }
+        let expected = Int(EventBus.shared.currentSeq - startSeq)
+
+        let client = try connectUnix(path: socketURL.path)
+        defer { Darwin.close(client) }
+        let request = #"{"jsonrpc":"2.0","id":"feed","method":"events.stream","params":{"after_seq":\#(startSeq)}}"# + "\n"
+        try writeAll(fd: client, data: Data(request.utf8))
+        shutdown(client, SHUT_WR)
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.3) {
+            releaseHold.signal()
+        }
+
+        let lines = readLinesUntilEOF(fd: client, timeout: 10)
+        let seqs = lines.compactMap { line -> Int64? in
+            guard line.contains(#""seq":"#) else { return nil }
+            let marker = #""seq":"#
+            guard let range = line.range(of: marker) else { return nil }
+            let rest = line[range.upperBound...]
+            let digits = rest.prefix { $0.isNumber }
+            return Int64(digits)
+        }
+        XCTAssertEqual(
+            seqs.count,
+            expected,
+            "every replayed event must reach the socket before the half-closed client is torn down"
+        )
+    }
+
+    /// WHY: replies complete concurrently and can only be emitted at the head,
+    /// so parse errors and stream acks behind one slow admitted request must not
+    /// grow the out-of-order backlog without bound.
+    @MainActor
+    func testOutOfOrderReplyBacklogClosesTheConnection() async throws {
+        let socketURL = URL(
+            fileURLWithPath: "/tmp/rc2-u-reply-backlog-\(UUID().uuidString.prefix(8)).sock"
+        )
+        let suspended = SuspendedUnixResponses()
+        let server = UnixSocketServer(
+            socketPath: socketURL.path,
+            dispatcher: JSONRPCDispatcher(router: FakeRouter()),
+            localRequestTimeoutForTesting: .seconds(60),
+            activeRequestLimitForTesting: 1,
+            localRequestHandlerForTesting: { _ in await suspended.response() }
+        )
+        try server.start()
+        defer {
+            suspended.resumeAll()
+            server.stop()
+        }
+
+        let client = try connectUnix(path: socketURL.path)
+        defer { Darwin.close(client) }
+        let slow = #"{"jsonrpc":"2.0","id":"slow","method":"workspace.list"}"# + "\n"
+        try writeAll(fd: client, data: Data(slow.utf8))
+        let admitted = await waitUntil(timeout: 2) { server.activeRequestCountForTesting == 1 }
+        XCTAssertTrue(admitted)
+
+        let malformed = String(repeating: "{not-json}\n", count: 264)
+        _ = try? writeAll(fd: client, data: Data(malformed.utf8))
+        XCTAssertTrue(
+            waitForEOF(fd: client, timeout: 5),
+            "the server must close a client whose out-of-order reply backlog outgrows the cap"
+        )
+        suspended.resumeAll()
+    }
+
     private func connectUnix(path: String) throws -> Int32 {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         XCTAssertGreaterThanOrEqual(fd, 0)
@@ -1053,6 +1154,32 @@ final class UnixSocketServerTests: XCTestCase {
             data.append(byte)
         }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    private func readLinesUntilEOF(fd: Int32, timeout: TimeInterval) -> [String] {
+        let flags = fcntl(fd, F_GETFL)
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        let deadline = Date().addingTimeInterval(timeout)
+        var buffer = Data()
+        var lines: [String] = []
+        var chunk = [UInt8](repeating: 0, count: 64 * 1024)
+        while Date() < deadline {
+            if let newline = buffer.firstIndex(of: 0x0A) {
+                let line = buffer[buffer.startIndex..<newline]
+                buffer.removeSubrange(buffer.startIndex...newline)
+                lines.append(String(decoding: line, as: UTF8.self))
+                continue
+            }
+            let count = Darwin.read(fd, &chunk, chunk.count)
+            if count > 0 {
+                buffer.append(chunk, count: count)
+                continue
+            }
+            if count == 0 { break }
+            if errno != EINTR, errno != EAGAIN, errno != EWOULDBLOCK { break }
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+        return lines
     }
 
     private func waitForEOF(fd: Int32, timeout: TimeInterval) -> Bool {
@@ -1115,6 +1242,20 @@ private final class LockedUnixBool: @unchecked Sendable {
         set {
             lock.lock(); storage = newValue; lock.unlock()
         }
+    }
+}
+
+/// True only for the first caller.
+private final class UnixOnceGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !claimed else { return false }
+        claimed = true
+        return true
     }
 }
 

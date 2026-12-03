@@ -139,7 +139,14 @@ public final class EventBus: @unchecked Sendable {
         label: "com.remotecode.eventbus.fanout",
         qos: .userInitiated
     )
+    private let fanoutQueueKey = DispatchSpecificKey<UInt8>()
     private let asynchronousFanout: Bool
+    /// Cap on fan-out batches retained behind a slow subscriber. Past it a
+    /// publisher waits for the backlog to drain instead of letting the queue
+    /// (and the payloads it retains) grow without bound.
+    private let maxPendingFanoutBatches: Int
+    private let pendingFanoutLock = NSLock()
+    private var pendingFanoutBatches = 0
     /// Replay gates for subscriptions whose backlog is being streamed off the
     /// delivery lane; live events wait in the gate until replay finishes.
     private var replayGates: [UUID: SubscriptionReplayGate] = [:]
@@ -424,13 +431,16 @@ public final class EventBus: @unchecked Sendable {
         recentLimit: Int = EventBus.defaultRecentLimit,
         recentByteLimit: Int = EventBus.defaultRecentByteLimit,
         clock: @escaping @Sendable () -> Date = { Date() },
-        asynchronousFanout: Bool = false
+        asynchronousFanout: Bool = false,
+        maxPendingFanoutBatches: Int = 256
     ) {
         self.recentLimit = max(0, recentLimit)
         self.recentByteLimit = max(0, recentByteLimit)
         self.clock = clock
         self.asynchronousFanout = asynchronousFanout
+        self.maxPendingFanoutBatches = max(1, maxPendingFanoutBatches)
         deliveryQueue.setSpecific(key: deliveryQueueKey, value: 1)
+        fanoutQueue.setSpecific(key: fanoutQueueKey, value: 1)
     }
 
     /// QA-002: inject a fixed or advancing clock so event timestamps are
@@ -466,9 +476,10 @@ public final class EventBus: @unchecked Sendable {
                     publishRawSerialized(kind: kind.rawValue, payload: payload)
                 }
             } else {
-                _ = deliveryQueue.sync {
+                let published = deliveryQueue.sync {
                     publishRawSerialized(kind: kind.rawValue, payload: payload)
                 }
+                if published.waitForFanout { applyFanoutBackpressure() }
             }
             return nil
 #else
@@ -507,9 +518,11 @@ public final class EventBus: @unchecked Sendable {
             }
             return nil
         }
-        return deliveryQueue.sync {
+        let published = deliveryQueue.sync {
             publishSerialized(kind: kind, payload: objectPayload, payloadBytes: payloadBytes)
         }
+        if published.waitForFanout { applyFanoutBackpressure() }
+        return published.seq
     }
 
     /// True when the ring keeps this event's payload, so its exact byte cost is
@@ -543,7 +556,8 @@ public final class EventBus: @unchecked Sendable {
         if DispatchQueue.getSpecific(key: deliveryQueueKey) != nil {
             deliveryQueue.async { [self] in publishRawSerialized(kind: kind, payload: payload) }
         } else {
-            _ = deliveryQueue.sync { publishRawSerialized(kind: kind, payload: payload) }
+            let published = deliveryQueue.sync { publishRawSerialized(kind: kind, payload: payload) }
+            if published.waitForFanout { applyFanoutBackpressure() }
         }
     }
 #endif
@@ -699,7 +713,7 @@ public final class EventBus: @unchecked Sendable {
             lock.unlock()
             snapshotBarrierLock.unlock()
             invalidateResumeRecord?()
-            fanOut(deliveries) {
+            _ = fanOut(deliveries) {
                 completion?(.success(events))
             }
             return events
@@ -717,8 +731,9 @@ public final class EventBus: @unchecked Sendable {
     private func fanOut(
         _ deliveries: [(Event, [Subscriber])],
         completion: (() -> Void)? = nil
-    ) {
+    ) -> Bool {
         let work: () -> Void = { [self] in
+            defer { if asynchronousFanout { finishFanoutBatch() } }
             for (event, subscribers) in deliveries {
                 for subscriber in subscribers {
                     if asynchronousFanout, !isSubscribed(subscriber.id) { continue }
@@ -731,11 +746,42 @@ public final class EventBus: @unchecked Sendable {
             }
             completion?()
         }
-        if asynchronousFanout {
-            fanoutQueue.async(execute: work)
-        } else {
+        guard asynchronousFanout else {
             work()
+            return false
         }
+        beginFanoutBatch()
+        fanoutQueue.async(execute: work)
+        // The caller waits for the backlog once it is off the delivery lane;
+        // waiting here would block the lane a handler may need.
+        return fanoutBacklogIsOverCap
+    }
+
+    private func beginFanoutBatch() {
+        pendingFanoutLock.lock()
+        pendingFanoutBatches += 1
+        pendingFanoutLock.unlock()
+    }
+
+    private func finishFanoutBatch() {
+        pendingFanoutLock.lock()
+        pendingFanoutBatches = max(0, pendingFanoutBatches - 1)
+        pendingFanoutLock.unlock()
+    }
+
+    private var fanoutBacklogIsOverCap: Bool {
+        pendingFanoutLock.lock()
+        defer { pendingFanoutLock.unlock() }
+        return pendingFanoutBatches > maxPendingFanoutBatches
+    }
+
+    /// Bounded backpressure for publishers: once the fan-out backlog is over the
+    /// cap, wait for it to drain so a slow subscriber cannot retain payloads
+    /// without bound. Never waits from the delivery lane or the fan-out lane.
+    private func applyFanoutBackpressure() {
+        guard DispatchQueue.getSpecific(key: deliveryQueueKey) == nil,
+              DispatchQueue.getSpecific(key: fanoutQueueKey) == nil else { return }
+        fanoutQueue.sync {}
     }
 
     /// True while the subscription is still installed. A queued fan-out batch
@@ -759,7 +805,7 @@ public final class EventBus: @unchecked Sendable {
         kind: RemoteCodeEventKind,
         payload: [String: JSONValue],
         payloadBytes: Int? = nil
-    ) -> Int64 {
+    ) -> (seq: Int64, waitForFanout: Bool) {
         publishRawSerialized(kind: kind.rawValue, payload: .object(payload), payloadBytes: payloadBytes)
     }
 
@@ -768,7 +814,7 @@ public final class EventBus: @unchecked Sendable {
         kind: String,
         payload: JSONValue,
         payloadBytes: Int? = nil
-    ) -> Int64 {
+    ) -> (seq: Int64, waitForFanout: Bool) {
         snapshotBarrierLock.lock()
         lock.lock()
         lastSeq += 1
@@ -791,9 +837,9 @@ public final class EventBus: @unchecked Sendable {
         lock.unlock()
         snapshotBarrierLock.unlock()
         invalidateResumeRecord?()
-        fanOut([(ev, subs)])
+        let waitForFanout = fanOut([(ev, subs)])
         p?(ev)
-        return ev.seq
+        return (ev.seq, waitForFanout)
     }
 
     public func reloadFromPersistence(lastSeq: Int64, recent: [Event]) {
@@ -1070,11 +1116,15 @@ public final class EventBus: @unchecked Sendable {
             ) ?? backlog.endIndex
             let slice = backlog[start..<end]
             start = end
-            fanoutQueue.async {
+            fanoutQueue.async { [self] in
+                // Resolve the filter per slice: an interest update can arrive
+                // while the backlog is still replaying, and it must apply to
+                // the slices that have not been mapped yet.
+                let sliceFilter = currentSubscriberFilter(install.id) ?? filter
                 var items: [SubscriptionReplayGate.Item] = []
                 items.reserveCapacity(slice.count)
                 for event in slice {
-                    guard let mapped = filter.map(event) else {
+                    guard let mapped = sliceFilter.map(event) else {
                         items.append(.filtered(event.seq))
                         continue
                     }
@@ -1095,6 +1145,12 @@ public final class EventBus: @unchecked Sendable {
             replayGates.removeValue(forKey: id)
         }
         lock.unlock()
+    }
+
+    /// Filter currently installed for `id`, or nil once it unsubscribed.
+    private func currentSubscriberFilter(_ id: UUID) -> EventStreamFilter? {
+        lock.lock(); defer { lock.unlock() }
+        return subscribers[id]?.filter
     }
 
     /// Runs `work` on the delivery lane, direct when the caller already owns it.

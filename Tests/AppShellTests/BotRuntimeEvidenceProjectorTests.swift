@@ -266,12 +266,45 @@ final class BotRuntimeEvidenceProjectorTests: XCTestCase {
 
         XCTAssertTrue(projector.registerCompletedSend(receipt))
         bus.flushPersistenceSubmissions()
-        // The whole retained ring, plus the two events this replay projected:
-        // they are published while the replay subscription is still installed.
-        XCTAssertEqual(projector.replayedEventCountForTesting, EventBus.defaultRecentLimit + 2)
+        // The replay reads the retained ring as one snapshot. The two events it
+        // projects are published after that snapshot, so they are not counted
+        // again by the same replay.
+        XCTAssertEqual(projector.replayedEventCountForTesting, EventBus.defaultRecentLimit)
         XCTAssertEqual(projected.map(\.kind), ["bot.run.stream", "bot.run.completed"])
         projector.flushTerminalsForTesting()
         XCTAssertEqual(terminals, [.init(botID: "bot-a", runID: "run-a", failed: false)])
+    }
+
+    /// WHY: the shared bus fans a subscribe replay out asynchronously. A replay
+    /// implemented as subscribe-then-unsubscribe returns before the backlog is
+    /// delivered and the unsubscribe cancels it, so an idempotent Bot receipt
+    /// could never reconcile the run it already published.
+    func test_replayedReceiptReconcilesOnTheSharedAsynchronousBus() throws {
+        let runID = UUID().uuidString.lowercased()
+        let threadID = UUID().uuidString.lowercased()
+        let receipt = sendReceipt(runID: runID, threadID: threadID)
+
+        var projected: [EventBus.Event] = []
+        let seen = DispatchSemaphore(value: 0)
+        let token = EventBus.shared.subscribe(since: EventBus.shared.currentSeq) { event in
+            guard event.kind.hasPrefix("bot.run."),
+                  event.payload.objectValue?["run_id"]?.stringValue?.lowercased() == runID else { return }
+            projected.append(event)
+            if projected.count == 2 { seen.signal() }
+        }
+        defer { EventBus.shared.unsubscribe(token) }
+
+        EventBus.shared.publish(kind: .agentItemDelta, payload: agentPayload(runID: runID, threadID: threadID))
+        EventBus.shared.publish(kind: .agentRunCompleted, payload: agentPayload(runID: runID, threadID: threadID))
+        EventBus.shared.flushFanout()
+
+        let projector = BotRuntimeEvidenceProjector(eventBus: .shared)
+        XCTAssertTrue(projector.registerCompletedSend(receipt))
+        XCTAssertTrue(projector.registerCompletedSend(receipt))
+        EventBus.shared.flushFanout()
+        XCTAssertEqual(seen.wait(timeout: .now() + 2), .success)
+        XCTAssertEqual(projected.map(\.kind), ["bot.run.stream", "bot.run.completed"])
+        projector.flushTerminalsForTesting()
     }
 
     /// WHY: the settle behind `onTerminal` reads fleet attention and writes

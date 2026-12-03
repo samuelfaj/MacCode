@@ -44,6 +44,102 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
         }
     }
 
+    /// True only for the first caller.
+    private final class Latch: @unchecked Sendable {
+        private let lock = NSLock()
+        private var claimed = false
+
+        func claim() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !claimed else { return false }
+            claimed = true
+            return true
+        }
+    }
+
+    /// WHY: fan-out runs on its own lane, so a slow subscriber used to let the
+    /// queue and every retained Event payload grow without bound. Past the cap
+    /// a publisher delivers inline after the queued batches, which throttles it
+    /// without reordering or dropping events.
+    func test_slowSubscriberThrottlesPublisherOnceTheFanoutBacklogIsBounded() {
+        let bus = EventBus(asynchronousFanout: true, maxPendingFanoutBatches: 1)
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let first = Latch()
+        _ = bus.subscribe(since: 0) { _ in
+            guard first.claim() else { return }
+            entered.signal()
+            _ = release.wait(timeout: .now() + 5)
+        }
+
+        bus.publish(kind: .workspaceUpdated, payload: .object(["marker": .string("first")]))
+        XCTAssertEqual(entered.wait(timeout: .now() + 3), .success)
+
+        let published = Flag()
+        DispatchQueue(label: "rc2.fanout.backpressure").async {
+            bus.publish(kind: .workspaceUpdated, payload: .object(["marker": .string("second")]))
+            published.set()
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertFalse(
+            published.isSet,
+            "a publish past the fan-out cap must wait for the slow subscriber instead of queueing more work"
+        )
+
+        release.signal()
+        let deadline = Date().addingTimeInterval(5)
+        while !published.isSet, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        XCTAssertTrue(published.isSet, "the publisher resumes once the backlog drains")
+        XCTAssertEqual(bus.currentSeq, 2)
+    }
+
+    /// WHY: the shared bus streams a backlog in slices after `subscribe`
+    /// returns, so an interest update that arrives mid-replay must apply to the
+    /// slices that have not been mapped yet.
+    func test_interestUpdateMidReplayAppliesToRemainingSlices() {
+        let bus = EventBus(recentLimit: 512, asynchronousFanout: true)
+        for index in 0..<200 {
+            bus.publish(kind: .agentItemDelta, payload: .object([
+                "thread_id": .string(index % 2 == 0 ? "wanted" : "other"),
+                "index": .number(Double(index)),
+            ]))
+        }
+
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let first = Latch()
+        let delivered = SequenceLog()
+        let id = bus.subscribe(since: 0, filter: .full) { event in
+            delivered.append(event.seq)
+            if first.claim() {
+                entered.signal()
+                _ = release.wait(timeout: .now() + 5)
+            }
+        }
+        XCTAssertEqual(entered.wait(timeout: .now() + 3), .success)
+        // The fan-out lane is blocked inside the first slice; the rest are queued.
+        bus.updateSubscriberFilter(id, filter: .cellularSafe(interestThreadIds: ["wanted"]))
+        release.signal()
+        bus.flushFanout()
+        bus.unsubscribe(id)
+
+        let seqs = delivered.all
+        XCTAssertEqual(
+            Array(seqs.prefix(64)),
+            Array(1...64).map(Int64.init),
+            "the slice already being mapped keeps the filter it started with"
+        )
+        let remaining = seqs.dropFirst(64)
+        XCTAssertFalse(remaining.isEmpty)
+        XCTAssertTrue(
+            remaining.allSatisfy { ($0 - 1) % 2 == 0 },
+            "slices mapped after the interest update must drop the other thread's deltas"
+        )
+    }
+
     func test_slowSubscriberDoesNotDelayPublisher() {
         let bus = EventBus(asynchronousFanout: true)
         let delivered = expectation(description: "handler finished")

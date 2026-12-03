@@ -2900,10 +2900,12 @@ public final class JSONRPCDispatcher {
             if let eventSink {
                 let events = try eventSink.seal()
                 if let offMainReceiptWriter {
-                    // Encode before the commit is queued: the delivery-lane
-                    // closure then runs SQLite only, so no other client's events
-                    // wait for this mutation's JSON work.
-                    let transaction = try await offMainReceiptWriter.prepareFinalizeTransaction(
+                    // Queue the commit in this same synchronous step as the
+                    // effect. Encoding and SQLite then run on the delivery lane
+                    // after this mutation's sequence is reserved: awaiting an
+                    // off-main prepare would let a publish or another mutation
+                    // that runs meanwhile reserve a lower sequence.
+                    let transaction = offMainReceiptWriter.deferredFinalizeTransaction(
                         method: req.method,
                         clientRequestId: clientRequestId,
                         ownerFingerprint: context.ownerFingerprint,

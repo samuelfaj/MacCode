@@ -892,7 +892,21 @@ public enum HostMutationContract {
         qos: .userInitiated
     )
     /// Test probe: proves the digest was computed off the caller's actor.
-    nonisolated(unsafe) public static var paramsHashWillRunForTesting: (() -> Void)?
+    /// The closure pointer is read on `paramsHashQueue` and written by tests on
+    /// another thread, so both sides go through the lock.
+    private static let paramsHashProbeLock = NSLock()
+    nonisolated(unsafe) private static var paramsHashProbeStorage: (() -> Void)?
+    public static var paramsHashWillRunForTesting: (() -> Void)? {
+        get {
+            paramsHashProbeLock.lock(); defer { paramsHashProbeLock.unlock() }
+            return paramsHashProbeStorage
+        }
+        set {
+            paramsHashProbeLock.lock()
+            paramsHashProbeStorage = newValue
+            paramsHashProbeLock.unlock()
+        }
+    }
 
     public static func paramsHash(
         method: String,
@@ -1043,10 +1057,11 @@ public protocol GitMutationRepositoryRouting {
 /// Durable receipt store that is safe to use off MainActor (C6).
 ///
 /// `claim` and `commit` resume when their transaction has landed.
-/// `prepareFinalizeTransaction` encodes the result and event payloads before it
-/// returns and only builds the receipt + event transaction; the caller hands
-/// that to `EventBus.enqueuePersistedCommit`, which runs it exactly once on the
-/// delivery lane with the reserved sequence floor.
+/// `deferredFinalizeTransaction` returns the commit closure that encodes the
+/// result and event payloads and builds the receipt + event transaction. The
+/// caller hands that closure to `EventBus.enqueuePersistedCommit` in the same
+/// synchronous step as the mutation effect, so the delivery lane reserves the
+/// sequence after the effect and before any later publish.
 public protocol CommandReceiptOffMainWriting: Sendable {
     func claim(
         method: String,
@@ -1074,12 +1089,16 @@ public protocol CommandReceiptOffMainWriting: Sendable {
     /// MainActor, and so it stays ordered behind any earlier claim/commit on
     /// that same queue.
     func receipt(method: String, clientRequestId: String) async -> JSONValue?
-    func prepareFinalizeTransaction(
+    /// Commit closure for the receipt and its events. Encoding and SQLite both
+    /// run when the closure is invoked on the delivery lane; callers must hand
+    /// it to `EventBus.enqueuePersistedCommit` without an intervening
+    /// suspension, or a later publish can reserve a lower sequence.
+    func deferredFinalizeTransaction(
         method: String,
         clientRequestId: String,
         ownerFingerprint: String,
         paramsHash: String,
         result: JSONValue,
         events: [EventBus.MutationEventIntent]
-    ) async throws -> @Sendable (_ minimumEventSequence: Int64) throws -> [EventBus.Event]
+    ) -> @Sendable (_ minimumEventSequence: Int64) throws -> [EventBus.Event]
 }

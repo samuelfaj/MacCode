@@ -497,7 +497,14 @@ public final class UnixSocketServer: @unchecked Sendable {
                     // replies it already asked for. Enqueueing into the
                     // outbound queue is not enough: the writer must reach the
                     // socket before teardown closes the queue and shuts it down.
+                    //
+                    // The shared bus streams a new subscription's replay in
+                    // slices on its fan-out lane after `subscribe` returns, so
+                    // wait for that replay before deciding the outbound queue is
+                    // empty; otherwise teardown unsubscribes and drops it.
+                    EventBus.shared.flushFanout()
                     let drainTimeout = Self.timeoutSeconds(botPeerAskRequestTimeout)
+                    streamLane.drain()
                     pipeline.waitUntilDrained(timeout: drainTimeout)
                     _ = outbound.waitForRoom(atMost: 0, timeout: drainTimeout)
                 }
@@ -1001,6 +1008,13 @@ private final class UnixStreamEncodeLane: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Waits until every submitted encode/enqueue has run. Called before the
+    /// connection tears down its outbound queue, so an event already accepted by
+    /// the bus is not dropped between the stream lane and the socket.
+    func drain() {
+        queue.sync {}
+    }
+
     /// Returns false when the connection is closing or the retained payloads
     /// already reached the byte budget. A single event on an idle lane is
     /// admitted regardless of size so one large payload cannot lock it out.
@@ -1118,6 +1132,11 @@ private final class UnixResponseWaiter: @unchecked Sendable {
 /// replies reach the socket in request order, and a stream mode switch
 /// subscribes only after every earlier reply is queued (ack before replay).
 private final class UnixConnectionReplyPipeline: @unchecked Sendable {
+    /// Bound on replies reserved ahead of the one that may be emitted. In-flight
+    /// admitted requests never exceed `UnixSocketServer.maxActiveRequests` (64);
+    /// the rest is headroom for replies that legitimately complete out of order.
+    static let maxOutstandingRepliesPerConnection = 256
+
     enum Frame {
         /// Encoded `\n`-terminated reply, or nil for a request with no reply.
         case response(Data?)
@@ -1146,6 +1165,13 @@ private final class UnixConnectionReplyPipeline: @unchecked Sendable {
     func reserveSlot() -> UInt64? {
         condition.lock(); defer { condition.unlock() }
         guard !closed else { return nil }
+        // Replies complete concurrently, but they can only be emitted at the
+        // head. A client that pipelines parse errors or stream acks behind one
+        // slow admitted request (minutes for bot.peer.ask) would otherwise grow
+        // the out-of-order backlog without bound; close it instead.
+        guard nextSlot - nextToEmit < Self.maxOutstandingRepliesPerConnection else {
+            return nil
+        }
         let slot = nextSlot
         nextSlot &+= 1
         return slot

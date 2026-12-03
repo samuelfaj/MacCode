@@ -485,14 +485,14 @@ private final class OffMainReceiptWriter: CommandReceiptOffMainWriting, @uncheck
         lock.unlock()
     }
 
-    func prepareFinalizeTransaction(
+    func deferredFinalizeTransaction(
         method: String,
         clientRequestId: String,
         ownerFingerprint: String,
         paramsHash: String,
         result: JSONValue,
         events: [EventBus.MutationEventIntent]
-    ) async throws -> @Sendable (Int64) throws -> [EventBus.Event] {
+    ) -> @Sendable (Int64) throws -> [EventBus.Event] {
         { _ in [] }
     }
 }

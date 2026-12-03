@@ -102,7 +102,9 @@ public final class CommandReceiptPersistenceGateway: @unchecked Sendable {
 
 /// C6: the dispatcher's off-MainActor receipt writer. Claim and commit await
 /// the receipt queue; finalize builds the transaction `EventBus` runs on its
-/// delivery lane, with the result and event payloads already encoded.
+/// delivery lane. The dispatcher queues that transaction in the effect's
+/// synchronous step and the lane encodes there, so a publish made after the
+/// effect cannot reserve a lower sequence.
 /// Encoding uses sorted keys, like the router's synchronous methods, so stored
 /// result and payload bytes are unchanged.
 struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
@@ -179,22 +181,6 @@ struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
             try sortedJSON(result, probe: probe),
             try payloads.map { try sortedJSON($0, probe: probe) }
         )
-    }
-
-    /// Encodes off the caller's executor so a large result or event payload never
-    /// holds MainActor or the EventBus delivery lane.
-    private static func encodePayloadsOffCaller(
-        result: JSONValue,
-        events: [EventBus.MutationEventIntent],
-        probe: EncodeProbe
-    ) async throws -> (resultJSON: String, payloadJSONs: [String]) {
-        return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(with: Result {
-                    try encodePayloads(result: result, events: events, probe: probe)
-                })
-            }
-        }
     }
 
     func claim(
@@ -281,30 +267,34 @@ struct CommandReceiptOffMainWriter: CommandReceiptOffMainWriting {
         )
     }
 
-    /// Encodes before returning, so the closure the delivery lane runs only does
-    /// SQLite: a large result or agent payload never delays other clients'
-    /// events. Encode failures throw here, before the commit is queued.
-    func prepareFinalizeTransaction(
+    /// Returns the commit closure with the encode inside it. The dispatcher
+    /// queues it in the effect's synchronous step, so the delivery lane
+    /// reserves the sequence before any later publish, and MainActor never
+    /// waits for the JSON work or the lane.
+    func deferredFinalizeTransaction(
         method: String,
         clientRequestId: String,
         ownerFingerprint: String,
         paramsHash: String,
         result: JSONValue,
         events: [EventBus.MutationEventIntent]
-    ) async throws -> @Sendable (Int64) throws -> [EventBus.Event] {
-        let encoded = try await Self.encodePayloadsOffCaller(
-            result: result,
-            events: events,
-            probe: encodeProbe
-        )
-        return transaction(
-            method: method,
-            clientRequestId: clientRequestId,
-            ownerFingerprint: ownerFingerprint,
-            paramsHash: paramsHash,
-            events: events,
-            encoded: encoded
-        )
+    ) -> @Sendable (Int64) throws -> [EventBus.Event] {
+        let writer = self
+        return { minimumEventSequence in
+            let encoded = try CommandReceiptOffMainWriter.encodePayloads(
+                result: result,
+                events: events,
+                probe: writer.encodeProbe
+            )
+            return try writer.transaction(
+                method: method,
+                clientRequestId: clientRequestId,
+                ownerFingerprint: ownerFingerprint,
+                paramsHash: paramsHash,
+                events: events,
+                encoded: encoded
+            )(minimumEventSequence)
+        }
     }
 
     private func transaction(
@@ -1001,6 +991,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     /// Runs on the background queue after guest provisioning, right before the bridge act (tests).
     var botBrowserBeforeBridgeActForTesting: (@Sendable () -> Void)?
     public private(set) var lastAgentAppHopTextForTesting: String?
+    /// Replaces the receipt writer in tests that gate claim/finalize timing.
+    var commandReceiptOffMainWriterOverrideForTesting: (any CommandReceiptOffMainWriting)?
     var destinationWindowIsKeyForTests: ((NSWindow) -> Bool)?
     var providerSignInTerminalInputSenderForTests: ((SurfaceID, String) -> TerminalInputStatus)?
     var terminalRestartRuntimePreparerForTesting: ((WorkspaceID, String, SurfaceID) -> TerminalPreparedPTYRuntime?)?
@@ -8379,6 +8371,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     }
 
     public var commandReceiptOffMainWriter: (any CommandReceiptOffMainWriting)? {
+        if let commandReceiptOffMainWriterOverrideForTesting {
+            return commandReceiptOffMainWriterOverrideForTesting
+        }
         guard let context else { return nil }
         return CommandReceiptOffMainWriter(repo: context.commandReceiptRepo)
     }
