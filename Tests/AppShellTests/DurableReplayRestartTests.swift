@@ -79,6 +79,22 @@ final class DurableReplayRestartTests: XCTestCase {
         XCTAssertEqual(bus.currentSeq, rows.first?.seq)
     }
 
+    func testMacLiveFailedBootRowCannotAdvanceWakeCursor() throws {
+        let context = try AppContext(channel: .debug, appSupportOverride: directory)
+        try context.db.performSync { db in
+            try db.execute("""
+                CREATE TRIGGER mac_live_refuse_boot BEFORE INSERT ON events WHEN NEW.kind = 'host.boot_epoch'
+                BEGIN SELECT RAISE(ABORT, 'test refused boot row'); END;
+                """)
+        }
+        let bus = EventBus()
+        let head = try context.eventLog.lastSeq()
+        _ = try AppDelegate.restoreEventLogAndPublishBoot(context: context, eventBus: bus)
+        context.flushEventPersistence(eventBus: bus)
+        XCTAssertEqual(bus.currentSeq, head)
+        XCTAssertTrue(try context.eventLog.read(since: head).isEmpty)
+    }
+
     func test_cleanRestart_continuesSequence_replaysMissedStateFromLog_andGapsLostThreads() throws {
         let old = try runOldBoot(cleanQuit: true)
         let (context, bus) = try boot()

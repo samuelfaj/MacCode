@@ -238,7 +238,7 @@ final class MaterialWakeTaxonomyTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
         let pattern = try NSRegularExpression(
-            pattern: #"(?:EventBus\.shared|eventBus)\.publish\(\s*kind:\s*(?:\.([A-Za-z_][A-Za-z0-9_]*)|"([^"]+)")"#,
+            pattern: #"(?:EventBus\.shared\.publish|EventBus\.MutationEventIntent)\(\s*kind:\s*(?:\.([A-Za-z_][A-Za-z0-9_]*)|"([^"]+)")"#,
             options: []
         )
         let rawKindByCaseName = Dictionary(

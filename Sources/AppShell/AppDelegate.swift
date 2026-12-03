@@ -766,11 +766,22 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             settings: context.settingsRepo, bootEpoch: identity.bootEpoch,
             eventBus: eventBus, previousBootClean: previousBootClean
         )
-        // A clean quit can reserve sequences beyond the last event-log row.
-        eventBus.publish(kind: .hostBootEpoch, payload: .object([
+        // Reserve after the restored high water; wake subscribers only after SQLite commits.
+        let boot = EventBus.MutationEventIntent(kind: .hostBootEpoch, payload: .object([
             "boot_epoch": .number(Double(identity.bootEpoch)),
             "server_id": .string(identity.serverId),
-        ]))
+        ]), createdAt: Date())
+        let log = context.eventLog
+        let ticket = eventBus.enqueuePersistedCommit(reserving: [boot]) { floor in
+            let event = EventBus.Event(seq: floor + 1, kind: boot.kind.rawValue, payload: boot.payload,
+                                       ts: boot.createdAt.timeIntervalSince1970)
+            try log.append(seq: event.seq, kind: event.kind, payloadJSON: EventBus.encodePayloadForPersistence(event.payload))
+            return [event]
+        }
+        Task {
+            do { _ = try await ticket.value() }
+            catch { appLifecycleLog.error("host.boot_epoch.persistence_failed error=\(error.localizedDescription, privacy: .public)") }
+        }
         return revisions
     }
 
