@@ -396,6 +396,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
 
     /// Runs at the start of a sidecar commit, after the state lock is released.
     /// A test uses it to prove another Bot request is not waiting on the write.
+    var fileListWalkBarrierForTesting: (() -> Void)?
     var sidecarCommitBarrierForTesting: (() -> Void)?
     /// Receipts the last sidecar commit had to encode; unchanged receipts reuse
     /// their cached fragment.
@@ -487,22 +488,27 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             let machines = try catalog.listVirtualMachines().filter { bot.map($0.allows) ?? true }
             return ["virtual_machines": machines.map(encodeVirtualMachine)]
         }
+        if method == "bot.files.list" { return try filesList(params: params) }
+        return try withDispatchLock {
+            try dispatchLocked(method: method, params: params, now: now, conversationRouting: conversationRouting)
+        }
+    }
+
+    private func withDispatchLock<T>(requiredKeys: Set<String> = [], _ body: () throws -> T) throws -> T {
         lock.lock()
         deferredSidecarCommits = []
-        do {
-            let result = try dispatchLocked(method: method, params: params, now: now, conversationRouting: conversationRouting)
-            let commits = deferredSidecarCommits ?? []
-            deferredSidecarCommits = nil
-            lock.unlock()
-            commitSidecarOffLock(commits)
-            return result
-        } catch {
-            let commits = deferredSidecarCommits ?? []
-            deferredSidecarCommits = nil
-            lock.unlock()
-            commitSidecarOffLock(commits)
-            throw error
+        let result = Result { try body() }
+        let commits = deferredSidecarCommits ?? []
+        deferredSidecarCommits = nil
+        lock.unlock()
+        for commit in commits { commit.openGate() }
+        var failed: [String] = []
+        for commit in commits { failed.append(contentsOf: commit.wait()) }
+        let value = try result.get()
+        guard requiredKeys.isDisjoint(with: failed) else {
+            throw Error(code: -32090, message: "Could not persist Bot file handles.")
         }
+        return value
     }
 
     /// A paired-Bot mutation whose hooks touch no MainActor-owned state runs on
@@ -601,8 +607,6 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             return try attachmentList(params: params)
         case "routine.list":
             return try routineList(params: params)
-        case "files.list":
-            return try filesList(params: params)
         case "browser.state":
             return try browserState(params: params)
         case "guest.state":
@@ -1634,25 +1638,45 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     }
 
     private func filesList(params: [String: Any]) throws -> [String: Any] {
-        let bot = try requireBot(params)
-        let botID = id(bot)
-        let hostID = try requireFileHost(params: params, botID: botID)
-        let root = filesLocation[botID] ?? "bot_home"
-        let currentGeneration = fileGeneration(botID: botID, root: root)
-        let paths = try listDiskPaths(bot: bot, root: root)
-        let rootEntry = mintFileGrant(hostID: hostID, botID: botID, root: root, path: "", kind: "root")
-        let entries = paths.map { mintFileGrant(hostID: hostID, botID: botID, root: root, path: $0, kind: "file") }
-        persistSidecar()
-        return [
-            "bot_id": botID,
-            "host_id": hostID,
-            "root": root,
-            "generation": currentGeneration,
-            "root_cas": fileCASValue(botID: botID, root: root),
-            "root_handle": rootEntry["handle"] as Any,
-            "entries": entries,
-            "security": fileSecurity(),
-        ]
+        let scope = try lock.withLock {
+            _ = try validatedMethod("bot.files.list", params: params)
+            let bot = try requireBot(params)
+            let botID = id(bot)
+            let root = filesLocation[botID] ?? "bot_home"
+            let url = try fileRootURL(bot: bot, root: root)
+            return (bot: botID, host: try requireFileHost(params: params, botID: botID), root: root, url: url,
+                    generation: fileGeneration(botID: botID, root: root), cas: fileCASValue(botID: botID, root: root))
+        }
+        #if DEBUG
+        fileListWalkBarrierForTesting?()
+        #endif
+        let paths = try enumerateRegularFiles(root: scope.url)
+        let keys: Set<String> = [SidecarKey.files, SidecarKey.filesLocation, SidecarKey.fileHosts, SidecarKey.fileCAS, SidecarKey.fileGenerations]
+        return try withDispatchLock(requiredKeys: keys) {
+            let bot = try requireBot(params)
+            let key = fileGenerationKey(botID: scope.bot, root: scope.root)
+            guard id(bot) == scope.bot, (fileHosts[scope.bot] ?? "") == scope.host,
+                  (filesLocation[scope.bot] ?? "bot_home") == scope.root,
+                  try fileRootURL(bot: bot, root: scope.root) == scope.url,
+                  (fileGenerations[key] ?? 1) == scope.generation, fileCAS[key] == scope.cas else {
+                throw Error(code: -32090, message: "Bot files changed during listing. Refresh to continue.")
+            }
+            var existing: [String: [String: Any]] = [:]
+            for entry in files.values where entry["bot_id"] as? String == scope.bot && entry["host_id"] as? String == scope.host
+                && entry["root"] as? String == scope.root && entry["generation"] as? Int == scope.generation && entry["cas"] as? String == scope.cas {
+                guard let path = entry["path"] as? String, entry["kind"] as? String == (path.isEmpty ? "root" : "file") else { continue }
+                existing[path] = entry
+            }
+            func grant(_ path: String) -> [String: Any] {
+                issueFileGrant(hostID: scope.host, botID: scope.bot, root: scope.root, path: path, kind: path.isEmpty ? "root" : "file",
+                               generation: scope.generation, cas: scope.cas, existing: existing[path])
+            }
+            let root = grant("")
+            let entries = paths.map(grant)
+            persistSidecar()
+            return ["bot_id": scope.bot, "host_id": scope.host, "root": scope.root, "generation": scope.generation,
+                    "root_cas": scope.cas, "root_handle": root["handle"] as Any, "entries": entries, "security": fileSecurity()]
+        }
     }
 
     private func browserState(params: [String: Any]) throws -> [String: Any] {
@@ -4928,7 +4952,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     private func mintFileGrant(hostID: String, botID: String, root: String, path: String, kind: String) -> [String: Any] {
         let currentGeneration = fileGeneration(botID: botID, root: root)
         let currentCAS = fileCASValue(botID: botID, root: root)
-        if let existing = files.values.first(where: {
+        let existing = files.values.first(where: {
             $0["bot_id"] as? String == botID
                 && $0["host_id"] as? String == hostID
                 && $0["root"] as? String == root
@@ -4936,7 +4960,14 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
                 && $0["kind"] as? String == kind
                 && $0["generation"] as? Int == currentGeneration
                 && $0["cas"] as? String == currentCAS
-        }) {
+        })
+        return issueFileGrant(hostID: hostID, botID: botID, root: root, path: path, kind: kind,
+                              generation: currentGeneration, cas: currentCAS, existing: existing)
+    }
+
+    private func issueFileGrant(hostID: String, botID: String, root: String, path: String, kind: String,
+                                generation: Int, cas: String, existing: [String: Any]?) -> [String: Any] {
+        if let existing {
             if let handle = existing["handle"] as? String {
                 processIssuedFileHandles.insert(handle)
             }
@@ -4950,8 +4981,8 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             "root": root,
             "path": path,
             "kind": kind,
-            "generation": currentGeneration,
-            "cas": currentCAS,
+            "generation": generation,
+            "cas": cas,
             "security": fileSecurity(),
         ]
         files[handle] = entry
@@ -5034,10 +5065,14 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     }
 
     private func listDiskPaths(bot: BotDefinition, root: String) throws -> [String] {
+        try enumerateRegularFiles(root: fileRootURL(bot: bot, root: root))
+    }
+
+    private func fileRootURL(bot: BotDefinition, root: String) throws -> URL {
         if root == "docker_home" {
-            return try enumerateRegularFiles(root: BotGuestHome.url(appSupport: appSupport, botID: try store.guestResourceID(botID: bot.id)))
+            return BotGuestHome.url(appSupport: appSupport, botID: try store.guestResourceID(botID: bot.id))
         }
-        return try enumerateRegularFiles(root: botHome(bot).root)
+        return botHome(bot).root
     }
 
     private func enumerateRegularFiles(root: URL) throws -> [String] {
@@ -5375,12 +5410,6 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         }
         commit.openGate()
         return commit.wait()
-    }
-
-    private func commitSidecarOffLock(_ commits: [SidecarCommit]) {
-        guard !commits.isEmpty else { return }
-        for commit in commits { commit.openGate() }
-        for commit in commits { _ = commit.wait() }
     }
 
     /// A delete reports a failed sidecar row in its receipt, so it commits

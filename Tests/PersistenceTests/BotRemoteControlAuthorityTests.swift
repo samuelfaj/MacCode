@@ -4500,6 +4500,34 @@ final class BotRemoteControlAuthorityTests: XCTestCase {
         XCTAssertEqual(row["linked_agent_thread_id"] as? String, threadID)
     }
 
+    func testMacDispatchFileWalkRejectsGenerationChangedBeforeGrantPublication() throws {
+        let created = try authority.dispatch(method: "bot.create", params: ["client_request_id": "walk-bot", "name": "Walk"])
+        let bot = try XCTUnwrap(created["bot_id"] as? String)
+        let grant = try fileRootGrant(botID: bot)
+        let entered = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+        authority.fileListWalkBarrierForTesting = { entered.signal(); _ = resume.wait(timeout: .now() + 5) }
+        let finished = expectation(description: "stale walk rejected")
+        DispatchQueue.global().async { [authority = authority!] in
+            defer { finished.fulfill() }
+            do {
+                _ = try authority.dispatch(method: "bot.files.list", params: ["bot_id": bot])
+                XCTFail("stale walk must not publish handles")
+            } catch { XCTAssertEqual((error as? BotRemoteControlAuthority.Error)?.code, -32090) }
+        }
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+        defer { resume.signal() }
+        let update = try authority.dispatch(method: "bot.files.mutate", params: ["client_request_id": "walk-write",
+            "bot_id": bot, "root_handle": grant.handle, "expected_generation": grant.generation,
+            "expected_cas": grant.cas, "relative_path": "new.txt", "op": "write", "contents": "new"])
+        XCTAssertEqual(update["status"] as? String, "completed")
+        resume.signal()
+        wait(for: [finished], timeout: 5)
+        authority.fileListWalkBarrierForTesting = nil
+        let current = try fileRootGrant(botID: bot)
+        XCTAssertGreaterThan(current.generation, grant.generation)
+        XCTAssertEqual(try fileRootGrant(botID: bot).handle, current.handle)
+    }
+
     /// WHY: an iOS retry must never overwrite bytes through a stale projection.
     /// The host returns durable conflict/recovery readback instead of silently
     /// accepting the old generation.
