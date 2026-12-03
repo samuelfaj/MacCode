@@ -1285,6 +1285,54 @@ final class DispatcherTests: XCTestCase {
         XCTAssertEqual(router.threadStore.first?.modelSelection.distillReasoningEffortSelection?.effort, .medium)
     }
 
+    /// WHY: an iPhone showing a legacy Grok thread asked for a new thread with
+    /// that thread's provider; MacCode created a Grok thread it can no longer
+    /// run, so the user landed on a blocked "New thread" (2026-12-02).
+    @MainActor
+    func test_agentThreadCreateWithRetiredProviderStartsOnDistill() async {
+        let router = FakeRouter()
+        let dispatcher = JSONRPCDispatcher(router: router)
+        let grokSelection: JSONValue = .object([
+            "provider": .string("grok"), "modelId": .string("grok-4.6"),
+            "reasoningEffort": .string("high"), "serviceTier": .string("auto")
+        ])
+        let response = await dispatcher.dispatch(JSONRPCRequest(jsonrpc: "2.0", id: .number(1), method: "agent.thread.create", params: [
+            "title": .string("New thread"), "provider": .string("grok"), "model": .string("grok-4.6"),
+            "provider_instance_id": .string("grok"), "permission_mode": .string("full_access"),
+            "reasoning_effort": .string("high"), "model_selection": grokSelection
+        ]))
+        XCTAssertNil(response.error)
+        let thread = try? XCTUnwrap(router.threadStore.first)
+        XCTAssertEqual(thread?.provider, .distill, "a new thread must start on a provider MacCode runs")
+        XCTAssertEqual(thread?.model, "", "Grok's model must not carry over to Distill")
+        XCTAssertEqual(thread?.modelSelection.provider, .distill)
+        XCTAssertEqual(thread?.modelSelection.reasoningEffort, .high, "the chosen effort survives")
+        XCTAssertEqual(response.result?.objectValue?["provider"], .string("distill"))
+
+        let unspecified = await dispatcher.dispatch(JSONRPCRequest(jsonrpc: "2.0", id: .number(2), method: "agent.thread.create", params: [:]))
+        XCTAssertNil(unspecified.error)
+        XCTAssertEqual(router.threadStore.last?.provider, .distill, "no provider used to mean Codex")
+    }
+
+    func test_threadCreateStartKeepsASelectableRequestUnchanged() {
+        let selection = AgentModelSelection(provider: .distill, modelId: "distill-main", reasoningEffort: .low)
+        let routing = AgentRoutingRequest(mode: .manual, expectedRevision: 3, manualSelection: selection)
+        let start = JSONRPCDispatcher.threadCreateStart(
+            provider: .distill, model: "distill-main", modelSelection: selection,
+            providerInstanceId: "distill-2", routing: routing
+        )
+        XCTAssertEqual(start, AgentThreadCreateStart(provider: .distill, model: "distill-main", modelSelection: selection,
+                                                     providerInstanceId: "distill-2", routing: routing))
+        let mixed = JSONRPCDispatcher.threadCreateStart(
+            provider: .distill, model: "distill-main", modelSelection: selection, providerInstanceId: "distill",
+            routing: AgentRoutingRequest(mode: .manual, expectedRevision: 0,
+                                         manualSelection: AgentModelSelection(provider: .codex, modelId: "gpt"),
+                                         eligibleProviders: [.codex, .distill])
+        )
+        XCTAssertEqual(mixed.routing?.manualSelection?.provider, .distill, "a retired routing selection is replaced too")
+        XCTAssertEqual(mixed.routing?.eligibleProviders, [.distill])
+    }
+
     @MainActor
     func test_agentThreadConfigureAndSendAcceptFlatWorkerSelection() async {
         let router = FakeRouter()
