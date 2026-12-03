@@ -268,6 +268,89 @@ final class TitioHostTests: XCTestCase {
         if let request = f.runner.requests.first { f.runner.finish(runID: request.runId, status: .completed, reply: "ok") }
     }
 
+    /// WHY: "daqui a 5 minutos envie um email para meu chefe falando sobre o
+    /// deploy" asked in an Agent App thread must become one enabled one-time
+    /// Schedule Task in that workspace, running with the thread's model and
+    /// permission, that fires once at that instant and never again.
+    func test_scheduleOnceFromAnAgentThreadCreatesAOneTimeWorkspaceTask() async throws {
+        let f = try makeFixture()
+        let workspace = try f.router.createWorkspace(name: "elephant", cwd: NSTemporaryDirectory())
+        let thread = AgentThread(
+            workspaceId: workspace.id, title: "Deploy", provider: .distill, model: "main-a",
+            status: .running, permissionMode: .fullAccess
+        )
+        try f.context.threadRepo.upsert(thread)
+        let now = Date()
+        let request = try HostScheduleOnceRequest(params: [
+            "prompt": .string("Email my boss about the deploy"),
+            "delay_seconds": .number(300),
+        ], now: now)
+
+        let result = try await f.router.scheduleOnceHostTask(callerThread: thread.id, clientRequestID: nil, request: request)
+
+        XCTAssertEqual(result.objectValue?["kind"]?.stringValue, "scheduled_task")
+        let taskID = try XCTUnwrap(result.objectValue?["task_id"]?.stringValue.flatMap(UUID.init))
+        let task = try XCTUnwrap(try ScheduledTaskStore(db: f.context.db).get(id: taskID))
+        XCTAssertEqual(task.workspaceID, workspace.id)
+        XCTAssertEqual(task.prompt, "Email my boss about the deploy")
+        XCTAssertTrue(task.isEnabled)
+        XCTAssertEqual(task.recurrence, .once(at: request.runAt))
+        XCTAssertEqual(task.nextRunAt, request.runAt, "it fires at the asked instant")
+        XCTAssertEqual(task.provider, .distill)
+        XCTAssertEqual(task.model, "main-a", "the thread's model runs it")
+        XCTAssertEqual(task.permissionMode, .fullAccess)
+        XCTAssertNil(task.calculatedNextRun(after: request.runAt), "a one-time task has no second run")
+
+        let store = ScheduledTaskStore(db: f.context.db)
+        XCTAssertTrue(try store.claimDue(now: request.runAt.addingTimeInterval(-1), owner: "test").isEmpty,
+                      "nothing runs before the asked instant")
+        let claims = try store.claimDue(now: request.runAt.addingTimeInterval(1), owner: "test")
+        XCTAssertEqual(claims.map(\.task.id), [taskID], "the scheduler claims it once it is due")
+        XCTAssertTrue(try store.claimDue(now: request.runAt.addingTimeInterval(3_600), owner: "test").isEmpty,
+                      "and never again")
+    }
+
+    /// WHY: the same request to a Bot must run as that Bot, so it becomes an
+    /// active one-time routine of the Bot that the routine scheduler fires.
+    func test_scheduleOnceFromABotThreadCreatesAnActiveOneTimeRoutine() async throws {
+        let f = try makeFixture()
+        let bot = try f.vm.create(name: "Assistant", title: "Mail")
+        var thread = f.callerThread
+        thread.actor = .bot(bot.id)
+        try f.context.threadRepo.upsert(thread)
+        let request = try HostScheduleOnceRequest(params: [
+            "prompt": .string("Email my boss about the deploy"),
+            "run_at": .string(ISO8601DateFormatter().string(from: Date().addingTimeInterval(3_600))),
+            "title": .string("Deploy email"),
+        ], now: Date())
+
+        let result = try await f.router.scheduleOnceHostTask(callerThread: thread.id, clientRequestID: nil, request: request)
+
+        XCTAssertEqual(result.objectValue?["kind"]?.stringValue, "bot_routine")
+        let routines = try f.context.botStore.listRoutines(botID: bot.id)
+        XCTAssertEqual(routines.count, 1)
+        let routine = try XCTUnwrap(routines.first)
+        XCTAssertTrue(routine.activation.isEnabled, "the routine is active, not a draft the user must turn on")
+        XCTAssertEqual(routine.definition.name, "Deploy email")
+        XCTAssertEqual(routine.definition.prompt, "Email my boss about the deploy")
+        let spec = try XCTUnwrap(routine.definition.scheduleSpec)
+        XCTAssertEqual(spec.frequency, .once)
+        XCTAssertEqual(try spec.makeRecurrence(), .once(at: request.runAt))
+        XCTAssertEqual(result.objectValue?["task_id"]?.stringValue, routine.definition.id.value.uuidString.lowercased())
+    }
+
+    func test_scheduleOnceWithoutAWorkspaceAsksForOne() async throws {
+        let f = try makeFixture()
+        let request = HostScheduleOnceRequest(prompt: "x", title: "x", runAt: Date().addingTimeInterval(600), workspace: nil)
+        do {
+            _ = try await f.router.scheduleOnceHostTask(callerThread: f.callerThread.id, clientRequestID: nil, request: request)
+            XCTFail("a thread without a workspace has nowhere to run the task")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("Pass workspace"), "\(error)")
+        }
+        XCTAssertTrue(try ScheduledTaskStore(db: f.context.db).list().isEmpty)
+    }
+
     func test_runNextClaimsTheWorkspacesNextScheduledTaskThroughTheScheduler() throws {
         // WHY: "dispare agora a próxima schedule task do workspace elephant"
         // must use the real manual run-now claim on the earliest task there.

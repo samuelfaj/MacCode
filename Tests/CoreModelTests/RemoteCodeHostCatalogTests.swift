@@ -23,6 +23,7 @@ final class RemoteCodeHostCatalogTests: XCTestCase {
             RemoteCodeHostCatalog.hostBatch,
             RemoteCodeHostCatalog.botDelegate,
             RemoteCodeHostCatalog.scheduledTaskRunNext,
+            RemoteCodeHostCatalog.scheduleOnce,
             RemoteCodeHostCatalog.browserScreenshot,
             RemoteCodeHostCatalog.chatImage,
             RemoteCodeHostCatalog.genericHostCallTool,
@@ -57,6 +58,22 @@ final class RemoteCodeHostCatalogTests: XCTestCase {
             let required = schema["required"] as? [String] ?? []
             XCTAssertTrue(required.contains(RemoteCodeHostCatalog.operationIDKey), name)
         }
+    }
+
+    func test_scheduleOnceIsAMutationEveryRunIsToldToUseForLaterRequests() {
+        // WHY: "in 5 minutes email my boss about the deploy" must become a
+        // one-time scheduled task, not a run that sleeps or is forgotten.
+        let name = RemoteCodeHostCatalog.scheduleOnce
+        XCTAssertTrue(RemoteCodeHostCatalog.isMutation(name))
+        XCTAssertEqual(RemoteCodeHostCatalog.rpcMethod(for: name), "host.scheduled_task.schedule_once")
+        XCTAssertTrue(RemoteCodeHostCatalog.rpcMutationMethods.contains(RemoteCodeHostCatalog.scheduleOnceRPC))
+        let schema = RemoteCodeHostCatalog.schema(for: name)
+        XCTAssertEqual(Set(schema["required"] as? [String] ?? []), ["prompt", RemoteCodeHostCatalog.operationIDKey])
+        let properties = schema["properties"] as? [String: Any] ?? [:]
+        XCTAssertNotNil(properties["delay_seconds"])
+        XCTAssertNotNil(properties["run_at"])
+        XCTAssertTrue(RemoteCodeHostCatalog.providerDirective.contains(name))
+        XCTAssertTrue(RemoteCodeHostCatalog.providerDirective.contains("in 5 minutes"))
     }
 
     func test_providerDirectiveForbidsComputerUseFallback() {
