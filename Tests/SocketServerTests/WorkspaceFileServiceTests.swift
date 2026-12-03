@@ -63,7 +63,7 @@ final class WorkspaceFileServiceTests: XCTestCase {
 
     /// PERF: `save` used to hold the store lock across the file read, hash and
     /// atomic write, so every other edit session waited on disk I/O.
-    func testSaveReleasesStoreLockBeforeTouchingDisk() throws {
+    func testSaveReleasesStoreLockBeforeTouchingDisk() async throws {
         try "hello".write(to: root.appendingPathComponent("lock.txt"), atomically: true, encoding: .utf8)
         let store = FileEditSessionStore.shared
         let surface = SurfaceID(), workspace = WorkspaceID()
@@ -75,15 +75,114 @@ final class WorkspaceFileServiceTests: XCTestCase {
         final class Probe: @unchecked Sendable { var lockHeld = true }
         let probe = Probe()
         store.onSaveDiskWorkForTests = { [store] in probe.lockHeld = store.isLockHeldForTests() }
-        _ = try store.save(sessionID: id)
+        _ = try await store.save(sessionID: id)
 
         XCTAssertFalse(probe.lockHeld, "save must release the session lock before reading/hashing/writing")
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("lock.txt"), encoding: .utf8), "xhello")
     }
 
+    /// WHY: a save queued behind another mutation on the same root must suspend
+    /// the MainActor instead of parking it. The old semaphore acquire deadlocked
+    /// when a continuation waiter owned the next slot: `release` resumed that
+    /// continuation onto a MainActor blocked inside `save`, so the key was never
+    /// handed back.
+    @MainActor
+    func testSaveQueuedBehindGateWaiterDoesNotFreezeMainActor() async throws {
+        try "hello".write(to: root.appendingPathComponent("gate.txt"), atomically: true, encoding: .utf8)
+        let store = FileEditSessionStore.shared
+        let opened = try store.open(
+            surfaceID: SurfaceID(),
+            workspaceID: WorkspaceID(),
+            root: root.path,
+            path: "gate.txt"
+        )
+        let sessionID = try XCTUnwrap(opened.objectValue?["session_id"]?.stringValue)
+        defer { _ = try? store.close(sessionID: sessionID) }
+
+        let key = (root.path as NSString).standardizingPath
+        let gate = WorkspaceFileMutationGate.shared
+        let holder = Task.detached {
+            await gate.acquire(key)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            gate.release(key)
+        }
+        // Let the holder take the key, then queue a continuation waiter ahead
+        // of the save.
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let queued = Task { @MainActor in
+            await gate.acquire(key)
+            gate.release(key)
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let save = Task { @MainActor in
+            try await store.save(sessionID: sessionID)
+        }
+
+        // The MainActor stays runnable while `save` waits for the gate.
+        let mainActorRan = await Task { @MainActor in true }.value
+        XCTAssertTrue(mainActorRan, "a save waiting on the gate must not park the MainActor")
+
+        let saved = try await save.value
+        XCTAssertEqual(saved.objectValue?["session_id"]?.stringValue, sessionID)
+        await queued.value
+        _ = await holder.value
+    }
+
+    /// WHY: `save` must keep the per-root gate for the whole disk write. A
+    /// rename queued behind it must run only after the save commits, so it
+    /// observes the saved bytes; if the gate ended before the write, or save
+    /// skipped it, the rename could move the pre-save file.
+    @MainActor
+    func testSaveHoldsGateAcrossDiskWriteAndQueuedRenameSeesSavedBytes() async throws {
+        let file = root.appendingPathComponent("ordered.txt")
+        let renamedFile = root.appendingPathComponent("ordered-renamed.txt")
+        let rootPath = root.path
+        try "hello".write(to: file, atomically: true, encoding: .utf8)
+        let store = FileEditSessionStore.shared
+        let opened = try store.open(
+            surfaceID: SurfaceID(),
+            workspaceID: WorkspaceID(),
+            root: rootPath,
+            path: "ordered.txt"
+        )
+        let sessionID = try XCTUnwrap(opened.objectValue?["session_id"]?.stringValue)
+        _ = try store.applyPatch(
+            sessionID: sessionID, baseDraftRevision: 1,
+            rangeLocation: 5, rangeLength: 0, replacement: " world", deviceID: nil
+        )
+        defer { _ = try? store.close(sessionID: sessionID) }
+
+        let key = (rootPath as NSString).standardizingPath
+        let gate = WorkspaceFileMutationGate.shared
+        let holder = Task.detached {
+            await gate.acquire(key)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            gate.release(key)
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let save = Task { try await store.save(sessionID: sessionID) }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let rename = Task.detached { () -> JSONValue in
+            await gate.acquire(key)
+            defer { gate.release(key) }
+            return try WorkspaceFileService().rename(root: rootPath, path: "ordered.txt", newName: "ordered-renamed.txt")
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        // Save and rename are queued behind the holder: nothing may be written yet.
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "hello",
+                       "save must not write the file while another mutation holds the gate")
+        _ = await holder.value
+        let saved = try await save.value
+        XCTAssertEqual(saved.objectValue?["session_id"]?.stringValue, sessionID)
+        _ = try await rename.value
+        XCTAssertEqual(try String(contentsOf: renamedFile, encoding: .utf8), "hello world",
+                       "a rename queued behind the save must observe the bytes the save committed")
+    }
+
     /// A draft that changed while `save` was doing disk work must be reported as
     /// a conflict instead of being committed over the newer revision.
-    func testSaveRejectsDraftChangedWhileDiskWorkRan() throws {
+    func testSaveRejectsDraftChangedWhileDiskWorkRan() async throws {
         try "hello".write(to: root.appendingPathComponent("cas.txt"), atomically: true, encoding: .utf8)
         let store = FileEditSessionStore.shared
         let surface = SurfaceID(), workspace = WorkspaceID()
@@ -95,7 +194,10 @@ final class WorkspaceFileServiceTests: XCTestCase {
         store.onSaveDiskWorkForTests = { [store] in
             _ = try? store.applyPatch(sessionID: id, baseDraftRevision: 2, rangeLocation: 0, rangeLength: 0, replacement: "b", deviceID: nil)
         }
-        XCTAssertThrowsError(try store.save(sessionID: id)) { error in
+        do {
+            _ = try await store.save(sessionID: id)
+            XCTFail("a save whose draft revision moved must fail with a revision conflict")
+        } catch {
             XCTAssertEqual((error as? JSONRPCError)?.code, -32012,
                            "a save whose draft revision moved must fail with a revision conflict")
         }
@@ -277,7 +379,7 @@ final class WorkspaceFileServiceTests: XCTestCase {
         XCTAssertTrue(identity.keys.contains("language"), "FilesSurface reads identity.language; key must exist in listing entries")
     }
 
-    func testEditSaveRejectsExternallyGrownFileBeforeReadingWholeFile() throws {
+    func testEditSaveRejectsExternallyGrownFileBeforeReadingWholeFile() async throws {
         let file = root.appendingPathComponent("notes.txt")
         try "small".write(to: file, atomically: true, encoding: .utf8)
         let opened = try FileEditSessionStore.shared.open(
@@ -291,13 +393,15 @@ final class WorkspaceFileServiceTests: XCTestCase {
 
         try Data(repeating: 0x61, count: WorkspaceFileLimits.editBytes + 1).write(to: file)
 
-        XCTAssertThrowsError(try FileEditSessionStore.shared.save(sessionID: sessionID),
-                             "save conflict checks must not read an externally-grown file without the edit size cap")
+        do {
+            _ = try await FileEditSessionStore.shared.save(sessionID: sessionID)
+            XCTFail("save conflict checks must not read an externally-grown file without the edit size cap")
+        } catch {}
     }
 
     /// WHY: the editor sends minimal patches over the decoded text; saving must not turn CRLF into LF
     /// or drop the UTF-16 BOM, otherwise every save silently rewrites the whole file.
-    func testSavePreservesCRLFLineEndingsAndUTF16BOM() throws {
+    func testSavePreservesCRLFLineEndingsAndUTF16BOM() async throws {
         let crlf = root.appendingPathComponent("win.txt")
         try Data("one\r\ntwo\r\nthree".utf8).write(to: crlf)
         let utf16 = root.appendingPathComponent("wide.txt")
@@ -305,27 +409,27 @@ final class WorkspaceFileServiceTests: XCTestCase {
         wide.append("a\r\nb".data(using: .utf16LittleEndian)!)
         try wide.write(to: utf16)
 
-        func editAndSave(_ name: String, location: Int, replacement: String) throws -> (encoding: String?, content: String?) {
+        func editAndSave(_ name: String, location: Int, replacement: String) async throws -> (encoding: String?, content: String?) {
             let opened = try FileEditSessionStore.shared.open(surfaceID: SurfaceID(), workspaceID: WorkspaceID(), root: root.path, path: name)
             let id = try XCTUnwrap(opened.objectValue?["session_id"]?.stringValue)
             defer { _ = try? FileEditSessionStore.shared.close(sessionID: id) }
             let revision = try XCTUnwrap(opened.objectValue?["draft_revision"]?.intValue)
             _ = try FileEditSessionStore.shared.applyPatch(sessionID: id, baseDraftRevision: revision, rangeLocation: location, rangeLength: 0, replacement: replacement, deviceID: "t")
-            let saved = try FileEditSessionStore.shared.save(sessionID: id)
+            let saved = try await FileEditSessionStore.shared.save(sessionID: id)
             return (saved.objectValue?["encoding"]?.stringValue, saved.objectValue?["content"]?.stringValue)
         }
 
-        let a = try editAndSave("win.txt", location: 0, replacement: "X")
+        let a = try await editAndSave("win.txt", location: 0, replacement: "X")
         XCTAssertEqual(a.encoding, "utf-8", "session payload reports the file encoding for the status bar")
         XCTAssertEqual(try Data(contentsOf: crlf), Data("Xone\r\ntwo\r\nthree".utf8), "CRLF endings must survive a save")
-        let b = try editAndSave("wide.txt", location: 0, replacement: "X")
+        let b = try await editAndSave("wide.txt", location: 0, replacement: "X")
         XCTAssertEqual(b.encoding, "utf-16le")
         var expected = Data([0xFF, 0xFE])
         expected.append("Xa\r\nb".data(using: .utf16LittleEndian)!)
         XCTAssertEqual(try Data(contentsOf: utf16), expected, "the UTF-16LE BOM and CRLF must survive a save")
     }
 
-    func testEditConflictSaveReleasesLockExactlyOnceBeforeConcurrentFollowUp() throws {
+    func testEditConflictSaveReleasesLockExactlyOnceBeforeConcurrentFollowUp() async throws {
         let file = root.appendingPathComponent("conflict.txt")
         let concurrentFile = root.appendingPathComponent("concurrent.txt")
         try "base".write(to: file, atomically: true, encoding: .utf8)
@@ -370,17 +474,20 @@ final class WorkspaceFileServiceTests: XCTestCase {
                     path: "concurrent.txt"
                 )
             }
-            XCTAssertEqual(
-                clockEntered.wait(timeout: .now() + 1),
-                .success,
-                "the competing edit open must own the store lock before the conflict save unwinds"
-            )
         }
         defer { EventBus.shared.unsubscribe(token) }
 
-        XCTAssertThrowsError(
-            try FileEditSessionStore.shared.save(sessionID: sessionID),
-            "a disk conflict must fail without corrupting the shared edit-session lock"
+        do {
+            _ = try await FileEditSessionStore.shared.save(sessionID: sessionID)
+            XCTFail("a disk conflict must fail without corrupting the shared edit-session lock")
+        } catch {}
+        // `save` is async now, so wait for the conflict fan-out instead of
+        // assuming the competing open started before save unwound.
+        EventBus.shared.flushFanout()
+        XCTAssertEqual(
+            clockEntered.wait(timeout: .now() + 2),
+            .success,
+            "the competing edit open must own the store lock before the follow-up"
         )
 
         DispatchQueue.global(qos: .userInitiated).async {
@@ -405,7 +512,7 @@ final class WorkspaceFileServiceTests: XCTestCase {
         _ = try FileEditSessionStore.shared.close(sessionID: sessionID)
     }
 
-    func testEditLifecyclePublishesEveryCorrelatedProducerEvent() throws {
+    func testEditLifecyclePublishesEveryCorrelatedProducerEvent() async throws {
         let file = root.appendingPathComponent("notes.txt")
         try "base".write(to: file, atomically: true, encoding: .utf8)
         let workspaceID = WorkspaceID()
@@ -431,7 +538,7 @@ final class WorkspaceFileServiceTests: XCTestCase {
             replacement: " safe",
             deviceID: "test-device"
         )
-        _ = try FileEditSessionStore.shared.save(sessionID: successfulID)
+        _ = try await FileEditSessionStore.shared.save(sessionID: successfulID)
         _ = try FileEditSessionStore.shared.close(sessionID: successfulID)
 
         let conflicted = try FileEditSessionStore.shared.open(
@@ -450,9 +557,13 @@ final class WorkspaceFileServiceTests: XCTestCase {
             deviceID: nil
         )
         try "external".write(to: file, atomically: true, encoding: .utf8)
-        XCTAssertThrowsError(try FileEditSessionStore.shared.save(sessionID: conflictedID))
+        do {
+            _ = try await FileEditSessionStore.shared.save(sessionID: conflictedID)
+            XCTFail("a disk conflict must fail")
+        } catch {}
         _ = try FileEditSessionStore.shared.discard(sessionID: conflictedID)
         _ = try FileEditSessionStore.shared.close(sessionID: conflictedID)
+        EventBus.shared.flushFanout()
 
         XCTAssertEqual(events.map(\.kind), [
             "files.edit.opened", "files.edit.patch_applied", "files.edit.saved", "files.edit.closed",

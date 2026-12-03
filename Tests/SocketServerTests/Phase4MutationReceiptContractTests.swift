@@ -249,7 +249,7 @@ private final class Phase4ReceiptFakeRouter: FakeRouter, CommandReceiptStateRout
         workspace: WorkspaceID,
         path: String,
         content: String
-    ) throws -> JSONValue {
+    ) async throws -> JSONValue {
         synchronousBatchEffectCallCount += 1
         return .object(["relative_path": .string(path)])
     }
@@ -258,12 +258,12 @@ private final class Phase4ReceiptFakeRouter: FakeRouter, CommandReceiptStateRout
         workspace: WorkspaceID,
         path: String,
         newName: String
-    ) throws -> JSONValue {
+    ) async throws -> JSONValue {
         synchronousBatchEffectCallCount += 1
         return .object(["relative_path": .string(newName)])
     }
 
-    override func fsWorkspaceDelete(workspace: WorkspaceID, paths: [String]) throws -> JSONValue {
+    override func fsWorkspaceDelete(workspace: WorkspaceID, paths: [String]) async throws -> JSONValue {
         synchronousBatchEffectCallCount += 1
         return .object(["deleted": .array(paths.map(JSONValue.string))])
     }
@@ -330,7 +330,7 @@ private final class Phase4ReceiptFakeRouter: FakeRouter, CommandReceiptStateRout
         return result
     }
 
-    override func filesEditSave(sessionID: String) throws -> JSONValue {
+    override func filesEditSave(sessionID: String) async throws -> JSONValue {
         try phase4FileEditResult(sessionID: sessionID, action: "save")
     }
 

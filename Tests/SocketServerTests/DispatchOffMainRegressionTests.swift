@@ -357,6 +357,45 @@ final class DispatchOffMainRegressionTests: XCTestCase {
         XCTAssertEqual(events.value, ["first-start", "first-end", "second"])
     }
 
+    /// WHY: the per-repo tail used to be registered after an async key probe, so
+    /// two requests for one repository could register in probe-completion order
+    /// and run in reverse arrival order (a commit after a later checkout).
+    @MainActor
+    func test_gitMutationKeepsArrivalOrderWhenKeyProbesFinishOutOfOrder() async throws {
+        let router = SlowKeyRouter()
+        let dispatcher = JSONRPCDispatcher(router: router)
+        let firstWorkspace = WorkspaceID()
+        let secondWorkspace = WorkspaceID()
+        router.keys[firstWorkspace] = "repo:/one"
+        router.keys[secondWorkspace] = "repo:/one"
+        router.keyDelays[firstWorkspace] = 150_000_000
+        router.keyDelays[secondWorkspace] = 10_000_000
+        let events = Box<[String]>([])
+
+        let first = Task { @MainActor in
+            try await dispatcher.serializedGitMutation(workspace: firstWorkspace) {
+                events.value.append("first")
+                return JSONRPCResponse(id: nil, result: .string("first"))
+            }
+        }
+        // Let the first request register its arrival before the second arrives.
+        try await Task.sleep(nanoseconds: 10_000_000)
+        let second = Task { @MainActor in
+            try await dispatcher.serializedGitMutation(workspace: secondWorkspace) {
+                events.value.append("second")
+                return JSONRPCResponse(id: nil, result: .string("second"))
+            }
+        }
+        _ = try await first.value
+        _ = try await second.value
+
+        XCTAssertEqual(
+            events.value,
+            ["first", "second"],
+            "a slow key probe on the earlier request must not let a later request run first"
+        )
+    }
+
     /// WHY: Titio's rc_host_batch waits for every inner call. Independent reads
     /// must overlap while mutations stay ordered, and the batch-level Titio
     /// identity proof must not be repeated per item.
@@ -571,6 +610,19 @@ private final class RepoKeyRouter: FakeRouter, GitMutationRepositoryRouting {
 
     func gitMutationRepositoryKey(workspace: WorkspaceID) async -> String {
         keys[workspace] ?? "workspace:\(workspace.value.uuidString)"
+    }
+}
+
+@MainActor
+private final class SlowKeyRouter: FakeRouter, GitMutationRepositoryRouting {
+    var keys: [WorkspaceID: String] = [:]
+    var keyDelays: [WorkspaceID: UInt64] = [:]
+
+    func gitMutationRepositoryKey(workspace: WorkspaceID) async -> String {
+        if let delay = keyDelays[workspace] {
+            try? await Task.sleep(nanoseconds: delay)
+        }
+        return keys[workspace] ?? "workspace:\(workspace.value.uuidString)"
     }
 }
 

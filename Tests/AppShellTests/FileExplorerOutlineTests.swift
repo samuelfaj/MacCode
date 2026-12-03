@@ -89,7 +89,7 @@ final class FileExplorerOutlineTests: XCTestCase {
         XCTAssertTrue(model.expandedPaths.contains("src"), "AppKit expansion must flow into the model")
     }
 
-    func test_createInNestedFolderRenameAndMoveHitDiskAndKeepExpansion() throws {
+    func test_createInNestedFolderRenameAndMoveHitDiskAndKeepExpansion() async throws {
         let model = makeModel()
         defer { model.close() }
         model.loadInitialState()
@@ -98,19 +98,19 @@ final class FileExplorerOutlineTests: XCTestCase {
         defer { window.close() }
 
         let lib = try XCTUnwrap(model.childEntries(for: try XCTUnwrap(model.entries.first { $0.name == "src" })).first { $0.name == "lib" })
-        model.createFile(named: "new.js", in: model.explorerTargetDirectory(for: lib))
+        await model.createFile(named: "new.js", in: model.explorerTargetDirectory(for: lib))
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("src/lib/new.js").path))
         pump()
         XCTAssertTrue(rowNames(outline).contains("new.js"), "new file must appear without collapsing the tree")
         XCTAssertEqual(model.expandedPaths, ["src", "src/lib"])
 
         let created = try XCTUnwrap(model.allKnownEntry(relativePath: "src/lib/new.js"))
-        model.rename(created, to: "renamed.js")
+        await model.rename(created, to: "renamed.js")
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("src/lib/renamed.js").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("src/lib/new.js").path))
 
         let renamed = try XCTUnwrap(model.allKnownEntry(relativePath: "src/lib/renamed.js"))
-        model.moveEntry(renamed, intoDirWithPath: "")
+        await model.moveEntry(renamed, intoDirWithPath: "")
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("renamed.js").path))
         pump()
         XCTAssertTrue(rowNames(outline).contains("renamed.js"))
@@ -304,8 +304,8 @@ private final class ExplorerDiskRouter: FilesSurfaceRouting {
         try service.read(root: root.path, path: path, maxBytes: maxBytes)
     }
 
-    func filesEditSave(sessionID: String) throws -> JSONValue {
-        try FileEditSessionStore.shared.save(sessionID: sessionID)
+    func filesEditSave(sessionID: String) async throws -> JSONValue {
+        try await FileEditSessionStore.shared.save(sessionID: sessionID)
     }
 
     func filesEditDiscard(sessionID: String) throws -> JSONValue {
@@ -323,19 +323,19 @@ private final class ExplorerDiskRouter: FilesSurfaceRouting {
         )
     }
 
-    func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) throws -> JSONValue {
+    func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) async throws -> JSONValue {
         try service.createFile(root: root.path, path: path, content: content)
     }
 
-    func fsWorkspaceCreateDirectory(workspace: WorkspaceID, path: String) throws -> JSONValue {
+    func fsWorkspaceCreateDirectory(workspace: WorkspaceID, path: String) async throws -> JSONValue {
         try service.createDirectory(root: root.path, path: path)
     }
 
-    func fsWorkspaceMoveItem(workspace: WorkspaceID, sourcePath: String, destinationDirectoryPath: String) throws -> JSONValue {
+    func fsWorkspaceMoveItem(workspace: WorkspaceID, sourcePath: String, destinationDirectoryPath: String) async throws -> JSONValue {
         try service.moveItem(root: root.path, sourcePath: sourcePath, destinationDirectoryPath: destinationDirectoryPath)
     }
 
-    func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) throws -> JSONValue {
+    func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) async throws -> JSONValue {
         try service.rename(root: root.path, path: path, newName: newName)
     }
 

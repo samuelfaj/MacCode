@@ -441,9 +441,9 @@ public protocol CommandRouting: AnyObject {
     func fsWorkspaceList(workspace: WorkspaceID, path: String?) throws -> JSONValue
     func fsWorkspaceRead(workspace: WorkspaceID, path: String, maxBytes: Int?) throws -> JSONValue
     func fsWorkspacePreviewURL(workspace: WorkspaceID, path: String) throws -> JSONValue
-    func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) throws -> JSONValue
-    func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) throws -> JSONValue
-    func fsWorkspaceDelete(workspace: WorkspaceID, paths: [String]) throws -> JSONValue
+    func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) async throws -> JSONValue
+    func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) async throws -> JSONValue
+    func fsWorkspaceDelete(workspace: WorkspaceID, paths: [String]) async throws -> JSONValue
     /// Disk I/O must not run on the MainActor dispatcher. Mutating variants keep
     /// the per-workspace order the sync methods had.
     func fsWorkspaceListOffMain(workspace: WorkspaceID, path: String?) async throws -> JSONValue
@@ -458,7 +458,7 @@ public protocol CommandRouting: AnyObject {
     func filesAIComplete(sessionID: String, draftRevision: Int, caretUTF16: Int) async throws -> JSONValue
     func filesEditOpen(surface: SurfaceID, path: String) throws -> JSONValue
     func filesEditApplyPatch(sessionID: String, baseDraftRevision: Int, rangeLocation: Int, rangeLength: Int, replacement: String, deviceID: String?) throws -> JSONValue
-    func filesEditSave(sessionID: String) throws -> JSONValue
+    func filesEditSave(sessionID: String) async throws -> JSONValue
     func filesEditDiscard(sessionID: String) throws -> JSONValue
     func filesEditClose(sessionID: String) throws -> JSONValue
     // manual actions: a bot paused for the user (login, captcha, 2FA, payment, confirm)
@@ -538,9 +538,9 @@ public extension CommandRouting {
     func fsWorkspaceListOffMain(workspace: WorkspaceID, path: String?) async throws -> JSONValue { try fsWorkspaceList(workspace: workspace, path: path) }
     func fsWorkspaceReadOffMain(workspace: WorkspaceID, path: String, maxBytes: Int?) async throws -> JSONValue { try fsWorkspaceRead(workspace: workspace, path: path, maxBytes: maxBytes) }
     func fsWorkspacePreviewURLOffMain(workspace: WorkspaceID, path: String) async throws -> JSONValue { try fsWorkspacePreviewURL(workspace: workspace, path: path) }
-    func fsWorkspaceCreateFileOffMain(workspace: WorkspaceID, path: String, content: String) async throws -> JSONValue { try fsWorkspaceCreateFile(workspace: workspace, path: path, content: content) }
-    func fsWorkspaceRenameOffMain(workspace: WorkspaceID, path: String, newName: String) async throws -> JSONValue { try fsWorkspaceRename(workspace: workspace, path: path, newName: newName) }
-    func fsWorkspaceDeleteOffMain(workspace: WorkspaceID, paths: [String]) async throws -> JSONValue { try fsWorkspaceDelete(workspace: workspace, paths: paths) }
+    func fsWorkspaceCreateFileOffMain(workspace: WorkspaceID, path: String, content: String) async throws -> JSONValue { try await fsWorkspaceCreateFile(workspace: workspace, path: path, content: content) }
+    func fsWorkspaceRenameOffMain(workspace: WorkspaceID, path: String, newName: String) async throws -> JSONValue { try await fsWorkspaceRename(workspace: workspace, path: path, newName: newName) }
+    func fsWorkspaceDeleteOffMain(workspace: WorkspaceID, paths: [String]) async throws -> JSONValue { try await fsWorkspaceDelete(workspace: workspace, paths: paths) }
     func filesOpenTabOffMain(workspace: WorkspaceID, sourceSurface: SurfaceID?, paneID: PaneID?, path: String) async throws -> SurfaceDescriptor {
         try filesOpenTab(workspace: workspace, sourceSurface: sourceSurface, paneID: paneID, path: path)
     }
@@ -1600,9 +1600,16 @@ public final class JSONRPCDispatcher {
     /// workspaces that resolve to different repositories keep independent tails
     /// and one repo's slow push cannot hold another repo's commit.
     private final class GitMutationTail {
-        var task: Task<Void, Never>?
+        var task: Task<JSONRPCResponse, Error>?
     }
     private static var gitMutationTails: [String: GitMutationTail] = [:]
+    /// Last key registration, in arrival order. Resolving the repository key
+    /// probes git off-pool, so the slot cannot be registered in the same turn as
+    /// the request arrives; chaining the registrations keeps two requests for
+    /// one repository linked in arrival order even when the probes finish out of
+    /// order. Each registration starts its own probe before awaiting the chain,
+    /// so different repositories still resolve keys concurrently.
+    private static var gitMutationRegistrationTail: Task<Void, Never>?
 
     /// Repository key: the shared git common dir when the workspace is inside a
     /// checkout, otherwise the workspace id. Two workspaces on the same repo
@@ -1618,20 +1625,31 @@ public final class JSONRPCDispatcher {
         workspace: WorkspaceID,
         _ body: @escaping @MainActor () async throws -> JSONRPCResponse
     ) async throws -> JSONRPCResponse {
-        let key = await gitMutationKey(for: workspace)
-        let previous = Self.gitMutationTails[key]?.task
-        let task = Task { @MainActor in
-            await previous?.value
-            return try await body()
-        }
+        let previousRegistration = Self.gitMutationRegistrationTail
         let slot = GitMutationTail()
-        slot.task = Task { @MainActor in
-            _ = try? await task.value
-            if Self.gitMutationTails[key] === slot {
-                Self.gitMutationTails.removeValue(forKey: key)
+        let registration = Task { @MainActor in
+            async let keyProbe = self.gitMutationKey(for: workspace)
+            await previousRegistration?.value
+            let key = await keyProbe
+            let previous = Self.gitMutationTails[key]?.task
+            let task = Task { @MainActor in
+                _ = try? await previous?.value
+                return try await body()
             }
+            slot.task = task
+            Self.gitMutationTails[key] = slot
+            // Remove the tail even if the caller is cancelled before it resumes.
+            Task { @MainActor in
+                _ = try? await task.value
+                if Self.gitMutationTails[key] === slot {
+                    Self.gitMutationTails.removeValue(forKey: key)
+                }
+            }
+            return (key, task)
         }
-        Self.gitMutationTails[key] = slot
+        // Chain on a Void task so the tail never retains the git response.
+        Self.gitMutationRegistrationTail = Task { @MainActor in _ = await registration.value }
+        let (_, task) = await registration.value
         return try await task.value
     }
 
@@ -3726,8 +3744,10 @@ public final class JSONRPCDispatcher {
                       let path = params["path"]?.stringValue else { throw JSONRPCError.invalidParams }
                 let sourceSurface = params["surface_id"]?.stringValue.flatMap(UUID.init).map(SurfaceID.init)
                 let pid = params["pane_id"]?.stringValue.flatMap(UUID.init).map(PaneID.init)
-                let opened = try await router.filesOpenTabOffMain(workspace: wid, sourceSurface: sourceSurface, paneID: pid, path: path)
-                let surface = try withSuppressedLayoutEvents { opened }
+                // The router already wraps surface creation in
+                // `withSuppressedLayoutEvents`; suppressing the computed value
+                // again would be dead code.
+                let surface = try await router.filesOpenTabOffMain(workspace: wid, sourceSurface: sourceSurface, paneID: pid, path: path)
                 EventBus.shared.publish(kind: .surfaceCreated, payload: .object([
                     "workspace_id": .string(wid.value.uuidString),
                     "surface": encode(surface)
@@ -3775,7 +3795,7 @@ public final class JSONRPCDispatcher {
                 return .init(id: id, result: try router.filesEditApplyPatch(sessionID: sessionID, baseDraftRevision: base, rangeLocation: location, rangeLength: length, replacement: replacement, deviceID: params["device_id"]?.stringValue))
             case "files.edit.save":
                 guard let sessionID = params["session_id"]?.stringValue else { throw JSONRPCError.invalidParams }
-                return .init(id: id, result: try router.filesEditSave(sessionID: sessionID))
+                return .init(id: id, result: try await router.filesEditSave(sessionID: sessionID))
             case "files.edit.discard":
                 guard let sessionID = params["session_id"]?.stringValue else { throw JSONRPCError.invalidParams }
                 return .init(id: id, result: try router.filesEditDiscard(sessionID: sessionID))

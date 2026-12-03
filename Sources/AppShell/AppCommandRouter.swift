@@ -11500,33 +11500,33 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         try WorkspaceFileService().previewURL(root: try workspaceCwd(workspace), path: path)
     }
 
-    public func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) throws -> JSONValue {
-        try withWorkspaceFileMutation(workspace) { root in
-            try WorkspaceFileService().createFile(root: root, path: path, content: content)
+    public func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) async throws -> JSONValue {
+        try await runWorkspaceFileMutation(workspace) { root in
+            Result { try WorkspaceFileService().createFile(root: root, path: path, content: content) }
         }
     }
 
-    public func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) throws -> JSONValue {
-        try withWorkspaceFileMutation(workspace) { root in
-            try WorkspaceFileService().rename(root: root, path: path, newName: newName)
+    public func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) async throws -> JSONValue {
+        try await runWorkspaceFileMutation(workspace) { root in
+            Result { try WorkspaceFileService().rename(root: root, path: path, newName: newName) }
         }
     }
 
-    public func fsWorkspaceDelete(workspace: WorkspaceID, paths: [String]) throws -> JSONValue {
-        try withWorkspaceFileMutation(workspace) { root in
-            try WorkspaceFileService().delete(root: root, paths: paths)
+    public func fsWorkspaceDelete(workspace: WorkspaceID, paths: [String]) async throws -> JSONValue {
+        try await runWorkspaceFileMutation(workspace) { root in
+            Result { try WorkspaceFileService().delete(root: root, paths: paths) }
         }
     }
 
-    public func fsWorkspaceCreateDirectory(workspace: WorkspaceID, path: String) throws -> JSONValue {
-        try withWorkspaceFileMutation(workspace) { root in
-            try WorkspaceFileService().createDirectory(root: root, path: path)
+    public func fsWorkspaceCreateDirectory(workspace: WorkspaceID, path: String) async throws -> JSONValue {
+        try await runWorkspaceFileMutation(workspace) { root in
+            Result { try WorkspaceFileService().createDirectory(root: root, path: path) }
         }
     }
 
-    public func fsWorkspaceMoveItem(workspace: WorkspaceID, sourcePath: String, destinationDirectoryPath: String) throws -> JSONValue {
-        try withWorkspaceFileMutation(workspace) { root in
-            try WorkspaceFileService().moveItem(root: root, sourcePath: sourcePath, destinationDirectoryPath: destinationDirectoryPath)
+    public func fsWorkspaceMoveItem(workspace: WorkspaceID, sourcePath: String, destinationDirectoryPath: String) async throws -> JSONValue {
+        try await runWorkspaceFileMutation(workspace) { root in
+            Result { try WorkspaceFileService().moveItem(root: root, sourcePath: sourcePath, destinationDirectoryPath: destinationDirectoryPath) }
         }
     }
 
@@ -11548,22 +11548,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         return try await ProviderCLIProbe.runOffCooperativePool { body(root) }.get()
     }
 
-    /// Synchronous MainActor mutations take the same per-root gate as the off-main
-    /// RPC variants, so a Mac create/move/rename/delete cannot interleave with an
-    /// in-flight off-main mutation on the same workspace root.
-    private func withWorkspaceFileMutation<T>(
-        _ workspace: WorkspaceID,
-        _ body: (String) throws -> T
-    ) throws -> T {
-        let root = try workspaceFileRoot(workspace)
-        WorkspaceFileMutationGate.shared.acquireBlocking(root)
-        defer { WorkspaceFileMutationGate.shared.release(root) }
-        return try body(root)
-    }
-
     /// Mutations keep the dispatcher's per-workspace ordering through the gate.
-    /// The gate is released on the worker thread: a MainActor UI mutation may be
-    /// blocked in `acquireBlocking`, so the release must not need the MainActor.
+    /// Every caller awaits the gate, so no MainActor thread is ever parked on it.
+    /// The gate is released on the worker thread; release never needs the MainActor.
     private func runWorkspaceFileMutation<T: Sendable>(
         _ workspace: WorkspaceID,
         _ body: @escaping @Sendable (String) -> Result<T, Error>
@@ -11745,8 +11732,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         return result
     }
 
-    public func filesEditSave(sessionID: String) throws -> JSONValue {
-        let result = try FileEditSessionStore.shared.save(sessionID: sessionID)
+    public func filesEditSave(sessionID: String) async throws -> JSONValue {
+        let result = try await FileEditSessionStore.shared.save(sessionID: sessionID)
         if let body = result.objectValue,
            let sid = body["surface_id"]?.stringValue.flatMap(UUID.init).map(SurfaceID.init),
            let path = body["path"]?.stringValue {

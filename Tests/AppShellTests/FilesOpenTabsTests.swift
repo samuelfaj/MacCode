@@ -56,7 +56,7 @@ final class FilesOpenTabsTests: XCTestCase {
             .object(["content": .string(contents[path] ?? "")])
         }
 
-        func filesEditSave(sessionID: String) throws -> JSONValue {
+        func filesEditSave(sessionID: String) async throws -> JSONValue {
             let path = sessionPaths[sessionID] ?? ""
             operations.append("save:\(path)")
             return .object([
@@ -72,22 +72,22 @@ final class FilesOpenTabsTests: XCTestCase {
             .object(["session_id": .string(sessionID), "dirty": .bool(false)])
         }
 
-        func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) throws -> JSONValue {
+        func fsWorkspaceCreateFile(workspace: WorkspaceID, path: String, content: String) async throws -> JSONValue {
             operations.append("create:\(path)")
             contents[path] = content
             return Self.fileEntry(path)
         }
 
-        func fsWorkspaceCreateDirectory(workspace: WorkspaceID, path: String) throws -> JSONValue {
+        func fsWorkspaceCreateDirectory(workspace: WorkspaceID, path: String) async throws -> JSONValue {
             operations.append("create:\(path)")
             return Self.fileEntry(path, isDirectory: true)
         }
 
-        func fsWorkspaceMoveItem(workspace: WorkspaceID, sourcePath: String, destinationDirectoryPath: String) throws -> JSONValue {
+        func fsWorkspaceMoveItem(workspace: WorkspaceID, sourcePath: String, destinationDirectoryPath: String) async throws -> JSONValue {
             .object(["ok": .bool(true)])
         }
 
-        func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) throws -> JSONValue {
+        func fsWorkspaceRename(workspace: WorkspaceID, path: String, newName: String) async throws -> JSONValue {
             let renamedPath = (path as NSString).deletingLastPathComponent.isEmpty
                 ? newName
                 : "\((path as NSString).deletingLastPathComponent)/\(newName)"
@@ -198,14 +198,14 @@ final class FilesOpenTabsTests: XCTestCase {
 
     // MARK: Explorer actions on the shipped model
 
-    func test_createFileCreatesUnderCurrentDirectoryAndOpensIt() {
+    func test_createFileCreatesUnderCurrentDirectoryAndOpensIt() async {
         let router = FakeRouter()
         _ = prepare(router)
         let model = makeModel(router: router)
         defer { model.close() }
         model.loadDirectory("")
 
-        model.createFile(named: " New.swift ")
+        await model.createFile(named: " New.swift ")
 
         XCTAssertTrue(router.operations.contains("create:New.swift"),
             "the explorer New File action must create the trimmed name in the current directory")
@@ -214,14 +214,14 @@ final class FilesOpenTabsTests: XCTestCase {
         XCTAssertEqual(model.selectedPath, "New.swift")
     }
 
-    func test_createFolderCreatesDirectoryWithoutOpeningATab() {
+    func test_createFolderCreatesDirectoryWithoutOpeningATab() async {
         let router = FakeRouter()
         _ = prepare(router)
         let model = makeModel(router: router)
         defer { model.close() }
         model.loadDirectory("")
 
-        model.createFolder(named: "Sources")
+        await model.createFolder(named: "Sources")
 
         XCTAssertTrue(router.operations.contains("create:Sources"),
             "the explorer New Folder action must reach the directory RPC")
@@ -247,7 +247,7 @@ final class FilesOpenTabsTests: XCTestCase {
             "clicking the disclosure again must collapse the folder")
     }
 
-    func test_renameOpenFileUpdatesItsTabAndSelection() {
+    func test_renameOpenFileUpdatesItsTabAndSelection() async {
         let router = FakeRouter()
         let entries = prepare(router)
         let model = makeModel(router: router)
@@ -255,7 +255,7 @@ final class FilesOpenTabsTests: XCTestCase {
         model.loadDirectory("")
         model.select(entries[0])
 
-        model.rename(entries[0], to: "renamed.swift")
+        await model.rename(entries[0], to: "renamed.swift")
 
         XCTAssertTrue(router.operations.contains("rename:a.swift->renamed.swift"))
         XCTAssertEqual(model.openTabs.map(\.relativePath), ["renamed.swift"],
@@ -289,7 +289,7 @@ final class FilesOpenTabsTests: XCTestCase {
             "the explorer Delete action moves the file out of the workspace")
     }
 
-    func test_editingAndSavingTheActiveTabWritesTheNewContentThroughTheSession() {
+    func test_editingAndSavingTheActiveTabWritesTheNewContentThroughTheSession() async {
         let router = FakeRouter()
         let entries = prepare(router)
         let model = makeModel(router: router)
@@ -304,7 +304,7 @@ final class FilesOpenTabsTests: XCTestCase {
             "editing must stream the draft to the open session")
         XCTAssertTrue(model.isDirty)
 
-        model.save()
+        await model.save()
         XCTAssertTrue(router.operations.contains("save:a.swift"),
             "Save must reach the host session for the active file")
         XCTAssertFalse(model.isDirty, "a successful save clears the dirty state")

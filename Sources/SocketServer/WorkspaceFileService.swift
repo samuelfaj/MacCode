@@ -683,28 +683,45 @@ public final class FileEditSessionStore: @unchecked Sendable {
         return .object(payload)
     }
 
-    public func save(sessionID: String) throws -> JSONValue {
+    public func save(sessionID: String) async throws -> JSONValue {
         // The disk read, hash and encode run with the store lock released: holding
         // it made every other edit session wait on disk I/O. The atomic write stays
         // inside the lock and after revalidating the snapshot, so a patch, a
         // competing save or a discard that lands mid-save is rejected before any
         // stale bytes reach the file.
+        //
+        // The root is fixed when the session opens; only the draft state is
+        // mutable. Read the root to pick the gate, then snapshot the draft after
+        // acquiring it so an ungated patch cannot move draftRevision between the
+        // snapshot and the write.
         lock.lock()
-        guard let snapshot = sessions[sessionID] else {
+        guard let root = sessions[sessionID]?.root else {
             lock.unlock()
             throw JSONRPCError(code: -32602, message: "edit session not found", data: .string(sessionID))
         }
-        let saveHook = onSaveDiskWorkForTests
         lock.unlock()
 
         // Disk writes serialize with off-main workspace mutations (rename/delete/
         // create) on the same root, which used to be ordered by the MainActor.
-        // Release before publishing so event delivery never runs under the gate.
-        let mutationKey = (snapshot.root as NSString).standardizingPath
-        WorkspaceFileMutationGate.shared.acquireBlocking(mutationKey)
+        // The gate suspends instead of blocking, so a queued UI mutation cannot
+        // park the MainActor. Release before publishing so event delivery never
+        // runs under the gate.
+        let mutationKey = (root as NSString).standardizingPath
+        await WorkspaceFileMutationGate.shared.acquire(mutationKey)
         let payload: [String: JSONValue]
         do {
+            lock.lock()
+            guard let snapshot = sessions[sessionID] else {
+                lock.unlock()
+                throw JSONRPCError(code: -32602, message: "edit session not found", data: .string(sessionID))
+            }
+            let saveHook = onSaveDiskWorkForTests
+            lock.unlock()
             payload = try performSave(snapshot: snapshot, sessionID: sessionID, saveHook: saveHook)
+        } catch let conflict as DiskChangedConflict {
+            WorkspaceFileMutationGate.shared.release(mutationKey)
+            EventBus.shared.publish(kind: .filesEditConflict, payload: .object(conflict.payload.merging(["reason": .string("disk_changed")]) { _, new in new }))
+            throw JSONRPCError(code: -32013, message: "disk changed", data: .object(conflict.payload))
         } catch {
             WorkspaceFileMutationGate.shared.release(mutationKey)
             throw error
@@ -712,6 +729,13 @@ public final class FileEditSessionStore: @unchecked Sendable {
         WorkspaceFileMutationGate.shared.release(mutationKey)
         EventBus.shared.publish(kind: .filesEditSaved, payload: .object(payload))
         return .object(payload)
+    }
+
+    /// The on-disk hash no longer matches the session base. Carries the payload
+    /// out of `performSave` so `save` can publish the conflict after releasing
+    /// the mutation gate.
+    private struct DiskChangedConflict: Error {
+        let payload: [String: JSONValue]
     }
 
     /// Runs the disk read, validation and atomic write for `save` under the
@@ -724,9 +748,7 @@ public final class FileEditSessionStore: @unchecked Sendable {
         saveHook?()
         let currentData = try readEditableFileData(path: snapshot.path)
         guard hash(currentData) == snapshot.baseHash else {
-            let payload = sessionJSON(snapshot, includeContent: true)
-            EventBus.shared.publish(kind: .filesEditConflict, payload: .object(payload.merging(["reason": .string("disk_changed")]) { _, new in new }))
-            throw JSONRPCError(code: -32013, message: "disk changed", data: .object(payload))
+            throw DiskChangedConflict(payload: sessionJSON(snapshot, includeContent: true))
         }
         let data = encodeText(snapshot.draftText, encoding: snapshot.encoding)
         let writtenHash = hash(data)
@@ -1061,20 +1083,15 @@ private func atomicWrite(_ data: Data, to url: URL) throws {
 /// to be ordered by the MainActor dispatcher; this keeps that order without
 /// keeping disk I/O on the actor. Reads never take the gate.
 ///
-/// Both the off-main RPC path (async `acquire`) and synchronous MainActor UI
-/// mutations (`acquireBlocking`) share one lock, so a Mac create/move/rename/save
-/// cannot interleave with an off-main RPC rename/delete on the same root.
+/// Every producer awaits `acquire`. A synchronous blocker was removed because a
+/// semaphore waiter ahead of a queued continuation parked the only MainActor
+/// thread, and the continuation could then never resume to hand the key back.
 public final class WorkspaceFileMutationGate: @unchecked Sendable {
     public static let shared = WorkspaceFileMutationGate()
 
-    private enum Waiter {
-        case continuation(CheckedContinuation<Void, Never>)
-        case semaphore(DispatchSemaphore)
-    }
-
     private let lock = NSLock()
     private var busy: Set<String> = []
-    private var waiters: [String: [Waiter]] = [:]
+    private var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
 
     public init() {}
 
@@ -1094,25 +1111,10 @@ public final class WorkspaceFileMutationGate: @unchecked Sendable {
                 lock.unlock()
                 continuation.resume()
             } else {
-                waiters[key, default: []].append(.continuation(continuation))
+                waiters[key, default: []].append(continuation)
                 lock.unlock()
             }
         }
-    }
-
-    /// Synchronous acquisition for MainActor UI mutations. Blocks the caller until
-    /// the root is free, then returns ownership of the key to it.
-    public func acquireBlocking(_ key: String) {
-        lock.lock()
-        if !busy.contains(key) {
-            busy.insert(key)
-            lock.unlock()
-            return
-        }
-        let semaphore = DispatchSemaphore(value: 0)
-        waiters[key, default: []].append(.semaphore(semaphore))
-        lock.unlock()
-        semaphore.wait()
     }
 
     public func release(_ key: String) {
@@ -1122,10 +1124,7 @@ public final class WorkspaceFileMutationGate: @unchecked Sendable {
             waiters[key] = queue.isEmpty ? nil : queue
             lock.unlock()
             // Ownership moves to the next waiter; `busy` stays set for this key.
-            switch next {
-            case .continuation(let continuation): continuation.resume()
-            case .semaphore(let semaphore): semaphore.signal()
-            }
+            next.resume()
         } else {
             busy.remove(key)
             lock.unlock()
