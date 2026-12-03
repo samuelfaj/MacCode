@@ -305,11 +305,8 @@ public final class EventBus: @unchecked Sendable {
                 deliver([item])
                 return
             }
-            let bytes: Int
-            switch item {
-            case .event(let event): bytes = EventBus.roughJSONByteCount(event.payload) + 64
-            case .filtered: bytes = MemoryLayout<Int64>.size
-            }
+            var bytes = MemoryLayout<(item: Item, bytes: Int)>.stride
+            if case .event(let event) = item { bytes += EventBus.roughJSONByteCount(event.payload) }
             // The fan-out batch releases its charge when receive returns.
             bus?.adjustFanoutBacklog(batches: 1, bytes: bytes)
             bufferedBytes += bytes
@@ -322,7 +319,7 @@ public final class EventBus: @unchecked Sendable {
             cancelled = true
             bus?.adjustFanoutBacklog(batches: -buffered.count, bytes: -bufferedBytes)
             bufferedBytes = 0
-            buffered.removeAll()
+            buffered = EventReplayRing()
             lock.unlock()
         }
 
@@ -352,7 +349,10 @@ public final class EventBus: @unchecked Sendable {
             deliver(batch)
             bus?.adjustFanoutBacklog(batches: -batch.count, bytes: -bytes)
             return lock.withLock {
-                if buffered.isEmpty { live = !cancelled }
+                if buffered.isEmpty {
+                    buffered = EventReplayRing()
+                    live = !cancelled
+                }
                 return live || cancelled
             }
         }
