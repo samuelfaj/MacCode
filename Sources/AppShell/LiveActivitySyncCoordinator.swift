@@ -392,6 +392,7 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
         bootEpoch: UInt64,
         initialActivityGeneration: UInt64 = 0,
         initialTokenTargets: [PrivatePushTargetRecord] = [],
+        hasLegacyActivityTarget: Bool = false,
         registerToken: @escaping TokenRegistration = { _ in },
         onTokenRegistrationError: @escaping TokenRegistrationError = { _, _ in },
         onDeliveryError: @escaping DeliveryError = { _, _ in },
@@ -680,6 +681,11 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                     if cause == .launchReconciliation {
                         surface = nil
                         lastFinishedStatus = nil
+                        if activityGeneration == 0, knownLanes.isEmpty, !hasLegacyActivityTarget {
+                            // No prior generation or activity target exists to correct.
+                            await publishLifecycle(cause: .changed, now: now)
+                            continue
+                        }
                         activityGeneration &+= 1
                         tokenScopeBinder.recordGeneration(activityGeneration)
                         stateRevision = 0

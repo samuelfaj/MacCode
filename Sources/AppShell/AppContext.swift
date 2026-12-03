@@ -760,6 +760,8 @@ public final class AppContext {
             bootEpoch: liveActivityIdentity.bootEpoch,
             initialActivityGeneration: liveActivityIdentity.activityGeneration,
             initialTokenTargets: try privatePushTargetStore.records(),
+            hasLegacyActivityTarget: liveActivityIdentity.activityGeneration == 0 &&
+                (try? privatePushTargetStore.liveActivityLegacyTargets(hostID: liveActivityIdentity.serverId).isEmpty) != true,
             registerToken: { target in
                 try privatePushTargetStore.upsert(target)
                 try await privateNotificationBridge.registerLiveActivityTokenV2(target)
@@ -771,11 +773,11 @@ public final class AppContext {
                 NSLog("Live Activity durable acceptance failed key=\(delivery.idempotencyKey): \(error)")
             }
         ) { delivery in
+            let targets = try privateNotificationBridge.acceptanceTargets(for: delivery)
             try LiveActivityIdentityStore.persistActivityGeneration(
                 delivery.activityGeneration,
                 settings: settingsRepo
             )
-            let targets = try privateNotificationBridge.acceptanceTargets(for: delivery)
             try liveActivityAcceptanceOutbox.accept(delivery, targets: targets)
         }
         // Re-publish push-to-start tokens to the backend so a post-update Mac can

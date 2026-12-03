@@ -411,6 +411,23 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
                              "event-driven ownership must preserve the active heartbeat cadence")
     }
 
+    func testMacLiveUnpairedFirstBootHasNoTerminalOrRetryWork() async {
+        let recorder = DeliveryRecorder()
+        let ticks = DeliveryAttemptCounter()
+        let sync = LiveActivitySyncCoordinator(serverId: "host", bootEpoch: 1,
+            deliver: { await recorder.append($0) }, heartbeatIntervalNanoseconds: 2_000_000,
+            onHeartbeatTick: { ticks.increment() })
+        sync.submit(active([]), cause: .launchReconciliation)
+        await sync.flush()
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(ticks.count, 0)
+        XCTAssertTrue(recorder.deliveries.isEmpty)
+        sync.submit(active([(UUID().uuidString, UUID().uuidString)]), cause: .started)
+        await sync.flush()
+        XCTAssertEqual(recorder.deliveries.first?.activityGeneration, 1)
+        XCTAssertEqual(recorder.deliveries.first?.event, .start)
+    }
+
     func testLaunchReconciliationEmitsEmptyCorrection() async {
         let recorder = DeliveryRecorder()
         let sync = LiveActivitySyncCoordinator(
