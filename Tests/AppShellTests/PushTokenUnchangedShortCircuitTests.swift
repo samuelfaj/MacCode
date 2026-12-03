@@ -86,6 +86,33 @@ final class PushTokenUnchangedShortCircuitTests: XCTestCase {
 
     // MARK: - A -> B stale rejection
 
+    func testDelayedRegistrationCannotReplaceAcknowledgedTokenInEitherStore() async throws {
+        let (context, _, dispatcher) = try make()
+        for v2 in [false, true] {
+            var current = typedAlert(token: "new")
+            current["device_id"] = .string("phone-\(v2)")
+            current["registration_revision"] = .number(10)
+            if v2 {
+                current["contract_version"] = .number(2)
+                current["capabilities"] = .array([.string("live_activity_v2")])
+            }
+            let first = await send(dispatcher, requestId: "first-\(v2)", current)
+            XCTAssertNil(first.error)
+            current["registration_revision"] = .number(11)
+            let advance = await send(dispatcher, requestId: "advance-\(v2)", current)
+            XCTAssertEqual(advance.result?.objectValue?["registration_revision"], .number(11))
+            current["push_token"] = .string("obsolete")
+            for revision in [10, 11] {
+                current["registration_revision"] = .number(Double(revision))
+                let stale = await send(dispatcher, requestId: "stale-\(revision)-\(v2)", current)
+                XCTAssertNotNil(stale.error)
+                let store = PrivatePushTargetStore(repo: context.settingsRepo)
+                XCTAssertEqual(store.load()?.pushToken, "new")
+                XCTAssertEqual(try store.records().filter { $0.deviceId == "phone-\(v2)" }.map(\.token), ["new"])
+            }
+        }
+    }
+
     func test_rotatedTokenThenOldTokenAgain_eachTakesTheFullPathAndTheLatestWins() async throws {
         let (context, _, dispatcher) = try make()
         let a = typedAlert(token: "apns-A")

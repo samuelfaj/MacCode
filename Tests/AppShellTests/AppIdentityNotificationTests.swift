@@ -599,7 +599,7 @@ final class AppIdentityNotificationTests: XCTestCase {
                 deviceID: "device-1",
                 tokenPurpose: purpose,
                 environment: "sandbox",
-                serverID: "server-1",
+                serverID: ctx.liveActivityHostIdentity.serverId,
                 activityID: activityID,
                 contractVersion: 2,
                 capabilities: ["live_activity_v2"]
@@ -1090,6 +1090,7 @@ final class AppIdentityNotificationTests: XCTestCase {
             capabilities: ["live_activity_v2"]
         )
 
+        try targetStore.upsert(target)
         try await bridge.registerLiveActivityTokenV2(target)
 
         let request = try XCTUnwrap(api.liveActivityV2TokenRegistrations.first)

@@ -71,6 +71,25 @@ final class SilentWakeTrailingCoalesceTests: XCTestCase {
         XCTAssertTrue(api.requests.allSatisfy(\.silent))
     }
 
+    func testDirectBucketKeepsLateThreadWithoutRegressingPrimaryOrCrossingBoot() async throws {
+        let (bridge, api) = try makeBridge()
+        bridge.setConnectionHintSources(hostId: { "mac" })
+        func send(_ seq: String, _ thread: String, boot: String = "1") async {
+            await bridge.deliverSilentCatchUp(hostHint: "agent", force: false,
+                payload: SilentCatchUpV1(sinceSeq: seq, bootEpoch: boot), coalesceClass: .attention,
+                delta: ["thread_id": thread, "seq": seq])
+        }
+        await send("50", "old")
+        await send("51", "old")
+        await send("3", "new", boot: "2")
+        await send("2", "other", boot: "2")
+        UserDefaults.standard.removeObject(forKey: Self.bucketsKey)
+        await send("4", "next", boot: "2")
+        XCTAssertEqual(api.requests.count, 2)
+        XCTAssertEqual(api.requests.last?.data["thread_id"], "next")
+        XCTAssertEqual(api.requests.last?.data[PushConnectionHints.threadSequencesKey], "new=3,other=2")
+    }
+
     // WHY: a wake admitted after the bucket turned is newer than the one
     // waiting, so the waiting one must not follow it as a stale duplicate.
     func testNewerAdmittedWakeReplacesTheWaitingOne() async throws {

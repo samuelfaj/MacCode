@@ -11382,12 +11382,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         var eventPayload: [String: JSONValue] = [
             "id": .string(n.id),
             "notificationId": .string(n.id),
-            "title": .string(title),
             "activityItemId": .string("notification:\(n.id)"),
             "activityDestination": .string("true"),
             "soundEnabled": .bool(SettingsStore(db: ctx.db).load().notificationSoundEnabled)
         ]
-        if let body { eventPayload["body"] = .string(body) }
         // Durable intake owns retries, not presentation. Old phones must keep their local fallback.
         if accepted?.kind == .external, accepted?.state == .pending, accepted?.source.notificationId == n.id {
             let host = ctx.liveActivityHostIdentity
@@ -11467,14 +11465,15 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 pushTokenType: purpose == .alert ? pushTokenType : nil,
                 pairingOwner: JSONRPCDispatcher.pushRegistrationOwner
             )
-            if target.supportsLiveActivityV2 {
-                let bound = try ctx.liveActivitySyncCoordinator.submitTokenRegistration(target)
-                guard purpose != .activityUpdate || bound.ownership != nil else {
-                    throw LiveActivityTokenBindingError.unknownAuthoritativeScope
-                }
-                try store.upsert(bound)
+            func admit(_ bound: PrivatePushTargetRecord) throws {
+                try store.admitRegistration(bound, revision: registrationRevision, hostBoot: ctx.liveActivityHostIdentity.bootEpoch,
+                                            legacyActivityToken: purpose == .alert ? liveActivityToken : nil)
+            }
+            if target.supportsLiveActivityV2, purpose != .alert {
+                let bound = try ctx.liveActivitySyncCoordinator.submitTokenRegistration(target, admit: admit)
                 ownership = bound.ownership
             } else {
+                try admit(target)
                 try store.upsert(target)
             }
         }
@@ -11533,27 +11532,32 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             deviceId: probe.deviceID, serverID: probe.alert?.serverID ?? ctx.liveActivityHostIdentity.serverId,
             pairingOwner: JSONRPCDispatcher.pushRegistrationOwner
         ) else { return false }
-        if let alert = probe.alert {
-            guard let deviceID = probe.deviceID,
-                  let environment = PrivatePushEnvironment(rawValue: alert.environment),
-                  store.containsCurrentRecord(PrivatePushTargetRecord(
-                      deviceId: deviceID,
-                      serverId: alert.serverID,
-                      purpose: .alert,
-                      environment: environment,
-                      token: probe.pushToken,
-                      contractVersion: alert.contractVersion,
-                      capabilities: alert.capabilities,
-                      accountID: PrivateAccountSessionStore(repo: SettingsRepository(db: ctx.readDB)).load()?.user.id,
-                      pushTokenType: probe.pushTokenType, pairingOwner: JSONRPCDispatcher.pushRegistrationOwner
-                  )) else { return false }
-        }
         if let binding = probe.profileBinding {
             guard BotAttentionPushBindingStore(db: ctx.readDB).contains(
                 profileID: binding.profileID,
                 hostID: binding.hostID,
                 deviceID: binding.deviceID
             ) else { return false }
+        }
+        if let alert = probe.alert {
+            guard let deviceID = probe.deviceID,
+                  let environment = PrivatePushEnvironment(rawValue: alert.environment) else { return false }
+            let record = PrivatePushTargetRecord(
+                deviceId: deviceID,
+                serverId: alert.serverID,
+                purpose: .alert,
+                environment: environment,
+                token: probe.pushToken,
+                contractVersion: alert.contractVersion,
+                capabilities: alert.capabilities,
+                accountID: PrivateAccountSessionStore(repo: SettingsRepository(db: ctx.readDB)).load()?.user.id,
+                pushTokenType: probe.pushTokenType, pairingOwner: JSONRPCDispatcher.pushRegistrationOwner
+            )
+            guard store.containsCurrentRecord(record) else { return false }
+            do {
+                try PrivatePushTargetStore(repo: ctx.settingsRepo).admitRegistration(record, revision: probe.registrationRevision,
+                    hostBoot: ctx.liveActivityHostIdentity.bootEpoch, legacyActivityToken: probe.liveActivityToken)
+            } catch { return false }
         }
         return true
     }

@@ -792,10 +792,13 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
     }
 
     @discardableResult
-    public func submitTokenRegistration(_ target: PrivatePushTargetRecord) throws -> PrivatePushTargetRecord {
+    public func submitTokenRegistration(_ target: PrivatePushTargetRecord, admit: (PrivatePushTargetRecord) throws -> Void = { _ in }) throws -> PrivatePushTargetRecord {
+        if target.supportsLiveActivityV2, target.purpose != .alert, target.serverId != serverId {
+            throw LiveActivityTokenBindingError.unknownAuthoritativeScope
+        }
         let bound = try tokenScopeBinder.bind(target)
+        try admit(bound)
         if bound.supportsLiveActivityV2, bound.purpose != .alert {
-            guard bound.serverId == serverId else { throw LiveActivityTokenBindingError.unknownAuthoritativeScope }
             let registered = try prepareRegistration(bound)
             continuation.yield(.registerToken(bound, registered))
         }

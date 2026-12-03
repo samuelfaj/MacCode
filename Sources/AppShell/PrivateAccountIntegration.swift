@@ -1274,6 +1274,40 @@ public final class PrivatePushTargetStore: @unchecked Sendable {
         try Self.lock.withLock { try loadRecordsUnlocked() }
     }
 
+    /// Persist the winning intent before either compatibility store or the token worker can act.
+    func admitRegistration(_ record: PrivatePushTargetRecord, revision: Int?, hostBoot: UInt64, legacyActivityToken: String?) throws {
+        func digest(_ parts: [String]) -> String {
+            AgentMessageTransport.bodySHA256Hex(parts.map { "\($0.utf8.count):\($0)" }.joined())
+        }
+        let lane = digest([record.accountID ?? "", record.pairingOwner ?? "", record.serverId, record.deviceId,
+                           record.environment.rawValue, record.purpose.rawValue, record.activityId ?? ""])
+        let key = "private.push.registration.intent." + lane
+        try Self.lock.withLock {
+            let existing = try repo.get(key)
+            guard revision != nil || existing != nil else { return }
+            let signature = digest([record.token, record.pushTokenType ?? "", legacyActivityToken ?? "",
+                                    record.bootEpoch.map(String.init) ?? "", record.activityGeneration.map(String.init) ?? "",
+                                    record.activitySessionId ?? "", String(record.contractVersion)] + (record.capabilities ?? []).sorted())
+            if let existing {
+                let parts = existing.split(separator: ":")
+                guard parts.count == 3, let epoch = UInt64(parts[0]), let previous = Int(parts[1]), hostBoot >= epoch else {
+                    throw JSONRPCError.invalidParams
+                }
+                if epoch == hostBoot {
+                    guard let revision, revision >= previous else { throw JSONRPCError.invalidParams }
+                    if revision == previous {
+                        guard signature == parts[2] else { throw JSONRPCError.invalidParams }
+                        return
+                    }
+                }
+            }
+            if let revision {
+                guard revision >= 0 else { throw JSONRPCError.invalidParams }
+                try repo.set(key, "\(hostBoot):\(revision):\(signature)")
+            }
+        }
+    }
+
     public func upsert(_ record: PrivatePushTargetRecord) throws {
         try Self.lock.withLock {
             var values = try loadRecordsUnlocked()
@@ -1933,7 +1967,20 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         let hostID: String?
         let hostHint: String
         let payload: SilentCatchUpV1
-        let delta: [String: String]
+        var delta: [String: String]
+        let eventKey: String?
+
+        func merging(_ prior: Self?) -> Self {
+            guard let prior, let hostID, prior.hostID == hostID, prior.session.user.id == session.user.id,
+                  target.hasSameAlertRoute(as: prior.target), let epoch = payload.bootEpoch.flatMap(UInt64.init),
+                  let oldEpoch = prior.payload.bootEpoch.flatMap(UInt64.init) else { return self }
+            guard epoch == oldEpoch else { return epoch > oldEpoch ? self : prior }
+            let incoming = (delta["seq"] ?? payload.sinceSeq).flatMap(UInt64.init) ?? 0
+            let previous = (prior.delta["seq"] ?? prior.payload.sinceSeq).flatMap(UInt64.init) ?? 0
+            var newest = incoming < previous ? prior : self
+            newest.delta = PushConnectionHints.coalescing(incoming < previous ? delta : prior.delta, into: newest.delta)
+            return newest
+        }
     }
     private let trailingWakeLock = NSLock()
     /// Newest refused wake per class; one pending timer per entry.
@@ -1952,7 +1999,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         let timer = UUID()
         let (needsTimer, delayOverride) = trailingWakeLock.withLock { () -> (Bool, TimeInterval?) in
             let existing = trailingWakes[lane]?.0
-            trailingWakes[lane] = (existing ?? timer, wake)
+            trailingWakes[lane] = (existing ?? timer, wake.merging(trailingWakes[lane]?.1))
             return (existing == nil, trailingWakeDelayOverride)
         }
         guard needsTimer else { return }
@@ -1965,7 +2012,9 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
                   let wake = self.trailingWakeLock.withLock({ () -> TrailingSilentWake? in
                       guard self.trailingWakes[lane]?.0 == timer else { return nil }
                       return self.trailingWakes.removeValue(forKey: lane)?.1
-                  }), self.connectionHintLock.withLock({ self.connectionHintSources }).hostId?() == wake.hostID else { return }
+                  }) else { return }
+            let hints = self.connectionHintLock.withLock { self.connectionHintSources }
+            guard hints.hostId?() == wake.hostID, hints.bootEpoch?().map({ $0 == wake.payload.bootEpoch }) ?? true else { return }
             await self.fanoutSilentCatchUp([wake.target],
                 session: wake.session, hostHint: wake.hostHint,
                 force: false,
@@ -2166,24 +2215,29 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
             defaults.set(decision.updatedBuckets, forKey: Self.silentCatchUpBucketsKey)
             return nil
         }
-        let record = SilentWakeOutboxRecord(coalesceClass: coalesceClass, hostHint: hostHint, force: force, payload: contract,
-            idempotencyKey: eventKey ?? "catchup.\(coalesceClass.rawValue).\(UUID().uuidString)", nextAttemptAt: deferred,
-            delta: delta, recipient: recipient)
+        let wake = TrailingSilentWake(session: session, target: target, hostID: host, hostHint: hostHint,
+                                      payload: contract, delta: delta, eventKey: eventKey)
+        func record(for wake: TrailingSilentWake) -> SilentWakeOutboxRecord {
+            SilentWakeOutboxRecord(coalesceClass: coalesceClass, hostHint: wake.hostHint, force: force, payload: wake.payload,
+                idempotencyKey: wake.eventKey ?? "catchup.\(coalesceClass.rawValue).\(UUID().uuidString)", nextAttemptAt: deferred,
+                delta: wake.delta, recipient: recipient)
+        }
         if recipient != nil, ConnectionFeatureFlags.wakeOutboxEnabled {
+            let record = record(for: wake)
             do {
                 try silentWakeOutbox.accept(record)
             } catch { Self.log.error("Silent wake persistence failed: \(String(describing: error), privacy: .public)") }
             return
         }
         if deferred != nil {
-            deferToNextBucket(TrailingSilentWake(session: session, target: target, hostID: host, hostHint: hostHint, payload: contract, delta: delta),
+            deferToNextBucket(wake,
                 coalesceClass: coalesceClass, lane: lane, now: now)
             return
         }
-        trailingWakeLock.withLock { _ = trailingWakes.removeValue(forKey: lane) }
+        let selected = trailingWakeLock.withLock { wake.merging(trailingWakes.removeValue(forKey: lane)?.1) }
         do {
             guard try alertTargets(session).contains(where: { $0.hasSameAlertRoute(as: target) }) else { recordWakeNotSent(reason: "target_changed"); return }
-            try await sendSilentWake(record, session: session, target: target)
+            try await sendSilentWake(record(for: selected), session: session, target: target)
         } catch { Self.log.info("Silent catch-up not delivered: \(String(describing: error), privacy: .public)") }
     }
 
@@ -2288,6 +2342,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
 
         let ack = try await sessionRefresher.perform(session: session) { accessToken in
             try self.requireOwnership(of: .v2(target), by: session)
+            guard self.pushTargetStore.containsCurrentRecord(target) else { throw LiveActivityAcceptanceOutboxError.targetNotOwned }
             return try await self.api.registerLiveActivityTokenV2(
                 accessToken: accessToken,
                 registration: PrivateLiveActivityV2TokenRegistration(

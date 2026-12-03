@@ -1912,6 +1912,7 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         _ = try await bridge.sendLiveActivityAcceptance(
             LiveActivityAcceptanceRecord(delivery: update, target: .v2(v2Target))
         )
+        try targetStore.upsert(ptsTarget)
         try await bridge.registerLiveActivityTokenV2(ptsTarget)
 
         try targetStore.save(

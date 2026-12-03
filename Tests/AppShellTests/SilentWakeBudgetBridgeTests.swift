@@ -620,12 +620,20 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
     func testMacAlertTitioQuestionBindsEveryProfileOnlyToItsOwnPhone() async throws {
         let f = try makeFixture()
         let bindings = BotAttentionPushBindingStore(repo: f.settings)
-        for id in ["device-1", "two", "three"] { try f.bindAlert(id, token: id) }
-        for id in ["device-1", "two"] { try bindings.bind(profileID: "profile-" + id, hostID: "server-1", deviceID: id) }
+        f.targetStore.clear()
+        var deviceIDs: [String] = []
+        for token in ["device-1", "two", "three"] {
+            let code = try f.trust.createPairingCode()
+            let device = try XCTUnwrap(try f.trust.redeemPairingCode(code.code, deviceName: token)?.0)
+            let owner = LocalAuthAdapter.opaqueAuthorizedOwnerFingerprint(stableIdentity: "token:\(device.tokenHash)")
+            try f.bindAlert(device.id, token: token, owner: owner)
+            deviceIDs.append(device.id)
+            if token != "three" { try bindings.bind(profileID: "profile-" + token, hostID: "server-1", deviceID: device.id) }
+        }
         let info = RemoteCodeNotificationContent.titioNoticeUserInfo(botID: "bot", conversationID: "chat", messageID: "message",
             noticeKey: "question", identifier: "question", profileID: nil, hostID: "server-1", includeBotIdWithoutProfile: true, canReply: true)
         let bridge = f.makeBridge()
-        XCTAssertEqual(bridge.alertPushTargetDeviceIDs, ["device-1", "three", "two"])
+        XCTAssertEqual(bridge.alertPushTargetDeviceIDs, deviceIDs.sorted())
         let delivered = await bridge.deliver(.titioNotice(identifier: "question", body: "Question", userInfo: info, canReply: true))
         XCTAssertTrue(delivered)
         let alerts = f.api.requests.filter { !$0.silent }
@@ -751,6 +759,7 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
     // MARK: - Helpers
 
     private struct Fixture {
+        let trust: DeviceTrustRepository
         let settings: SettingsRepository
         let accountStore: PrivateAccountSessionStore
         let targetStore: PrivatePushTargetStore
@@ -795,6 +804,7 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
             deviceId: deviceId
         )
         return Fixture(
+            trust: DeviceTrustRepository(db: db),
             settings: settings,
             accountStore: accountStore,
             targetStore: targetStore,
