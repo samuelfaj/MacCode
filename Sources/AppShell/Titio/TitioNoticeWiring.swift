@@ -653,7 +653,7 @@ extension AppContext {
         let chrome = (try? threadRepo.listChrome(ids: [thread]))?[thread]
         guard let content = RemoteCodeNotificationContent.userActionNeeded(threadId: threadUUID.uuidString,
             workspaceId: chrome?.workspaceId?.value.uuidString, threadTitle: chrome?.title,
-            actionTitle: facts.legacyActionTitle, requestId: requestID,
+            actionTitle: facts.legacyActionTitle, requestId: requestID, runId: runUUID.uuidString, eventSeq: event.seq,
             isNestedWorker: isNestedAgentWorker(runId: run, threadId: thread)) else { return true }
         guard ingestTitioRequest(threadId: thread, runId: run, requestId: requestID,
             facts: facts, chrome: chrome, legacy: content) else { return true }
@@ -695,7 +695,8 @@ extension AppContext {
                     requestId: requestId,
                     workspaceId: chrome?.workspaceId?.value.uuidString,
                     botId: conversation?.botID.value.uuidString.lowercased(),
-                    conversationId: conversation?.id.value.uuidString.lowercased()
+                    conversationId: conversation?.id.value.uuidString.lowercased(),
+                    eventSeq: legacy.userInfo[PrivateNotificationBridge.eventSeqUserInfoKey].flatMap(Int64.init)
                 ),
                 facts: noticeFacts,
                 actions: request.actions(facts: noticeFacts)

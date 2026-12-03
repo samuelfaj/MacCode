@@ -201,6 +201,7 @@ public final class SilentWakeOutboxStore: @unchecked Sendable {
             var records = try loadUnlocked()
             let stamp = now()
             let prior = records.first { $0.laneIdentity == record.laneIdentity }
+            if prior?.recordID == record.recordID { return CompactionReport(droppedRecords: 0) }
             var newest = record
             var delta = record.delta ?? [:]
             if let prior, record.recipient != nil, let oldEpoch = prior.bootEpoch.flatMap(UInt64.init),
@@ -210,8 +211,8 @@ public final class SilentWakeOutboxStore: @unchecked Sendable {
             if let prior, prior.bootEpoch == record.bootEpoch {
                 let sameScope = record.bootEpoch.flatMap(UInt64.init) != nil && record.recipient != nil &&
                     record.recipient == prior.recipient && stamp.timeIntervalSince(prior.enqueuedAt) < limits.recordRetention
-                if let previous = (prior.delta?["seq"] ?? prior.watermark ?? prior.sinceSeq).flatMap(UInt64.init),
-                   let incoming = (record.delta?["seq"] ?? record.watermark ?? record.sinceSeq).flatMap(UInt64.init), incoming < previous {
+                if let previous = (prior.delta?["seq"] ?? prior.sinceSeq ?? prior.watermark).flatMap(UInt64.init),
+                   let incoming = (record.delta?["seq"] ?? record.sinceSeq ?? record.watermark).flatMap(UInt64.init), incoming < previous {
                     guard sameScope else { return CompactionReport(droppedRecords: 0) }
                     newest = prior
                     delta = PushConnectionHints.coalescing(delta, into: prior.delta ?? [:])

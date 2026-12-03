@@ -194,6 +194,7 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
 
         await send(.attention, on: bridge)
         await send(.attention, on: bridge)
+        fixture.targetStore.clear()
         try fixture.targetStore.save(
             pushToken: "apns-token-2",
             pushTokenType: "apns",
@@ -201,6 +202,7 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
             deviceId: "device-2"
         )
         await send(.attention, on: bridge)
+        fixture.targetStore.clear()
         try fixture.targetStore.save(
             pushToken: "apns-token-1",
             pushTokenType: "apns",
@@ -224,6 +226,7 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
         }
         await fixture.api.waitUntilHeld()
 
+        fixture.targetStore.clear()
         try fixture.targetStore.save(
             pushToken: "apns-token-2",
             pushTokenType: "apns",
@@ -465,6 +468,56 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
         XCTAssertEqual(Set(visible.map(\.idempotencyKey)).count, 1)
     }
 
+    func testMacAlertCancelledBatchDoesNotSendAfterRetryBackoff() async throws {
+        let fixture = try makeFixture()
+        try fixture.bindAlert()
+        fixture.api.holdNextVisibleTransientCall()
+        let bridge = fixture.makeBridge()
+        let content = try visibleContent()
+        let delivery = Task { await bridge.deliver(content) }
+        await fixture.api.waitUntilHeld()
+        delivery.cancel()
+        fixture.api.releaseHeld()
+        let accepted = await delivery.value
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(fixture.api.requests.count, 1, "cancellation must not replay the POST or start a fallback")
+    }
+
+    func testMacAlertReregistrationPreservesAuthorizedRetry() async throws {
+        let fixture = try makeFixture()
+        try fixture.bindAlert()
+        fixture.api.holdNextVisibleTransientCall()
+        let bridge = fixture.makeBridge()
+        let content = try visibleContent()
+        let delivery = Task { await bridge.deliver(content) }
+        await fixture.api.waitUntilHeld()
+        try fixture.bindAlert()
+        fixture.api.releaseHeld()
+        let delivered = await delivery.value
+        XCTAssertTrue(delivered)
+        let visible = fixture.api.requests.filter { !$0.silent }
+        XCTAssertEqual(visible.count, 2)
+        XCTAssertEqual(Set(visible.map(\.idempotencyKey)).count, 1)
+    }
+
+    func testMacAlertLegacyRegistrationIsPerDeviceAndTypedRouteWinsOnlyItsDevice() throws {
+        let f = try makeFixture()
+        func save(_ device: String, _ token: String, _ activity: String?) throws {
+            try f.targetStore.save(pushToken: token, pushTokenType: "apns", liveActivityToken: activity, deviceId: device)
+        }
+        try save("device-1", "old", "activity-1")
+        try save("device-2", "two", "activity-2")
+        XCTAssertTrue(f.targetStore.legacyTargetMatches(pushToken: "old", pushTokenType: "apns", liveActivityToken: nil, deviceId: "device-1"))
+        try save("device-1", "one", nil)
+        let legacy = try f.targetStore.alertTargets(accountID: "user-1", hostID: "server-1")
+        XCTAssertEqual(Set(legacy.compactMap(\.liveActivityToken)), ["activity-1", "activity-2"])
+        try f.bindAlert(token: "typed")
+        let mixed = try f.targetStore.alertTargets(accountID: "user-1", hostID: "server-1")
+        XCTAssertEqual(Set(mixed.map(\.pushToken)), ["typed", "two"])
+        try f.targetStore.retireAlert(try XCTUnwrap(mixed.first { $0.deviceId == "device-2" }))
+        XCTAssertEqual(try f.targetStore.alertTargets(accountID: "user-1", hostID: "server-1").map(\.pushToken), ["typed"])
+    }
+
     func testVisibleAlertDoesNotRetryPermanentProviderResult() async throws {
         // WHY: a permanent rejection is the provider's final answer; replaying
         // it only hammers the backend.
@@ -529,6 +582,10 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
         let delivery = Task { await bridge.deliver(content) }
         await fixture.api.waitUntilHeld()
 
+        let deadline = Date().addingTimeInterval(2)
+        while fixture.api.requests.filter({ !$0.silent }).count < 2, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
         let visibleTokens = Set(fixture.api.requests.filter { !$0.silent }.map(\.token))
         XCTAssertEqual(visibleTokens, ["apns-token", "apns-token-2"],
                        "both visible alerts must start while the first wake is still held")
@@ -536,6 +593,74 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
         fixture.api.releaseHeld()
         _ = await delivery.value
         await bridge.silentWakeOutboxForTests.flush()
+    }
+
+    func testMacAlertRequestAndMaterialWakeShareOnlyTheirOwnOccurrence() async throws {
+        for materialFirst in [true, false] {
+            clearCoalesceBuckets()
+            let f = try makeFixture()
+            try f.bindAlert()
+            let alert = try XCTUnwrap(RemoteCodeNotificationContent.userActionNeeded(threadId: "thread", workspaceId: "workspace",
+                threadTitle: nil, actionTitle: "Approve", requestId: "request", eventSeq: 11))
+            func material(_ seq: Int64) async {
+                await f.makeBridge().deliverSilentCatchUp(hostHint: "workspace", force: true,
+                    payload: MaterialWakeCoordinator.makeSilentPayload(eventSeq: seq, reason: "agent.request.opened", bootEpoch: "7", watermark: "42"),
+                    coalesceClass: MaterialWakeTaxonomy.coalesceClass(forEventKind: "agent.request.opened"))
+            }
+            if materialFirst { await material(11) }
+            let delivered = await f.makeBridge().deliver(alert)
+            XCTAssertTrue(delivered)
+            if !materialFirst { await material(11) }
+            await material(12)
+            XCTAssertEqual(f.api.requests.filter { !$0.silent }.map { $0.data["seq"] }, ["11"])
+            XCTAssertEqual(f.api.requests.filter(\.silent).map { $0.data[SilentCatchUpV1.sinceSeqKey] }, ["11", "12"])
+        }
+    }
+
+    func testMacAlertTitioQuestionBindsEveryProfileOnlyToItsOwnPhone() async throws {
+        let f = try makeFixture()
+        let bindings = BotAttentionPushBindingStore(repo: f.settings)
+        for id in ["device-1", "two", "three"] { try f.bindAlert(id, token: id) }
+        for id in ["device-1", "two"] { try bindings.bind(profileID: "profile-" + id, hostID: "server-1", deviceID: id) }
+        let info = RemoteCodeNotificationContent.titioNoticeUserInfo(botID: "bot", conversationID: "chat", messageID: "message",
+            noticeKey: "question", identifier: "question", profileID: nil, hostID: "server-1", includeBotIdWithoutProfile: true, canReply: true)
+        let bridge = f.makeBridge()
+        XCTAssertEqual(bridge.alertPushTargetDeviceIDs, ["device-1", "three", "two"])
+        let delivered = await bridge.deliver(.titioNotice(identifier: "question", body: "Question", userInfo: info, canReply: true))
+        XCTAssertTrue(delivered)
+        let alerts = f.api.requests.filter { !$0.silent }
+        XCTAssertEqual(alerts.count, 3)
+        for alert in alerts {
+            let bound = alert.token != "three"
+            XCTAssertEqual(alert.data["profileId"], bound ? "profile-" + alert.token : nil)
+            XCTAssertEqual(alert.data["botId"], bound ? "bot" : nil)
+            XCTAssertEqual(alert.data["categoryIdentifier"], bound ? RemoteCodeNotificationContent.titioQuestionCategoryIdentifier
+                : RemoteCodeNotificationContent.titioNoticeCategoryIdentifier)
+        }
+    }
+
+    func testMacAlertMaterialAndVisibleFanoutMakeProgressWhilePeerIsHeld() async throws {
+        for visible in [false, true] {
+            ConnectionFeatureFlags.wakeOutboxEnabled = true
+            let f = try makeFixture()
+            try f.bindAlert()
+            try f.bindAlert("device-2", token: "tablet")
+            let bridge = f.makeBridge()
+            if visible { f.api.holdNextVisibleTransientCall() } else { f.api.holdNextSilentCall() }
+            let content = try visibleContent()
+            let task = Task {
+                if visible { _ = await bridge.deliver(content) }
+                else { await send(.attention, on: bridge) }
+            }
+            await f.api.waitUntilHeld()
+            let deadline = Date().addingTimeInterval(2)
+            while Set(f.api.requests.filter { $0.silent != visible }.map(\.token)).count < 2, Date() < deadline {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertEqual(Set(f.api.requests.filter { $0.silent != visible }.map(\.token)), ["apns-token", "tablet"])
+            f.api.releaseHeld()
+            await task.value
+        }
     }
 
     func testAlertDeltaOmitsUnknownEventSeqAndKeepsWatermarkHint() async throws {

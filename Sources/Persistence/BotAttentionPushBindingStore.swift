@@ -66,6 +66,10 @@ public final class BotAttentionPushBindingStore: @unchecked Sendable {
         }
     }
 
+    public func binding(hostID: String, deviceID: String) -> BotAttentionPushBinding? {
+        Self.lock.withLock { loadUnlocked().first { $0.hostID == hostID && $0.deviceID == deviceID } }
+    }
+
     public func unique(hostID: String) -> BotAttentionPushBinding? {
         Self.lock.lock()
         defer { Self.lock.unlock() }

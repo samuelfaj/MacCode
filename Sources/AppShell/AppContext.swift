@@ -1134,12 +1134,13 @@ public final class AppContext {
                     "detail": request.detail.map(JSONValue.string) ?? .null
                 ]
                 if let turnId = request.turnId { requestPayload["turn_id"] = .string(turnId) }
-                EventBus.shared.publish(kind: .agentRequestOpened, payload: .object(requestPayload))
+                let sequence = EventBus.shared.publishReturningSequence(kind: .agentRequestOpened, payload: .object(requestPayload))
                 // Visible push for main-agent approvals only (subagents stay quiet).
                 self.postAgentUserActionPushIfNeeded(
                     threadId: tid,
                     runId: runId,
                     requestId: request.id,
+                    eventSeq: sequence,
                     facts: TitioRequestFacts(
                         kind: .approval,
                         legacyActionTitle: L("Approve: %1$@", PetApprovalActionLabel.label(for: request.kind)),
@@ -1203,7 +1204,7 @@ public final class AppContext {
                     })
                 ]
                 if let turnId = request.turnId { userInputPayload["turn_id"] = .string(turnId) }
-                EventBus.shared.publish(kind: .agentUserInputRequested, payload: .object(userInputPayload))
+                let sequence = EventBus.shared.publishReturningSequence(kind: .agentUserInputRequested, payload: .object(userInputPayload))
                 let singleQuestion = request.questions.count == 1 ? request.questions.first : nil
                 let prompt = request.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? singleQuestion?.prompt : request.prompt
@@ -1213,6 +1214,7 @@ public final class AppContext {
                     threadId: tid,
                     runId: runId,
                     requestId: request.id,
+                    eventSeq: sequence,
                     facts: TitioRequestFacts(
                         kind: .userInput,
                         legacyActionTitle: request.isSecret ? L("Secret input requested") : L("Input requested"),
@@ -1998,6 +2000,7 @@ public final class AppContext {
         threadId: AgentThreadID,
         runId: AgentRunID,
         requestId: String,
+        eventSeq: Int64? = nil,
         facts: TitioRequestFacts
     ) {
         let nested = isNestedAgentWorker(runId: runId, threadId: threadId)
@@ -2017,6 +2020,7 @@ public final class AppContext {
             profileID: profileID,
             hostID: hostID,
             bootEpoch: liveActivityHostIdentity.bootEpoch,
+            eventSeq: eventSeq,
             isNestedWorker: nested
         ) else { return }
         if titioNoticeCenter.isEnabled(notificationSettings),

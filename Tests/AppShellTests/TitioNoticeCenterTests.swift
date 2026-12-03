@@ -557,20 +557,20 @@ final class TitioNoticeCenterTests: XCTestCase {
         XCTAssertEqual(banner.title, "Titio")
         XCTAssertEqual(banner.body, "Pronto! Fiz o deploy.")
         XCTAssertEqual(banner.userInfo["botId"], f.target.botID.value.uuidString.lowercased(), "the Mac banner always routes to the bot")
-        XCTAssertNil(f.recorder.pushes.first?.userInfo["botId"], "no profile binding: iOS must fall back, not get a nil route")
+        XCTAssertEqual(f.recorder.pushes.first?.userInfo["botId"], banner.userInfo["botId"], "the bridge needs the candidate route to bind each recipient")
         XCTAssertEqual(f.recorder.pushes.first?.userInfo["threadId"], f.target.threadID.value.uuidString,
                        "a reply without a unique profile must still open its exact thread")
     }
 
-    func testRemoteQuestionRequiresBoundInboxWhileMacKeepsLocalReply() async throws {
-        XCTAssertNil(TitioNoticePushBinding(profileID: "paired-profile", hostID: " ").routedProfileID)
+    func testRemoteQuestionPassesCandidateToRecipientBindingWhileMacKeepsLocalReply() async throws {
         for profile: String? in [nil, "  ", "paired-profile"] {
             let f = try makeFixture(profileID: profile)
-            f.center.ingest(TitioNoticeFact(key: "thread.T.question.Q", kind: .userInput, source: TitioNoticeSource(threadId: "T", requestId: "Q"),
+            f.center.ingest(TitioNoticeFact(key: "thread.T.question.Q", kind: .userInput, source: TitioNoticeSource(threadId: "T", requestId: "Q", eventSeq: 73),
                 facts: TitioNoticeFacts(title: "Question"), actions: [.replyHere, .openThread], occurredAt: f.scheduler.now))
             await f.center.idle()
             await waitForPushes(f.recorder, count: 1)
-            let expected = profile == "paired-profile" ? RemoteCodeNotificationContent.titioQuestionCategoryIdentifier : RemoteCodeNotificationContent.titioNoticeCategoryIdentifier
+            XCTAssertEqual(f.recorder.pushes.first?.userInfo["eventSeq"], "73")
+            let expected = RemoteCodeNotificationContent.titioQuestionCategoryIdentifier
             XCTAssertEqual(f.recorder.pushes.first?.categoryIdentifier, expected)
             XCTAssertEqual(f.recorder.pushes.first?.userInfo["category"], expected)
             XCTAssertEqual(f.recorder.banners.first?.categoryIdentifier, RemoteCodeNotificationContent.titioQuestionCategoryIdentifier)
@@ -876,6 +876,31 @@ final class TitioNoticeHookTests: XCTestCase {
         XCTAssertEqual(row.actions?.map(\.action), [.openThread, .ack])
         XCTAssertEqual(row.source.activityItemId, "run:\(run.value.uuidString.lowercased())")
         XCTAssertEqual(row.facts.title, "Build")
+    }
+
+    func testApprovalAndInputNoticesKeepTheirOwnPublishedSequence() async throws {
+        let (context, _) = try makeContext()
+        context.titioNoticeCenter.start(subscribeToEvents: false)
+        XCTAssertTrue(context.titioNoticeCenter.isEnabled(SettingsStore(db: context.db).load()))
+        let thread = AgentThread(title: "Review", provider: .distill, model: "m")
+        try context.threadRepo.upsert(thread)
+        let run = AgentRun(threadId: thread.id, provider: .distill, model: "m")
+        try context.runRepo.upsert(run)
+        let since = EventBus.shared.currentSeq
+        context.coordinator.onAssistantEvent?(.requestOpened(AssistantPendingRequest(
+            id: "approval", turnId: "turn", kind: .commandExecution, title: "Review", createdAtMs: 1
+        )), thread.id, run.id)
+        context.coordinator.onAssistantEvent?(.userInputRequested(AssistantUserInputRequest(
+            id: "input", turnId: "turn", prompt: "Continue?", options: [], createdAtMs: 2
+        )), thread.id, run.id)
+        await context.titioNoticeCenter.idle()
+        let events = EventBus.shared.recentEvents(since: since, maxBytes: nil).events
+        for (id, kind) in [("approval", "agent.request.opened"), ("input", "agent.user_input.requested")] {
+            let event = try XCTUnwrap(events.first { $0.kind == kind && $0.payload.objectValue?["request_id"]?.stringValue == id })
+            let key = TitioNoticeIDs.threadAttention(threadId: thread.id.value.uuidString, requestId: id, runId: run.id.value.uuidString)
+            let notice = try XCTUnwrap(TitioNoticeRepository(db: context.db).get(key: key))
+            XCTAssertEqual(notice.source.eventSeq, event.seq, "The alert and the silent wake must describe the same occurrence")
+        }
     }
 
     func test_requestFactsCarryTheRealRequestAndATitioThreadKeepsTheLegacyBanner() async throws {
