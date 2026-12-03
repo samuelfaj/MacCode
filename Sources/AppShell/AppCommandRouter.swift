@@ -11349,12 +11349,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         var eventPayload: [String: JSONValue] = [
             "id": .string(n.id),
             "notificationId": .string(n.id),
-            "title": .string(title),
             "activityItemId": .string("notification:\(n.id)"),
             "activityDestination": .string("true"),
             "soundEnabled": .bool(SettingsStore(db: ctx.db).load().notificationSoundEnabled)
         ]
-        if let body { eventPayload["body"] = .string(body) }
         // Durable intake owns retries, not presentation. Old phones must keep their local fallback.
         if accepted?.kind == .external, accepted?.state == .pending, accepted?.source.notificationId == n.id {
             let host = ctx.liveActivityHostIdentity
