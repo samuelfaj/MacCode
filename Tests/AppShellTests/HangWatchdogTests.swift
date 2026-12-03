@@ -159,6 +159,7 @@ final class HangWatchdogTests: XCTestCase {
             awakeProvider: { .awake },
             onBreach: { breaches.append($0) }
         )
+        let startedAt = Date()
         watchdog.start()
         Thread.sleep(forTimeInterval: 1.2)
         watchdog.stop()
@@ -167,9 +168,9 @@ final class HangWatchdogTests: XCTestCase {
         let first = breaches.all.first
         XCTAssertEqual(first?.kind, .hangLikely)
         XCTAssertGreaterThanOrEqual(first?.gapSeconds ?? 0, 0.5)
-        // First tick sends the ping at ~0.2 s and the tick at ~0.8 s reports
-        // ~0.6 s; counted from start() it would be ~0.8 s.
-        XCTAssertLessThan(first?.gapSeconds ?? 1, 0.75, "gap must be timed from the ping send")
+        // The ping goes out at the first tick, never before start() + 0.2 s.
+        let sinceStart = first.map { $0.at.timeIntervalSince(startedAt) } ?? 0
+        XCTAssertLessThanOrEqual(first?.gapSeconds ?? 1, sinceStart - 0.19, "gap must be timed from the ping send")
     }
 
     /// A hang that ends between two late ticks is still reported, with the time

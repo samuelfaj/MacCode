@@ -237,7 +237,7 @@ public final class HangWatchdog: @unchecked Sendable {
         guard unansweredPing == nil else { return }
         lastPingID &+= 1
         let pingID = lastPingID
-        unansweredPing = (pingID, now, nowUptime)
+        unansweredPing = (pingID, Date(), ProcessInfo.processInfo.systemUptime)
         mainPinger { [weak self] in
             let answered = (pingID, Date(), ProcessInfo.processInfo.systemUptime)
             guard let self else { return }
