@@ -174,6 +174,7 @@ final class DispatchOffMainRegressionTests: XCTestCase {
         let rows = try XCTUnwrap(paired.result?.arrayValue)
         XCTAssertEqual(rows.first?.objectValue?["pong"], .bool(true))
         XCTAssertEqual(rows.last?.objectValue?["status"], .string("committed"))
+        XCTAssertEqual(router.writer.lastStatusOwner, "owner")
         let local = await dispatcher.dispatchLocalIPC(batch)
         XCTAssertEqual(local.result?.arrayValue?.last?.objectValue?["error"]?.objectValue?["code"], .number(-32601))
         XCTAssertEqual(router.writer.statusCallCount, 1)
@@ -489,6 +490,9 @@ private final class OffMainReceiptWriter: CommandReceiptOffMainWriting, @uncheck
     private let lock = NSLock()
     private var storedStatusResult: CommandReceiptStatusResult = .absent
     private var statusCalls = 0
+    private var statusOwner: String?
+
+    var lastStatusOwner: String? { lock.withLock { statusOwner } }
     private var storedReceiptResult: JSONValue?
     private var receiptCalls = 0
 
@@ -542,12 +546,13 @@ private final class OffMainReceiptWriter: CommandReceiptOffMainWriting, @uncheck
         clientRequestId: String,
         ownerFingerprint: String
     ) async throws -> CommandReceiptStatusResult {
-        recordStatusCall()
+        recordStatusCall(ownerFingerprint)
         return statusResult
     }
 
-    private func recordStatusCall() {
+    private func recordStatusCall(_ owner: String) {
         lock.lock()
+        statusOwner = owner
         statusCalls += 1
         lock.unlock()
     }

@@ -6462,19 +6462,20 @@ public final class JSONRPCDispatcher {
         // Name-only + mount-table skip: prefetching resource keys on NFS children
         // (e.g. ~/OrbStack) forces the Network Volumes TCC dialog.
         let listed = try HostSafeDirectoryListing.list(path: path, fileManager: fm)
-        try Task.checkCancellation()
-        let entries = listed.map { entry -> (Bool, String, JSONValue) in
-            (entry.isDirectory, entry.name, .object([
+        let sorted = try listed.sorted { lhs, rhs in
+            try Task.checkCancellation()
+            if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+        let entries: [JSONValue] = try sorted.map { entry in
+            try Task.checkCancellation()
+            return .object([
                 "name": .string(entry.name),
                 "path": .string(entry.path),
                 "type": .string(entry.isDirectory ? "directory" : "file"),
-            ]))
+            ])
         }
-        .sorted { l, r in
-            if l.0 != r.0 { return l.0 && !r.0 }   // directories first
-            return l.1.localizedCaseInsensitiveCompare(r.1) == .orderedAscending
-        }
-        .map { $0.2 }
+        try Task.checkCancellation()
         let parent: JSONValue = path == "/" ? .null
             : .string((path as NSString).deletingLastPathComponent)
         return .object([
