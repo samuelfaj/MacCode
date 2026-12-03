@@ -1464,6 +1464,22 @@ final class Phase4MutationReceiptContractTests: XCTestCase {
         XCTAssertTrue(recorder.events.isEmpty)
     }
 
+    func testGuardedSSHTransferCannotDowngradeToALegacyDestination() throws {
+        for upload in [true, false] {
+            let method = upload ? "ssh.transfer.upload" : "ssh.transfer.download"
+            var params: [String: JSONValue] = ["surface_id": .string(UUID().uuidString),
+                upload ? "local_path" : "remote_path": .string("/source"), "create_only_path_v1": .string("/dest")]
+            XCTAssertNoThrow(try HostMutationContract.preflight(method: method, params: params))
+            for invalid in ["/a/../b", "relative", "/a/", "/", "//"] {
+                var changed = params
+                changed["create_only_path_v1"] = .string(invalid)
+                XCTAssertThrowsError(try HostMutationContract.preflight(method: method, params: changed))
+            }
+            params[upload ? "remote_path" : "local_path"] = .string("/other")
+            XCTAssertThrowsError(try HostMutationContract.preflight(method: method, params: params))
+        }
+    }
+
     func test_preflightAcceptsCanonicalAliasesBranchesAndTypedPushMetadata() throws {
         let uuid = UUID().uuidString
         let cases: [(String, [String: JSONValue])] = [

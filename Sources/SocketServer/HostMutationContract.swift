@@ -265,6 +265,16 @@ public enum HostMutationContract {
         guard methods.contains(method) || managedProviderMutationMethods.contains(method) else {
             throw JSONRPCError.invalidParams
         }
+        if let guarded = params["create_only_path_v1"], method == "ssh.transfer.upload" || method == "ssh.transfer.download" {
+            let upload = method == "ssh.transfer.upload"
+            guard params[upload ? "remote_path" : "local_path"] == nil,
+                  [guarded, params[upload ? "local_path" : "remote_path"]].allSatisfy({ value in
+                      guard let path = value?.stringValue, path.hasPrefix("/"), path.utf8.count < 4096,
+                            !path.utf8.contains(0) else { return false }
+                      return path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+                          .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+                  }) else { throw JSONRPCError.invalidParams }
+        }
         for rule in syntaxRules(for: method) {
             try validate(rule, params: params)
         }
@@ -638,7 +648,8 @@ public enum HostMutationContract {
         case "ssh.disconnect": return [.anyUUID(["surface_id", "id"])]
         case "ssh.host.upsert": return [.anyUUID(["workspace_id", "workspaceId"]), .requiredSSHProfile]
         case "ssh.host.delete": return [.anyUUID(["workspace_id", "workspaceId"]), .uuid("id")]
-        case "ssh.transfer.upload", "ssh.transfer.download": return [.anyUUID(["surface_id", "id"]), .string("local_path"), .string("remote_path")]
+        case "ssh.transfer.upload": return [.anyUUID(["surface_id", "id"]), .string("local_path"), .anyString(["remote_path", "create_only_path_v1"])]
+        case "ssh.transfer.download": return [.anyUUID(["surface_id", "id"]), .string("remote_path"), .anyString(["local_path", "create_only_path_v1"])]
         case "ssh.files.remote.mkdir", "ssh.files.remote.delete": return [.anyUUID(["surface_id", "id"]), .string("path", nonempty: true)]
         case "ssh.files.remote.rename": return [.anyUUID(["surface_id", "id"]), .string("from_path", nonempty: true), .string("to_path", nonempty: true)]
         case "notification.dismiss", "notification.mark_read": return [.string("id")]

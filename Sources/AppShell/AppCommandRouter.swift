@@ -12143,17 +12143,17 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         return lifecycle
     }
 
-    private func finishSSHTransfer(_ lifecycle: SSHTransferLifecycle, exitCode: Int32?) {
+    private func finishSSHTransfer(_ lifecycle: SSHTransferLifecycle, exitCode: Int32?, unconfirmed: Bool = false) {
         let succeeded = exitCode == 0
         let durationMilliseconds = max(0, Int64(Date().timeIntervalSince(lifecycle.startedAt) * 1_000))
-        EventBus.shared.publish(kind: succeeded ? .sshTransferCompleted : .sshTransferFailed, payload: .object([
+        EventBus.shared.publish(kind: unconfirmed ? .sshTransferFinished : succeeded ? .sshTransferCompleted : .sshTransferFailed, payload: .object([
             "workspace_id": .string(lifecycle.workspaceID.value.uuidString),
             "surface_id": .string(lifecycle.surfaceID.value.uuidString),
             "transfer_id": .string(lifecycle.transferID),
             "direction": .string(lifecycle.direction),
             "exit_code": exitCode.map { .number(Double($0)) } ?? .null,
             "duration_ms": .number(Double(durationMilliseconds)),
-            "result": .string(succeeded ? "success" : "failure")
+            "result": .string(unconfirmed ? "unconfirmed" : succeeded ? "success" : "failure")
         ]))
     }
 
@@ -12235,30 +12235,49 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         try await runSSHTransferAsync(surface: surface, upload: false, localPath: localPath, remotePath: remotePath)
     }
 
-    private func runSSHTransferAsync(surface: SurfaceID, upload: Bool, localPath: String, remotePath: String) async throws -> JSONValue {
+    public func sshTransferCreateOnly(surface: SurfaceID, upload: Bool, localPath: String, remotePath: String) async throws -> JSONValue {
+        try await runSSHTransferAsync(surface: surface, upload: upload, localPath: localPath, remotePath: remotePath, createOnly: true)
+    }
+
+    private func runSSHTransferAsync(surface: SurfaceID, upload: Bool, localPath: String, remotePath: String, createOnly: Bool = false) async throws -> JSONValue {
         let kind = upload ? "upload" : "download"
         let lifecycle = try beginSSHTransfer(surface: surface, direction: kind)
         var lease: SystemOutputLease?
         do {
             let (profile, appendOutput) = try sshTransferProfileAndOutput(for: surface)
-            let args = upload
+            let target = SurfaceRegistry.shared.surface(surface)
+            let profileID = target?.descriptor.metadata["ssh_profile_id"]
+            let args = createOnly ? SSHGuardedTransfer.arguments(upload: upload, local: localPath, remote: remotePath, profile: profile) : upload
                 ? SSHCommandBuilder.scpUploadArguments(profile: profile, localPath: localPath, remotePath: remotePath)
                 : SSHCommandBuilder.scpDownloadArguments(profile: profile, remotePath: remotePath, localPath: localPath)
             lease = try await reserveTransferOutputAwaiting(for: surface)
+            try Task.checkCancellation()
+            if createOnly {
+                let current = try sshTransferProfile(for: surface)
+                guard SurfaceRegistry.shared.surface(surface) === target, target?.descriptor.metadata["ssh_profile_id"] == profileID,
+                      current.destination == profile.destination, current.port == profile.port,
+                      current.identityFile == profile.identityFile, current.options == profile.options,
+                      !(target is SSHTransferSurface) || current.id == profile.id else { throw LayoutError.surfaceNotFound }
+            }
             appendOutput(L("\n[ssh %1$@ started]\n", kind))
             let password = profile.password
             let commandRunner = sshCommandRunner
             let result = try await ProviderCLIProbe.runOffCooperativePool {
-                Result { try commandRunner("/usr/bin/scp", args, password) }
+                Result { try commandRunner(createOnly ? "/usr/bin/python3" : "/usr/bin/scp", args, password) }
             }.get()
             let ok = result.exitCode == 0
-            deliverTransferOutput(lease, appendOutput, result.output, L("[ssh %1$@ %2$@]\n", kind, ok ? "completed" : "failed"))
-            finishSSHTransfer(lifecycle, exitCode: result.exitCode)
-            return .object([
-                "ok": .bool(ok),
+            let output = createOnly ? "" : result.output
+            let unconfirmed = createOnly && result.exitCode == 75
+            let status = unconfirmed ? L("Unconfirmed") : ok ? "completed" : "failed"
+            deliverTransferOutput(lease, appendOutput, output, L("[ssh %1$@ %2$@]\n", kind, status))
+            finishSSHTransfer(lifecycle, exitCode: result.exitCode, unconfirmed: unconfirmed)
+            var response: [String: JSONValue] = [
+                "ok": unconfirmed ? .null : .bool(ok),
                 "exit_code": .number(Double(result.exitCode)),
-                "output": .string(result.output)
-            ])
+                "output": .string(output)
+            ]
+            if createOnly { response["destination_policy"] = .string("create_only_v1") }
+            return .object(response)
         } catch {
             lease?.cancel()
             finishSSHTransfer(lifecycle, exitCode: nil)
