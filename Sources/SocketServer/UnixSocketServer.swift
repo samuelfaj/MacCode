@@ -871,10 +871,10 @@ public final class UnixSocketServer: @unchecked Sendable {
     }
 }
 
-/// Coordinates the EventBus UUID with cleanup that can happen while
-/// `subscribe` is still replaying synchronously. Without this handshake a
-/// queue overflow can close the socket before `subscribe` returns, leaving
-/// the UUID orphaned in EventBus.
+/// Coordinates the EventBus UUID with cleanup that can happen while the
+/// `events.stream` install is still subscribing and queuing its replay on the
+/// fan-out lane. Without this handshake a queue overflow can close the socket
+/// before the subscription is recorded, leaving the UUID orphaned in EventBus.
 private final class UnixStreamSubscriptionState: @unchecked Sendable {
     private let lock = NSLock()
     private var subscriptionID: UUID?

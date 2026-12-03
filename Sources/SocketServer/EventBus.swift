@@ -865,21 +865,28 @@ public final class EventBus: @unchecked Sendable {
         )
         guard !events.isEmpty else { return reservation }
 
-        beginFanoutBatch(bytes: byteEstimate)
+        let admitsFanout = asynchronousFanout
+            ? reserveFanoutBatch(bytes: reservation.byteEstimate)
+            : false
         fanoutQueue.async { [self] in
             if let outcome = reservation.waitUntilReady() {
                 if asynchronousFanout {
                     let split = splitByDeliveryLane(outcome.deliveries)
-                    // The commit has landed; in-process subscribers run here,
-                    // before the ticket that awaits this commit resolves.
-                    deliver(split.inline, skipUnsubscribed: true)
-                    deliver(split.queued, skipUnsubscribed: true)
+                    // The commit has landed; in-process subscribers run on the
+                    // delivery lane, before the ticket resolves, so they stay
+                    // serialized with every other inline delivery.
+                    deliveryQueue.sync { deliver(split.inline, skipUnsubscribed: true) }
+                    if admitsFanout {
+                        deliver(split.queued, skipUnsubscribed: true)
+                    }
                 } else {
-                    deliver(outcome.deliveries)
+                    deliveryQueue.sync { deliver(outcome.deliveries) }
                 }
                 outcome.completion?()
             }
-            finishFanoutBatch(bytes: reservation.byteEstimate)
+            if admitsFanout {
+                finishFanoutBatch(bytes: reservation.byteEstimate)
+            }
         }
         return reservation
     }
@@ -1062,26 +1069,20 @@ public final class EventBus: @unchecked Sendable {
             completion?()
             return false
         }
+        let batchBytes = queued.reduce(0) { $0 + $1.bytes }
         let work: () -> Void = { [self] in
-            defer { finishFanoutBatch(bytes: queued.reduce(0) { $0 + $1.bytes }) }
+            defer { finishFanoutBatch(bytes: batchBytes) }
             deliver(queued, skipUnsubscribed: true)
             completion?()
         }
-        let batchBytes = queued.reduce(0) { $0 + $1.bytes }
-        pendingFanoutLock.lock()
-        let wouldExceedBytes = pendingFanoutBytes > 0
-            && pendingFanoutBytes + batchBytes > maxPendingFanoutBytes
-        if wouldExceedBytes {
-            shedFanoutBatches += 1
-            pendingFanoutLock.unlock()
+        guard reserveFanoutBatch(bytes: batchBytes) else {
             // Shed fan-out, not the event: the ring and the event log still
             // hold it, so a reconnect replays it. A slow subscriber must not
-            // pin every submission's payload behind it.
+            // pin every submission's payload behind it. The completion still
+            // resolves so a persisted commit's waiter never hangs.
+            completion?()
             return false
         }
-        pendingFanoutBatches += 1
-        pendingFanoutBytes += batchBytes
-        pendingFanoutLock.unlock()
         fanoutQueue.async(execute: work)
         // The caller waits for the backlog once it is off the delivery lane;
         // waiting here would block the lane a handler may need.
@@ -1129,11 +1130,22 @@ public final class EventBus: @unchecked Sendable {
         }
     }
 
-    private func beginFanoutBatch(bytes: Int) {
+    /// Admits one batch under the byte cap. Returns false when it was shed, so
+    /// publishers and reserved commits share the same bound and a shed batch
+    /// never inflates the backlog counters.
+    private func reserveFanoutBatch(bytes: Int) -> Bool {
         pendingFanoutLock.lock()
+        let wouldExceedBytes = pendingFanoutBytes > 0
+            && pendingFanoutBytes + bytes > maxPendingFanoutBytes
+        if wouldExceedBytes {
+            shedFanoutBatches += 1
+            pendingFanoutLock.unlock()
+            return false
+        }
         pendingFanoutBatches += 1
         pendingFanoutBytes += bytes
         pendingFanoutLock.unlock()
+        return true
     }
 
     private func finishFanoutBatch(bytes: Int) {
@@ -1180,12 +1192,13 @@ public final class EventBus: @unchecked Sendable {
         return subscribers[id] != nil
     }
 
-    /// Drains subscriber callbacks already reserved on the delivery lane. A
-    /// durable replay calls this before going live so a buffered live event
-    /// cannot arrive after the switch and duplicate a replayed one.
+    /// Drains callbacks already queued on the fan-out lane. A durable replay
+    /// calls this before going live so a buffered live event cannot arrive
+    /// after the switch and duplicate a replayed one.
     public func flushFanout() {
         guard asynchronousFanout else { return }
         precondition(DispatchQueue.getSpecific(key: deliveryQueueKey) == nil)
+        if DispatchQueue.getSpecific(key: fanoutQueueKey) != nil { return }
         fanoutQueue.sync {}
     }
 

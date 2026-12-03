@@ -173,6 +173,166 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
         )
     }
 
+    /// WHY: a shed batch still has to resolve the commit that queued it. If it
+    /// does not, `commitPersistedEvents` waits forever and enqueued commit
+    /// tickets never resolve, so the mutation request never replies.
+    func test_shedFanoutBatchStillResolvesTheCommitWaiter() {
+        let bus = EventBus(
+            asynchronousFanout: true,
+            maxPendingFanoutBatches: 100,
+            maxPendingFanoutBytes: 1_024
+        )
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let first = Latch()
+        _ = bus.subscribe(since: 0, asynchronous: true) { _ in
+            guard first.claim() else { return }
+            entered.signal()
+            _ = release.wait(timeout: .now() + 5)
+        }
+
+        bus.publish(kind: .workspaceUpdated, payload: .object(["marker": .string("first")]))
+        XCTAssertEqual(entered.wait(timeout: .now() + 3), .success)
+
+        let finished = DispatchSemaphore(value: 0)
+        let committed = SequenceLog()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let events = (try? bus.commitPersistedEvents { floor in
+                [EventBus.Event(seq: floor + 1, kind: "workspace.updated", payload: .object([
+                    "draft": .string(String(repeating: "x", count: 5_000)),
+                ]), ts: 1)]
+            }) ?? []
+            for event in events { committed.append(event.seq) }
+            finished.signal()
+        }
+        XCTAssertEqual(
+            finished.wait(timeout: .now() + 5),
+            .success,
+            "a shed fan-out batch must still resolve the persisted commit waiter"
+        )
+        release.signal()
+        bus.flushFanout()
+        XCTAssertEqual(committed.all, [2])
+        XCTAssertEqual(bus.shedFanoutBatchesForTesting, 1)
+    }
+
+    /// WHY: a reserved receipt commit is the largest batch the bus queues, so
+    /// it must obey the same byte cap as a publish. Shedding its transport
+    /// fan-out keeps the backlog bounded; the event stays in the ring and the
+    /// ticket still resolves.
+    func test_reservedCommitFanoutObeysTheByteCap() {
+        let bus = EventBus(
+            asynchronousFanout: true,
+            maxPendingFanoutBatches: 100,
+            maxPendingFanoutBytes: 1_024
+        )
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let first = Latch()
+        _ = bus.subscribe(since: 0, asynchronous: true) { _ in
+            guard first.claim() else { return }
+            entered.signal()
+            _ = release.wait(timeout: .now() + 5)
+        }
+
+        bus.publish(kind: .workspaceUpdated, payload: .object(["marker": .string("first")]))
+        XCTAssertEqual(entered.wait(timeout: .now() + 3), .success)
+
+        let intents = [EventBus.MutationEventIntent(
+            kind: .workspaceUpdated,
+            payload: .object(["draft": .string(String(repeating: "x", count: 5_000))]),
+            createdAt: Date(timeIntervalSince1970: 1)
+        )]
+        let ticket = bus.enqueuePersistedCommit(reserving: intents) { floor in
+            intents.enumerated().map { index, intent in
+                EventBus.Event(
+                    seq: floor + Int64(index) + 1,
+                    kind: intent.kind.rawValue,
+                    payload: intent.payload,
+                    ts: 1
+                )
+            }
+        }
+        XCTAssertEqual(
+            bus.shedFanoutBatchesForTesting,
+            1,
+            "the reserved batch is shed under the same byte cap as a publish"
+        )
+        release.signal()
+        bus.flushFanout()
+        let resolved = expectation(description: "reserved commit resolved")
+        let committed = SequenceLog()
+        Task {
+            let events = (try? await ticket.value()) ?? []
+            for event in events { committed.append(event.seq) }
+            resolved.fulfill()
+        }
+        wait(for: [resolved], timeout: 5)
+        XCTAssertEqual(committed.all, [2])
+        XCTAssertEqual(
+            bus.recentEvents(since: 0, maxBytes: nil).events.map(\.seq),
+            [1, 2],
+            "the shed receipt event stays in the replay ring"
+        )
+    }
+
+    /// WHY: a reserved receipt commit used to call in-process subscribers from
+    /// the fan-out lane, so one handler could run on the delivery lane and the
+    /// fan-out lane at once. Inline delivery must stay on the delivery lane.
+    func test_reservedCommitRunsInProcessSubscribersOnTheDeliveryLane() {
+        let bus = EventBus(asynchronousFanout: true)
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let id = bus.subscribe(since: 0) { event in
+            guard event.kind == RemoteCodeEventKind.workspaceUpdated.rawValue else { return }
+            entered.signal()
+            _ = release.wait(timeout: .now() + 5)
+        }
+        defer { bus.unsubscribe(id) }
+
+        let intents = [EventBus.MutationEventIntent(
+            kind: .workspaceUpdated,
+            payload: .object(["name": .string("reserved")]),
+            createdAt: Date(timeIntervalSince1970: 1)
+        )]
+        let ticket = bus.enqueuePersistedCommit(reserving: intents) { floor in
+            intents.enumerated().map { index, intent in
+                EventBus.Event(
+                    seq: floor + Int64(index) + 1,
+                    kind: intent.kind.rawValue,
+                    payload: intent.payload,
+                    ts: 1
+                )
+            }
+        }
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+
+        // The in-process handler occupies the delivery lane, so a publisher must
+        // wait for it instead of running its inline delivery beside it.
+        let published = Flag()
+        DispatchQueue.global(qos: .userInitiated).async {
+            bus.publish(kind: .agentRunCompleted, payload: .object([:]))
+            published.set()
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertFalse(
+            published.isSet,
+            "inline delivery must run on the delivery lane, serialized with publishers"
+        )
+        release.signal()
+        let deadline = Date().addingTimeInterval(5)
+        while !published.isSet, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        XCTAssertTrue(published.isSet, "the publisher resumes once the handler returns")
+        let resolved = expectation(description: "reserved commit resolved")
+        Task {
+            _ = try? await ticket.value()
+            resolved.fulfill()
+        }
+        wait(for: [resolved], timeout: 5)
+    }
+
     /// WHY: the shared bus streams a backlog in slices after `subscribe`
     /// returns, so an interest update that arrives mid-replay must apply to the
     /// slices that have not been mapped yet.
