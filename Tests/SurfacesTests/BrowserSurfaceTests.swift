@@ -158,6 +158,7 @@ final class BrowserSurfaceTests: XCTestCase {
         XCTAssertTrue(announced.contains(first))
         surface.publishNavigationChange(url: url, title: "New title")
         XCTAssertEqual(surface.snapshot()["browser_document_revision"], String(first))
+        try Data("<title>Fixture</title><p>changed at same address</p>".utf8).write(to: url)
         let reload = expectation(description: "Same local document reloaded")
         surface.onBusyStateChanged = { if !$0 { reload.fulfill() } }
         surface.reloadAction()
@@ -165,6 +166,10 @@ final class BrowserSurfaceTests: XCTestCase {
         XCTAssertEqual(surface.currentURL(), url.absoluteString)
         XCTAssertEqual(surface.snapshot()["browser_document_revision"], String(first + 1))
         XCTAssertEqual(announced.last, first + 1)
+        let text: String? = await withCheckedContinuation { continuation in
+            surface.evaluate("document.body.innerText") { value, _ in continuation.resume(returning: value as? String) }
+        }
+        XCTAssertEqual(text?.trimmingCharacters(in: .whitespacesAndNewlines), "changed at same address")
     }
 
     private static func containsButtonTooltip(_ tooltip: String, in view: NSView) -> Bool {
