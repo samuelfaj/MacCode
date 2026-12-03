@@ -263,12 +263,16 @@ public final class EventBus: @unchecked Sendable {
         static let replaySliceSize = 64
 
         private let lock = NSLock()
+        let completion = DispatchGroup()
         private var buffered: [Item] = []
+        private var bufferedBytes = 0
+        private weak var bus: EventBus?
         private var live = false
         private var cancelled = false
         private let deliver: ([Item]) -> Void
 
-        init(handler: @escaping (Event) -> Void, onFilteredEvent: @escaping (Int64) -> Void) {
+        init(bus: EventBus, handler: @escaping (Event) -> Void, onFilteredEvent: @escaping (Int64) -> Void) {
+            self.bus = bus
             deliver = { items in
                 for item in items {
                     switch item {
@@ -283,15 +287,20 @@ public final class EventBus: @unchecked Sendable {
         /// installed subscriber sees while its backlog is still replaying.
         func receive(_ item: Item) {
             lock.lock()
+            guard !cancelled else { lock.unlock(); return }
             if live {
                 lock.unlock()
                 deliver([item])
                 return
             }
-            guard !cancelled else {
-                lock.unlock()
-                return
+            let bytes: Int
+            switch item {
+            case .event(let event): bytes = EventBus.roughJSONByteCount(event.payload) + 64
+            case .filtered: bytes = MemoryLayout<Int64>.size
             }
+            // The fan-out batch releases its charge when receive returns.
+            bus?.adjustFanoutBacklog(batches: 1, bytes: bytes)
+            bufferedBytes += bytes
             buffered.append(item)
             lock.unlock()
         }
@@ -299,6 +308,8 @@ public final class EventBus: @unchecked Sendable {
         func cancel() {
             lock.lock()
             cancelled = true
+            bus?.adjustFanoutBacklog(batches: -buffered.count, bytes: -bufferedBytes)
+            bufferedBytes = 0
             buffered.removeAll()
             lock.unlock()
         }
@@ -330,10 +341,12 @@ public final class EventBus: @unchecked Sendable {
                     lock.unlock()
                     return
                 }
-                let batch = buffered
+                let batch = buffered, bytes = bufferedBytes
                 buffered.removeAll()
+                bufferedBytes = 0
                 lock.unlock()
                 deliver(batch)
+                bus?.adjustFanoutBacklog(batches: -batch.count, bytes: -bytes)
             }
         }
     }
@@ -1149,9 +1162,13 @@ public final class EventBus: @unchecked Sendable {
     }
 
     private func finishFanoutBatch(bytes: Int) {
+        adjustFanoutBacklog(batches: -1, bytes: -bytes)
+    }
+
+    private func adjustFanoutBacklog(batches: Int, bytes: Int) {
         pendingFanoutLock.lock()
-        pendingFanoutBatches = max(0, pendingFanoutBatches - 1)
-        pendingFanoutBytes = max(0, pendingFanoutBytes - bytes)
+        pendingFanoutBatches += batches
+        pendingFanoutBytes += bytes
         pendingFanoutLock.unlock()
     }
 
@@ -1199,7 +1216,9 @@ public final class EventBus: @unchecked Sendable {
         guard asynchronousFanout else { return }
         precondition(DispatchQueue.getSpecific(key: deliveryQueueKey) == nil)
         if DispatchQueue.getSpecific(key: fanoutQueueKey) != nil { return }
+        let replays = lock.withLock { replayGates.values.map(\.completion) }
         fanoutQueue.sync {}
+        for replay in replays { replay.wait() }
     }
 
     /// Waits for queued fan-out work with a deadline. A stuck subscriber must
@@ -1210,10 +1229,12 @@ public final class EventBus: @unchecked Sendable {
         guard timeout > 0 else { return false }
         precondition(DispatchQueue.getSpecific(key: deliveryQueueKey) == nil)
         if DispatchQueue.getSpecific(key: fanoutQueueKey) != nil { return true }
+        let deadline = DispatchTime.now() + timeout
+        let replays = lock.withLock { replayGates.values.map(\.completion) }
         let group = DispatchGroup()
         group.enter()
         fanoutQueue.async { group.leave() }
-        return group.wait(timeout: .now() + timeout) == .success
+        return ([group] + replays).allSatisfy { $0.wait(timeout: deadline) == .success }
     }
 
     @discardableResult
@@ -1482,7 +1503,7 @@ public final class EventBus: @unchecked Sendable {
         // empty backlog.
         if asynchronousFanout, asynchronous, (replayExpired || !backlog.isEmpty) {
             let replayGate = SubscriptionReplayGate(
-                handler: handler,
+                bus: self, handler: handler,
                 onFilteredEvent: onFilteredEvent
             )
             gate = replayGate
@@ -1538,36 +1559,26 @@ public final class EventBus: @unchecked Sendable {
             return
         }
         onReplayExpired?()
-        let backlog = install.backlog
-        var start = backlog.startIndex
-        while start < backlog.endIndex {
-            let end = backlog.index(
-                start,
-                offsetBy: SubscriptionReplayGate.replaySliceSize,
-                limitedBy: backlog.endIndex
-            ) ?? backlog.endIndex
-            let slice = backlog[start..<end]
-            start = end
-            fanoutQueue.async { [self] in
-                // Resolve the filter per slice: an interest update can arrive
-                // while the backlog is still replaying, and it must apply to
-                // the slices that have not been mapped yet.
-                let sliceFilter = currentSubscriberFilter(install.id) ?? filter
-                var items: [SubscriptionReplayGate.Item] = []
-                items.reserveCapacity(slice.count)
-                for event in slice {
-                    guard let mapped = sliceFilter.map(event) else {
-                        items.append(.filtered(event.seq))
-                        continue
-                    }
-                    items.append(.event(mapped))
+        gate.completion.enter()
+        enqueueReplaySlice(install, gate: gate, start: install.backlog.startIndex)
+    }
+
+    private func enqueueReplaySlice(_ install: SubscriptionInstall, gate: SubscriptionReplayGate, start: Int) {
+        fanoutQueue.async { [self] in
+            let end = min(start + SubscriptionReplayGate.replaySliceSize, install.backlog.endIndex)
+            if let filter = currentSubscriberFilter(install.id) {
+                let items: [SubscriptionReplayGate.Item] = install.backlog[start..<end].map { event in
+                    filter.map(event).map(SubscriptionReplayGate.Item.event) ?? .filtered(event.seq)
                 }
                 gate.deliverReplaySlice(items)
+                if end < install.backlog.endIndex {
+                    enqueueReplaySlice(install, gate: gate, start: end)
+                    return
+                }
             }
-        }
-        fanoutQueue.async { [weak self] in
             gate.finishReplay()
-            self?.releaseReplayGate(install.id, gate)
+            releaseReplayGate(install.id, gate)
+            gate.completion.leave()
         }
     }
 

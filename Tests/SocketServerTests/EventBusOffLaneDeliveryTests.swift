@@ -357,7 +357,7 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
             }
         }
         XCTAssertEqual(entered.wait(timeout: .now() + 3), .success)
-        // The fan-out lane is blocked inside the first slice; the rest are queued.
+        // The fan-out lane is blocked inside the first slice; later slices have not started.
         bus.updateSubscriberFilter(id, filter: .cellularSafe(interestThreadIds: ["wanted"]))
         release.signal()
         bus.flushFanout()
@@ -375,6 +375,50 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
             remaining.allSatisfy { ($0 - 1) % 2 == 0 },
             "slices mapped after the interest update must drop the other thread's deltas"
         )
+    }
+
+    func test_dec03OtherSubscriberGetsLiveEventBetweenReplaySlices() {
+        let bus = EventBus(recentLimit: 256, asynchronousFanout: true)
+        for _ in 1...192 { bus.publish(kind: .workspaceUpdated, payload: .object([:])) }
+        let replay = SequenceLog(), liveAt = SequenceLog()
+        let started = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+        _ = bus.subscribe(since: 192, asynchronous: true) { _ in liveAt.append(Int64(replay.all.count)) }
+        _ = bus.subscribeDetectingReplayExpiry(since: 0, asynchronous: true, onReplayExpired: { _ in
+            XCTFail("retained backlog must not expire")
+        }) { event in
+            replay.append(event.seq)
+            if event.seq == 1 { started.signal(); _ = resume.wait(timeout: .now() + 5) }
+        }
+        XCTAssertEqual(started.wait(timeout: .now() + 3), .success)
+        bus.publish(kind: .workspaceUpdated, payload: .object([:]))
+        resume.signal()
+        XCTAssertTrue(bus.flushFanout(timeout: 5))
+        XCTAssertEqual(liveAt.all, [64])
+        XCTAssertEqual(replay.all, (1...193).map(Int64.init))
+    }
+
+    func test_dec03UnsubscribeReleasesInterleavedReplayPressure() {
+        let bus = EventBus(recentLimit: 256, asynchronousFanout: true, maxPendingFanoutBytes: 256)
+        for _ in 1...192 { bus.publish(kind: .workspaceUpdated, payload: .object([:])) }
+        let started = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+        let seen = SequenceLog()
+        _ = bus.subscribe(since: 192, asynchronous: true) { seen.append($0.seq) }
+        let replay = bus.subscribe(since: 0, asynchronous: true) { event in
+            if event.seq == 1 || event.seq == 65 {
+                started.signal(); _ = resume.wait(timeout: .now() + 5)
+            }
+        }
+        XCTAssertEqual(started.wait(timeout: .now() + 3), .success)
+        let payload = JSONValue.object(["v": .string(String(repeating: "x", count: 256))])
+        bus.publish(kind: .workspaceUpdated, payload: payload)
+        resume.signal()
+        XCTAssertEqual(started.wait(timeout: .now() + 3), .success)
+        bus.publish(kind: .workspaceUpdated, payload: payload)
+        bus.unsubscribe(replay)
+        bus.publish(kind: .workspaceUpdated, payload: payload)
+        resume.signal()
+        XCTAssertTrue(bus.flushFanout(timeout: 5))
+        XCTAssertEqual(seen.all, [193, 195], "only the batch over the live hold's byte budget was shed")
     }
 
     func test_slowSubscriberDoesNotDelayPublisher() {
