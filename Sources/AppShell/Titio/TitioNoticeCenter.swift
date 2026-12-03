@@ -2584,6 +2584,7 @@ public actor TitioNoticeCenter {
             keys["threadId"] = record.source.threadId
             keys["runId"] = record.source.runId
             keys["finalMessageId"] = record.source.finalMessageId
+            keys["eventSeq"] = record.source.eventSeq.map(String.init)
         }
         keys["workspaceId"] = record.source.workspaceId
         keys["activityItemId"] = record.source.activityItemId

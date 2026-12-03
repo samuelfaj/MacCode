@@ -566,10 +566,11 @@ final class TitioNoticeCenterTests: XCTestCase {
         XCTAssertNil(TitioNoticePushBinding(profileID: "paired-profile", hostID: " ").routedProfileID)
         for profile: String? in [nil, "  ", "paired-profile"] {
             let f = try makeFixture(profileID: profile)
-            f.center.ingest(TitioNoticeFact(key: "thread.T.question.Q", kind: .userInput, source: TitioNoticeSource(threadId: "T", requestId: "Q"),
+            f.center.ingest(TitioNoticeFact(key: "thread.T.question.Q", kind: .userInput, source: TitioNoticeSource(threadId: "T", requestId: "Q", eventSeq: 73),
                 facts: TitioNoticeFacts(title: "Question"), actions: [.replyHere, .openThread], occurredAt: f.scheduler.now))
             await f.center.idle()
             await waitForPushes(f.recorder, count: 1)
+            XCTAssertEqual(f.recorder.pushes.first?.userInfo["eventSeq"], "73")
             let expected = RemoteCodeNotificationContent.titioQuestionCategoryIdentifier
             XCTAssertEqual(f.recorder.pushes.first?.categoryIdentifier, expected)
             XCTAssertEqual(f.recorder.pushes.first?.userInfo["category"], expected)

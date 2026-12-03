@@ -1608,8 +1608,9 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
     /// Stored budget value, retaining every push-target device's delivered wakes.
     private struct SilentWakeBudgetState: Codable {
         var devices: [String: [TimeInterval]]
+        var eventReceipts: [String: TimeInterval] = [:]
 
-        private enum CodingKeys: String, CodingKey { case devices, device, sent }
+        private enum CodingKeys: String, CodingKey { case devices, device, sent, eventReceipts }
 
         init(devices: [String: [TimeInterval]]) {
             self.devices = devices
@@ -1617,6 +1618,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
+            eventReceipts = try container.decodeIfPresent([String: TimeInterval].self, forKey: .eventReceipts) ?? [:]
             if let devices = try container.decodeIfPresent([String: [TimeInterval]].self, forKey: .devices) {
                 self.devices = devices
             } else {
@@ -1629,6 +1631,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(devices, forKey: .devices)
+            if !eventReceipts.isEmpty { try container.encode(eventReceipts, forKey: .eventReceipts) }
         }
     }
 
@@ -1800,6 +1803,8 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
             seq: content.userInfo[Self.eventSeqUserInfoKey]
         )
         let deliveryData = await withConnectionHints(alertData.merging(delta) { current, _ in current })
+        let wakeClass: MaterialWakeCoalesceClass = delta["seq"] != nil && delta["state"] == "attention" ? .attention : .other
+        let wakePayload = SilentCatchUpV1(sinceSeq: delta["seq"], bootEpoch: deliveryData[SilentCatchUpV1.bootEpochKey], reason: "catch_up")
         let receipts = await alertFanout.deliver(targets) { [self] target in
             let targetData = alertDataForTarget(deliveryData, target: target)
             let scope = target.recipient?.lanePrefix ?? target.alertLane
@@ -1814,10 +1819,8 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
             } catch {
                 Self.log.error("Private push delivery failed: \(String(describing: error), privacy: .public)")
             }
-            await deliverSilentCatchUp(session: session, target: target,
-                hostHint: content.userInfo["workspaceId"] ?? content.identifier, force: !delivered,
-                payload: SilentCatchUpV1(reason: "catch_up"), coalesceClass: .other, delta: delta,
-                waitForDrain: false)
+            await fanoutSilentCatchUp([target], session: session, hostHint: content.userInfo["workspaceId"] ?? content.identifier,
+                force: !delivered, payload: wakePayload, coalesceClass: wakeClass, delta: delta)
             return delivered
         }
         if targets.contains(where: { $0.recipient != nil }), ConnectionFeatureFlags.wakeOutboxEnabled { await silentWakeOutbox.flush() }
@@ -1934,8 +1937,8 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
                       guard self.trailingWakes[lane]?.0 == timer else { return nil }
                       return self.trailingWakes.removeValue(forKey: lane)?.1
                   }), self.connectionHintLock.withLock({ self.connectionHintSources }).hostId?() == wake.hostID else { return }
-            await self.deliverSilentCatchUp(
-                session: wake.session, target: wake.target, hostHint: wake.hostHint,
+            await self.fanoutSilentCatchUp([wake.target],
+                session: wake.session, hostHint: wake.hostHint,
                 force: false,
                 payload: wake.payload,
                 coalesceClass: coalesceClass,
@@ -1989,12 +1992,21 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         return deviceId
     }
 
+    private var unwrittenEventReceipts: [String: TimeInterval] = [:]
+
+    private func alreadyDelivered(_ eventKey: String) throws -> Bool {
+        try silentWakeBudgetLock.withLock {
+            let stamp = try unwrittenEventReceipts[eventKey] ?? storedSilentWakeBudget().eventReceipts[eventKey]
+            return stamp.map { Date().timeIntervalSince1970 - $0 < SilentWakeDeliveryPolicy.pendingRecordRetention } ?? false
+        }
+    }
+
     private var unwrittenWakeTimes: [String: [TimeInterval]] = [:]
 
     /// Call with silentWakeBudgetLock held. An unreadable history never grants extra slots.
-    private func storedSilentWakeBudgetDevices() throws -> [String: [TimeInterval]] {
-        guard let json = try settings.get(Self.silentWakeBudgetKey), !json.isEmpty else { return [:] }
-        return try JSONDecoder().decode(SilentWakeBudgetState.self, from: Data(json.utf8)).devices
+    private func storedSilentWakeBudget() throws -> SilentWakeBudgetState {
+        guard let json = try settings.get(Self.silentWakeBudgetKey), !json.isEmpty else { return SilentWakeBudgetState(devices: [:]) }
+        return try JSONDecoder().decode(SilentWakeBudgetState.self, from: Data(json.utf8))
     }
 
     /// Reserve one slot or return its next eligible deadline.
@@ -2002,7 +2014,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
     private func reserveSilentWake(_ coalesceClass: MaterialWakeCoalesceClass, device: String) throws -> Date? {
         try silentWakeBudgetLock.withLock {
             let now = Date()
-            let history = try storedSilentWakeBudgetDevices()[device] ?? []
+            let history = try storedSilentWakeBudget().devices[device] ?? []
             let sent = MaterialWakeBudget.sentInWindow(history + (unwrittenWakeTimes[device] ?? []), now: now).sorted()
             let used = sent.count + (silentWakesInFlight[device] ?? 0)
             guard MaterialWakeBudget.admits(coalesceClass, used: used) else {
@@ -2017,7 +2029,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
     }
 
     /// F5: one exit of an admitted silent send. Only a delivered one costs a slot.
-    private func settleSilentWake(delivered: Bool, device: String) {
+    private func settleSilentWake(delivered: Bool, device: String, eventKey: String?) {
         silentWakeBudgetLock.withLock {
             let remaining = max(0, (silentWakesInFlight[device] ?? 0) - 1)
             if remaining == 0 { silentWakesInFlight.removeValue(forKey: device) }
@@ -2025,13 +2037,20 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
             guard delivered else { return }
             let deliveredAt = Date()
             unwrittenWakeTimes[device, default: []].append(deliveredAt.timeIntervalSince1970)
+            if let eventKey { unwrittenEventReceipts[eventKey] = deliveredAt.timeIntervalSince1970 }
             do {
-                var devices = try storedSilentWakeBudgetDevices()
+                var state = try storedSilentWakeBudget()
+                var devices = state.devices
                 for (id, times) in unwrittenWakeTimes { devices[id, default: []].append(contentsOf: times) }
                 devices = devices.mapValues { MaterialWakeBudget.sentInWindow($0, now: deliveredAt) }.filter { !$0.value.isEmpty }
-                let data = try JSONEncoder().encode(SilentWakeBudgetState(devices: devices))
+                state.devices = devices
+                state.eventReceipts.merge(unwrittenEventReceipts) { _, recent in recent }
+                let cutoff = deliveredAt.timeIntervalSince1970 - SilentWakeDeliveryPolicy.pendingRecordRetention
+                state.eventReceipts = state.eventReceipts.filter { $0.value > cutoff }
+                let data = try JSONEncoder().encode(state)
                 try settings.set(Self.silentWakeBudgetKey, String(decoding: data, as: UTF8.self))
                 unwrittenWakeTimes.removeAll()
+                unwrittenEventReceipts.removeAll()
             } catch {
                 Self.log.error("silent_wake budget_write_failed: \(String(describing: error), privacy: .public)")
             }
@@ -2061,26 +2080,33 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         do {
             let targets = try alertTargets(session)
             guard !targets.isEmpty else { recordWakeNotSent(reason: "no_push_target"); return }
-            let durable = ConnectionFeatureFlags.wakeOutboxEnabled
-            let scoped = targets.filter { durable && $0.recipient != nil }
-            for target in scoped {
-                await deliverSilentCatchUp(session: session, target: target, hostHint: hostHint, force: force,
-                    payload: payload, coalesceClass: coalesceClass, delta: delta, waitForDrain: false)
-            }
-            let direct = targets.filter { !durable || $0.recipient == nil }
-            if !direct.isEmpty {
-                _ = await directWakeFanout.deliver(direct) { [self] target in
-                    await deliverSilentCatchUp(session: session, target: target, hostHint: hostHint, force: force,
-                        payload: payload, coalesceClass: coalesceClass, delta: delta, waitForDrain: false)
-                }
-            }
-            if !scoped.isEmpty { await silentWakeOutbox.flush() }
+            await fanoutSilentCatchUp(targets, session: session, hostHint: hostHint, force: force,
+                payload: payload, coalesceClass: coalesceClass, delta: delta)
+            if targets.contains(where: { $0.recipient != nil }), ConnectionFeatureFlags.wakeOutboxEnabled { await silentWakeOutbox.flush() }
         } catch { recordWakeNotSent(reason: "target_read_failed") }
+    }
+
+    private func fanoutSilentCatchUp(_ targets: [PrivatePushTarget], session: PrivateAccountSession,
+                                     hostHint: String, force: Bool, payload: SilentCatchUpV1,
+                                     coalesceClass: MaterialWakeCoalesceClass, delta: [String: String]) async {
+        let durable = ConnectionFeatureFlags.wakeOutboxEnabled
+        let scoped = targets.filter { durable && $0.recipient != nil }
+        for target in scoped {
+            await deliverSilentCatchUp(session: session, target: target, hostHint: hostHint, force: force,
+                payload: payload, coalesceClass: coalesceClass, delta: delta)
+        }
+        let direct = targets.filter { !durable || $0.recipient == nil }
+        if !direct.isEmpty {
+            _ = await directWakeFanout.deliver(direct) { [self] target in
+                await deliverSilentCatchUp(session: session, target: target, hostHint: hostHint, force: force,
+                    payload: payload, coalesceClass: coalesceClass, delta: delta)
+            }
+        }
     }
 
     private func deliverSilentCatchUp(session: PrivateAccountSession, target: PrivatePushTarget, hostHint: String,
                                       force: Bool, payload: SilentCatchUpV1, coalesceClass: MaterialWakeCoalesceClass,
-                                      delta: [String: String], waitForDrain: Bool = true) async {
+                                      delta: [String: String]) async {
         let now = Date()
         let recipient = target.recipient
         let sources = connectionHintLock.withLock { connectionHintSources }
@@ -2090,6 +2116,14 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         let lane = scope + "|" + coalesceClass.rawValue
         let contract = SilentCatchUpV1(watermark: payload.watermark ?? sources.watermark?(), sinceSeq: payload.sinceSeq,
             bootEpoch: payload.bootEpoch ?? sources.bootEpoch?(), reason: payload.reason)
+        // Only an originating sequence identifies an occurrence; the watermark can describe unrelated work.
+        let eventKey: String?
+        if let seq = contract.sinceSeq.flatMap(UInt64.init), let epoch = contract.bootEpoch.flatMap(UInt64.init), let host {
+            let route = recipient?.lanePrefix ?? [session.user.id, host, target.alertLane, target.pairingOwner ?? "", target.pushTokenType]
+                .map { "\($0.utf8.count):\($0)" }.joined(separator: "|")
+            eventKey = "catchup.\(coalesceClass.rawValue).event." + AgentMessageTransport.bodySHA256Hex("\(route)|\(epoch)|\(seq)")
+        } else { eventKey = nil }
+        if let eventKey, (try? alreadyDelivered(eventKey)) == true { return }
         let bucket = Int(now.timeIntervalSince1970 / Self.silentCatchUpBucketSeconds)
         let deferred: Date? = Self.silentCatchUpLock.withLock {
             let defaults = UserDefaults.standard
@@ -2103,14 +2137,11 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
             return nil
         }
         let record = SilentWakeOutboxRecord(coalesceClass: coalesceClass, hostHint: hostHint, force: force, payload: contract,
-            idempotencyKey: "catchup.\(coalesceClass.rawValue).\(UUID().uuidString)", nextAttemptAt: deferred,
+            idempotencyKey: eventKey ?? "catchup.\(coalesceClass.rawValue).\(UUID().uuidString)", nextAttemptAt: deferred,
             delta: delta, recipient: recipient)
         if recipient != nil, ConnectionFeatureFlags.wakeOutboxEnabled {
             do {
                 try silentWakeOutbox.accept(record)
-                // The record is durable before this returns. Flushing waits on
-                // every in-flight lane, so an alert fan-out must not await it.
-                if deferred == nil, waitForDrain { await silentWakeOutbox.flush() }
             } catch { Self.log.error("Silent wake persistence failed: \(String(describing: error), privacy: .public)") }
             return
         }
@@ -2140,12 +2171,14 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
     }
 
     private func sendSilentWake(_ record: SilentWakeOutboxRecord, session: PrivateAccountSession, target: PrivatePushTarget) async throws {
+        let eventKey = record.idempotencyKey.hasPrefix("catchup.\(record.coalesceClass).event.") ? record.idempotencyKey : nil
+        if let eventKey, try alreadyDelivered(eventKey) { return }
         let device = Self.silentWakeBudgetDevice(target)
         if let date = try reserveSilentWake(record.coalesceClassValue, device: device) { throw SilentWakeOutboxError.budgetDeferred(date) }
         let data = await withConnectionHints(record.payload.asPushData().merging(record.delta ?? [:]) { current, _ in current })
         HostWakeMetrics.shared.increment(.silentAttempt)
         var delivered = false
-        defer { settleSilentWake(delivered: delivered, device: device) }
+        defer { settleSilentWake(delivered: delivered, device: device, eventKey: eventKey) }
         let result: PrivatePushDeliveryResult
         do {
             result = try await sessionRefresher.perform(session: session) { accessToken in

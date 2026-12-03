@@ -580,6 +580,28 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
         await bridge.silentWakeOutboxForTests.flush()
     }
 
+    func testMacAlertRequestAndMaterialWakeShareOnlyTheirOwnOccurrence() async throws {
+        for materialFirst in [true, false] {
+            clearCoalesceBuckets()
+            let f = try makeFixture()
+            try f.bindAlert()
+            let alert = try XCTUnwrap(RemoteCodeNotificationContent.userActionNeeded(threadId: "thread", workspaceId: "workspace",
+                threadTitle: nil, actionTitle: "Approve", requestId: "request", eventSeq: 11))
+            func material(_ seq: Int64) async {
+                await f.makeBridge().deliverSilentCatchUp(hostHint: "workspace", force: true,
+                    payload: MaterialWakeCoordinator.makeSilentPayload(eventSeq: seq, reason: "agent.request.opened", bootEpoch: "7", watermark: "42"),
+                    coalesceClass: MaterialWakeTaxonomy.coalesceClass(forEventKind: "agent.request.opened"))
+            }
+            if materialFirst { await material(11) }
+            let delivered = await f.makeBridge().deliver(alert)
+            XCTAssertTrue(delivered)
+            if !materialFirst { await material(11) }
+            await material(12)
+            XCTAssertEqual(f.api.requests.filter { !$0.silent }.map { $0.data["seq"] }, ["11"])
+            XCTAssertEqual(f.api.requests.filter(\.silent).map { $0.data[SilentCatchUpV1.sinceSeqKey] }, ["11", "12"])
+        }
+    }
+
     func testMacAlertTitioQuestionBindsEveryProfileOnlyToItsOwnPhone() async throws {
         let f = try makeFixture()
         let bindings = BotAttentionPushBindingStore(repo: f.settings)
