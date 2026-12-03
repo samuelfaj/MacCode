@@ -20,6 +20,37 @@ final class ConnectionSnapshotRouterPhase3Tests: XCTestCase {
         super.tearDown()
     }
 
+    func testSameURLReloadPublishesSameRevisionToStreamAndReconnectSnapshot() async throws {
+        let (context, router) = try make()
+        defer { withExtendedLifetime(context) {} }
+        let url = context.appSupportDirectory.appendingPathComponent("preview.html")
+        try Data("<title>Preview</title><p>Local fixture</p>".utf8).write(to: url)
+        let workspace = try router.createWorkspace(name: "Browser", cwd: context.appSupportDirectory.path)
+        let pane = try XCTUnwrap(workspace.focusedPaneID.flatMap { workspace.layout.find(paneID: $0) })
+        let source = try XCTUnwrap(pane.selectedSurfaceID)
+        router.openURLInAdjacentSplit(workspace: workspace.id, sourceSurface: source, url: url)
+        let surface = try XCTUnwrap(SurfaceRegistry.shared.all().compactMap { $0 as? BrowserSurface }.first)
+        let first = expectation(description: "Initial local page finished")
+        surface.onBusyStateChanged = { if !$0 { first.fulfill() } }
+        await fulfillment(of: [first], timeout: 10)
+        let previous = surface.documentRevision
+        let since = EventBus.shared.currentSeq
+        let reload = expectation(description: "Local page reloaded")
+        surface.onBusyStateChanged = { if !$0 { reload.fulfill() } }
+        try router.browserReload(surface: surface.descriptor.id)
+        await fulfillment(of: [reload], timeout: 10)
+        let id = surface.descriptor.id.value.uuidString
+        let events = EventBus.shared.recentEvents(since: since, maxBytes: nil).events
+        let commit = try XCTUnwrap(events.last { $0.kind == "surface.browser" && $0.payload.objectValue?["surface_id"]?.stringValue == id })
+        XCTAssertEqual(commit.payload.objectValue?["url"]?.stringValue, url.absoluteString)
+        XCTAssertEqual(commit.payload.objectValue?["document_revision"]?.intValue, previous + 1)
+        XCTAssertFalse(events.contains { $0.kind == "browser.screenshot.created" })
+        let baseline = try await router.readConnectionSnapshotState()
+        let row = try XCTUnwrap(baseline.browserStates.first { $0.surfaceId == id && $0.workspaceId == workspace.id.value.uuidString })
+        XCTAssertEqual(row.state.objectValue?["browser_document_revision"]?.stringValue, String(previous + 1))
+        XCTAssertEqual(row.state.objectValue?["url"]?.stringValue, url.absoluteString)
+    }
+
     func test_realRouterSnapshot_groupsAllDomainsAndIsDeterministic() async throws {
         let (context, router) = try make()
         let workspaceOne = try router.createWorkspace(name: "One", cwd: NSTemporaryDirectory())
