@@ -735,20 +735,16 @@ public final class AppContext {
             bootEpochProvider: { String(liveActivityIdentity.bootEpoch) },
             watermarkProvider: { String(EventBus.shared.currentSeq) }
         )
-        // WHY: Mac relaunch invalidates every cached iOS surface/session view.
-        // `host.boot_epoch` is the only `.silentForce` producer; without this
-        // publish the force class has zero runtime coverage and suspended
-        // phones never rebaseline on host restart.
-        EventBus.shared.publish(
-            kind: .hostBootEpoch,
-            payload: .object([
-                "boot_epoch": .number(Double(liveActivityIdentity.bootEpoch)),
-                "server_id": .string(liveActivityIdentity.serverId),
-            ])
-        )
         let settingsRepo = self.settingsRepo
+        // Survive Mac app updates/relaunches: keep stored iOS push-to-start
+        // tokens bound to this host identity before the sync coordinator boots.
+        let reboundPushToStart = (try? privatePushTargetStore.rebindDurableTokens(
+            toHostServerId: liveActivityIdentity.serverId
+        )) ?? []
+        let registrations = LiveActivityStartRegistrations(restoring: reboundPushToStart)
         let liveActivityAcceptanceOutbox = LiveActivityAcceptanceOutbox(
             store: LiveActivityAcceptanceOutboxStore(settings: settingsRepo),
+            canSend: { registrations.permits($0) },
             onError: { error, delivery in
                 NSLog("Live Activity outbox error key=\(delivery?.idempotencyKey ?? "unknown"): \(error)")
             }
@@ -756,11 +752,6 @@ public final class AppContext {
             try await privateNotificationBridge.sendLiveActivityAcceptance(record)
         }
         self.liveActivityAcceptanceOutbox = liveActivityAcceptanceOutbox
-        // Survive Mac app updates/relaunches: keep stored iOS push-to-start
-        // tokens bound to this host identity before the sync coordinator boots.
-        let reboundPushToStart = (try? privatePushTargetStore.rebindDurableTokens(
-            toHostServerId: liveActivityIdentity.serverId
-        )) ?? []
         do {
             _ = try privatePushTargetStore.pruneStaleActivityUpdateTargets()
         } catch {
@@ -771,22 +762,50 @@ public final class AppContext {
             bootEpoch: liveActivityIdentity.bootEpoch,
             initialActivityGeneration: liveActivityIdentity.activityGeneration,
             initialTokenTargets: try privatePushTargetStore.records(),
+            hasLegacyActivityTarget: liveActivityIdentity.activityGeneration == 0 &&
+                (try? privatePushTargetStore.liveActivityLegacyTargets(hostID: liveActivityIdentity.serverId).isEmpty) != true,
+            prepareRegistration: { target in
+                let version = try registrations.prepare(target) {
+                    if !privatePushTargetStore.containsCurrentRecord(target) { try privatePushTargetStore.upsert(target) }
+                }
+                return .init(isCurrent: { registrations.isPending(target, version: version) }, accept: {
+                    guard registrations.registered(target, version: version) else { return false }
+                    liveActivityAcceptanceOutbox.registrationReady()
+                    return true
+                })
+            },
             registerToken: { target in
-                try privatePushTargetStore.upsert(target)
+                guard privatePushTargetStore.containsCurrentRecord(target) else {
+                    throw LiveActivityAcceptanceOutboxError.targetNotOwned
+                }
                 try await privateNotificationBridge.registerLiveActivityTokenV2(target)
             },
             onTokenRegistrationError: { error, target in
                 NSLog("Live Activity token registration failed device=\(target.deviceId): \(error)")
             },
             onDeliveryError: { error, delivery in
-                NSLog("Live Activity durable acceptance failed key=\(delivery.idempotencyKey): \(error)")
+                if case LiveActivityAcceptanceOutboxError.transitionNotDurable(let lost) = error {
+                    NSLog("Live Activity durable acceptance failed key=\(delivery.idempotencyKey) missing=\(lost.count)")
+                } else {
+                    NSLog("Live Activity durable acceptance failed key=\(delivery.idempotencyKey): \(error)")
+                }
+            },
+            targets: { delivery in
+                do { return try privateNotificationBridge.acceptanceTargets(for: delivery) }
+                catch PrivateAccountAPIError.invalidResponse where delivery.reconcilesPriorSessions == true {
+                    // Older builds persisted a generation even on never-paired installations.
+                    guard try privatePushTargetStore.records().isEmpty, try settingsRepo.pairedDevices().isEmpty,
+                          try privatePushTargetStore.liveActivityLegacyTargets(hostID: delivery.projection.hostId).isEmpty else {
+                        throw PrivateAccountAPIError.invalidResponse
+                    }
+                    return []
+                }
             }
-        ) { delivery in
+        ) { delivery, targets in
             try LiveActivityIdentityStore.persistActivityGeneration(
                 delivery.activityGeneration,
                 settings: settingsRepo
             )
-            let targets = try privateNotificationBridge.acceptanceTargets(for: delivery)
             try liveActivityAcceptanceOutbox.accept(delivery, targets: targets)
         }
         // Re-publish push-to-start tokens to the backend so a post-update Mac can

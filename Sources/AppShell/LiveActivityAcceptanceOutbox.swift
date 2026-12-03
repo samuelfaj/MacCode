@@ -66,14 +66,15 @@ public enum LiveActivityAcceptanceTarget: Codable, Equatable, Sendable {
                 target.bootEpoch.map(String.init) ?? "",
                 target.activityGeneration.map(String.init) ?? "",
                 target.activitySessionId ?? "",
-                target.token,
+                target.token, target.accountID ?? "", target.pairingOwner ?? "",
             ])
         case .legacy(let target):
             return Self.identity([
                 "legacy",
                 target.deviceId ?? "unknown",
                 target.pushTokenType,
-                target.liveActivityToken ?? "",
+                target.liveActivityToken ?? "", target.serverID ?? "", target.environment?.rawValue ?? "",
+                target.accountID ?? "", target.pairingOwner ?? "",
             ])
         }
     }
@@ -101,6 +102,14 @@ public enum LiveActivityAcceptanceTarget: Codable, Equatable, Sendable {
                 target.deviceId ?? "unknown",
                 target.pushTokenType,
             ])
+        }
+    }
+
+    /// Start receipts cannot transfer across accounts or a replaced pairing.
+    var recipientLane: String {
+        switch self {
+        case .v2(let target): return Self.identity([laneIdentity, target.accountID ?? "", target.pairingOwner ?? ""])
+        case .legacy(let target): return Self.identity([laneIdentity, target.accountID ?? "", target.pairingOwner ?? ""])
         }
     }
 
@@ -146,6 +155,52 @@ public struct LiveActivityAcceptanceRecord: Codable, Equatable, Sendable {
     }
 
     var recordID: String { delivery.idempotencyKey + "|" + target.unitIdentity }
+}
+
+/// A start uses the backend's current token for its recipient, not the token bytes in the job.
+final class LiveActivityStartRegistrations: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: [String: UUID] = [:]
+
+    init(restoring targets: [PrivatePushTargetRecord] = []) {
+        for target in targets { pending[Self.slot(target)] = UUID() }
+    }
+
+    static func slot(_ target: PrivatePushTargetRecord) -> String {
+        // Token registration replaces this physical slot even when the device is re-paired.
+        let lane = LiveActivityAcceptanceTarget.v2(target).laneIdentity
+        return lane + "|" + target.purpose.rawValue + (target.purpose == .activityUpdate ? target.activityId ?? "" : "")
+    }
+
+    func prepare(_ target: PrivatePushTargetRecord, persist: () throws -> Void) rethrows -> UUID {
+        try lock.withLock {
+            try persist()
+            let version = UUID()
+            pending[Self.slot(target)] = version
+            return version
+        }
+    }
+
+    func isPending(_ target: PrivatePushTargetRecord, version: UUID) -> Bool {
+        lock.withLock { pending[Self.slot(target)] == version }
+    }
+
+    func registered(_ target: PrivatePushTargetRecord, version: UUID) -> Bool {
+        lock.withLock {
+            let slot = Self.slot(target)
+            guard pending[slot] == version else { return false }
+            pending.removeValue(forKey: slot)
+            return true
+        }
+    }
+
+    func permits(_ record: LiveActivityAcceptanceRecord) -> Bool {
+        guard record.delivery.event == .start, case let .v2(target) = record.target else { return true }
+        return lock.withLock {
+            pending[record.target.laneIdentity + "|" + PrivatePushTokenPurpose.pushToStart.rawValue] == nil &&
+                pending[Self.slot(target)] == nil
+        }
+    }
 }
 
 /// Shared Live Activity HTTPS / outbox policy (deadlines, lanes, backlog).
@@ -739,6 +794,7 @@ public final class LiveActivityAcceptanceOutbox: @unchecked Sendable {
         },
         maximumConcurrentLanes: Int = LiveActivityDeliveryPolicy.maximumConcurrentLanes,
         sendTimeout: TimeInterval = LiveActivityDeliveryPolicy.sendTimeoutSeconds,
+        canSend: @escaping @Sendable (LiveActivityAcceptanceRecord) -> Bool = { _ in true },
         onError: @escaping ErrorHandler = { _, _ in },
         send: @escaping Send
     ) {
@@ -755,6 +811,7 @@ public final class LiveActivityAcceptanceOutbox: @unchecked Sendable {
             schedule: schedule,
             maximumConcurrentLanes: maximumConcurrentLanes,
             sendTimeout: sendTimeout,
+            canSend: canSend,
             send: send,
             onError: onError
         )
@@ -793,6 +850,8 @@ public final class LiveActivityAcceptanceOutbox: @unchecked Sendable {
             )
         }
     }
+
+    func registrationReady() { continuation.yield(.wake) }
 
     public func resumePending() {
         do {
@@ -946,6 +1005,7 @@ private actor LiveActivityAcceptanceLaneScheduler {
     private let schedule: LiveActivityAcceptanceOutbox.Schedule
     private let maximumConcurrentLanes: Int
     private let sendTimeout: TimeInterval
+    private let canSend: @Sendable (LiveActivityAcceptanceRecord) -> Bool
     private let send: LiveActivityAcceptanceOutbox.Send
     private let onError: LiveActivityAcceptanceOutbox.ErrorHandler
 
@@ -966,6 +1026,7 @@ private actor LiveActivityAcceptanceLaneScheduler {
         schedule: @escaping LiveActivityAcceptanceOutbox.Schedule,
         maximumConcurrentLanes: Int,
         sendTimeout: TimeInterval,
+        canSend: @escaping @Sendable (LiveActivityAcceptanceRecord) -> Bool,
         send: @escaping LiveActivityAcceptanceOutbox.Send,
         onError: @escaping LiveActivityAcceptanceOutbox.ErrorHandler
     ) {
@@ -975,6 +1036,7 @@ private actor LiveActivityAcceptanceLaneScheduler {
         self.schedule = schedule
         self.maximumConcurrentLanes = max(1, maximumConcurrentLanes)
         self.sendTimeout = max(0.001, sendTimeout)
+        self.canSend = canSend
         self.send = send
         self.onError = onError
     }
@@ -1040,7 +1102,7 @@ private actor LiveActivityAcceptanceLaneScheduler {
         for record in ready {
             guard inFlight.count < maximumConcurrentLanes else { break }
             let lane = record.target.laneIdentity
-            guard inFlight[lane] == nil else { continue }
+            guard inFlight[lane] == nil, canSend(record) else { continue }
             start(record, lane: lane)
         }
         resumeFlushWaitersIfIdle()

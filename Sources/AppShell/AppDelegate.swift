@@ -272,23 +272,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         // Wire EventBus to the persisted event log so events survive restart.
         // Encoding + SQLite run on AppContext's serial writer queue; publish
         // remains ordered without blocking the producer on durable storage.
-        Self.wireEventPersistence(context: context)
         do {
-            EventBus.shared.reloadFromPersistence(lastSeq: try context.eventLog.lastSeq(), recent: [])
-            // C8: a clean previous quit lets its cursors resume from the log.
-            let previousBootClean = DurableReplayResumeRecord.restore(
-                eventBus: .shared,
-                settings: context.settingsRepo,
-                bootEpoch: context.liveActivityHostIdentity.bootEpoch
-            )
-            // Before any boot event: revisions a client saw before the restart
-            // stay valid only for domains nothing touched since.
-            durableDomainRevisions = ConnectionDurableDomainRevisions.install(
-                settings: context.settingsRepo,
-                bootEpoch: context.liveActivityHostIdentity.bootEpoch,
-                eventBus: .shared,
-                previousBootClean: previousBootClean
-            )
+            durableDomainRevisions = try Self.restoreEventLogAndPublishBoot(context: context)
         } catch {
             appLifecycleLog.error("event_log.sequence_init_failed error=\(error.localizedDescription, privacy: .public)")
         }
@@ -766,6 +751,38 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         // Sparkle may relaunch immediately after this hook returns. Make every
         // previously published event durable before handing control back.
         context?.flushEventPersistence()
+    }
+
+    static func restoreEventLogAndPublishBoot(
+        context: AppContext, eventBus: EventBus = .shared
+    ) throws -> ConnectionDurableDomainRevisions? {
+        wireEventPersistence(context: context, eventBus: eventBus)
+        eventBus.reloadFromPersistence(lastSeq: try context.eventLog.lastSeq(), recent: [])
+        let identity = context.liveActivityHostIdentity
+        let previousBootClean = DurableReplayResumeRecord.restore(
+            eventBus: eventBus, settings: context.settingsRepo, bootEpoch: identity.bootEpoch
+        )
+        let revisions = ConnectionDurableDomainRevisions.install(
+            settings: context.settingsRepo, bootEpoch: identity.bootEpoch,
+            eventBus: eventBus, previousBootClean: previousBootClean
+        )
+        // Reserve after the restored high water; wake subscribers only after SQLite commits.
+        let boot = EventBus.MutationEventIntent(kind: .hostBootEpoch, payload: .object([
+            "boot_epoch": .number(Double(identity.bootEpoch)),
+            "server_id": .string(identity.serverId),
+        ]), createdAt: Date())
+        let log = context.eventLog
+        let ticket = eventBus.enqueuePersistedCommit(reserving: [boot]) { floor in
+            let event = EventBus.Event(seq: floor + 1, kind: boot.kind.rawValue, payload: boot.payload,
+                                       ts: boot.createdAt.timeIntervalSince1970)
+            try log.append(seq: event.seq, kind: event.kind, payloadJSON: EventBus.encodePayloadForPersistence(event.payload))
+            return [event]
+        }
+        Task {
+            do { _ = try await ticket.value() }
+            catch { appLifecycleLog.error("host.boot_epoch.persistence_failed error=\(error.localizedDescription, privacy: .public)") }
+        }
+        return revisions
     }
 
     static func wireEventPersistence(

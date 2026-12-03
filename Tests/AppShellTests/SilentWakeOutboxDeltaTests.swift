@@ -70,6 +70,44 @@ final class SilentWakeOutboxDeltaTests: XCTestCase {
         XCTAssertEqual(try store.pending().first?.delta, delta)
     }
 
+    func testMacLiveCollapsedThreadsKeepOwnSequencesAcrossRetryAndLateAck() throws {
+        let store = SilentWakeOutboxStore(settings: try settings())
+        func row(_ thread: String, _ seq: Int, _ epoch: Int = 1, owner: String = "owner") -> SilentWakeOutboxRecord {
+            .init(coalesceClass: .attention, hostHint: thread, force: false,
+                  payload: .init(sinceSeq: String(seq), bootEpoch: String(epoch)), idempotencyKey: UUID().uuidString,
+                  delta: ["thread_id": thread, "seq": String(seq)],
+                  recipient: .init(accountID: "a", hostID: "h", deviceID: "d", environment: .sandbox, pairingOwner: owner))
+        }
+        try store.enqueue(row("a", 8))
+        try store.enqueue(row("b", 10))
+        let old = try XCTUnwrap(try store.pending().first)
+        let deadline = Date().addingTimeInterval(60)
+        _ = try store.recordFailure(recordID: old.recordID, nextAttemptAt: deadline)
+        try store.enqueue(row("a", 9))
+        try store.remove(old)
+        let fresh = try XCTUnwrap(try store.pending().first)
+        XCTAssertEqual(fresh.sinceSeq, "10")
+        XCTAssertEqual(fresh.delta, ["thread_id": "b", "seq": "10", "rc2_thread_seqs": "a=9"])
+        XCTAssertEqual(fresh.nextAttemptAt, deadline)
+        XCTAssertEqual(fresh.attempts, 1)
+        try store.enqueue(row("c", 11, owner: "other"))
+        try store.enqueue(row("d", 1, 2))
+        try store.enqueue(row("late", 12))
+        let pending = try store.pending()
+        XCTAssertEqual(Set(pending.compactMap { $0.delta?["thread_id"] }), ["c", "d"])
+        XCTAssertTrue(pending.allSatisfy { $0.delta?["rc2_thread_seqs"] == nil })
+    }
+
+    func testMacLiveThreadHintsBoundedWithoutChangingNewestPreview() {
+        var delta = [String: String]()
+        for seq in 1...20 {
+            delta = PushConnectionHints.coalescing(delta, into: ["thread_id": "t\(seq)", "seq": String(seq), "preview": "new"])
+        }
+        XCTAssertEqual(delta["rc2_thread_seqs"], "t19=19,t18=18,t17=17,t16=16,t15=15,t14=14,t13=13")
+        XCTAssertEqual(delta["thread_id"], "t20")
+        XCTAssertEqual(delta["preview"], "new")
+    }
+
     // WHY: end to end — a live send fails, the outbox keeps it, and the replay
     // the outbox makes reaches the backend with the original thread delta.
     func testFailedSendIsReplayedWithItsThreadDelta() async throws {

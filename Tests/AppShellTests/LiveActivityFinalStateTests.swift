@@ -37,7 +37,7 @@ final class LiveActivityFinalStateTests: XCTestCase {
         LiveActivitySyncCoordinator(
             serverId: "server-1",
             bootEpoch: 5,
-            deliver: { try recorder.deliver($0) },
+            targets: macLiveFixtureTargets, deliver: { delivery, _ in try recorder.deliver(delivery) },
             heartbeatIntervalNanoseconds: 60_000_000_000_000,
             deliveryMaxAttempts: 1,
             deliveryRetryDelayNanoseconds: { _ in 0 }
