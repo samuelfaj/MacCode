@@ -167,6 +167,9 @@ final class HangWatchdogTests: XCTestCase {
         let first = breaches.all.first
         XCTAssertEqual(first?.kind, .hangLikely)
         XCTAssertGreaterThanOrEqual(first?.gapSeconds ?? 0, 0.5)
+        // First tick sends the ping at ~0.2 s and the tick at ~0.8 s reports
+        // ~0.6 s; counted from start() it would be ~0.8 s.
+        XCTAssertLessThan(first?.gapSeconds ?? 1, 0.75, "gap must be timed from the ping send")
     }
 
     /// A hang that ends between two late ticks is still reported, with the time
