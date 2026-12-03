@@ -1736,6 +1736,10 @@ final class AppIdentityNotificationTests: XCTestCase {
         ctx.router = router
         let runner = CwdCaptureRunner()
         ctx.coordinator.replaceProvider(.codex, runner: runner)
+        router.providerSnapshotsOverrideForTesting = [AgentProviderSnapshotFactory.snapshot(
+            provider: .codex, models: [AgentModelDescriptor(id: "fake-model", label: "Fixture", provider: .codex)],
+            binaryPath: "/usr/bin/true", authenticated: true
+        )]
         let workspace = try router.createWorkspace(name: "repo", cwd: repo)
         let thread = try router.createAgentThread(workspace: workspace.id, title: "worktree", provider: .codex, model: "fake-model", permissionMode: .supervised, reasoningEffort: .medium)
         _ = try router.configureAgentThreadExecution(thread: thread.id, executionMode: .worktree, baseBranch: "main")

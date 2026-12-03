@@ -50,6 +50,7 @@ final class TitioHostTests: XCTestCase {
             authenticated: true,
             id: "distill-acp"
         )
+        router.providerSnapshotsOverrideForTesting = [snapshot]
         router.rememberProviderSnapshotsForSend([snapshot])
         router.preflightListedProviderSnapshotsForTesting = false
         let vm = BotsViewModel(context: context, router: router)
