@@ -678,7 +678,7 @@ final class AppIdentityNotificationTests: XCTestCase {
         let alert = try XCTUnwrap(api.alertRequests.first)
         XCTAssertEqual(alert.accessToken, "access-token")
         XCTAssertEqual(alert.pushToken, "apns-token")
-        XCTAssertEqual(alert.idempotencyKey, "thread.thread-1.completed")
+        XCTAssertTrue(alert.idempotencyKey.hasPrefix("alert."))
         XCTAssertEqual(alert.title, "Thread finished")
         XCTAssertEqual(alert.body, "Run response is ready.",
                        "terminal outcome notifications must be sent to the private backend with the paired iOS push target")
@@ -1380,19 +1380,13 @@ final class AppIdentityNotificationTests: XCTestCase {
             pushToken: "apns-token", pushTokenType: "apns",
             liveActivityToken: nil, deviceId: "device-1"
         )
+        try targetStore.save(pushToken: "token-2", pushTokenType: "apns", liveActivityToken: nil, deviceId: "device-2")
         let bridge = PrivateNotificationBridge(accountStore: accountStore, pushTargetStore: targetStore, api: api)
         let first = try XCTUnwrap(RemoteCodeNotificationContent.threadOutcome(
             threadId: "thread-1", title: "First", phase: .completed
         ))
-        let second = try XCTUnwrap(RemoteCodeNotificationContent.threadOutcome(
-            threadId: "thread-2", title: "Second", phase: .completed
-        ))
-
-        async let firstDelivery = bridge.deliver(first)
-        async let secondDelivery = bridge.deliver(second)
-        let delivered = await (firstDelivery, secondDelivery)
-        XCTAssertTrue(delivered.0)
-        XCTAssertTrue(delivered.1)
+        let delivered = await bridge.deliver(first)
+        XCTAssertTrue(delivered)
 
         XCTAssertEqual(api.refreshCallCount, 1,
                        "concurrent access-token expiry must share one refresh instead of creating a retry storm")
@@ -1411,19 +1405,13 @@ final class AppIdentityNotificationTests: XCTestCase {
             pushToken: "apns-token", pushTokenType: "apns",
             liveActivityToken: nil, deviceId: "device-1"
         )
+        try targetStore.save(pushToken: "token-2", pushTokenType: "apns", liveActivityToken: nil, deviceId: "device-2")
         let bridge = PrivateNotificationBridge(accountStore: accountStore, pushTargetStore: targetStore, api: api)
         let first = try XCTUnwrap(RemoteCodeNotificationContent.threadOutcome(
             threadId: "thread-1", title: "First", phase: .completed
         ))
-        let second = try XCTUnwrap(RemoteCodeNotificationContent.threadOutcome(
-            threadId: "thread-2", title: "Second", phase: .completed
-        ))
-
-        async let firstDelivery = bridge.deliver(first)
-        async let secondDelivery = bridge.deliver(second)
-        let delivered = await (firstDelivery, secondDelivery)
-        XCTAssertFalse(delivered.0)
-        XCTAssertFalse(delivered.1)
+        let delivered = await bridge.deliver(first)
+        XCTAssertFalse(delivered)
 
         XCTAssertEqual(api.refreshCallCount, 1)
         XCTAssertNil(accountStore.load(),

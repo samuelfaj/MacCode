@@ -567,6 +567,10 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
         let delivery = Task { await bridge.deliver(content) }
         await fixture.api.waitUntilHeld()
 
+        let deadline = Date().addingTimeInterval(2)
+        while fixture.api.requests.filter({ !$0.silent }).count < 2, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
         let visibleTokens = Set(fixture.api.requests.filter { !$0.silent }.map(\.token))
         XCTAssertEqual(visibleTokens, ["apns-token", "apns-token-2"],
                        "both visible alerts must start while the first wake is still held")
@@ -574,6 +578,30 @@ final class SilentWakeBudgetBridgeTests: XCTestCase {
         fixture.api.releaseHeld()
         _ = await delivery.value
         await bridge.silentWakeOutboxForTests.flush()
+    }
+
+    func testMacAlertMaterialAndVisibleFanoutMakeProgressWhilePeerIsHeld() async throws {
+        for visible in [false, true] {
+            ConnectionFeatureFlags.wakeOutboxEnabled = true
+            let f = try makeFixture()
+            try f.bindAlert()
+            try f.bindAlert("device-2", token: "tablet")
+            let bridge = f.makeBridge()
+            if visible { f.api.holdNextVisibleTransientCall() } else { f.api.holdNextSilentCall() }
+            let content = try visibleContent()
+            let task = Task {
+                if visible { _ = await bridge.deliver(content) }
+                else { await send(.attention, on: bridge) }
+            }
+            await f.api.waitUntilHeld()
+            let deadline = Date().addingTimeInterval(2)
+            while Set(f.api.requests.filter { $0.silent != visible }.map(\.token)).count < 2, Date() < deadline {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertEqual(Set(f.api.requests.filter { $0.silent != visible }.map(\.token)), ["apns-token", "tablet"])
+            f.api.releaseHeld()
+            await task.value
+        }
     }
 
     func testAlertDeltaOmitsUnknownEventSeqAndKeepsWatermarkHint() async throws {

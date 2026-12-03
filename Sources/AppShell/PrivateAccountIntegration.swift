@@ -863,6 +863,10 @@ public struct PrivatePushTarget: Codable, Equatable, Sendable {
     public var environment: PrivatePushEnvironment? = nil
     public var pairingOwner: String? = nil
 
+    fileprivate var alertLane: String {
+        [accountID ?? "", serverID ?? "", deviceId ?? pushToken].map { "\($0.utf8.count):\($0)" }.joined(separator: "|")
+    }
+
     func hasSameAlertRoute(as other: Self) -> Bool {
         deviceId == other.deviceId && accountID == other.accountID && serverID == other.serverID
             && environment == other.environment && pairingOwner == other.pairingOwner
@@ -1529,6 +1533,45 @@ private actor PrivatePushSessionRefresher {
     }
 }
 
+/// Admit one whole occurrence in order; a slow device occupies only its own lane.
+private actor PrivatePushFanout<Result: Sendable> {
+    private struct Work {
+        let lane: String
+        let send: @Sendable () async -> Result
+        let finish: (Result) -> Void
+    }
+    private var pending: [Work] = []
+    private var active = Set<String>()
+
+    func deliver(_ targets: [PrivatePushTarget], send: @escaping @Sendable (PrivatePushTarget) async -> Result) async -> [Result] {
+        guard !targets.isEmpty, !Task.isCancelled else { return [] }
+        return await withCheckedContinuation { continuation in
+            var results = [Result]()
+            for target in targets {
+                pending.append(Work(lane: target.alertLane, send: { await send(target) }, finish: { delivered in
+                    results.append(delivered)
+                    if results.count == targets.count { continuation.resume(returning: results) }
+                }))
+            }
+            pump()
+        }
+    }
+
+    private func pump() {
+        while active.count < SilentWakeDeliveryPolicy.maximumConcurrentLanes,
+              let index = pending.firstIndex(where: { !active.contains($0.lane) }) {
+            let work = pending.remove(at: index)
+            active.insert(work.lane)
+            Task {
+                let delivered = await work.send()
+                active.remove(work.lane)
+                work.finish(delivered)
+                pump()
+            }
+        }
+    }
+}
+
 public final class PrivateNotificationBridge: @unchecked Sendable {
     private static let log = Logger(subsystem: "io.remotecode.app", category: "private-push")
     /// `userInfo` key set by a builder that can prove the originating EventBus
@@ -1540,6 +1583,8 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
     private let accountStore: PrivateAccountSessionStore
     private let pushTargetStore: PrivatePushTargetStore
     private let api: PrivateAccountAPI
+    private let alertFanout = PrivatePushFanout<Bool>()
+    private let directWakeFanout = PrivatePushFanout<Void>()
     private let sessionRefresher: PrivatePushSessionRefresher
     /// Durable retry outbox for failed silent catch-up sends. Gated by
     /// `ConnectionFeatureFlags.wakeOutboxEnabled` at enqueue and drain time.
@@ -1748,12 +1793,7 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
             seq: content.userInfo[Self.eventSeqUserInfoKey]
         )
         let deliveryData = await withConnectionHints(alertData.merging(delta) { current, _ in current })
-        // A single target has no fan-out to protect; awaiting its drain keeps
-        // delivery deterministic. With several targets, each wake is persisted
-        // before the next alert and the drain is awaited once after the fan-out.
-        let waitForWakeDrain = targets.count == 1
-        var deliveredToAll = true
-        for target in targets {
+        let receipts = await alertFanout.deliver(targets) { [self] target in
             var data = deliveryData
             let binding = data["hostId"].flatMap { BotAttentionPushBindingStore(repo: settings).unique(hostID: $0) }
             if let profile = data["profileId"], binding?.profileID != profile || binding?.deviceID != target.deviceId {
@@ -1765,7 +1805,8 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
                 }
             }
             let targetData = data
-            let key = target.recipient.map { "alert." + AgentMessageTransport.bodySHA256Hex($0.lanePrefix + "|" + content.identifier) } ?? content.identifier
+            let scope = target.recipient?.lanePrefix ?? target.alertLane
+            let key = "alert." + AgentMessageTransport.bodySHA256Hex(scope + "|" + content.identifier)
             var delivered = false
             do {
                 let result = try await deliverAlertRevalidating(
@@ -1776,14 +1817,14 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
             } catch {
                 Self.log.error("Private push delivery failed: \(String(describing: error), privacy: .public)")
             }
-            deliveredToAll = deliveredToAll && delivered
             await deliverSilentCatchUp(session: session, target: target,
                 hostHint: content.userInfo["workspaceId"] ?? content.identifier, force: !delivered,
                 payload: SilentCatchUpV1(reason: "catch_up"), coalesceClass: .other, delta: delta,
-                waitForDrain: waitForWakeDrain)
+                waitForDrain: false)
+            return delivered
         }
-        if !waitForWakeDrain { await silentWakeOutbox.flush() }
-        return deliveredToAll
+        if targets.contains(where: { $0.recipient != nil }), ConnectionFeatureFlags.wakeOutboxEnabled { await silentWakeOutbox.flush() }
+        return receipts.count == targets.count && receipts.allSatisfy { $0 }
     }
 
     /// Replays a visible alert only while the account, pairing and push token
@@ -2000,10 +2041,20 @@ public final class PrivateNotificationBridge: @unchecked Sendable {
         do {
             let targets = try alertTargets(session)
             guard !targets.isEmpty else { recordWakeNotSent(reason: "no_push_target"); return }
-            for target in targets {
+            let durable = ConnectionFeatureFlags.wakeOutboxEnabled
+            let scoped = targets.filter { durable && $0.recipient != nil }
+            for target in scoped {
                 await deliverSilentCatchUp(session: session, target: target, hostHint: hostHint, force: force,
-                    payload: payload, coalesceClass: coalesceClass, delta: delta)
+                    payload: payload, coalesceClass: coalesceClass, delta: delta, waitForDrain: false)
             }
+            let direct = targets.filter { !durable || $0.recipient == nil }
+            if !direct.isEmpty {
+                _ = await directWakeFanout.deliver(direct) { [self] target in
+                    await deliverSilentCatchUp(session: session, target: target, hostHint: hostHint, force: force,
+                        payload: payload, coalesceClass: coalesceClass, delta: delta, waitForDrain: false)
+                }
+            }
+            if !scoped.isEmpty { await silentWakeOutbox.flush() }
         } catch { recordWakeNotSent(reason: "target_read_failed") }
     }
 
