@@ -276,6 +276,88 @@ final class EventBusOffLaneDeliveryTests: XCTestCase {
         )
     }
 
+    func test_dec03PendingReceiptCannotBecomeAReusableReplayCursor() async {
+        let bus = EventBus(asynchronousFanout: true)
+        let release = DispatchSemaphore(value: 0)
+        let intent = EventBus.MutationEventIntent(kind: .workspaceRenamed, payload: .object([:]), createdAt: Date())
+        let ticket = bus.enqueuePersistedCommit(reserving: [intent]) { _ in
+            _ = release.wait(timeout: .now() + 5)
+            throw JSONRPCError.internalError
+        }
+        let pending = bus.recentEvents(since: 0, maxBytes: nil)
+        XCTAssertEqual(pending.lastSeq, 0)
+        XCTAssertTrue(pending.events.isEmpty)
+        XCTAssertEqual(bus.healthCounters().retainedCount, 0)
+        XCTAssertEqual(bus.snapshotMetadata().sequence, 0)
+        XCTAssertEqual(bus.durableReplayPlan(since: 0).outcome, .live)
+        let late = SequenceLog()
+        let joined = bus.subscribeFromCurrent { late.append($0.seq) }
+        XCTAssertEqual(joined.cursor, 0)
+        let wire = SequenceLog()
+        _ = bus.subscribeDetectingReplayExpiry(since: 0, asynchronous: true, onReplayExpired: {
+            wire.append(-$0.sequence)
+        }) { wire.append($0.seq) }
+        let durable = bus.subscribeDurableReplay(since: 0)
+        XCTAssertEqual(durable.plan.outcome, .baselineRequired)
+        XCTAssertEqual(durable.plan.head, 1)
+        bus.unsubscribe(durable.id)
+        release.signal()
+        do { _ = try await ticket.value(); XCTFail("failed receipt resolved as success") } catch {}
+        bus.publish(kind: .workspaceUpdated, payload: .object([:]))
+        XCTAssertTrue(bus.flushFanout(timeout: 5))
+        XCTAssertEqual(late.all, [2], "failed rows never reach a subscriber installed during the write")
+        XCTAssertEqual(wire.all, [-1, 2], "the explicit baseline fence is never reused")
+        XCTAssertTrue(bus.recentEvents(since: pending.lastSeq, maxBytes: nil).requiresBaseline)
+        XCTAssertEqual(bus.recentEvents(since: durable.plan.head, maxBytes: nil).events.map(\.seq), [2])
+        XCTAssertEqual(bus.durableReplayPlan(since: pending.lastSeq).outcome, .baselineRequired)
+        XCTAssertEqual(bus.durableReplayPlan(since: durable.plan.head).ringBacklog.map(\.seq), [2])
+    }
+
+    func test_dec03MatchingSequenceAloneCannotAuthorizeReceiptPayload() async {
+        let bus = EventBus(asynchronousFanout: true)
+        let intent = EventBus.MutationEventIntent(kind: .workspaceRenamed, payload: .object([:]), createdAt: Date())
+        let ticket = bus.enqueuePersistedCommit(reserving: [intent]) { floor in
+            [EventBus.Event(seq: floor + 1, kind: intent.kind.rawValue, payload: .object(["other": .bool(true)]), ts: 1)]
+        }
+        do { _ = try await ticket.value(); XCTFail("different row accepted for reservation") } catch {}
+        XCTAssertEqual(bus.currentSeq, 0)
+        XCTAssertTrue(bus.snapshot().recent.isEmpty)
+        bus.publish(kind: .workspaceUpdated, payload: .object([:]))
+        XCTAssertEqual(bus.currentSeq, 2)
+        XCTAssertTrue(bus.recentEvents(since: 0, maxBytes: nil).requiresBaseline)
+    }
+
+    func test_dec03LateReplayUsesReceiptRowsInOrderAcrossAnInterveningPublish() async throws {
+        let bus = EventBus(recentLimit: 3, asynchronousFanout: true)
+        let release = DispatchSemaphore(value: 0)
+        let intent = EventBus.MutationEventIntent(kind: .workspaceRenamed, payload: .object([:]), createdAt: Date())
+        let ticket = bus.enqueuePersistedCommit(reserving: [intent, intent]) { floor in
+            _ = release.wait(timeout: .now() + 5)
+            return [1, 2].map { EventBus.Event(seq: floor + $0, kind: intent.kind.rawValue, payload: intent.payload, ts: 17) }
+        }
+        let seen = SequenceLog()
+        _ = bus.subscribe(since: 0, asynchronous: true) { seen.append($0.seq) }
+        bus.publish(kind: .workspaceUpdated, payload: .object([:]))
+        let inline = SequenceLog()
+        let joined = bus.subscribeFromCurrent { inline.append($0.seq) }
+        XCTAssertEqual(joined.cursor, 0)
+        let during = bus.recentEvents(since: 0, maxBytes: nil)
+        XCTAssertTrue(during.requiresBaseline)
+        XCTAssertEqual(during.events.map(\.seq), [3])
+        XCTAssertEqual(bus.durableReplayPlan(since: 0).outcome, .baselineRequired)
+        release.signal()
+        _ = try await ticket.value()
+        XCTAssertTrue(bus.flushFanout(timeout: 5))
+        XCTAssertEqual(seen.all, [1, 2, 3])
+        XCTAssertEqual(inline.all, [1, 2, 3])
+        let ready = bus.recentEvents(since: 0, maxBytes: nil)
+        XCTAssertFalse(ready.requiresBaseline)
+        XCTAssertEqual(ready.events.map(\.seq), [1, 2, 3])
+        XCTAssertEqual(ready.events.prefix(2).map(\.ts), [17, 17], "replay uses the receipt rows, not draft timestamps")
+        bus.publish(kind: .workspaceUpdated, payload: .object([:]))
+        XCTAssertEqual(bus.snapshot().recent.map(\.seq), [2, 3, 4])
+    }
+
     /// WHY: a reserved receipt commit used to call in-process subscribers from
     /// the fan-out lane, so one handler could run on the delivery lane and the
     /// fan-out lane at once. Inline delivery must stay on the delivery lane.

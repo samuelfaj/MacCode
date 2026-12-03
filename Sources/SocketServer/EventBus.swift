@@ -175,7 +175,19 @@ public final class EventBus: @unchecked Sendable {
     /// Replay gates for subscriptions whose backlog is being streamed off the
     /// delivery lane; live events wait in the gate until replay finishes.
     private var replayGates: [UUID: SubscriptionReplayGate] = [:]
+    // Allocation never rewinds. Only a publish, committed receipt, or explicit
+    // baseline fence makes a reserved sequence visible as a cursor.
     private var lastSeq: Int64 = 0
+    private var visibleSeq: Int64 = 0
+    private var pendingReceipts: [Int64: ReceiptProof] = [:]
+
+    private final class ReceiptProof {
+        // Guarded by the bus lock; retained by subscriptions installed mid-commit.
+        let reserved: Event
+        var committed: Event?
+
+        init(_ reserved: Event) { self.reserved = reserved }
+    }
     private var domainRevisions = ConnectionDomainRevisions(
         shell: 0, surfaces: 0, agentThreads: 0, browser: 0, files: 0
     )
@@ -503,7 +515,7 @@ public final class EventBus: @unchecked Sendable {
     /// only future events, skipping the retained backlog deterministically.
     public var currentSeq: Int64 {
         lock.lock(); defer { lock.unlock() }
-        return lastSeq
+        return visibleSeq
     }
 
     public func publish(kind: RemoteCodeEventKind, payload: JSONValue) {
@@ -728,20 +740,22 @@ public final class EventBus: @unchecked Sendable {
         pendingPersistedCommitCount += 1
         lock.unlock()
 #endif
-        let reservation = onDeliveryLane { reservePersistedCommit(intents) }
-        let run: @Sendable () -> Void = { [self] in
-            do {
-                let events = try commit(reservation.floor)
-                completePersistedCommit(reservation, events: events, ticket: ticket)
-            } catch {
-                failPersistedCommit(reservation, error: error)
-                resolvePersistedCommitTicket(ticket, result: .failure(error))
+        onDeliveryLane {
+            let reservation = reservePersistedCommit(intents)
+            let run: @Sendable () -> Void = { [self] in
+                do {
+                    let events = try commit(reservation.floor)
+                    completePersistedCommit(reservation, events: events, ticket: ticket)
+                } catch {
+                    failPersistedCommit(reservation, error: error)
+                    resolvePersistedCommitTicket(ticket, result: .failure(error))
+                }
             }
-        }
-        if let executor = persistenceOrderExecutorLocked() {
-            executor(run)
-        } else {
-            persistedCommitQueue.async(execute: run)
+            if let executor = persistenceOrderExecutorLocked() {
+                executor(run)
+            } else {
+                persistedCommitQueue.async(execute: run)
+            }
         }
         return ticket
     }
@@ -768,6 +782,7 @@ public final class EventBus: @unchecked Sendable {
         let subscribers: [Subscriber]
         let lastReservedSeq: Int64
         let byteEstimate: Int
+        let trackedSequences: [Int64]
         /// Runs on the fan-out lane after the reserved events are delivered, so
         /// a caller that awaits the ticket observes the same delivery contract
         /// as before.
@@ -781,13 +796,15 @@ public final class EventBus: @unchecked Sendable {
             events: [Event],
             subscribers: [Subscriber],
             lastReservedSeq: Int64,
-            byteEstimate: Int
+            byteEstimate: Int,
+            trackedSequences: [Int64]
         ) {
             self.floor = floor
             self.events = events
             self.subscribers = subscribers
             self.lastReservedSeq = lastReservedSeq
             self.byteEstimate = byteEstimate
+            self.trackedSequences = trackedSequences
         }
 
         func resolve(
@@ -826,8 +843,7 @@ public final class EventBus: @unchecked Sendable {
         }
     }
 
-    /// Delivery lane: builds the events, reserves their sequences, inserts them
-    /// into the ring in order, and queues the gated fan-out before returning.
+    /// Delivery lane: reserves private sequences and queues their ordered fan-out.
     private func reservePersistedCommit(
         _ intents: [MutationEventIntent]
     ) -> PersistedCommitReservation {
@@ -836,6 +852,7 @@ public final class EventBus: @unchecked Sendable {
         let floor = lastSeq
         let tracksDurability = persister != nil && durableReplaySourceStorage != nil
         var events: [Event] = []
+        var trackedSequences: [Int64] = []
         events.reserveCapacity(intents.count)
         var invalidateResumeRecord: (() -> Void)?
         var byteEstimate = 0
@@ -852,13 +869,12 @@ public final class EventBus: @unchecked Sendable {
             domainRevisions = Self.revisions(after: event, current: domainRevisions)
             advanceSnapshotStateRevisionLocked(after: event)
             // The exact byte walk happens on the commit queue; a rough size
-            // here keeps a multi-MB draft off the delivery lane while still
-            // bounding the ring.
+            // here keeps a multi-MB draft off the delivery lane.
             let roughBytes = Self.roughJSONByteCount(event.payload)
-            encodedSizeCache[event.seq] = roughBytes
-            retainRecentOrStandIn(event, knownBytes: roughBytes)
+            pendingReceipts[event.seq] = ReceiptProof(event)
             if tracksDurability, !Self.liveOnlyStreamEventKinds.contains(event.kind) {
                 pendingDurableSeqs.append(event.seq)
+                trackedSequences.append(event.seq)
             }
             events.append(event)
             byteEstimate += roughBytes
@@ -874,7 +890,8 @@ public final class EventBus: @unchecked Sendable {
             events: events,
             subscribers: subscribers,
             lastReservedSeq: lastReservedSeq,
-            byteEstimate: byteEstimate
+            byteEstimate: byteEstimate,
+            trackedSequences: trackedSequences
         )
         guard !events.isEmpty else { return reservation }
 
@@ -893,7 +910,7 @@ public final class EventBus: @unchecked Sendable {
                         deliver(split.queued, skipUnsubscribed: true)
                     }
                 } else {
-                    deliveryQueue.sync { deliver(outcome.deliveries) }
+                    deliveryQueue.sync { deliver(outcome.deliveries, skipUnsubscribed: true) }
                 }
                 outcome.completion?()
             }
@@ -909,8 +926,10 @@ public final class EventBus: @unchecked Sendable {
         events: [Event],
         ticket: PersistedCommitTicket
     ) {
-        let expected = reservation.events.map(\.seq)
-        guard events.map(\.seq) == expected else {
+        guard events.count == reservation.events.count,
+              zip(events, reservation.events).allSatisfy({
+                  $0.seq == $1.seq && $0.kind == $1.kind && $0.payload == $1.payload
+              }) else {
             failPersistedCommit(
                 reservation,
                 error: JSONRPCError.internalError
@@ -922,18 +941,28 @@ public final class EventBus: @unchecked Sendable {
             uniqueKeysWithValues: events.map { ($0.seq, Self.retainedJSONByteCount($0)) }
         )
         lock.lock()
-        let retainedSeqs = Set(recent.map(\.seq))
-        for event in events where retainedSeqs.contains(event.seq) {
-            let bytes = byteCounts[event.seq] ?? 0
-            let rough = encodedSizeCache[event.seq] ?? 0
+        // Normally the receipt is the tail. If ordinary publishes overtook its
+        // SQLite write, restage only that suffix so ring trimming stays FIFO.
+        let suffix: [(Event, Int)]
+        if !events.isEmpty, let tail = recent.last, tail.seq > reservation.floor {
+            let prefix = recent.prefix { $0.seq <= reservation.floor }
+            suffix = recent.dropFirst(prefix.count).map { ($0, encodedSize($0)) }
+            recent = EventReplayRing(prefix)
+            recentBytes -= suffix.reduce(0) { $0 + $1.1 }
+        } else {
+            suffix = []
+        }
+        for event in events {
+            pendingReceipts.removeValue(forKey: event.seq)?.committed = event
+            visibleSeq = max(visibleSeq, event.seq)
+            retainRecentOrStandIn(event, knownBytes: byteCounts[event.seq])
+        }
+        for (event, bytes) in suffix {
             encodedSizeCache[event.seq] = bytes
-            recentBytes = max(0, recentBytes - rough + bytes)
+            retainRecent(event)
         }
-        trimRecent()
         lock.unlock()
-        if !events.isEmpty {
-            acknowledgeDurablePersistence(sequences: events.map(\.seq), succeeded: true)
-        }
+        acknowledgeDurablePersistence(sequences: reservation.trackedSequences, succeeded: true)
         guard !events.isEmpty else {
             resolvePersistedCommitTicket(ticket, result: .success(events))
             return
@@ -953,34 +982,15 @@ public final class EventBus: @unchecked Sendable {
     }
 
     private func failPersistedCommit(_ reservation: PersistedCommitReservation, error: Error) {
-        var rolledBack = false
         lock.lock()
-        if !reservation.events.isEmpty {
-            let seqs = Set(reservation.events.map(\.seq))
-            recent = EventReplayRing(recent.filter { !seqs.contains($0.seq) })
-            for seq in seqs {
-                if let bytes = encodedSizeCache.removeValue(forKey: seq) {
-                    recentBytes = max(0, recentBytes - bytes)
-                }
-            }
-            // With no later publish the reservation is still the sequence tail,
-            // so the failed commit can release it and leave no gap.
-            if lastSeq == reservation.lastReservedSeq {
-                lastSeq = reservation.floor
-                rolledBack = true
-                while let seq = pendingDurableSeqs.last, seq > reservation.floor {
-                    pendingDurableSeqs.removeLast()
-                }
-                pendingDurableHead = min(pendingDurableHead, pendingDurableSeqs.count)
-            }
+        let seqs = reservation.events.map(\.seq)
+        if !seqs.isEmpty {
+            for seq in seqs { pendingReceipts.removeValue(forKey: seq) }
+            raiseRingCoverageFloorLocked(to: reservation.lastReservedSeq)
+            durableHoleFloor = max(durableHoleFloor, reservation.lastReservedSeq)
         }
         lock.unlock()
-        if !rolledBack, !reservation.events.isEmpty {
-            acknowledgeDurablePersistence(
-                sequences: reservation.events.map(\.seq),
-                succeeded: false
-            )
-        }
+        acknowledgeDurablePersistence(sequences: reservation.trackedSequences, succeeded: false)
         reservation.resolveFailure(error)
     }
 
@@ -1036,6 +1046,7 @@ public final class EventBus: @unchecked Sendable {
                     ?? takeResumeRecordInvalidationLocked(kind: event.kind)
                 precondition(event.seq > lastSeq)
                 lastSeq = event.seq
+                visibleSeq = event.seq
                 domainRevisions = Self.revisions(after: event, current: domainRevisions)
                 advanceSnapshotStateRevisionLocked(after: event)
                 retainRecentOrStandIn(event, knownBytes: byteCounts[event.seq])
@@ -1213,7 +1224,7 @@ public final class EventBus: @unchecked Sendable {
     /// calls this before going live so a buffered live event cannot arrive
     /// after the switch and duplicate a replayed one.
     public func flushFanout() {
-        guard asynchronousFanout else { return }
+        guard asynchronousFanout || lock.withLock({ !replayGates.isEmpty }) else { return }
         precondition(DispatchQueue.getSpecific(key: deliveryQueueKey) == nil)
         if DispatchQueue.getSpecific(key: fanoutQueueKey) != nil { return }
         let replays = lock.withLock { replayGates.values.map(\.completion) }
@@ -1225,7 +1236,7 @@ public final class EventBus: @unchecked Sendable {
     /// not hold a disconnecting connection's teardown open forever.
     @discardableResult
     public func flushFanout(timeout: TimeInterval) -> Bool {
-        guard asynchronousFanout else { return true }
+        guard asynchronousFanout || lock.withLock({ !replayGates.isEmpty }) else { return true }
         guard timeout > 0 else { return false }
         precondition(DispatchQueue.getSpecific(key: deliveryQueueKey) == nil)
         if DispatchQueue.getSpecific(key: fanoutQueueKey) != nil { return true }
@@ -1255,6 +1266,7 @@ public final class EventBus: @unchecked Sendable {
         snapshotBarrierLock.lock()
         lock.lock()
         lastSeq += 1
+        visibleSeq = lastSeq
         let ev = Event(seq: lastSeq, kind: kind, payload: payload, ts: clock().timeIntervalSince1970)
         domainRevisions = Self.revisions(after: ev, current: domainRevisions)
         advanceSnapshotStateRevisionLocked(after: ev)
@@ -1308,6 +1320,7 @@ public final class EventBus: @unchecked Sendable {
         // added between the two lock regions; sizes are already walked via newSizes.
         lock.lock()
         self.lastSeq = max(self.lastSeq, lastSeq)
+        visibleSeq = max(visibleSeq, lastSeq)
         // Everything up to the persisted head is in the event log; reloaded
         // rows (oldest first) are below it and never count as ring coverage.
         raiseRingCoverageFloorLocked(to: lastSeq)
@@ -1448,6 +1461,10 @@ public final class EventBus: @unchecked Sendable {
                 onFilteredEvent: { _ in },
                 handler: handler
             )
+            if registration.install.gate != nil {
+                replayBacklog(registration.install, filter: filter, onFilteredEvent: { _ in },
+                              handler: handler, onReplayExpired: nil)
+            }
             return (id: registration.install.id, cursor: registration.cursor)
         }
         let registered: (id: UUID, cursor: Int64)
@@ -1466,6 +1483,8 @@ public final class EventBus: @unchecked Sendable {
         let backlog: [Event]
         /// Non-nil when live events must wait for an off-lane replay.
         let gate: SubscriptionReplayGate?
+        let proofs: [Int64: ReceiptProof]
+        let inline: Bool
     }
 
     /// One lock hold: captures the replay backlog and metadata, then installs the
@@ -1487,23 +1506,30 @@ public final class EventBus: @unchecked Sendable {
         cursor: Int64
     ) {
         lock.lock()
+        if detectExpiry, !pendingReceipts.isEmpty { visibleSeq = lastSeq }
         let metadata = snapshotMetadataLocked()
         let replayExpired = detectExpiry && rawSince < replayFloorLocked()
         let cursor: Int64
         if fromCurrent {
-            cursor = lastSeq
+            cursor = pendingReceipts.keys.min().map { min(visibleSeq, $0 - 1) } ?? visibleSeq
         } else {
-            cursor = replayExpired ? lastSeq : rawSince
+            cursor = replayExpired ? visibleSeq : rawSince
         }
-        let backlog = recent.filter { $0.seq > cursor }
+        let proofs = pendingReceipts.filter { $0.key > cursor }
+        var backlog = recent.filter { $0.seq > cursor }
+        if !proofs.isEmpty {
+            backlog.append(contentsOf: proofs.values.map(\.reserved))
+            backlog.sort { $0.seq < $1.seq }
+        }
         let id = UUID()
         let gate: SubscriptionReplayGate?
         // An expired cursor reanchors the client's watermark from `onReplayExpired`
         // before anything live may be enqueued, so it needs the gate even with an
         // empty backlog.
-        if asynchronousFanout, asynchronous, (replayExpired || !backlog.isEmpty) {
+        if (asynchronousFanout && asynchronous && (replayExpired || !backlog.isEmpty)) || !proofs.isEmpty {
             let replayGate = SubscriptionReplayGate(
-                bus: self, handler: handler,
+                bus: self,
+                handler: handler,
                 onFilteredEvent: onFilteredEvent
             )
             gate = replayGate
@@ -1511,7 +1537,7 @@ public final class EventBus: @unchecked Sendable {
             subscribers[id] = Subscriber(
                 id: id,
                 filter: filter,
-                asynchronous: true,
+                asynchronous: asynchronous,
                 onFilteredEvent: { replayGate.receive(.filtered($0)) },
                 handler: { replayGate.receive(.event($0)) }
             )
@@ -1528,7 +1554,8 @@ public final class EventBus: @unchecked Sendable {
         subscribersSnapshot = Array(subscribers.values)
         lock.unlock()
         return (
-            SubscriptionInstall(id: id, backlog: backlog, gate: gate),
+            SubscriptionInstall(id: id, backlog: backlog, gate: gate, proofs: proofs,
+                                inline: !asynchronousFanout || !asynchronous),
             replayExpired,
             metadata,
             cursor
@@ -1566,17 +1593,26 @@ public final class EventBus: @unchecked Sendable {
     private func enqueueReplaySlice(_ install: SubscriptionInstall, gate: SubscriptionReplayGate, start: Int) {
         fanoutQueue.async { [self] in
             let end = min(start + SubscriptionReplayGate.replaySliceSize, install.backlog.endIndex)
-            if let filter = currentSubscriberFilter(install.id) {
-                let items: [SubscriptionReplayGate.Item] = install.backlog[start..<end].map { event in
-                    filter.map(event).map(SubscriptionReplayGate.Item.event) ?? .filtered(event.seq)
+            let deliverSlice = { [self] in
+                guard let filter = currentSubscriberFilter(install.id) else { return false }
+                let items: [SubscriptionReplayGate.Item] = install.backlog[start..<end].compactMap { event in
+                    let confirmed: Event
+                    if let proof = install.proofs[event.seq] {
+                        guard let committed = lock.withLock({ proof.committed }) else { return nil }
+                        confirmed = committed
+                    } else {
+                        confirmed = event
+                    }
+                    return filter.map(confirmed).map(SubscriptionReplayGate.Item.event) ?? .filtered(confirmed.seq)
                 }
                 gate.deliverReplaySlice(items)
-                if end < install.backlog.endIndex {
-                    enqueueReplaySlice(install, gate: gate, start: end)
-                    return
-                }
+                return end < install.backlog.endIndex
             }
-            gate.finishReplay()
+            if install.inline ? deliveryQueue.sync(execute: deliverSlice) : deliverSlice() {
+                enqueueReplaySlice(install, gate: gate, start: end)
+                return
+            }
+            if install.inline { deliveryQueue.sync { gate.finishReplay() } } else { gate.finishReplay() }
             releaseReplayGate(install.id, gate)
             gate.completion.leave()
         }
@@ -1653,7 +1689,7 @@ public final class EventBus: @unchecked Sendable {
 
     public func snapshot() -> (lastSeq: Int64, recent: [Event]) {
         lock.lock(); defer { lock.unlock() }
-        return (lastSeq, Array(recent))
+        return (visibleSeq, Array(recent))
     }
 
     /// Cheap counters for `/v1/health` and readiness probes.
@@ -1668,12 +1704,7 @@ public final class EventBus: @unchecked Sendable {
         oldestRetainedSeq: Int64
     ) {
         lock.lock(); defer { lock.unlock() }
-        return (
-            lastSeq,
-            recent.count,
-            recentBytes,
-            recent.first?.seq ?? 0
-        )
+        return (visibleSeq, recent.count, recentBytes, recent.first?.seq ?? 0)
     }
 
     public func snapshotMetadata() -> SnapshotMetadata {
@@ -1697,7 +1728,7 @@ public final class EventBus: @unchecked Sendable {
         // Keep ring selection and encoded-size cache access under one lock.
         // encodedSize(_:) populates a shared dictionary that publish/trim also mutate.
         lock.lock(); defer { lock.unlock() }
-        let currentLastSeq = lastSeq
+        let currentLastSeq = visibleSeq
         let candidates = recent.filter { $0.seq > since }
         let replayFloor = replayFloorLocked()
         let replayExpired = since < replayFloor
@@ -1730,8 +1761,8 @@ public final class EventBus: @unchecked Sendable {
     private func snapshotMetadataLocked() -> SnapshotMetadata {
         let replayFloor = replayFloorLocked()
         return SnapshotMetadata(
-            sequence: lastSeq,
-            oldestReplaySequence: replayFloor < lastSeq ? replayFloor + 1 : lastSeq,
+            sequence: visibleSeq,
+            oldestReplaySequence: replayFloor < visibleSeq ? replayFloor + 1 : visibleSeq,
             domainRevisions: domainRevisions,
             stateRevision: snapshotStateRevision,
             fenceRevision: snapshotFenceRevision
@@ -1745,11 +1776,9 @@ public final class EventBus: @unchecked Sendable {
         snapshotFenceRevision = max(snapshotFenceRevision, event.seq)
     }
 
-    /// Returns the oldest cursor that can reach `lastSeq` using only a
-    /// contiguous suffix of retained events. A filtered or missing tail leaves
-    /// only `lastSeq` itself replayable.
+    /// Oldest cursor that can reach the visible head through retained events.
     private func replayFloorLocked() -> Int64 {
-        var floor = lastSeq
+        var floor = visibleSeq
         for event in recent.reversed() {
             if event.seq > floor { continue }
             guard event.seq == floor else { break }
@@ -1928,7 +1957,7 @@ public final class EventBus: @unchecked Sendable {
     /// durable writes are still pending (the log is not complete yet).
     public func durableResumeState() -> PreviousBootReplay? {
         lock.lock(); defer { lock.unlock() }
-        guard durableReplaySourceStorage != nil,
+        guard pendingReceipts.isEmpty, durableReplaySourceStorage != nil,
               persistedThroughLocked() >= lastSeq else { return nil }
         // After a restart the ring is gone too: every replay-only event of
         // this boot is lost, not only the ones the ring already dropped.
@@ -1972,6 +2001,7 @@ public final class EventBus: @unchecked Sendable {
     public func installPreviousBootReplay(_ previous: PreviousBootReplay) {
         lock.lock(); defer { lock.unlock() }
         lastSeq = max(lastSeq, previous.highWater)
+        visibleSeq = max(visibleSeq, previous.highWater)
         snapshotStateRevision = max(snapshotStateRevision, lastSeq)
         snapshotFenceRevision = max(snapshotFenceRevision, lastSeq)
         raiseRingCoverageFloorLocked(to: lastSeq)
@@ -2009,7 +2039,7 @@ public final class EventBus: @unchecked Sendable {
         allowEventLog: Bool
     ) -> DurableReplayPlan {
         let metadata = snapshotMetadataLocked()
-        let head = lastSeq
+        let head = visibleSeq
         func plan(
             _ outcome: DurableReplayPlan.Outcome,
             durableThrough: Int64 = since,
@@ -2028,6 +2058,9 @@ public final class EventBus: @unchecked Sendable {
         }
         guard since >= 0 else { return plan(.baselineRequired) }
         guard since < head else { return plan(.live) }
+        if pendingReceipts.keys.contains(where: { $0 > since && $0 <= head }) || ringCoverageFloor > head {
+            return plan(.baselineRequired)
+        }
         var lost: [StreamGap.Stream: Int64] = [:]
         for (stream, seq) in lostStreams where seq > since {
             lost[stream] = seq
@@ -2209,6 +2242,9 @@ public final class EventBus: @unchecked Sendable {
     ) -> DurableReplaySubscription {
         let register = { [self] () -> DurableReplaySubscription in
             lock.lock()
+            // The subscriber was not present at reservation. Reanchor instead
+            // of promising a replay that depends on an unfinished transaction.
+            if !pendingReceipts.isEmpty { visibleSeq = lastSeq }
             let plan = durableReplayPlanLocked(
                 since: since,
                 previousBoot: previousBoot,
