@@ -5818,8 +5818,7 @@ public final class JSONRPCDispatcher {
                 if !(router is NotificationEventPublishingRouting) {
                     var payload: [String: JSONValue] = [
                         "id": .string(nid),
-                        "workspace_id": wid.map { .string($0.value.uuidString) } ?? .null,
-                        "title": .string(title)
+                        "workspace_id": wid.map { .string($0.value.uuidString) } ?? .null
                     ]
                     if let surfaceID { payload["surface_id"] = .string(surfaceID.value.uuidString) }
                     EventBus.shared.publish(kind: .notificationCreated, payload: .object(payload))

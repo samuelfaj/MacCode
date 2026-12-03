@@ -71,6 +71,9 @@ final class NotificationPetProjectionEventTests: XCTestCase {
             body: "token=hunter2",
             category: PetNotificationCategory.gitCompleted.rawValue
         )
+        let row = try XCTUnwrap(try router.notificationList(workspaceId: workspace.id, unreadOnly: true).first { $0["id"]?.stringValue == id })
+        XCTAssertEqual(row["title"]?.stringValue, "private prompt")
+        XCTAssertEqual(row["body"]?.stringValue, "token=hunter2", "Content belongs in the scoped read, not the shared refresh event")
         try router.notificationMarkRead(id: id)
         try router.notificationDismiss(id: id)
 
