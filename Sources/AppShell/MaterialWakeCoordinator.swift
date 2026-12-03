@@ -21,6 +21,7 @@ public final class MaterialWakeCoordinator: @unchecked Sendable {
     public static var maxPendingDepth: Int { MaterialWakeCoalesceClass.allCases.count }
 
     private let lock = NSLock()
+    private var sourceGeneration: UInt64 = 0
     private var subscriptionToken: UUID?
     private weak var bridge: PrivateNotificationBridge?
     private var bootEpochProvider: (() -> String?)?
@@ -47,6 +48,7 @@ public final class MaterialWakeCoordinator: @unchecked Sendable {
         let payload: SilentCatchUpV1
         let coalesceClass: MaterialWakeCoalesceClass
         var delta: [String: String] = [:]
+        let sourceGeneration: UInt64
     }
 
     private init() {}
@@ -63,6 +65,7 @@ public final class MaterialWakeCoordinator: @unchecked Sendable {
         // synchronously replay backlog into `handle`, which also takes `lock`
         // (self-deadlock once any material event is already in the recent ring).
         lock.lock()
+        if self.bridge !== bridge { sourceGeneration &+= 1 }
         self.bridge = bridge
         self.bootEpochProvider = bootEpochProvider
         self.watermarkProvider = watermarkProvider
@@ -88,6 +91,7 @@ public final class MaterialWakeCoordinator: @unchecked Sendable {
         watermarkProvider: @escaping () -> String? = { String(EventBus.shared.currentSeq) }
     ) {
         lock.lock()
+        sourceGeneration &+= 1
         self.bridge = nil
         self.bootEpochProvider = bootEpochProvider
         self.watermarkProvider = watermarkProvider
@@ -121,6 +125,7 @@ public final class MaterialWakeCoordinator: @unchecked Sendable {
         lock.lock()
         let token = subscriptionToken
         subscriptionToken = nil
+        sourceGeneration &+= 1
         bridge = nil
         bootEpochProvider = nil
         watermarkProvider = nil
@@ -237,7 +242,8 @@ public final class MaterialWakeCoordinator: @unchecked Sendable {
             hostHint: hostHint,
             force: force,
             payload: payload,
-            coalesceClass: coalesceClass
+            coalesceClass: coalesceClass,
+            sourceGeneration: lock.withLock { sourceGeneration }
         ))
     }
 
@@ -277,6 +283,7 @@ public final class MaterialWakeCoordinator: @unchecked Sendable {
         #if DEBUG
         let hasTestDeliverer = testDeliverer != nil
         #endif
+        let generation = sourceGeneration
         let bootEpoch = bootEpochProvider?()
         let watermark = watermarkProvider?()
         lock.unlock()
@@ -306,7 +313,8 @@ public final class MaterialWakeCoordinator: @unchecked Sendable {
                 kind: kind,
                 preview: object?["preview"]?.stringValue,
                 seq: String(event.seq)
-            )
+            ),
+            sourceGeneration: generation
         )
         enqueue(item)
     }
@@ -317,8 +325,15 @@ public final class MaterialWakeCoordinator: @unchecked Sendable {
         // hung HTTPS POST cannot grow `pending` without limit under a storm of
         // redundant same-class material events. Force is `.boot` and never
         // shares a slot with run-progress / attention.
+        guard item.sourceGeneration == sourceGeneration else { lock.unlock(); return }
         if let idx = pending.firstIndex(where: { $0.coalesceClass == item.coalesceClass }) {
-            pending[idx] = item
+            let prior = pending[idx]
+            var next = item
+            if prior.sourceGeneration == item.sourceGeneration, let epoch = item.payload.bootEpoch,
+               UInt64(epoch) != nil, prior.payload.bootEpoch == epoch {
+                next.delta = PushConnectionHints.coalescing(prior.delta, into: item.delta)
+            }
+            pending[idx] = next
         } else {
             pending.append(item)
         }
@@ -338,12 +353,14 @@ public final class MaterialWakeCoordinator: @unchecked Sendable {
             let testDeliverer: (@Sendable (String, Bool, SilentCatchUpV1, MaterialWakeCoalesceClass) async -> Void)?
             #endif
             lock.lock()
+            guard !Task.isCancelled else { lock.unlock(); return }
             if pending.isEmpty {
                 drainTask = nil
                 lock.unlock()
                 return
             }
-            next = pending.removeFirst()
+            let item = pending.removeFirst()
+            next = item.sourceGeneration == sourceGeneration ? item : nil
             bridge = self.bridge
             #if DEBUG
             testDeliverer = self.testDeliverer

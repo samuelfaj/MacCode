@@ -201,25 +201,40 @@ public final class SilentWakeOutboxStore: @unchecked Sendable {
             var records = try loadUnlocked()
             let stamp = now()
             let prior = records.first { $0.laneIdentity == record.laneIdentity }
-            if let prior, prior.bootEpoch == record.bootEpoch,
-               let previous = (prior.delta?["seq"] ?? prior.watermark ?? prior.sinceSeq).flatMap(UInt64.init),
-               let incoming = (record.delta?["seq"] ?? record.watermark ?? record.sinceSeq).flatMap(UInt64.init),
-               incoming < previous { return CompactionReport(droppedRecords: 0) }
-            var deadline = record.nextAttemptAt
+            var newest = record
+            var delta = record.delta ?? [:]
+            if let prior, record.recipient != nil, let oldEpoch = prior.bootEpoch.flatMap(UInt64.init),
+               let epoch = record.bootEpoch.flatMap(UInt64.init), epoch < oldEpoch {
+                return CompactionReport(droppedRecords: 0)
+            }
+            if let prior, prior.bootEpoch == record.bootEpoch {
+                let sameScope = record.bootEpoch.flatMap(UInt64.init) != nil && record.recipient != nil &&
+                    record.recipient == prior.recipient && stamp.timeIntervalSince(prior.enqueuedAt) < limits.recordRetention
+                if let previous = (prior.delta?["seq"] ?? prior.watermark ?? prior.sinceSeq).flatMap(UInt64.init),
+                   let incoming = (record.delta?["seq"] ?? record.watermark ?? record.sinceSeq).flatMap(UInt64.init), incoming < previous {
+                    guard sameScope else { return CompactionReport(droppedRecords: 0) }
+                    newest = prior
+                    delta = PushConnectionHints.coalescing(delta, into: prior.delta ?? [:])
+                    guard delta != (prior.delta ?? [:]) else { return CompactionReport(droppedRecords: 0) }
+                } else if sameScope {
+                    delta = PushConnectionHints.coalescing(prior.delta ?? [:], into: delta)
+                }
+            }
+            var deadline = newest.nextAttemptAt
             if let prior, prior.attempts > 0, let retry = prior.nextAttemptAt, retry > (deadline ?? stamp) { deadline = retry }
             let incoming = SilentWakeOutboxRecord(
                 coalesceClass: record.coalesceClass,
-                hostHint: record.hostHint,
-                force: record.force,
-                reason: record.reason,
-                watermark: record.watermark,
-                sinceSeq: record.sinceSeq,
+                hostHint: newest.hostHint,
+                force: newest.force,
+                reason: newest.reason,
+                watermark: newest.watermark,
+                sinceSeq: newest.sinceSeq,
                 bootEpoch: record.bootEpoch,
                 idempotencyKey: record.idempotencyKey,
                 attempts: deadline == prior?.nextAttemptAt ? prior?.attempts ?? 0 : 0,
                 nextAttemptAt: deadline,
                 enqueuedAt: stamp,
-                delta: record.delta ?? [:],
+                delta: delta,
                 recipient: record.recipient
             )
             // Coalesce by class (lane), not unique recordID: only the newest
