@@ -1,6 +1,7 @@
 import XCTest
 import CoreModel
 import DesignSystemKit
+import SocketServer
 @testable import AppShell
 
 /// Tests wiring the built-in SSH ForTesting hooks to assertions (T049-T064
@@ -195,5 +196,58 @@ final class SSHSurfaceForTestingHooksTests: XCTestCase {
         let progress = surface.queueProgressForTesting(localPath: "/a/dl", remotePath: "/b/dl")
         XCTAssertEqual(progress, 0,
                        "negative progress must be clamped to 0")
+    }
+    // MARK: - Remote listings finish out of order
+
+    // WHY: each remote listing is its own ssh process, so an older, slower
+    // listing can finish after a newer one. The remote pane and remoteSitePath
+    // (the upload and download destination) must follow the folder the user
+    // opened last, or files land in a folder the user already left.
+    func test_slowerOlderRemoteListingDoesNotReplaceTheNewerFolder() async throws {
+        let surface = try makeSurface()
+        surface.markConnectedForTesting()
+        let listings = HeldRemoteListings()
+        surface.remoteListingForTesting = { path in try await listings.hold(path) }
+
+        surface.openRemoteDirectoryForTesting(path: "/var/log")
+        try await waitUntil { listings.isHeld("/var/log") }
+        surface.goUpRemoteForTesting()
+        try await waitUntil { listings.isHeld("/var") }
+
+        listings.finish("/var", entries: ["log", "tmp"])
+        try await waitUntil { surface.remoteEntryNamesForTesting == ["log", "tmp"] }
+        listings.finish("/var/log", entries: ["system.log"])
+        for _ in 0..<200 { await Task.yield() }
+
+        XCTAssertEqual(surface.remoteSitePathForTesting, "/var",
+                       "the destination stays the folder the user opened last")
+        XCTAssertEqual(surface.remoteEntryNamesForTesting, ["log", "tmp"],
+                       "the pane keeps the newer folder's entries")
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<10_000 where !condition() { await Task.yield() }
+        XCTAssertTrue(condition(), "timed out waiting for the remote listing state")
+    }
+}
+
+/// Remote listings held until the test finishes them, keyed by path.
+@MainActor
+private final class HeldRemoteListings {
+    private var held: [String: CheckedContinuation<JSONValue, Error>] = [:]
+
+    func hold(_ path: String) async throws -> JSONValue {
+        try await withCheckedThrowingContinuation { held[path] = $0 }
+    }
+
+    func isHeld(_ path: String) -> Bool { held[path] != nil }
+
+    func finish(_ path: String, entries: [String]) {
+        held.removeValue(forKey: path)?.resume(returning: .object([
+            "path": .string(path),
+            "entries": .array(entries.map { name in
+                .object(["name": .string(name), "path": .string(path + "/" + name), "kind": .string("directory")])
+            })
+        ]))
     }
 }
