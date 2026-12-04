@@ -276,6 +276,85 @@ final class FilesEditorPersistenceTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("b.txt"), encoding: .utf8), "second")
     }
 
+    /// A save can stay suspended (per-root mutation gate, slow volume) while the user
+    /// opens another file. When it finishes it must not put the saved file's session
+    /// and text into the editor that now shows the other file: the user would see the
+    /// wrong text under the other file's name, and the next Save would write that
+    /// file's edits into the saved one.
+    func test_saveFinishingAfterAnotherFileOpensKeepsEachFileInItsOwnSession() async throws {
+        try "first".write(to: root.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try "second".write(to: root.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
+        let model = makeModel()
+        defer { model.close() }
+        model.loadDirectory("")
+        let first = try XCTUnwrap(model.entries.first { $0.relativePath == "a.txt" })
+        let second = try XCTUnwrap(model.entries.first { $0.relativePath == "b.txt" })
+        model.select(first)
+        model.editorChanged("edited first")
+
+        let router = try XCTUnwrap(router)
+        router.holdsSaves = true
+        let saving = Task { await model.save() }
+        while router.heldSave == nil { await Task.yield() }
+        model.select(second)
+        XCTAssertEqual(model.draftText, "second")
+        router.releaseHeldSave()
+        await saving.value
+
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("a.txt"), encoding: .utf8), "edited first")
+        XCTAssertEqual(model.draftText, "second", "the open file keeps its own text")
+        XCTAssertFalse(model.isTabDirty(first), "the saved file's tab is clean")
+
+        router.holdsSaves = false
+        model.editorChanged("edited second")
+        await model.save()
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("b.txt"), encoding: .utf8), "edited second",
+            "edits to the open file are saved into that file")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("a.txt"), encoding: .utf8), "edited first",
+            "the earlier saved file is not overwritten by the other file's edits")
+    }
+
+    /// "Save Changes Before Closing?" closes the tab only when that file saved. A
+    /// failed save must keep the tab and its unsaved draft even if another, clean
+    /// file became active while the save ran.
+    func test_saveThenCloseKeepsTheTabWhenItsSaveFailsAfterAnotherCleanFileOpens() async throws {
+        try "first".write(to: root.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try "second".write(to: root.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
+        let model = makeModel()
+        defer { model.close() }
+        model.loadDirectory("")
+        let first = try XCTUnwrap(model.entries.first { $0.relativePath == "a.txt" })
+        let second = try XCTUnwrap(model.entries.first { $0.relativePath == "b.txt" })
+        model.select(first)
+        model.editorChanged("edited first")
+
+        let router = try XCTUnwrap(router)
+        router.holdsSaves = true
+        router.failsSaves = true
+        let closing = Task { await model.saveThenClose(first) }
+        while router.heldSave == nil { await Task.yield() }
+        model.select(second)
+        router.releaseHeldSave()
+        await closing.value
+
+        XCTAssertFalse(model.isDirty, "precondition: the open file is clean")
+        XCTAssertTrue(model.openTabs.contains { $0.id == first.id }, "the tab whose save failed stays open")
+        XCTAssertTrue(model.isTabDirty(first), "its unsaved draft is kept")
+
+        router.failsSaves = false
+        router.holdsSaves = true
+        model.activateTab(first)
+        XCTAssertEqual(model.draftText, "edited first")
+        let closingAgain = Task { await model.saveThenClose(first) }
+        while router.heldSave == nil { await Task.yield() }
+        model.activateTab(second)
+        router.releaseHeldSave()
+        await closingAgain.value
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("a.txt"), encoding: .utf8), "edited first")
+        XCTAssertFalse(model.openTabs.contains { $0.id == first.id }, "a successful save closes the tab it was asked to close")
+        XCTAssertEqual(model.draftText, "second")
+    }
+
     func test_renameMovesTheFileOnDiskAndTheTabFollows() async throws {
         let file = root.appendingPathComponent("old.swift")
         try "let a = 1".write(to: file, atomically: true, encoding: .utf8)
@@ -331,6 +410,15 @@ private struct HostedFileEditor: View {
 private final class DiskRouter: FilesSurfaceRouting {
     var rejectPatches = false
     var saveCount = 0
+    /// Suspends each save before it reaches the store until `releaseHeldSave()`.
+    var holdsSaves = false
+    var failsSaves = false
+    private(set) var heldSave: CheckedContinuation<Void, Never>?
+
+    func releaseHeldSave() {
+        heldSave?.resume()
+        heldSave = nil
+    }
     let root: URL
     let service: WorkspaceFileService
     private var state: [String: JSONValue] = ["current_directory": .string(""), "reader_mode": .string("source")]
@@ -365,6 +453,10 @@ private final class DiskRouter: FilesSurfaceRouting {
 
     func filesEditSave(sessionID: String) async throws -> JSONValue {
         saveCount += 1
+        if holdsSaves {
+            await withCheckedContinuation { heldSave = $0 }
+        }
+        if failsSaves { throw NSError(domain: "SaveUnavailable", code: 1) }
         return try await FileEditSessionStore.shared.save(sessionID: sessionID)
     }
 
