@@ -314,6 +314,39 @@ final class FilesEditorPersistenceTests: XCTestCase {
             "the earlier saved file is not overwritten by the other file's edits")
     }
 
+    /// Typing that reaches the saved file's session after the disk write but before
+    /// the reply arrives must stay as that file's unsaved draft, not be dropped
+    /// with the saved file's cache entry and session.
+    func test_editsAfterTheWriteStayUnsavedWhenTheReplyArrivesForAFileNoLongerOpen() async throws {
+        try "first".write(to: root.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try "second".write(to: root.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
+        let model = makeModel()
+        defer { model.close() }
+        model.loadDirectory("")
+        let first = try XCTUnwrap(model.entries.first { $0.relativePath == "a.txt" })
+        let second = try XCTUnwrap(model.entries.first { $0.relativePath == "b.txt" })
+        model.select(first)
+        model.editorChanged("edited first")
+
+        let router = try XCTUnwrap(router)
+        router.holdsSaveReplies = true
+        let saving = Task { await model.save() }
+        while router.heldSave == nil { await Task.yield() }
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("a.txt"), encoding: .utf8), "edited first")
+        model.editorChanged("edited first, more")
+        model.select(second)
+        router.releaseHeldSave()
+        await saving.value
+
+        XCTAssertEqual(model.draftText, "second")
+        XCTAssertTrue(model.isTabDirty(first), "the newer text is still unsaved")
+        router.holdsSaveReplies = false
+        model.select(first)
+        XCTAssertEqual(model.draftText, "edited first, more", "the newer text was not dropped")
+        await model.save()
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("a.txt"), encoding: .utf8), "edited first, more")
+    }
+
     /// "Save Changes Before Closing?" closes the tab only when that file saved. A
     /// failed save must keep the tab and its unsaved draft even if another, clean
     /// file became active while the save ran.
@@ -412,6 +445,8 @@ private final class DiskRouter: FilesSurfaceRouting {
     var saveCount = 0
     /// Suspends each save before it reaches the store until `releaseHeldSave()`.
     var holdsSaves = false
+    /// Suspends each save reply after the store wrote the file until `releaseHeldSave()`.
+    var holdsSaveReplies = false
     var failsSaves = false
     private(set) var heldSave: CheckedContinuation<Void, Never>?
 
@@ -457,7 +492,11 @@ private final class DiskRouter: FilesSurfaceRouting {
             await withCheckedContinuation { heldSave = $0 }
         }
         if failsSaves { throw NSError(domain: "SaveUnavailable", code: 1) }
-        return try await FileEditSessionStore.shared.save(sessionID: sessionID)
+        let reply = try await FileEditSessionStore.shared.save(sessionID: sessionID)
+        if holdsSaveReplies {
+            await withCheckedContinuation { heldSave = $0 }
+        }
+        return reply
     }
 
     func filesEditDiscard(sessionID: String) throws -> JSONValue {

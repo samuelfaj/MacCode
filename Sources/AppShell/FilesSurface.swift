@@ -1614,9 +1614,11 @@ final class FilesViewModel: ObservableObject {
             let payload = result?.objectValue ?? [:]
             // Another file may have opened while the save was suspended. Only the
             // saved file's bookkeeping changes; its session and text must not
-            // replace the open file's.
+            // replace the open file's. A cached draft newer than what was saved
+            // stays dirty with its session.
             guard self.sessionID == sessionID else {
-                if payload["dirty"]?.boolValue == false, let path = payload["path"]?.stringValue {
+                if payload["dirty"]?.boolValue == false, let path = payload["path"]?.stringValue,
+                   sessionCache[path].map({ $0.draftText == payload["content"]?.stringValue }) ?? true {
                     dirtyPaths.remove(path)
                     sessionCache.removeValue(forKey: path)
                     _ = try? router?.filesEditClose(sessionID: sessionID)
