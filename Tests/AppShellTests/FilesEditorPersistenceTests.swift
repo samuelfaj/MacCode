@@ -304,13 +304,17 @@ final class FilesEditorPersistenceTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("a.txt"), encoding: .utf8), "edited first")
         XCTAssertEqual(model.draftText, "second", "the open file keeps its own text")
         XCTAssertFalse(model.isTabDirty(first), "the saved file's tab is clean")
+        try "changed on disk".write(to: root.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        model.select(first)
+        XCTAssertEqual(model.draftText, "changed on disk", "reopening the saved file reads the disk, not the save-time session")
+        model.select(second)
 
         router.holdsSaves = false
         model.editorChanged("edited second")
         await model.save()
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("b.txt"), encoding: .utf8), "edited second",
             "edits to the open file are saved into that file")
-        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("a.txt"), encoding: .utf8), "edited first",
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("a.txt"), encoding: .utf8), "changed on disk",
             "the earlier saved file is not overwritten by the other file's edits")
     }
 
@@ -461,6 +465,8 @@ private final class DiskRouter: FilesSurfaceRouting {
     }
     let root: URL
     let service: WorkspaceFileService
+    /// Stable like the app's, so reopening a path reuses its open host session.
+    let workspaceID = WorkspaceID()
     private var state: [String: JSONValue] = ["current_directory": .string(""), "reader_mode": .string("source")]
 
     init(root: URL, service: WorkspaceFileService) {
@@ -484,7 +490,7 @@ private final class DiskRouter: FilesSurfaceRouting {
     }
 
     func filesEditOpen(surface: SurfaceID, path: String) throws -> JSONValue {
-        try FileEditSessionStore.shared.open(surfaceID: surface, workspaceID: WorkspaceID(), root: root.path, path: path)
+        try FileEditSessionStore.shared.open(surfaceID: surface, workspaceID: workspaceID, root: root.path, path: path)
     }
 
     func fsWorkspaceRead(workspace: WorkspaceID, path: String, maxBytes: Int?) throws -> JSONValue {
