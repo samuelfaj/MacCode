@@ -135,6 +135,56 @@ final class BackgroundAwaitContinuationTests: XCTestCase {
                        "non-marker prose must pass through unchanged (no whitespace/newline reflow)")
     }
 
+    /// The Agent App transcript calls this on the main thread for every assistant
+    /// message on every row update. A message without a marker (almost all of them)
+    /// must cost about as much as reading its bytes once; two case-insensitive
+    /// Foundation searches cost ~0.16 ms per KB and took a third of the main
+    /// thread's CPU in a cpu_resource report (2026-12-03).
+    func test_markerFreeMessageCostsAboutAsMuchAsReadingItsBytes() {
+        var text = ""
+        var paragraph = 0
+        while text.utf8.count < 64_000 {
+            text += "Step \(paragraph): see [the report](https://example.com/\(paragraph)) — ação concluída, `let a: [Int] = [1]`.\n\n"
+            paragraph += 1
+        }
+        func fastest(_ body: () -> Void) -> TimeInterval {
+            (0..<5).map { _ in
+                let start = Date()
+                body()
+                return Date().timeIntervalSince(start)
+            }.min() ?? 0
+        }
+        var byteSum: UInt8 = 0
+        let readBytes = fastest {
+            for _ in 0..<10 {
+                for byte in text.utf8 { byteSum &+= byte }
+            }
+        }
+        var shown = ""
+        let strip = fastest {
+            for _ in 0..<10 { shown = BackgroundAwaitContinuation.strippingAwaitingMarker(text) }
+        }
+
+        XCTAssertEqual(shown, text, "a message without markers is shown exactly as written")
+        XCTAssertLessThan(strip, readBytes * 3,
+                          "stripping took \(Int(strip * 1000)) ms; reading the bytes takes \(Int(readBytes * 1000)) ms (checksum \(byteSum))")
+    }
+
+    /// The cheap skip must never hide a marker: any letter case, either marker,
+    /// anywhere in the text; and text with `[[` but no marker stays verbatim.
+    func test_markersInAnyCaseAreStillStrippedAndOtherDoubleBracketsAreKept() {
+        XCTAssertTrue(BackgroundAwaitContinuation.awaitingMarker.hasPrefix("[["),
+                      "the skip relies on every stripped marker starting with [[")
+        XCTAssertTrue(AssistantToolMarkupSanitizer.uncalledToolMarker.hasPrefix("[["),
+                      "the skip relies on every stripped marker starting with [[")
+        XCTAssertEqual(BackgroundAwaitContinuation.strippingAwaitingMarker("Done.\n[[rc_Awaiting]]"), "Done.")
+        XCTAssertEqual(BackgroundAwaitContinuation.strippingAwaitingMarker("[[Rc_Uncalled_Tool]]\nResuming."), "Resuming.")
+        XCTAssertEqual(BackgroundAwaitContinuation.strippingAwaitingMarker("Olá, ação [[RC_AWAITING]] pendente"), "Olá, ação  pendente")
+        let swift = "let grid: [[Int]] = [[1, 2], [3]]   \n\n\nnext"
+        XCTAssertEqual(BackgroundAwaitContinuation.strippingAwaitingMarker(swift), swift)
+        XCTAssertEqual(BackgroundAwaitContinuation.strippingAwaitingMarker(""), "")
+    }
+
     func test_systemPromptDirective_namesTheExactMarker() {
         // Injection and detection must stay in lockstep: the rule we inject must ask
         // for the exact token the detector keys on, or recovery silently breaks.

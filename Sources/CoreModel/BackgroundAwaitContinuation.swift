@@ -171,6 +171,12 @@ public enum BackgroundAwaitContinuation {
     /// A true no-op when neither marker is present, so it never reflows normal
     /// assistant prose (it runs on every rendered message).
     public static func strippingAwaitingMarker(_ text: String) -> String {
+        // Both markers start with "[[", which has no case variants, so a match
+        // needs those two bytes. Skipping the case-insensitive searches when they
+        // are absent keeps this per-render call at the cost of one byte scan.
+        // ponytail: text that does hold a marker is still stripped on every render;
+        // memoize per message revision if that shows up in a profile.
+        guard containsDoubleOpenBracket(text) else { return text }
         let hasAwaiting = text.range(of: awaitingMarker, options: .caseInsensitive) != nil
         let hasUncalled = text.range(
             of: AssistantToolMarkupSanitizer.uncalledToolMarker,
@@ -194,6 +200,15 @@ public enum BackgroundAwaitContinuation {
             if !hasAwaiting { return stripped }
         }
         return tidyWhitespace(stripped)
+    }
+
+    private static func containsDoubleOpenBracket(_ text: String) -> Bool {
+        var previous: UInt8 = 0
+        for byte in text.utf8 {
+            if byte == UInt8(ascii: "["), previous == UInt8(ascii: "[") { return true }
+            previous = byte
+        }
+        return false
     }
 
     private static func tidyWhitespace(_ text: String) -> String {
