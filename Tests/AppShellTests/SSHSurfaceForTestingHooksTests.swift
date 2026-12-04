@@ -197,6 +197,7 @@ final class SSHSurfaceForTestingHooksTests: XCTestCase {
         XCTAssertEqual(progress, 0,
                        "negative progress must be clamped to 0")
     }
+
     // MARK: - Remote listings finish out of order
 
     // WHY: each remote listing is its own ssh process, so an older, slower
@@ -210,12 +211,12 @@ final class SSHSurfaceForTestingHooksTests: XCTestCase {
         surface.remoteListingForTesting = { path in try await listings.hold(path) }
 
         surface.openRemoteDirectoryForTesting(path: "/var/log")
-        try await waitUntil { listings.isHeld("/var/log") }
+        await waitUntil { listings.isHeld("/var/log") }
         surface.goUpRemoteForTesting()
-        try await waitUntil { listings.isHeld("/var") }
+        await waitUntil { listings.isHeld("/var") }
 
         listings.finish("/var", entries: ["log", "tmp"])
-        try await waitUntil { surface.remoteEntryNamesForTesting == ["log", "tmp"] }
+        await waitUntil { surface.remoteEntryNamesForTesting == ["log", "tmp"] }
         listings.finish("/var/log", entries: ["system.log"])
         for _ in 0..<200 { await Task.yield() }
 
@@ -225,7 +226,49 @@ final class SSHSurfaceForTestingHooksTests: XCTestCase {
                        "the pane keeps the newer folder's entries")
     }
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
+    // WHY: a failure of a listing the user already navigated away from must not
+    // put an error over the folder that did list.
+    func test_failureOfASupersededRemoteListingDoesNotShowAnError() async throws {
+        let surface = try makeSurface()
+        surface.markConnectedForTesting()
+        let listings = HeldRemoteListings()
+        surface.remoteListingForTesting = { path in try await listings.hold(path) }
+
+        surface.openRemoteDirectoryForTesting(path: "/var/log")
+        await waitUntil { listings.isHeld("/var/log") }
+        surface.goUpRemoteForTesting()
+        await waitUntil { listings.isHeld("/var") }
+
+        listings.finish("/var", entries: ["log"])
+        await waitUntil { surface.remoteEntryNamesForTesting == ["log"] }
+        listings.fail("/var/log")
+        for _ in 0..<200 { await Task.yield() }
+
+        XCTAssertNil(surface.remoteListErrorForTesting)
+        XCTAssertEqual(surface.remoteSitePathForTesting, "/var")
+    }
+
+    // WHY: a listing whose reply is already queued when the user navigates runs
+    // before the new listing's task. It is stale too; applying it would move the
+    // pane back and make the new listing list the folder the user left.
+    func test_replyQueuedBeforeTheUserNavigatesIsStillStale() async throws {
+        let surface = try makeSurface()
+        surface.markConnectedForTesting()
+        let listings = HeldRemoteListings()
+        surface.remoteListingForTesting = { path in try await listings.hold(path) }
+
+        surface.openRemoteDirectoryForTesting(path: "/var/log")
+        await waitUntil { listings.isHeld("/var/log") }
+        listings.finish("/var/log", entries: ["system.log"])
+        surface.goUpRemoteForTesting()
+        await waitUntil { listings.isHeld("/var") }
+        listings.finish("/var", entries: ["log"])
+        await waitUntil { surface.remoteEntryNamesForTesting == ["log"] }
+
+        XCTAssertEqual(surface.remoteSitePathForTesting, "/var")
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async {
         for _ in 0..<10_000 where !condition() { await Task.yield() }
         XCTAssertTrue(condition(), "timed out waiting for the remote listing state")
     }
@@ -241,6 +284,10 @@ private final class HeldRemoteListings {
     }
 
     func isHeld(_ path: String) -> Bool { held[path] != nil }
+
+    func fail(_ path: String) {
+        held.removeValue(forKey: path)?.resume(throwing: NSError(domain: "RemoteListFailed", code: 1))
+    }
 
     func finish(_ path: String, entries: [String]) {
         held.removeValue(forKey: path)?.resume(returning: .object([

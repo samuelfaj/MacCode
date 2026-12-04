@@ -1244,20 +1244,26 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
 
     private func refreshRemoteFiles() {
         guard descriptor.metadata["ssh_status"] == "connected" else { return }
+        // Taken before the Task runs, so a listing that finishes in between is
+        // already stale.
+        remoteListingGeneration &+= 1
+        let generation = remoteListingGeneration
         Task { [weak self] in
-            await self?.refreshRemoteFilesAsync()
+            await self?.refreshRemoteFilesAsync(generation: generation)
         }
     }
 
     /// Async remote listing so post-transfer refreshes never block the main
     /// run loop (PERF-MAC_SSH-002). Spawns the remote shell off-thread via the
     /// router; UI updates resume on the main actor.
-    private func refreshRemoteFilesAsync() async {
+    private func refreshRemoteFilesAsync(generation: Int? = nil) async {
         guard descriptor.metadata["ssh_status"] == "connected" else { return }
         // Listings are separate ssh processes and can finish out of order; only
         // the latest one may set the pane and remoteSitePath.
-        remoteListingGeneration &+= 1
-        let generation = remoteListingGeneration
+        let generation = generation ?? {
+            remoteListingGeneration &+= 1
+            return remoteListingGeneration
+        }()
         do {
             let path = viewModel.remoteSitePath
             let listing: JSONValue?
@@ -1645,6 +1651,7 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     var transferLogForTesting: [String] { viewModel.transferLogs }
     var remoteSitePathForTesting: String { viewModel.remoteSitePath }
     var remoteEntryNamesForTesting: [String] { viewModel.remoteEntries.map(\.name) }
+    var remoteListErrorForTesting: String? { viewModel.remoteListError }
 
     func markConnectedForTesting() {
         descriptor.metadata["ssh_status"] = "connected"
