@@ -1611,14 +1611,35 @@ final class FilesViewModel: ObservableObject {
         guard let sessionID else { return }
         do {
             let result = try await router?.filesEditSave(sessionID: sessionID)
+            let payload = result?.objectValue ?? [:]
+            // Another file may have opened while the save was suspended. Only the
+            // saved file's bookkeeping changes; its session and text must not
+            // replace the open file's. A cached draft newer than what was saved
+            // stays dirty with its session.
+            guard self.sessionID == sessionID else {
+                if payload["dirty"]?.boolValue == false, let path = payload["path"]?.stringValue,
+                   sessionCache[path].map({ $0.draftText == payload["content"]?.stringValue }) ?? true {
+                    dirtyPaths.remove(path)
+                    sessionCache.removeValue(forKey: path)
+                    _ = try? router?.filesEditClose(sessionID: sessionID)
+                }
+                return
+            }
             saveError = nil
-            applyEditPayload(result?.objectValue ?? [:], remote: false)
+            applyEditPayload(payload, remote: false)
         } catch {
             logFailure("save", error: error)
             // Show save failure as a dismissible banner (P1: do NOT replace the
             // editor with the empty-state, so the unsaved draft remains visible).
             saveError = String(describing: error)
         }
+    }
+
+    /// Save before closing: closes the tab only if that file is clean afterwards,
+    /// even when another tab became active while the save ran.
+    func saveThenClose(_ entry: FileEntry) async {
+        await save()
+        if !isTabDirty(entry) { closeTab(entry) }
     }
 
     func dismissSaveError() { saveError = nil }
@@ -2298,8 +2319,7 @@ struct FilesSurfaceRoot: View {
             Button(L("Save")) {
                 let closing = closingFile
                 Task {
-                    await model.save()
-                    if !model.isDirty, let closing { model.closeTab(closing) }
+                    if let closing { await model.saveThenClose(closing) } else { await model.save() }
                 }
             }
             Button(L("Don't Save"), role: .destructive) {
