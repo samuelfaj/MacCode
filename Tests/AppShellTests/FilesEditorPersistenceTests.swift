@@ -295,7 +295,7 @@ final class FilesEditorPersistenceTests: XCTestCase {
         let router = try XCTUnwrap(router)
         router.holdsSaves = true
         let saving = Task { await model.save() }
-        while router.heldSave == nil { await Task.yield() }
+        await waitForHeldSave(router)
         model.select(second)
         XCTAssertEqual(model.draftText, "second")
         router.releaseHeldSave()
@@ -331,7 +331,7 @@ final class FilesEditorPersistenceTests: XCTestCase {
         let router = try XCTUnwrap(router)
         router.holdsSaveReplies = true
         let saving = Task { await model.save() }
-        while router.heldSave == nil { await Task.yield() }
+        await waitForHeldSave(router)
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("a.txt"), encoding: .utf8), "edited first")
         model.editorChanged("edited first, more")
         model.select(second)
@@ -365,7 +365,7 @@ final class FilesEditorPersistenceTests: XCTestCase {
         router.holdsSaves = true
         router.failsSaves = true
         let closing = Task { await model.saveThenClose(first) }
-        while router.heldSave == nil { await Task.yield() }
+        await waitForHeldSave(router)
         model.select(second)
         router.releaseHeldSave()
         await closing.value
@@ -379,13 +379,18 @@ final class FilesEditorPersistenceTests: XCTestCase {
         model.activateTab(first)
         XCTAssertEqual(model.draftText, "edited first")
         let closingAgain = Task { await model.saveThenClose(first) }
-        while router.heldSave == nil { await Task.yield() }
+        await waitForHeldSave(router)
         model.activateTab(second)
         router.releaseHeldSave()
         await closingAgain.value
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("a.txt"), encoding: .utf8), "edited first")
         XCTAssertFalse(model.openTabs.contains { $0.id == first.id }, "a successful save closes the tab it was asked to close")
         XCTAssertEqual(model.draftText, "second")
+    }
+
+    private func waitForHeldSave(_ router: DiskRouter) async {
+        for _ in 0..<10_000 where router.heldSave == nil { await Task.yield() }
+        XCTAssertNotNil(router.heldSave, "the save never reached the router")
     }
 
     func test_renameMovesTheFileOnDiskAndTheTabFollows() async throws {
