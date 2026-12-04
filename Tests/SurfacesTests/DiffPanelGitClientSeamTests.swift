@@ -161,6 +161,44 @@ final class DiffPanelGitClientSeamTests: XCTestCase {
             "so a cleared selection never shows a previous file's diff (T025)")
     }
 
+    /// WHY: Discard and Commit clear the selected file and its diff. A diff for
+    /// that file still in flight must not land afterwards, or the panel shows the
+    /// old patch with nothing selected and Copy diff copies it.
+    func test_diffInFlightWhenDiscardClearsTheSelectionIsDropped() {
+        let fake = FakeGitClient(diff: "pre-discard-patch")
+        let vm = DiffPanelViewModel(cwd: "/fake", gitClient: fake)
+
+        vm.selectFile("a.txt")
+        vm.discardFile("a.txt")
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+
+        XCTAssertNil(vm.selectedPath)
+        XCTAssertEqual(vm.rawDiff, "",
+            "the discarded file's earlier diff must not reappear after the clear")
+    }
+
+    func test_diffInFlightWhenCommitSelectedClearsTheSelectionIsDropped() {
+        let fake = FakeGitClient(
+            summary: GitSummary(isGitRepo: true, branch: "main", dirty: true,
+                                files: [GitFileEntry(path: "a.txt", oldPath: nil, status: .modified,
+                                                     additions: 1, deletions: 0, binary: false)],
+                                totalAdditions: 1, totalDeletions: 0),
+            diff: "pre-commit-patch"
+        )
+        let vm = DiffPanelViewModel(cwd: "/fake", gitClient: fake)
+        vm.commitMessage = "Ship it"
+
+        vm.selectFile("a.txt")
+        vm.selectedFiles = ["a.txt"]
+        vm.commitSelected()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+
+        XCTAssertGreaterThanOrEqual(fake.actionCallCount, 1, "the selected file was committed through the fake")
+        XCTAssertNil(vm.selectedPath)
+        XCTAssertEqual(vm.rawDiff, "",
+            "the committed file's earlier diff must not reappear after the clear")
+    }
+
     // MARK: - slow-repo spinner
 
     /// WHY: isLoading must be true while a fake diff is "in flight" and false
