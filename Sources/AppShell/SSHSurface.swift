@@ -153,9 +153,12 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     // opaquely, so cancel is cooperative: the surface honors the request when the
     // async transfer resumes and records the row as .cancelled (P1).
     private var cancelledTransferKeys: Set<String> = []
+    private var remoteListingGeneration = 0
     // Injectable file pickers so tests can supply a path without a blocking
     // NSOpenPanel modal (QA-MAC_SSH-003). Default nil → real panel.
     var localPathPickerForTesting: (() -> (path: String, isDirectory: Bool)?)?
+    // Replaces the router's remote listing so tests control when each one finishes.
+    var remoteListingForTesting: ((String) async throws -> JSONValue)?
     var identityFilePickerForTesting: (() -> String?)? {
         didSet { viewModel.identityFilePicker = identityFilePickerForTesting }
     }
@@ -1241,24 +1244,42 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
 
     private func refreshRemoteFiles() {
         guard descriptor.metadata["ssh_status"] == "connected" else { return }
+        // Taken before the Task runs, so a listing that finishes in between is
+        // already stale.
+        remoteListingGeneration &+= 1
+        let generation = remoteListingGeneration
         Task { [weak self] in
-            await self?.refreshRemoteFilesAsync()
+            await self?.refreshRemoteFilesAsync(generation: generation)
         }
     }
 
     /// Async remote listing so post-transfer refreshes never block the main
     /// run loop (PERF-MAC_SSH-002). Spawns the remote shell off-thread via the
     /// router; UI updates resume on the main actor.
-    private func refreshRemoteFilesAsync() async {
+    private func refreshRemoteFilesAsync(generation: Int? = nil) async {
         guard descriptor.metadata["ssh_status"] == "connected" else { return }
+        // Listings are separate ssh processes and can finish out of order; only
+        // the latest one may set the pane and remoteSitePath.
+        let generation = generation ?? {
+            remoteListingGeneration &+= 1
+            return remoteListingGeneration
+        }()
         do {
-            let listing = try await router?.sshFilesRemoteListAsync(surface: descriptor.id, path: viewModel.remoteSitePath)
+            let path = viewModel.remoteSitePath
+            let listing: JSONValue?
+            if let remoteListingForTesting {
+                listing = try await remoteListingForTesting(path)
+            } else {
+                listing = try await router?.sshFilesRemoteListAsync(surface: descriptor.id, path: path)
+            }
+            guard generation == remoteListingGeneration else { return }
             viewModel.applyRemoteListing(listing?.objectValue ?? [:])
         } catch {
+            sshLog.error("ssh remote list (async) failed: \(error.localizedDescription, privacy: .public)")
+            guard generation == remoteListingGeneration else { return }
             viewModel.transferStatus = L("Remote list failed")
             viewModel.remoteListError = error.localizedDescription
             viewModel.addTransferLog(L("Remote: %1$@", error.localizedDescription))
-            sshLog.error("ssh remote list (async) failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -1628,6 +1649,22 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     var selectedLocalIDsForTesting: Set<String> { viewModel.selectedLocalIDs }
     var selectedRemoteIDsForTesting: Set<String> { viewModel.selectedRemoteIDs }
     var transferLogForTesting: [String] { viewModel.transferLogs }
+    var remoteSitePathForTesting: String { viewModel.remoteSitePath }
+    var remoteEntryNamesForTesting: [String] { viewModel.remoteEntries.map(\.name) }
+    var remoteListErrorForTesting: String? { viewModel.remoteListError }
+
+    func markConnectedForTesting() {
+        descriptor.metadata["ssh_status"] = "connected"
+    }
+
+    func openRemoteDirectoryForTesting(path: String) {
+        viewModel.openRemote(SSHFileEntry(id: path, name: (path as NSString).lastPathComponent, path: path,
+                                          kind: "directory", size: "", fileType: "", modified: ""))
+    }
+
+    func goUpRemoteForTesting() {
+        viewModel.goUpRemote()
+    }
 
     // Seeds localEntries in the VM so selection tests can exercise range logic
     // without a router round-trip. Each name becomes one file entry whose id
