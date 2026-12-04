@@ -720,7 +720,7 @@ public final class DiffPanelViewModel: ObservableObject {
         let ws = self.ignoreWhitespace
         let path = self.selectedPath
         let commit = self.selectedCommit
-        guard path != nil || commit != nil else { rawDiff = ""; return }
+        guard path != nil || commit != nil else { diffGeneration &+= 1; rawDiff = ""; return }
         // Snapshot untracked status before leaving the main actor so the
         // background closure can make a decision without touching @Published.
         let isUntracked: Bool = {
@@ -801,9 +801,7 @@ public final class DiffPanelViewModel: ObservableObject {
             Self.runGitCommit(cwd: cwd, argv: argv)
         }
         if amend { amendLastCommit = false }
-        selectedPath = nil
-        selectedCommit = nil
-        rawDiff = ""
+        selectFile(nil)
     }
 
     /// Stages and commits only the files in `selectedFiles`.
@@ -822,9 +820,7 @@ public final class DiffPanelViewModel: ObservableObject {
             }
             amendLastCommit = false
             selectedFiles = []
-            selectedPath = nil
-            selectedCommit = nil
-            rawDiff = ""
+            selectFile(nil)
             return
         }
         let allPaths = summary.files.map(\.path)
@@ -839,9 +835,7 @@ public final class DiffPanelViewModel: ObservableObject {
             gc.commitPaths(in: $0, message: msg, paths: paths)
         }
         selectedFiles = []
-        selectedPath = nil
-        selectedCommit = nil
-        rawDiff = ""
+        selectFile(nil)
     }
 
     /// UX-006: throw away a file's working-tree edits (git checkout HEAD --).
@@ -852,8 +846,7 @@ public final class DiffPanelViewModel: ObservableObject {
             gc.restorePathToHead(in: $0, path: path)
         }
         if selectedPath == path {
-            selectedPath = nil
-            rawDiff = ""
+            selectFile(nil)
         }
     }
 
