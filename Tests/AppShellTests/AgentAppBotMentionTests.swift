@@ -1117,11 +1117,20 @@ final class AgentAppBotMentionTests: XCTestCase {
         ))
     }
 
-    func test_peerFollowUpAdvancesStoredRoutingRevisionInsteadOfDeletingIt() async throws {
-        // WHY: routing revisions are compare-and-set tokens for iOS and desk edits.
-        // A follow-up from a running Bot must only move a peer thread's revision
-        // forward; deleting or resetting it lets a client holding the old revision
-        // be wrongly rejected or lets a stale write land after the revision regressed.
+    private struct PeerFollowUpFixture {
+        let ctx: AppContext
+        let router: AppCommandRouter
+        let quinn: BotDefinition
+        let threadID: AgentThreadID
+        let peerThreadID: AgentThreadID
+        let runner: ControlledBotHandoffRunner
+        let hostRunID: AgentRunID
+        let capability: String
+        let consultationID: UUID
+    }
+
+    /// Manual caller consultation that created one peer thread and no routing row.
+    private func startManualCallerPeerConsultation() async throws -> PeerFollowUpFixture {
         let (router, botsVM, surface, quinn, threadID, ctx) = try makeWiredMentionSurface(
             peerReply: "unused controlled reply"
         )
@@ -1192,72 +1201,146 @@ final class AgentAppBotMentionTests: XCTestCase {
         let firstPeerRequest = try XCTUnwrap(runner.requests.last)
         XCTAssertTrue(runner.finish(runID: firstPeerRequest.runId, status: .completed, reply: "FIRST_REVIEW"))
         let firstResult = try await firstAsk.value
-        let firstConsultationID = try XCTUnwrap(
+        let firstActivityID = try XCTUnwrap(
+            firstResult.objectValue?["activity_id"]?.stringValue.flatMap(UUID.init(uuidString:))
+        )
+        let consultationID = try XCTUnwrap(
             firstResult.objectValue?[BotPeerDelegation.consultationIDParameterKey]?
                 .stringValue.flatMap(UUID.init(uuidString:))
         )
-        let peerThreadID = try XCTUnwrap(botsVM.peerHandoffSnapshotsForTesting(
-            originConversationID: nil,
-            originThreadID: threadID
-        ).first?.peerThreadID)
+        let firstHandoff = try XCTUnwrap(
+            botsVM.peerHandoffSnapshotsForTesting(
+                originConversationID: nil,
+                originThreadID: threadID
+            ).first { $0.activityID == firstActivityID }
+        )
+        let peerThreadID = try XCTUnwrap(firstHandoff.peerThreadID)
+        return PeerFollowUpFixture(
+            ctx: ctx,
+            router: router,
+            quinn: quinn,
+            threadID: threadID,
+            peerThreadID: peerThreadID,
+            runner: runner,
+            hostRunID: hostRunID,
+            capability: capability,
+            consultationID: consultationID
+        )
+    }
 
-        // The peer thread has no routing row yet, so a follow-up must keep it nil.
-        let unroutedAsk = Task { @MainActor in
+    /// Sends one follow-up on the same consultation and finishes its peer run.
+    @discardableResult
+    private func runPeerFollowUp(_ fixture: PeerFollowUpFixture, prompt: String) async throws -> AgentRunRequest {
+        let router = fixture.router
+        let runner = fixture.runner
+        let threadID = fixture.threadID
+        let hostRunID = fixture.hostRunID
+        let handle = fixture.quinn.handle
+        let consultationID = fixture.consultationID
+        let capability = fixture.capability
+        let expectedCount = runner.requests.count + 1
+        let ask = Task { @MainActor in
             try await router.askBotPeer(
                 callerThread: threadID,
                 callerRun: hostRunID,
-                handle: quinn.handle,
-                prompt: "Second review.",
+                handle: handle,
+                prompt: prompt,
                 replyMode: .consult,
-                consultationID: firstConsultationID,
+                consultationID: consultationID,
                 delegationCapability: capability
             )
         }
-        let unroutedStarted = await waitUntil(timeout: 5) { runner.requests.count == 3 }
-        XCTAssertTrue(unroutedStarted)
-        let unroutedRequest = try XCTUnwrap(runner.requests.last)
-        XCTAssertTrue(runner.finish(runID: unroutedRequest.runId, status: .completed, reply: "SECOND_REVIEW"))
-        _ = try await unroutedAsk.value
+        let started = await waitUntil(timeout: 5) { runner.requests.count == expectedCount }
+        XCTAssertTrue(started)
+        let request = try XCTUnwrap(runner.requests.last)
+        XCTAssertTrue(runner.finish(runID: request.runId, status: .completed, reply: "FOLLOW_UP"))
+        _ = try await ask.value
+        return request
+    }
+
+    func test_peerFollowUpAdvancesManualRoutingRowToCallerSelectionWithoutNarrowing() async throws {
+        // WHY: a manual follow-up advances the stored revision and records the
+        // caller selection the peer run used. The thread columns must match it.
+        // Eligibility and digest stay as stored: narrowing them would change which
+        // providers the peer may use without the user choosing that.
+        let fixture = try await startManualCallerPeerConsultation()
+        let ctx = fixture.ctx
+        let peerThreadID = fixture.peerThreadID
+
+        try await runPeerFollowUp(fixture, prompt: "Second review.")
         XCTAssertNil(
             try ctx.threadRepo.get(id: peerThreadID)?.routingConfiguration,
-            "a follow-up to a thread without a routing row must not create one"
+            "a manual follow-up must not create a routing row where none existed"
         )
 
-        // A client configured this peer thread at revision 4; the follow-up must advance it to 5.
-        var configuredPeer = try XCTUnwrap(try ctx.threadRepo.get(id: peerThreadID))
-        configuredPeer.routingConfiguration = AgentRoutingConfiguration(
+        var peer = try XCTUnwrap(try ctx.threadRepo.get(id: peerThreadID))
+        peer.model = "client-model"
+        peer.modelSelection = AgentModelSelection(provider: .codex, modelId: "client-model")
+        peer.routingConfiguration = AgentRoutingConfiguration(
             mode: .manual,
             manualSelection: AgentModelSelection(provider: .codex, modelId: "client-model"),
             manualProviderInstanceId: AgentProvider.codex.rawValue,
+            eligibleProviders: [.codex, .grok],
+            policyDigest: "digest-stored",
             revision: 4
         )
-        try ctx.threadRepo.upsert(configuredPeer)
+        try ctx.threadRepo.upsert(peer)
 
-        let routedAsk = Task { @MainActor in
-            try await router.askBotPeer(
-                callerThread: threadID,
-                callerRun: hostRunID,
-                handle: quinn.handle,
-                prompt: "Third review.",
-                replyMode: .consult,
-                consultationID: firstConsultationID,
-                delegationCapability: capability
-            )
-        }
-        let routedStarted = await waitUntil(timeout: 5) { runner.requests.count == 4 }
-        XCTAssertTrue(routedStarted)
-        let routedRequest = try XCTUnwrap(runner.requests.last)
-        XCTAssertTrue(runner.finish(runID: routedRequest.runId, status: .completed, reply: "THIRD_REVIEW"))
-        _ = try await routedAsk.value
+        let followUp = try await runPeerFollowUp(fixture, prompt: "Third review.")
 
         let stored = try XCTUnwrap(
             try ctx.threadRepo.get(id: peerThreadID)?.routingConfiguration,
-            "a follow-up must not delete the peer thread's existing routing row"
+            "a manual follow-up must keep the peer thread's existing routing row"
         )
-        XCTAssertEqual(stored.revision, 5, "the stored revision must advance, never reset or regress")
+        let persisted = try XCTUnwrap(try ctx.threadRepo.get(id: peerThreadID))
         XCTAssertEqual(stored.mode, .manual)
-        XCTAssertEqual(stored.manualSelection.provider, .codex)
-        XCTAssertEqual(stored.manualSelection.modelId, hostRequest.model, "the follow-up must adopt the caller's active route")
+        XCTAssertEqual(stored.revision, 5, "a manual follow-up must advance the stored revision")
+        XCTAssertEqual(
+            stored.manualSelection.modelId,
+            followUp.model,
+            "the row must record the caller selection the peer run used"
+        )
+        XCTAssertEqual(persisted.model, followUp.model, "thread model column must match the row")
+        XCTAssertEqual(
+            persisted.modelSelection,
+            stored.manualSelection,
+            "thread modelSelection column must match the row"
+        )
+        XCTAssertEqual(stored.eligibleProviders, [.codex, .grok], "a manual caller must not narrow eligibility")
+        XCTAssertEqual(stored.policyDigest, "digest-stored", "a manual caller must keep the stored digest")
+    }
+
+    func test_peerFollowUpSwitchesAutoRoutingRowToManualWithoutNarrowing() async throws {
+        // WHY: a manual caller turns a stored Auto row manual at the next revision.
+        // Its eligible providers and digest stay as stored, so the peer keeps the
+        // same provider set until the user changes it.
+        let fixture = try await startManualCallerPeerConsultation()
+        let ctx = fixture.ctx
+        let peerThreadID = fixture.peerThreadID
+
+        var peer = try XCTUnwrap(try ctx.threadRepo.get(id: peerThreadID))
+        peer.model = "client-model"
+        peer.modelSelection = AgentModelSelection(provider: .codex, modelId: "client-model")
+        peer.routingConfiguration = AgentRoutingConfiguration(
+            mode: .auto,
+            manualSelection: AgentModelSelection(provider: .codex, modelId: "client-model"),
+            manualProviderInstanceId: AgentProvider.codex.rawValue,
+            eligibleProviders: [.codex, .grok],
+            policyDigest: "digest-stored",
+            revision: 4
+        )
+        try ctx.threadRepo.upsert(peer)
+
+        try await runPeerFollowUp(fixture, prompt: "Third review.")
+
+        let stored = try XCTUnwrap(
+            try ctx.threadRepo.get(id: peerThreadID)?.routingConfiguration,
+            "a manual follow-up must keep an Auto peer row, switched to manual"
+        )
+        XCTAssertEqual(stored.mode, .manual)
+        XCTAssertEqual(stored.revision, 5)
+        XCTAssertEqual(stored.eligibleProviders, [.codex, .grok], "a manual caller must not narrow eligibility")
+        XCTAssertEqual(stored.policyDigest, "digest-stored", "a manual caller must keep the stored digest")
     }
 
     func test_agentAppPrimaryCanMediateMultipleBotsUntilConsensus() async throws {

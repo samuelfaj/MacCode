@@ -1480,13 +1480,17 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
                 routing = BotDeskRouting(thread: originThread, activeRunRoute: activeCallerRoute)
                 existingThread.runAsUser = routing.runAsUser
                 if let current = existingThread.routingConfiguration {
+                    // Manual callers keep the stored eligibility and digest, as manualConfiguration does.
+                    let manualCaller = routing.routingMode == .manual
                     existingThread.routingConfiguration = try current.replacing(
                         expectedRevision: current.revision,
                         mode: routing.routingMode,
                         manualSelection: peerManualSelection(routing),
                         manualProviderInstanceId: routing.providerInstanceID,
-                        eligibleProviders: [routing.provider],
-                        policyDigest: orchestrationRuntime?.policyDigest ?? ""
+                        eligibleProviders: manualCaller ? current.eligibleProviders : [routing.provider],
+                        policyDigest: manualCaller
+                            ? current.policyDigest
+                            : (orchestrationRuntime?.policyDigest ?? "")
                     )
                 } else {
                     existingThread.routingConfiguration = peerRoutingConfiguration(routing)
