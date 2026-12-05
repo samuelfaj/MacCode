@@ -1,7 +1,8 @@
 import CoreModel
 import Foundation
 
-/// H3: per-surface throttle for normalized terminal OSC titles. The first change
+/// H3: per-surface throttle for normalized terminal OSC titles and browser page
+/// titles (tab label patches only; the layout title is saved first). The first change
 /// after a quiet `interval` commits on the same turn; later changes inside the
 /// window collapse into one trailing commit of the latest title. Each scheduled
 /// flush carries its own token, so a flush left over from a cancelled window can
