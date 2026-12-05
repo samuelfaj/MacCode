@@ -72,6 +72,13 @@ Every change, however small, must be exercised in the real isolated debug app be
 - Reusing components is welcome and encouraged when it is done well. If two surfaces already show the same control (composer chips, popovers, bubbles, live-turn chrome, queued header), extract one component and mount it from both. Do not copy a second SwiftUI implementation just because the caller lives in another file.
 - "Well done" means the shared type owns the real look, copy, a11y, and behavior — not a lookalike fork, and not a wrapper that still paints its own capsule. Different products stay different (Desk editor placeholder, workspace-less Local execution, bot @mentions). Same control must stay one component.
 
+## Agent App ↔ Bot conversations (mandatory)
+
+- The Agent App conversation (`Sources/Surfaces/AgentAppSurface.swift`) is the source of truth. A Bot conversation (Bot desk in `Sources/AppShell/BotsWindow.swift`, and the iOS Bot chat) must look and behave exactly like it: transcript rows, user messages and attachments, composer, queue, header status, errors, recovery.
+- The Bot desk embeds `AgentAppView` and reuses Agent components; it passes only Bot data and Bot-only actions. When Agent logic is private or inline, extract it into a shared type and mount it from both (e.g. `AgentHeaderStatusChrome`). Never copy it into Bot code.
+- Stored data matches too: every Bot send path (desk, queued drain, peer, paired/iOS via `AppCommandRouter`) goes through one helper that applies the same trigger normalization, `AgentChatTranscriptChrome.displayUserLine`, and `AgentThreadTitle` as Agent App.
+- A fix or improvement to a shared region lands once, in the shared component. Bot-only differences are limited to Bot data and guards (identity, inspector, Bot capabilities, offline outbox, Titio strip). Before finishing a change to either side, check the other side for the same behavior.
+
 ## Schedule Tasks parity (mandatory)
 
 - Every change to the Agent App or to Bots must also land in Schedule Tasks in the same change. If a new message can set it (run as user/Bot, model, efforts, Auto profile, Ultracode, permission, plan mode, Local/Worktree execution, and anything added later), the scheduled task editor must be able to set it, persist it, and apply it when the run fires — for both workspace tasks and Bot schedules.
