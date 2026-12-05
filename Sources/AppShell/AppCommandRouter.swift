@@ -10473,10 +10473,12 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         guard let ctx = context else { return }
         for (wid, var ws) in ctx.state.workspaces {
             var botID: BotID?
+            var titleChanged = false
             let result = updateSurface(in: ws.layout, surfaceID: surfaceID) { descriptor in
                 descriptor.metadata["url"] = url
-                if let title, !title.isEmpty {
+                if let title, !title.isEmpty, descriptor.title != title {
                     descriptor.title = title
+                    titleChanged = true
                 }
                 if let raw = descriptor.metadata["bot_id"], let uuid = UUID(uuidString: raw) {
                     botID = BotID(uuid)
@@ -10487,6 +10489,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             ws.updatedAt = Date()
             ctx.state.workspaces[wid] = ws
             ctx.scheduleSnapshotSave()
+            if titleChanged, let title {
+                windowController?.updateSurfaceTabTitle(surfaceID, title: title)
+            }
             if let botID {
                 let store = BotBrowserStore(appSupportDirectory: ctx.appSupportDirectory)
                 try? store.persistTarget(BotBrowserTarget(url: url, title: title ?? ""), botID: botID)
