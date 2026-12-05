@@ -669,6 +669,94 @@ final class PaneActionTests: XCTestCase {
                       "runtime spinner updates must not rebuild the terminal pane because reattaching the terminal view can make input and Ctrl-C unreliable")
     }
 
+    func test_browserNavigationTitle_patchesVisibleTabLabelWithoutLayoutAction() throws {
+        // WHY: the tab label is the only on-screen name of a browser page; after a
+        // link click or address-bar navigation it must name the page the tab shows.
+        let (ctx, router) = try makeContext()
+        let ws = try router.createWorkspace(name: "browser-tab-title", cwd: NSTemporaryDirectory())
+        let browser = try router.createSurface(workspace: ws.id, type: .browser, paneID: nil, title: "browser")
+        let surface = try XCTUnwrap(SurfaceRegistry.shared.surface(browser.id) as? BrowserSurface)
+        let controller = MainWindowController(context: ctx, router: router)
+        router.windowController = controller
+        controller.window.animationBehavior = .none
+        controller.window.orderFront(nil)
+        defer {
+            controller.window.orderOut(nil)
+            surface.close()
+            SurfaceRegistry.shared.unregister(browser.id)
+        }
+        let tabLabel: () -> PaneTabButton? = {
+            controller.window.contentView?.layoutSubtreeIfNeeded()
+            return self.allSubviews(of: controller.window.contentView ?? NSView()).first {
+                $0.accessibilityIdentifier() == "pane.tab.\(browser.id.value.uuidString)"
+            } as? PaneTabButton
+        }
+        waitUntil("main window must render the browser tab before navigation") {
+            tabLabel() != nil
+        }
+        let before = tabLabel()?.titleForTesting
+
+        surface.publishNavigationChange(url: try XCTUnwrap(URL(string: "https://example.test/b.html")), title: "Page B")
+
+        XCTAssertNotEqual(before, "Page B", "precondition: the label must not already show the new title")
+        XCTAssertEqual(tabLabel()?.titleForTesting, "Page B",
+                       "the tab label must follow the page title without a tab switch or layout action")
+        let layout = try XCTUnwrap(ctx.state.workspaces[ws.id]?.layout)
+        let layoutTitle = layout.paneIDs().compactMap { layout.find(paneID: $0) }
+            .flatMap(\.surfaces).first { $0.id == browser.id }?.title
+        XCTAssertEqual(layoutTitle, "Page B", "the persisted layout title must match the visible tab label")
+    }
+
+    func test_browserNavigationTitleBurst_patchesFirstThenCoalescesToLatest() throws {
+        // WHY: a page that rewrites document.title several times a second must not
+        // reload the sidebar and tab strip on every change. The first change shows
+        // at once; a burst inside the window collapses into one trailing patch.
+        let (ctx, router) = try makeContext()
+        router.terminalTitleCoalescer.interval = 30
+        let ws = try router.createWorkspace(name: "browser-title-burst", cwd: NSTemporaryDirectory())
+        let browser = try router.createSurface(workspace: ws.id, type: .browser, paneID: nil, title: "browser")
+        let surface = try XCTUnwrap(SurfaceRegistry.shared.surface(browser.id) as? BrowserSurface)
+        let controller = MainWindowController(context: ctx, router: router)
+        router.windowController = controller
+        controller.window.animationBehavior = .none
+        controller.window.orderFront(nil)
+        defer {
+            controller.window.orderOut(nil)
+            surface.close()
+            SurfaceRegistry.shared.unregister(browser.id)
+        }
+        let tabLabel: () -> PaneTabButton? = {
+            controller.window.contentView?.layoutSubtreeIfNeeded()
+            return self.allSubviews(of: controller.window.contentView ?? NSView()).first {
+                $0.accessibilityIdentifier() == "pane.tab.\(browser.id.value.uuidString)"
+            } as? PaneTabButton
+        }
+        waitUntil("main window must render the browser tab before navigation") {
+            tabLabel() != nil
+        }
+        let url = try XCTUnwrap(URL(string: "https://example.test/counter"))
+
+        surface.publishNavigationChange(url: url, title: "Count 1")
+        XCTAssertEqual(tabLabel()?.titleForTesting, "Count 1",
+                       "the first title change must patch the label on the same turn")
+
+        surface.publishNavigationChange(url: url, title: "Count 2")
+        surface.publishNavigationChange(url: url, title: "Count 3")
+        XCTAssertEqual(tabLabel()?.titleForTesting, "Count 1",
+                       "title changes inside the throttle window must not patch the tab strip per change")
+        XCTAssertTrue(router.terminalTitleCoalescer.hasPendingWorkForTesting)
+        let layout = try XCTUnwrap(ctx.state.workspaces[ws.id]?.layout)
+        let layoutTitle = layout.paneIDs().compactMap { layout.find(paneID: $0) }
+            .flatMap(\.surfaces).first { $0.id == browser.id }?.title
+        XCTAssertEqual(layoutTitle, "Count 3",
+                       "the layout title persists synchronously on every change, only the UI patch is throttled")
+
+        router.flushPendingTerminalTitles()
+        XCTAssertEqual(tabLabel()?.titleForTesting, "Count 3",
+                       "the trailing commit must show the latest title, not each intermediate one")
+        XCTAssertFalse(router.terminalTitleCoalescer.hasPendingWorkForTesting)
+    }
+
     func test_splitHorizontal_and_splitVertical_orientations() throws {
         let (ctx, router) = try makeContext()
         // Horizontal split → side-by-side (orientation .horizontal)
