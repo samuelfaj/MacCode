@@ -124,6 +124,50 @@ final class BackgroundWriterQueueTests: XCTestCase {
                         "snapshot must be written by backgroundWriterQueue after scheduleSnapshotSave+flush so the main thread was never blocked by JSONEncoder.encode")
     }
 
+    /// The debounced path must persist the current layout by itself; otherwise
+    /// an ordinary tab or workspace change would not reach disk before quit.
+    @MainActor
+    func test_scheduleSnapshotSave_debouncedWritePersistsCurrentLayout() throws {
+        let dir = NSTemporaryDirectory() + "RC2SnapDebounced-" + UUID().uuidString
+        let ctx = try AppContext(channel: .debug, appSupportOverride: dir)
+        try ctx.apply(.createWorkspace(name: "debounced", cwd: NSTemporaryDirectory(), initial: nil))
+
+        ctx.scheduleSnapshotSave(delay: 0)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        ctx.flushWriterQueue()
+
+        XCTAssertEqual(try ctx.snapshotRepo.latest()?.layout, ctx.state,
+                       "the debounced write must persist the current layout so a normal change survives restart")
+    }
+
+    /// The layout the user had at quit must be the one restored on next launch.
+    /// A debounced write for an older layout that is still queued behind a busy
+    /// writer must not land after the quit-time save of a newer layout, or the
+    /// last tab/pane change made before quit is silently lost.
+    @MainActor
+    func test_saveSnapshot_queuedOlderDebouncedWriteDoesNotReplaceNewerLayout() throws {
+        let dir = NSTemporaryDirectory() + "RC2SnapLatestWins-" + UUID().uuidString
+        let ctx = try AppContext(channel: .debug, appSupportOverride: dir)
+
+        // Hold the writer so the debounced write for layout A waits behind it.
+        let gate = DispatchSemaphore(value: 0)
+        // Releases the writer when a throw skips the explicit signal below, so
+        // flushWriterQueue cannot hang the run.
+        defer { gate.signal() }
+        ctx.backgroundWriterQueue.async { gate.wait() }
+        try ctx.apply(.createWorkspace(name: "layout-a", cwd: NSTemporaryDirectory(), initial: nil))
+        ctx.scheduleSnapshotSave(delay: 0)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        try ctx.apply(.createWorkspace(name: "layout-b", cwd: NSTemporaryDirectory(), initial: nil))
+        ctx.saveSnapshot()
+        gate.signal()
+        ctx.flushWriterQueue()
+
+        XCTAssertEqual(try ctx.snapshotRepo.latest()?.layout, ctx.state,
+                       "the newest layout must be the one restored; an older queued debounced write must not overwrite it")
+    }
+
     @MainActor
     func test_recordPersistenceWriteErrorPublishesMessage() throws {
         let dir = NSTemporaryDirectory() + "RC2SnapWriteError-\(UUID().uuidString)"

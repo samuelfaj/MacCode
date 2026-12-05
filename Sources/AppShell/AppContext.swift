@@ -113,6 +113,22 @@ public final class AppContext {
         }
     }
 
+    /// Writes layout snapshots latest-wins. A queued write whose capture is older
+    /// than the last written one is skipped, so a stale debounced write cannot
+    /// replace the layout the user had at quit. Check and save share one lock.
+    private final class SnapshotWriteGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lastWrittenSequence = 0
+
+        func write(sequence: Int, _ save: () throws -> Void) rethrows {
+            lock.lock()
+            defer { lock.unlock() }
+            guard sequence > lastWrittenSequence else { return }
+            try save()
+            lastWrittenSequence = sequence
+        }
+    }
+
     /// Single source of truth for constructing the `.claude` provider adapter
     /// from the resolved engine, so init and the Settings live-swap can never
     /// diverge. `.cli` is the dependency-minimal default; `.sdk` is the advanced
@@ -3164,6 +3180,9 @@ public final class AppContext {
 
     private var pendingSave: DispatchWorkItem?
     private(set) var snapshotSaveScheduleCountForTesting = 0
+    /// Sequence of the latest layout capture; advanced on main only.
+    private var snapshotCaptureSeq = 0
+    private let snapshotWriteGate = SnapshotWriteGate()
 
     /// Serial utility queue for all event-log appends and snapshot writes.
     /// Keeping DB I/O off the main/publish thread avoids priority inversion
@@ -3344,10 +3363,13 @@ public final class AppContext {
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             let snap = SessionSnapshot(layout: self.state)
+            self.snapshotCaptureSeq += 1
+            let seq = self.snapshotCaptureSeq
             let repo = self.snapshotRepo
+            let gate = self.snapshotWriteGate
             self.backgroundWriterQueue.async { [weak self] in
                 do {
-                    try repo.save(snap)
+                    try gate.write(sequence: seq) { try repo.save(snap) }
                 } catch {
                     Task { @MainActor [weak self] in
                         self?.recordPersistenceWriteError(error, operation: L("Session layout"))
@@ -3363,8 +3385,9 @@ public final class AppContext {
         pendingSave?.cancel()
         pendingSave = nil
         let snap = SessionSnapshot(layout: state)
+        snapshotCaptureSeq += 1
         do {
-            try snapshotRepo.save(snap)
+            try snapshotWriteGate.write(sequence: snapshotCaptureSeq) { try snapshotRepo.save(snap) }
         } catch {
             recordPersistenceWriteError(error, operation: L("Session layout"))
         }
