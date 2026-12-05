@@ -807,8 +807,15 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     @Published public var gitSummary: GitSummary?
     /// Other live runs editing files in this agent's checkout; empty when none or outside git.
     @Published public private(set) var concurrentWorkAll: ConcurrentWorkSnapshot = .empty
+    #if DEBUG
+    /// Test-only: `concurrentWork` reads (each copies and filters the snapshot).
+    nonisolated(unsafe) static var concurrentWorkReadCountForTesting: UInt64 = 0
+    #endif
     /// The same, without the selected thread's own run (a thread never "also edits" with itself).
     public var concurrentWork: ConcurrentWorkSnapshot {
+        #if DEBUG
+        Self.concurrentWorkReadCountForTesting &+= 1
+        #endif
         var snapshot = concurrentWorkAll
         snapshot.runs.removeAll { $0.threadID == selectedThreadId }
         return snapshot
@@ -19240,7 +19247,7 @@ public struct AgentAppView: View {
                     .font(DS.Font.caption.monospacedDigit()).foregroundColor(DS.Palette.success)
                 Text(L("−%1$@", s.totalDeletions))
                     .font(DS.Font.caption.monospacedDigit()).foregroundColor(DS.Palette.danger)
-                let inUse = s.files.filter { !vm.concurrentWork.holders(of: $0.path).isEmpty }.count
+                let inUse = vm.concurrentWork.heldCount(among: s.files.map(\.path))
                 if inUse > 0 {
                     DSPill(inUse == 1 ? L("%1$@ file in use by another run", inUse) : L("%1$@ files in use by another run", inUse), tone: .warning)
                         .lineLimit(1)
@@ -19266,10 +19273,11 @@ public struct AgentAppView: View {
     // hover tooltip; caps the list so a large change set stays readable.
     private func changedFilesBreakdown(_ s: GitSummary) -> String {
         let maxRows = 20
+        let work = vm.concurrentWork
         var rows = s.files.prefix(maxRows).map { file -> String in
             let row = "\(file.path)  +\(file.additions) −\(file.deletions)"
-            guard let holder = vm.concurrentWork.holders(of: file.path).first else { return row }
-            return row + "  ⚠ " + L("in use by %1$@", vm.concurrentWork.label(for: holder))
+            guard let holder = work.holders(of: file.path).first else { return row }
+            return row + "  ⚠ " + L("in use by %1$@", work.label(for: holder))
         }
         if s.files.count > maxRows {
             rows.append(L("… %1$@ more", s.files.count - maxRows))
