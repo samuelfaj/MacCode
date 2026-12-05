@@ -1652,21 +1652,12 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                             workspace: wid
                         )
                     case .agentApp:
-                        // Per-surface thread binding restore: prefer the persisted
-                        // `selected_thread`. Legacy surfaces (saved before binding
-                        // existed) have no metadata — fall back ONCE to the
-                        // workspace's first thread so the tab isn't blank, then
-                        // future selections self-persist. New tabs that were never
-                        // bound restore to the fresh-composer state (nil).
-                        let restoredThreadId: AgentThreadID? = {
-                            if let raw = desc.metadata["selected_thread"], let uuid = UUID(uuidString: raw) {
-                                return AgentThreadID(uuid)
-                            }
-                            if desc.metadata["selected_thread"] == nil {
-                                return (try? ctx.threadRepo.list(workspaceId: wid))?.first?.id
-                            }
-                            return nil
-                        }()
+                        // Restore only the persisted `selected_thread`. A tab without
+                        // one (never bound, or its bound thread was deleted) restores
+                        // to the fresh composer, never to an unrelated workspace thread.
+                        let restoredThreadId: AgentThreadID? = desc.metadata["selected_thread"]
+                            .flatMap(UUID.init)
+                            .map(AgentThreadID.init)
                         let agent = AgentAppSurface(workspaceID: wid, cwd: cwd, coordinator: ctx.coordinator, threadRepo: ctx.threadRepo, messageRepo: ctx.messageRepo, queuedMessageRepo: ctx.queuedMessageRepo, providerSessionRepo: ctx.providerSessionRuntimeRepo, pendingCallbackRepo: ctx.providerPendingCallbackRepo, proposedPlanRepo: ctx.proposedPlanRepo, checkpointRepo: ctx.turnCheckpointRepo, promptHistoryStore: PromptHistoryStore(db: ctx.db), customModelStore: AgentCustomModelStore(repo: ctx.settingsRepo), planNotesStore: PlanNotesStore(db: ctx.db), title: title, initialThreadId: restoredThreadId, orchestrationRuntime: ctx.orchestrationRuntime, openAccountsSettings: openAccountsSettings)
                         agent.viewModel.onSelectedThreadChanged = { [weak self, weak agent] threadID in
                             guard let self, let agent else { return }

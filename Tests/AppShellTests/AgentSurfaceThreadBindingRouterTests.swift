@@ -1941,7 +1941,26 @@ final class AgentSurfaceThreadBindingRouterTests: XCTestCase {
             XCTAssertEqual(defaults.count, 1, "new workspaces open with exactly one default Agent App tab")
             let surface = try XCTUnwrap(defaults.first)
             surface.viewModel.selectThread(t.id) // binds + persists via onSelectedThreadChanged
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            // The persist is deferred one main turn (AgentAppSurface.swift ~2657), and the restore must come from the persisted binding, not a fallback.
+            func persistedBinding() -> String? {
+                var found: String?
+                func walk(_ node: LayoutNode) {
+                    switch node {
+                    case .pane(let p):
+                        for s in p.surfaces where s.id == surface.descriptor.id { found = s.metadata["selected_thread"] }
+                    case .split(let s):
+                        for c in s.children { walk(c) }
+                    }
+                }
+                if let layout = ctx.state.workspaces[ws.id]?.layout { walk(layout) }
+                return found
+            }
+            var persisted = false
+            for _ in 0..<100 where !persisted {
+                persisted = persistedBinding() == t.id.value.uuidString
+                if !persisted { try await Task.sleep(nanoseconds: 20_000_000) }
+            }
+            XCTAssertTrue(persisted, "the bound thread must be persisted into the layout descriptor before the snapshot")
             ctx.saveSnapshot()
             closeAndUnregisterAgentSurfaces(workspace: ws.id)
         }
@@ -1990,6 +2009,75 @@ final class AgentSurfaceThreadBindingRouterTests: XCTestCase {
         XCTAssertNil(restoredSurface.viewModel.selectedThreadId)
         XCTAssertEqual(restoredSurface.viewModel.prompt, "restored unsent draft",
                        "restored subscription recovery must preserve the unsent draft")
+    }
+
+    // A tab the user left on the fresh composer must not reopen on an unrelated
+    // workspace thread after a restart; only an explicit binding restores a thread.
+    func test_unboundAgentTab_restoresFreshComposerNotFirstThread() async throws {
+        let dir = NSTemporaryDirectory() + "RC2Bind-Unbound-" + UUID().uuidString
+        var workspaceId: WorkspaceID!
+        do {
+            let (ctx, router) = try makeRouter(dir)
+            let ws = try router.createWorkspace(name: "UNBOUND", cwd: NSTemporaryDirectory())
+            workspaceId = ws.id
+            _ = try router.createAgentThread(workspace: ws.id, title: "other", provider: .codex, model: "fake-model", permissionMode: .supervised, reasoningEffort: .medium)
+            let defaults = agentSurfaces(in: ws.id)
+            XCTAssertEqual(defaults.count, 1, "new workspaces open with exactly one default Agent App tab")
+            XCTAssertNil(defaults.first?.viewModel.selectedThreadId, "precondition: the tab was never bound")
+            ctx.saveSnapshot()
+            closeAndUnregisterAgentSurfaces(workspace: ws.id)
+        }
+
+        let (_, router2) = try makeRouter(dir)
+        defer { closeAndUnregisterAgentSurfaces(workspace: workspaceId) }
+        router2.reinstantiateRestoredSurfaces()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        let restored = agentSurfaces(in: workspaceId)
+        XCTAssertEqual(restored.count, 1)
+        let restoredSurface = try XCTUnwrap(restored.first)
+        XCTAssertNil(restoredSurface.viewModel.selectedThreadId,
+            "an unbound tab must reopen on the fresh composer, not threads.first.")
+        XCTAssertNil(restoredSurface.descriptor.metadata["selected_thread"],
+            "restoring a fresh composer must not invent a binding.")
+    }
+
+    // A tab whose bound thread was deleted must stay on the fresh composer after a
+    // restart: the deletion clears the binding, and that cleared state must persist.
+    func test_deletedBoundThread_clearsBindingAndRestoresFreshComposer() async throws {
+        let dir = NSTemporaryDirectory() + "RC2Bind-Cleared-" + UUID().uuidString
+        var workspaceId: WorkspaceID!
+        do {
+            let (ctx, router) = try makeRouter(dir)
+            let ws = try router.createWorkspace(name: "CLEARED", cwd: NSTemporaryDirectory())
+            workspaceId = ws.id
+            let bound = try router.createAgentThread(workspace: ws.id, title: "bound", provider: .codex, model: "fake-model", permissionMode: .supervised, reasoningEffort: .medium)
+            _ = try router.createAgentThread(workspace: ws.id, title: "other", provider: .codex, model: "fake-model", permissionMode: .supervised, reasoningEffort: .medium)
+            let surface = try XCTUnwrap(agentSurfaces(in: ws.id).first)
+            surface.viewModel.selectThread(bound.id)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            XCTAssertEqual(surface.viewModel.selectedThreadId, bound.id, "precondition: the tab is bound to its thread")
+
+            try await router.deleteAgentThread(thread: bound.id)
+            for _ in 0..<200 where surface.viewModel.selectedThreadId != nil {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertNil(surface.viewModel.selectedThreadId, "precondition: deleting the bound thread clears the binding")
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            ctx.saveSnapshot()
+            closeAndUnregisterAgentSurfaces(workspace: ws.id)
+        }
+
+        let (_, router2) = try makeRouter(dir)
+        defer { closeAndUnregisterAgentSurfaces(workspace: workspaceId) }
+        router2.reinstantiateRestoredSurfaces()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+        let restored = agentSurfaces(in: workspaceId)
+        XCTAssertEqual(restored.count, 1)
+        let restoredSurface = try XCTUnwrap(restored.first)
+        XCTAssertNil(restoredSurface.viewModel.selectedThreadId,
+            "a tab whose thread was deleted must not reopen on another thread after restart.")
     }
 
     // MARK: Plan-note realtime mirror wiring
