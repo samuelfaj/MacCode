@@ -113,6 +113,22 @@ public final class AppContext {
         }
     }
 
+    /// Writes layout snapshots latest-wins. A queued write whose capture is older
+    /// than the last written one is skipped, so a stale debounced write cannot
+    /// replace the layout the user had at quit. Check and save share one lock.
+    private final class SnapshotWriteGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lastWrittenSequence = 0
+
+        func write(sequence: Int, _ save: () throws -> Void) rethrows {
+            lock.lock()
+            defer { lock.unlock() }
+            guard sequence > lastWrittenSequence else { return }
+            try save()
+            lastWrittenSequence = sequence
+        }
+    }
+
     /// Single source of truth for constructing the `.claude` provider adapter
     /// from the resolved engine, so init and the Settings live-swap can never
     /// diverge. `.cli` is the dependency-minimal default; `.sdk` is the advanced
@@ -3166,10 +3182,7 @@ public final class AppContext {
     private(set) var snapshotSaveScheduleCountForTesting = 0
     /// Sequence of the latest layout capture; advanced on main only.
     private var snapshotCaptureSeq = 0
-    /// Highest capture sequence written. Guarded by snapshotWriteLock so a
-    /// queued older write cannot land after a newer one.
-    private var snapshotWrittenSeq = 0
-    private let snapshotWriteLock = NSLock()
+    private let snapshotWriteGate = SnapshotWriteGate()
 
     /// Serial utility queue for all event-log appends and snapshot writes.
     /// Keeping DB I/O off the main/publish thread avoids priority inversion
@@ -3352,9 +3365,11 @@ public final class AppContext {
             let snap = SessionSnapshot(layout: self.state)
             self.snapshotCaptureSeq += 1
             let seq = self.snapshotCaptureSeq
-            self.backgroundWriterQueue.async {
+            let repo = self.snapshotRepo
+            let gate = self.snapshotWriteGate
+            self.backgroundWriterQueue.async { [weak self] in
                 do {
-                    try self.writeSnapshot(snap, seq: seq)
+                    try gate.write(sequence: seq) { try repo.save(snap) }
                 } catch {
                     Task { @MainActor [weak self] in
                         self?.recordPersistenceWriteError(error, operation: L("Session layout"))
@@ -3372,20 +3387,10 @@ public final class AppContext {
         let snap = SessionSnapshot(layout: state)
         snapshotCaptureSeq += 1
         do {
-            try writeSnapshot(snap, seq: snapshotCaptureSeq)
+            try snapshotWriteGate.write(sequence: snapshotCaptureSeq) { try snapshotRepo.save(snap) }
         } catch {
             recordPersistenceWriteError(error, operation: L("Session layout"))
         }
-    }
-
-    /// Writes `snap` unless a capture newer than `seq` already landed. The
-    /// check and the write share one lock, so a stale queued write cannot
-    /// overwrite a newer layout between its check and its insert.
-    private func writeSnapshot(_ snap: SessionSnapshot, seq: Int) throws {
-        snapshotWriteLock.lock(); defer { snapshotWriteLock.unlock() }
-        guard seq > snapshotWrittenSeq else { return }
-        try snapshotRepo.save(snap)
-        snapshotWrittenSeq = seq
     }
 
     func recordPersistenceWriteError(_ error: Error, operation: String) {

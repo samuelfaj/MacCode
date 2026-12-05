@@ -151,6 +151,9 @@ final class BackgroundWriterQueueTests: XCTestCase {
 
         // Hold the writer so the debounced write for layout A waits behind it.
         let gate = DispatchSemaphore(value: 0)
+        // Releases the writer when a throw skips the explicit signal below, so
+        // flushWriterQueue cannot hang the run.
+        defer { gate.signal() }
         ctx.backgroundWriterQueue.async { gate.wait() }
         try ctx.apply(.createWorkspace(name: "layout-a", cwd: NSTemporaryDirectory(), initial: nil))
         ctx.scheduleSnapshotSave(delay: 0)
