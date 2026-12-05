@@ -894,6 +894,59 @@ final class AgentForkAtomicityTests: XCTestCase {
         XCTAssertNotNil(try harness.threadRepo.get(id: prospective.id))
     }
 
+    func test_ephemeralForkChildDoesNotCopySourceMessages() throws {
+        let harness = try makeHarness()
+
+        var durableChild = harness.child
+        durableChild.providerThreadId = "provider-durable-child"
+        _ = try harness.threadRepo.persistForkedChildGraphReturningPrunedThreadIDs(
+            sourceThreadId: harness.parent.id,
+            childThread: durableChild,
+            providerSession: nil
+        )
+        XCTAssertEqual(
+            try harness.messageRepo.list(threadId: durableChild.id).map(\.content),
+            ["question", "answer"],
+            "durable forks keep the source transcript"
+        )
+
+        var ephemeralChild = AgentThread(
+            workspaceId: harness.parent.workspaceId,
+            title: "side",
+            provider: harness.parent.provider,
+            model: harness.parent.model,
+            worktreePath: harness.root,
+            parentThreadId: harness.parent.id,
+            isEphemeral: true
+        )
+        _ = try harness.threadRepo.prepareForkIntent(
+            sourceThreadId: harness.parent.id,
+            childThread: ephemeralChild,
+            idempotencyKey: stableKey(ephemeralChild.id)
+        )
+        XCTAssertEqual(
+            try harness.threadRepo.getForkIntent(childThreadId: ephemeralChild.id)?.sourceMessages.count,
+            0,
+            "a side fork must not snapshot the source transcript"
+        )
+        _ = try harness.threadRepo.markForkProviderCreationAttempted(childThreadId: ephemeralChild.id)
+        _ = try harness.threadRepo.recordForkProviderCreated(
+            childThreadId: ephemeralChild.id,
+            providerChildThreadId: "provider-side-child"
+        )
+        ephemeralChild.providerThreadId = "provider-side-child"
+        _ = try harness.threadRepo.persistForkedChildGraphReturningPrunedThreadIDs(
+            sourceThreadId: harness.parent.id,
+            childThread: ephemeralChild,
+            providerSession: nil,
+            forkIntentChildThreadId: ephemeralChild.id
+        )
+        XCTAssertTrue(
+            try harness.messageRepo.list(threadId: ephemeralChild.id).isEmpty,
+            "a side child starts empty; the provider fork owns its context"
+        )
+    }
+
     func test_concurrentDuplicateCallsProduceOneProviderAndOneLocalChild() async throws {
         let harness = try makeHarness()
         let adapter = KeyedForkAdapter()

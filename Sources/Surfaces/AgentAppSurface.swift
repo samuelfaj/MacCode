@@ -3151,6 +3151,9 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         persistedEvents: [AssistantEvent],
         openGeneration: UInt64
     ) {
+        // Side threads get their context from the provider fork; replaying the
+        // parent's provider history here would duplicate it in the side UI.
+        guard !selectedThread.isEphemeral else { return }
         let id = selectedThread.id
         let persistedItemCount = Self.renderableItemCount(persistedEvents)
         let fetchSnapshot = Self.shouldFetchProviderSnapshotOnOpen(

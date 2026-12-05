@@ -1940,15 +1940,17 @@ public final class AgentThreadRepository {
                     excludedVictimIDs: [sourceThreadId]
                 )
 
-                let copyBaseDate = Date()
-                for (index, message) in sourceMessages.enumerated() {
-                    try messageRepo.append(AgentMessage(
-                        threadId: childThread.id,
-                        role: message.role,
-                        content: message.content,
-                        createdAt: copyBaseDate.addingTimeInterval(Double(index) / 1000),
-                        attachments: message.attachments
-                    ))
+                if !childThread.isEphemeral {
+                    let copyBaseDate = Date()
+                    for (index, message) in sourceMessages.enumerated() {
+                        try messageRepo.append(AgentMessage(
+                            threadId: childThread.id,
+                            role: message.role,
+                            content: message.content,
+                            createdAt: copyBaseDate.addingTimeInterval(Double(index) / 1000),
+                            attachments: message.attachments
+                        ))
+                    }
                 }
                 if let providerSession {
                     try ProviderSessionRuntimeRepository(db: database).upsert(providerSession)
@@ -2033,7 +2035,11 @@ public final class AgentThreadRepository {
                     throw AgentThreadForkPersistenceError.recoverableIntentExists
                 }
 
-                let sourceMessages = try AgentMessageRepository(db: database).list(threadId: sourceThreadId)
+                // A side child inherits context on the provider side; copying the
+                // source transcript locally would render duplicate history.
+                let sourceMessages = childThread.isEphemeral
+                    ? []
+                    : try AgentMessageRepository(db: database).list(threadId: sourceThreadId)
                 let sourceMessagesJSON = String(decoding: try encodeForkPayload(sourceMessages), as: UTF8.self)
                 let insert = try database.prepare("""
                     INSERT INTO agent_thread_fork_intents(
