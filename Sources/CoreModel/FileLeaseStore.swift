@@ -187,6 +187,15 @@ public struct ConcurrentWorkSnapshot: Equatable, Sendable {
         runs.filter { run in run.editingFiles.contains { $0.path == path || $0.path == cwdPrefix + path } }
     }
 
+    /// How many of `paths` `holders(of:)` would report as held. Builds the membership set once, so a long
+    /// change list costs one pass over the leases instead of one per path.
+    public func heldCount(among paths: [String]) -> Int {
+        let held = Set(runs.flatMap { $0.editingFiles.map(\.path) })
+        return paths.reduce(0) { count, path in
+            count + (held.contains(path) || held.contains(cwdPrefix + path) ? 1 : 0)
+        }
+    }
+
     public func label(for run: ConcurrentRunSummary) -> String {
         let title = run.threadTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = title.isEmpty ? run.objective : title
