@@ -10490,7 +10490,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             ctx.state.workspaces[wid] = ws
             ctx.scheduleSnapshotSave()
             if titleChanged, let title {
-                windowController?.updateSurfaceTabTitle(surfaceID, title: title)
+                terminalTitleCoalescer.submit(surfaceID, title: title) { [weak self] latest in
+                    guard SurfaceRegistry.shared.surface(surfaceID) != nil else { return }
+                    self?.windowController?.updateSurfaceTabTitle(surfaceID, title: latest)
+                }
             }
             if let botID {
                 let store = BotBrowserStore(appSupportDirectory: ctx.appSupportDirectory)
