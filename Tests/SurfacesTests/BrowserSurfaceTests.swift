@@ -231,6 +231,28 @@ final class BrowserSurfaceTests: XCTestCase {
         XCTAssertEqual(surface.currentURL(), b.absoluteString)
     }
 
+    // Back with no history is a WebKit no-op. It must not discard a navigate() the
+    // user made earlier, or showing the tab would leave it on the old page.
+    func test_backWithNoHistoryWhileHidden_keepsDeferredNavigation() async throws {
+        let a = try writeFixture("a")
+        let b = try writeFixture("b")
+        defer { try? FileManager.default.removeItem(at: a); try? FileManager.default.removeItem(at: b) }
+        let surface = BrowserSurface(workspaceID: WorkspaceID(), initialURL: a)
+        defer { surface.close() }
+        await waitForIdle(surface)
+
+        surface.didBecomeHidden()
+        surface.navigate(to: b)
+        surface.goBackAction()
+
+        let landed = expectation(description: "Deferred target loaded on show")
+        landed.assertForOverFulfill = false
+        surface.onNavigationChange = { _, url, _ in if url == b.absoluteString { landed.fulfill() } }
+        surface.didBecomeVisible()
+        await fulfillment(of: [landed], timeout: 10)
+        XCTAssertEqual(surface.currentURL(), b.absoluteString)
+    }
+
     // A user back/forward/reload sent to a hidden tab is newer than the navigate()
     // it follows: showing the tab must not replay the older navigate over it.
     func test_userReloadWhileHidden_discardsOlderDeferredNavigation() async throws {
