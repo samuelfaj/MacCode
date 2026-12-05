@@ -9170,6 +9170,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
 
     public func setAgentWorkerModel(thread: AgentThreadID, model: String?) throws -> AgentThread {
         guard let context, var threadValue = try context.threadRepo.threadWithoutRouting(of: thread) else { throw LayoutError.workspaceNotFound }
+        threadValue.routingConfiguration = try context.threadRepo.routingConfiguration(of: thread)
         let normalized = model?.trimmingCharacters(in: .whitespacesAndNewlines)
         threadValue.reasoningModel = normalized?.isEmpty == false ? normalized : nil
         guard try context.threadRepo.setPickerConfig(

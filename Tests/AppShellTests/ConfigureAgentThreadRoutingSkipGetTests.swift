@@ -134,6 +134,43 @@ final class ConfigureAgentThreadRoutingSkipGetTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(try ctx.threadRepo.get(id: thread.id)).provider, .codex)
     }
 
+    func test_startedDistillThreadCanSwitchMainUsingRevisionFromWorkerEdit() async throws {
+        let (ctx, router) = try makeRouter()
+        let opus = "anthropic/claude-opus-5-5"
+        let sol = "chatgpt/gpt-6.2-sol"
+        var thread = AgentThread(title: "Existing conversation", provider: .distill, model: opus)
+        thread.routingConfiguration = AgentRoutingConfiguration(
+            mode: .manual, manualSelection: AgentModelSelection(provider: .distill, modelId: opus),
+            policyDigest: "", revision: 1, updatedAt: Date()
+        )
+        try ctx.threadRepo.upsert(thread)
+        try ctx.messageRepo.append(AgentMessage(threadId: thread.id, role: .user, content: "Keep this history"))
+        let dispatcher = JSONRPCDispatcher(router: router)
+
+        func configure(model: String, revision: JSONValue) async -> JSONRPCResponse {
+            let selection: JSONValue = .object(["provider": .string("distill"), "model_id": .string(model)])
+            return await dispatcher.dispatch(JSONRPCRequest(jsonrpc: "2.0", id: .number(1), method: "agent.thread.configure", params: [
+                "thread_id": .string(thread.id.value.uuidString), "model_selection": selection,
+                "routing_mode": .string("manual"), "routing_revision": revision,
+                "manual_selection": selection, "worker_model": .string(opus),
+            ]))
+        }
+
+        // iOS sends Worker with Main. The prior response supplies the revision for the next edit.
+        let workerEdit = await configure(model: opus, revision: .number(1))
+        XCTAssertNil(workerEdit.error)
+        let revision = try XCTUnwrap(workerEdit.result?.objectValue?["routing_revision"])
+        XCTAssertEqual(revision, .number(2))
+        let modelEdit = await configure(model: sol, revision: revision)
+        XCTAssertNil(modelEdit.error)
+        XCTAssertEqual(modelEdit.result?.objectValue?["routing_revision"], .number(3))
+        XCTAssertEqual(modelEdit.result?.objectValue?["model"], .string(sol))
+        let stored = try XCTUnwrap(try ctx.threadRepo.get(id: thread.id))
+        XCTAssertEqual(stored.model, sol)
+        XCTAssertEqual(stored.reasoningModel, opus)
+        XCTAssertTrue(try ctx.messageRepo.hasAny(threadId: thread.id))
+    }
+
     private func makeRouter() throws -> (AppContext, AppCommandRouter) {
         let tmp = NSTemporaryDirectory() + "rc2-cfg-routing-" + UUID().uuidString
         let ctx = try AppContext(channel: .debug, appSupportOverride: tmp)
