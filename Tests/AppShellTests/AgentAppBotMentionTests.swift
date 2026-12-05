@@ -1117,6 +1117,232 @@ final class AgentAppBotMentionTests: XCTestCase {
         ))
     }
 
+    private struct PeerFollowUpFixture {
+        let ctx: AppContext
+        let router: AppCommandRouter
+        let quinn: BotDefinition
+        let threadID: AgentThreadID
+        let peerThreadID: AgentThreadID
+        let runner: ControlledBotHandoffRunner
+        let hostRunID: AgentRunID
+        let capability: String
+        let consultationID: UUID
+    }
+
+    /// Manual caller consultation that created one peer thread and no routing row.
+    private func startManualCallerPeerConsultation() async throws -> PeerFollowUpFixture {
+        let (router, botsVM, surface, quinn, threadID, ctx) = try makeWiredMentionSurface(
+            peerReply: "unused controlled reply"
+        )
+        let runner = ControlledBotHandoffRunner(provider: .codex)
+        ctx.coordinator.replaceProviderAdapter(
+            .codex,
+            adapter: TerminalRetiringOneShotAdapter(runner: runner)
+        )
+        let projectID = ProjectID()
+        let worktreePath = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent().path
+        let originalCallerThread = try XCTUnwrap(try ctx.threadRepo.get(id: threadID))
+        try ctx.threadRepo.delete(id: threadID)
+        try ctx.threadRepo.upsert(AgentThread(
+            id: threadID,
+            projectId: projectID,
+            workspaceId: originalCallerThread.workspaceId,
+            title: originalCallerThread.title,
+            provider: .codex,
+            providerInstanceId: AgentProvider.codex.rawValue,
+            model: "fake-model",
+            status: .pending,
+            permissionMode: .supervised,
+            reasoningEffort: .medium,
+            executionMode: .worktree,
+            baseBranch: "feature/caller-context",
+            worktreePath: worktreePath,
+            serviceTier: .auto,
+            modelSelection: AgentModelSelection(provider: .codex, modelId: "fake-model"),
+            runAsUser: AgentRunAsUser.current(),
+            routingConfiguration: .legacyManual(
+                selection: AgentModelSelection(provider: .codex, modelId: "fake-model"),
+                providerInstanceId: AgentProvider.codex.rawValue
+            )
+        ))
+        surface.viewModel.selectThread(threadID)
+
+        let hostSend = try await router.sendAgentMessage(
+            thread: threadID,
+            text: "Coordinate a peer review.",
+            provider: nil,
+            model: nil,
+            permissionMode: nil,
+            reasoningEffort: nil
+        )
+        let hostRunID = try XCTUnwrap(hostSend.runId)
+        let hostStarted = await waitUntil(timeout: 5) { runner.requests.count == 1 }
+        XCTAssertTrue(hostStarted)
+        let hostRequest = try XCTUnwrap(runner.requests.first)
+        let capability = try XCTUnwrap(
+            hostRequest.environment[AgentDelegationCapabilityTransport.environmentKey]
+        )
+
+        let firstAsk = Task { @MainActor in
+            try await router.askBotPeer(
+                callerThread: threadID,
+                callerRun: hostRunID,
+                handle: quinn.handle,
+                prompt: "First review.",
+                replyMode: .consult,
+                delegationCapability: capability
+            )
+        }
+        let firstStarted = await waitUntil(timeout: 5) { runner.requests.count == 2 }
+        XCTAssertTrue(firstStarted)
+        let firstPeerRequest = try XCTUnwrap(runner.requests.last)
+        XCTAssertTrue(runner.finish(runID: firstPeerRequest.runId, status: .completed, reply: "FIRST_REVIEW"))
+        let firstResult = try await firstAsk.value
+        let firstActivityID = try XCTUnwrap(
+            firstResult.objectValue?["activity_id"]?.stringValue.flatMap(UUID.init(uuidString:))
+        )
+        let consultationID = try XCTUnwrap(
+            firstResult.objectValue?[BotPeerDelegation.consultationIDParameterKey]?
+                .stringValue.flatMap(UUID.init(uuidString:))
+        )
+        let firstHandoff = try XCTUnwrap(
+            botsVM.peerHandoffSnapshotsForTesting(
+                originConversationID: nil,
+                originThreadID: threadID
+            ).first { $0.activityID == firstActivityID }
+        )
+        let peerThreadID = try XCTUnwrap(firstHandoff.peerThreadID)
+        return PeerFollowUpFixture(
+            ctx: ctx,
+            router: router,
+            quinn: quinn,
+            threadID: threadID,
+            peerThreadID: peerThreadID,
+            runner: runner,
+            hostRunID: hostRunID,
+            capability: capability,
+            consultationID: consultationID
+        )
+    }
+
+    /// Sends one follow-up on the same consultation and finishes its peer run.
+    @discardableResult
+    private func runPeerFollowUp(_ fixture: PeerFollowUpFixture, prompt: String) async throws -> AgentRunRequest {
+        let router = fixture.router
+        let runner = fixture.runner
+        let threadID = fixture.threadID
+        let hostRunID = fixture.hostRunID
+        let handle = fixture.quinn.handle
+        let consultationID = fixture.consultationID
+        let capability = fixture.capability
+        let expectedCount = runner.requests.count + 1
+        let ask = Task { @MainActor in
+            try await router.askBotPeer(
+                callerThread: threadID,
+                callerRun: hostRunID,
+                handle: handle,
+                prompt: prompt,
+                replyMode: .consult,
+                consultationID: consultationID,
+                delegationCapability: capability
+            )
+        }
+        let started = await waitUntil(timeout: 5) { runner.requests.count == expectedCount }
+        XCTAssertTrue(started)
+        let request = try XCTUnwrap(runner.requests.last)
+        XCTAssertTrue(runner.finish(runID: request.runId, status: .completed, reply: "FOLLOW_UP"))
+        _ = try await ask.value
+        return request
+    }
+
+    func test_peerFollowUpAdvancesManualRoutingRowToCallerSelectionWithoutNarrowing() async throws {
+        // WHY: a manual follow-up advances the stored revision and records the
+        // caller selection the peer run used. The thread columns must match it.
+        // Eligibility and digest stay as stored: narrowing them would change which
+        // providers the peer may use without the user choosing that.
+        let fixture = try await startManualCallerPeerConsultation()
+        let ctx = fixture.ctx
+        let peerThreadID = fixture.peerThreadID
+
+        try await runPeerFollowUp(fixture, prompt: "Second review.")
+        XCTAssertNil(
+            try ctx.threadRepo.get(id: peerThreadID)?.routingConfiguration,
+            "a manual follow-up must not create a routing row where none existed"
+        )
+
+        var peer = try XCTUnwrap(try ctx.threadRepo.get(id: peerThreadID))
+        peer.model = "client-model"
+        peer.modelSelection = AgentModelSelection(provider: .codex, modelId: "client-model")
+        peer.routingConfiguration = AgentRoutingConfiguration(
+            mode: .manual,
+            manualSelection: AgentModelSelection(provider: .codex, modelId: "client-model"),
+            manualProviderInstanceId: AgentProvider.codex.rawValue,
+            eligibleProviders: [.codex, .grok],
+            policyDigest: "digest-stored",
+            revision: 4
+        )
+        try ctx.threadRepo.upsert(peer)
+
+        let followUp = try await runPeerFollowUp(fixture, prompt: "Third review.")
+
+        let stored = try XCTUnwrap(
+            try ctx.threadRepo.get(id: peerThreadID)?.routingConfiguration,
+            "a manual follow-up must keep the peer thread's existing routing row"
+        )
+        let persisted = try XCTUnwrap(try ctx.threadRepo.get(id: peerThreadID))
+        XCTAssertEqual(stored.mode, .manual)
+        XCTAssertEqual(stored.revision, 5, "a manual follow-up must advance the stored revision")
+        XCTAssertEqual(
+            stored.manualSelection.modelId,
+            followUp.model,
+            "the row must record the caller selection the peer run used"
+        )
+        XCTAssertEqual(persisted.model, followUp.model, "thread model column must match the row")
+        XCTAssertEqual(
+            persisted.modelSelection,
+            stored.manualSelection,
+            "thread modelSelection column must match the row"
+        )
+        XCTAssertEqual(stored.eligibleProviders, [.codex, .grok], "a manual caller must not narrow eligibility")
+        XCTAssertEqual(stored.policyDigest, "digest-stored", "a manual caller must keep the stored digest")
+    }
+
+    func test_peerFollowUpSwitchesAutoRoutingRowToManualWithoutNarrowing() async throws {
+        // WHY: a manual caller turns a stored Auto row manual at the next revision.
+        // Its eligible providers and digest stay as stored, so the peer keeps the
+        // same provider set until the user changes it.
+        let fixture = try await startManualCallerPeerConsultation()
+        let ctx = fixture.ctx
+        let peerThreadID = fixture.peerThreadID
+
+        var peer = try XCTUnwrap(try ctx.threadRepo.get(id: peerThreadID))
+        peer.model = "client-model"
+        peer.modelSelection = AgentModelSelection(provider: .codex, modelId: "client-model")
+        peer.routingConfiguration = AgentRoutingConfiguration(
+            mode: .auto,
+            manualSelection: AgentModelSelection(provider: .codex, modelId: "client-model"),
+            manualProviderInstanceId: AgentProvider.codex.rawValue,
+            eligibleProviders: [.codex, .grok],
+            policyDigest: "digest-stored",
+            revision: 4
+        )
+        try ctx.threadRepo.upsert(peer)
+
+        try await runPeerFollowUp(fixture, prompt: "Third review.")
+
+        let stored = try XCTUnwrap(
+            try ctx.threadRepo.get(id: peerThreadID)?.routingConfiguration,
+            "a manual follow-up must keep an Auto peer row, switched to manual"
+        )
+        XCTAssertEqual(stored.mode, .manual)
+        XCTAssertEqual(stored.revision, 5)
+        XCTAssertEqual(stored.eligibleProviders, [.codex, .grok], "a manual caller must not narrow eligibility")
+        XCTAssertEqual(stored.policyDigest, "digest-stored", "a manual caller must keep the stored digest")
+    }
+
     func test_agentAppPrimaryCanMediateMultipleBotsUntilConsensus() async throws {
         // WHY: a compound request belongs to one primary AI turn. Mentions
         // identify the peers, while that same active run authors each focused
