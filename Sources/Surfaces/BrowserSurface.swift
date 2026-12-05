@@ -686,7 +686,10 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
             return
         }
         retainedURL = url
-        addressBar.stringValue = url.absoluteString
+        // Page events must not replace text the user is typing in the address bar.
+        if addressBar.currentEditor() == nil {
+            addressBar.stringValue = url.absoluteString
+        }
         addressBarSnapshot = url.absoluteString
         if publish {
             publishNavigationChange(url: url, title: title)
