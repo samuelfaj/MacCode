@@ -172,6 +172,144 @@ final class BrowserSurfaceTests: XCTestCase {
         XCTAssertEqual(text?.trimmingCharacters(in: .whitespacesAndNewlines), "changed at same address")
     }
 
+    // A navigation sent to a background tab from iOS, the CLI or a Bot must not be
+    // dropped when the resident page changes its own URL before the tab is shown:
+    // the RPC already reported success, so the user would keep seeing the old page.
+    func test_navigateWhileHidden_loadsTargetWhenResidentPageChangesURLBeforeShow() async throws {
+        let a = try writeFixture("a")
+        let b = try writeFixture("b")
+        defer { try? FileManager.default.removeItem(at: a); try? FileManager.default.removeItem(at: b) }
+        let surface = BrowserSurface(workspaceID: WorkspaceID(), initialURL: a)
+        defer { surface.close() }
+        await waitForIdle(surface)
+
+        surface.didBecomeHidden()
+        surface.navigate(to: b)
+        let hashed = expectation(description: "Hidden page changed its own URL")
+        hashed.assertForOverFulfill = false
+        surface.onNavigationChange = { _, url, _ in if url.hasSuffix("#x") { hashed.fulfill() } }
+        surface.evaluate("location.hash = 'x'") { _, _ in }
+        await fulfillment(of: [hashed], timeout: 10)
+
+        let landed = expectation(description: "Deferred target loaded on show")
+        landed.assertForOverFulfill = false
+        let settled = expectation(description: "Deferred load finished")
+        settled.assertForOverFulfill = false
+        surface.onNavigationChange = { _, url, _ in if url == b.absoluteString { landed.fulfill() } }
+        surface.onBusyStateChanged = { if !$0 { settled.fulfill() } }
+        surface.didBecomeVisible()
+        await fulfillment(of: [landed, settled], timeout: 10)
+        XCTAssertEqual(surface.currentURL(), b.absoluteString,
+                       "the tab shown after a hidden navigate must display the navigate target, not the resident page's own URL")
+        XCTAssertEqual(surface.addressBarStringForTesting, b.absoluteString)
+        XCTAssertEqual(surface.descriptor.metadata["url"], b.absoluteString,
+                       "the iOS mirror must receive the deferred target after show")
+    }
+
+    func test_navigateWhileHidden_loadsTargetOnShowWithoutLoadingWhileHidden() async throws {
+        let a = try writeFixture("a")
+        let b = try writeFixture("b")
+        defer { try? FileManager.default.removeItem(at: a); try? FileManager.default.removeItem(at: b) }
+        let surface = BrowserSurface(workspaceID: WorkspaceID(), initialURL: a)
+        defer { surface.close() }
+        await waitForIdle(surface)
+
+        var loadStartsWhileHidden = 0
+        surface.onBusyStateChanged = { if $0 { loadStartsWhileHidden += 1 } }
+        surface.didBecomeHidden()
+        surface.navigate(to: b)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(loadStartsWhileHidden, 0,
+                       "a hidden tab must not start a load for navigate; the resident page stays until shown (QA-MAC_BROWSER-004)")
+        XCTAssertEqual(surface.currentURL(), a.absoluteString)
+
+        let landed = expectation(description: "Deferred target loaded on show")
+        landed.assertForOverFulfill = false
+        surface.onNavigationChange = { _, url, _ in if url == b.absoluteString { landed.fulfill() } }
+        surface.didBecomeVisible()
+        await fulfillment(of: [landed], timeout: 10)
+        XCTAssertEqual(surface.currentURL(), b.absoluteString)
+    }
+
+    // Back with no history is a WebKit no-op. It must not discard a navigate() the
+    // user made earlier, or showing the tab would leave it on the old page.
+    func test_backWithNoHistoryWhileHidden_keepsDeferredNavigation() async throws {
+        let a = try writeFixture("a")
+        let b = try writeFixture("b")
+        defer { try? FileManager.default.removeItem(at: a); try? FileManager.default.removeItem(at: b) }
+        let surface = BrowserSurface(workspaceID: WorkspaceID(), initialURL: a)
+        defer { surface.close() }
+        await waitForIdle(surface)
+
+        surface.didBecomeHidden()
+        surface.navigate(to: b)
+        surface.goBackAction()
+
+        let landed = expectation(description: "Deferred target loaded on show")
+        landed.assertForOverFulfill = false
+        surface.onNavigationChange = { _, url, _ in if url == b.absoluteString { landed.fulfill() } }
+        surface.didBecomeVisible()
+        await fulfillment(of: [landed], timeout: 10)
+        XCTAssertEqual(surface.currentURL(), b.absoluteString)
+    }
+
+    // A user back/forward/reload sent to a hidden tab is newer than the navigate()
+    // it follows: showing the tab must not replay the older navigate over it.
+    func test_userReloadWhileHidden_discardsOlderDeferredNavigation() async throws {
+        let a = try writeFixture("a")
+        let b = try writeFixture("b")
+        defer { try? FileManager.default.removeItem(at: a); try? FileManager.default.removeItem(at: b) }
+        let surface = BrowserSurface(workspaceID: WorkspaceID(), initialURL: a)
+        defer { surface.close() }
+        await waitForIdle(surface)
+
+        surface.didBecomeHidden()
+        surface.navigate(to: b)
+        let reloaded = expectation(description: "Hidden reload committed the resident page")
+        reloaded.assertForOverFulfill = false
+        surface.onNavigationChange = { _, url, _ in if url == a.absoluteString { reloaded.fulfill() } }
+        surface.reloadAction()
+        await fulfillment(of: [reloaded], timeout: 10)
+
+        var published: [String] = []
+        surface.onNavigationChange = { _, url, _ in published.append(url) }
+        surface.didBecomeVisible()
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertFalse(published.contains(b.absoluteString),
+                       "the reload was sent after navigate(b); showing the tab must not load b over it")
+        XCTAssertEqual(surface.currentURL(), a.absoluteString)
+    }
+
+    func test_showingHiddenTabWithoutPendingNavigation_doesNotReloadResidentPage() async throws {
+        let a = try writeFixture("a")
+        defer { try? FileManager.default.removeItem(at: a) }
+        let surface = BrowserSurface(workspaceID: WorkspaceID(), initialURL: a)
+        defer { surface.close() }
+        await waitForIdle(surface)
+
+        var loadStarts = 0
+        surface.onBusyStateChanged = { if $0 { loadStarts += 1 } }
+        surface.didBecomeHidden()
+        surface.didBecomeVisible()
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(loadStarts, 0,
+                       "switching tabs with nothing pending must keep the resident document (scroll, form input, history)")
+        XCTAssertEqual(surface.currentURL(), a.absoluteString)
+    }
+
+    private func writeFixture(_ name: String) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-\(name).html")
+        try Data("<title>\(name)</title><p>\(name)</p>".utf8).write(to: url)
+        return url
+    }
+
+    private func waitForIdle(_ surface: BrowserSurface) async {
+        let idle = expectation(description: "Browser load finished")
+        idle.assertForOverFulfill = false
+        surface.onBusyStateChanged = { if !$0 { idle.fulfill() } }
+        await fulfillment(of: [idle], timeout: 10)
+    }
+
     private static func containsButtonTooltip(_ tooltip: String, in view: NSView) -> Bool {
         if let button = view as? NSButton, button.toolTip == tooltip {
             return true

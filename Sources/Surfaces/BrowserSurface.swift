@@ -209,6 +209,9 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
     // instantiating a WKWebView; QA-MAC_BROWSER-043.
     static let googleLegacyLayoutReloadCap = 32
     private var retainedURL: URL?
+    /// Target of a navigate(to:) made while hidden. Kept apart from retainedURL,
+    /// which chrome sync overwrites whenever the resident page changes its URL.
+    private var deferredNavigationURL: URL?
     private var isVisible = true
     /// Test-only read of the hidden/visible gate (QA-MAC_BROWSER-004) so tests
     /// can assert the "navigate while hidden is deferred" contract directly.
@@ -722,7 +725,11 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
         updateSecurityIndicator()
         hideError()
         waitForToken &+= 1
-        guard isVisible else { return }
+        guard isVisible else {
+            deferredNavigationURL = url
+            return
+        }
+        deferredNavigationURL = nil
         webView.load(URLRequest(url: url))
         if Self.isGoogleHost(url.host) {
             scheduleGoogleLegacyLayoutRefresh(for: url.absoluteString)
@@ -793,9 +800,16 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
 
     public func currentURL() -> String { webView.url?.absoluteString ?? "" }
     public func currentTitle() -> String { webView.title ?? "" }
-    public func goBackAction() { webView.goBack() }
-    public func goForwardAction() { webView.goForward() }
-    public func reloadAction() { webView.reload() }
+    // Back/forward only supersede a navigate() deferred while hidden when they can act.
+    public func goBackAction() {
+        if webView.canGoBack { deferredNavigationURL = nil }
+        webView.goBack()
+    }
+    public func goForwardAction() {
+        if webView.canGoForward { deferredNavigationURL = nil }
+        webView.goForward()
+    }
+    public func reloadAction() { deferredNavigationURL = nil; webView.reload() }
     public func stopLoadingAction() { webView.stopLoading() }
     public func openInDefaultBrowserAction() { openCurrentURLInDefaultBrowser() }
 
@@ -1223,12 +1237,11 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
         // The webView stayed resident while hidden (WebKit suspends the
         // offscreen process), so scroll/forms/history survive. Only load
         // fresh content if nothing is loaded yet, or a navigate() arrived
-        // while hidden and was deferred (retainedURL diverged from the
-        // resident page).
-        if webView.url == nil {
+        // while hidden and was deferred (deferredNavigationURL is set).
+        if let deferred = deferredNavigationURL {
+            navigate(to: deferred)
+        } else if webView.url == nil {
             navigate(to: retainedURL ?? Self.defaultInitialURL)
-        } else if let pending = retainedURL, pending != webView.url {
-            navigate(to: pending)
         }
     }
     public func didBecomeHidden() {
