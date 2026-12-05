@@ -686,8 +686,9 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
             return
         }
         retainedURL = url
-        // Page events must not replace text the user is typing in the address bar.
-        if addressBar.currentEditor() == nil {
+        // Keep text the user typed (differs from the last synced URL); the field editor also stays active after a submit.
+        let userIsEditing = addressBar.currentEditor() != nil && addressBar.stringValue != addressBarSnapshot
+        if !userIsEditing {
             addressBar.stringValue = url.absoluteString
         }
         addressBarSnapshot = url.absoluteString
