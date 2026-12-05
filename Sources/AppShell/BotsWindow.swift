@@ -1479,7 +1479,18 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
                 conversation = existing
                 routing = BotDeskRouting(thread: originThread, activeRunRoute: activeCallerRoute)
                 existingThread.runAsUser = routing.runAsUser
-                existingThread.routingConfiguration = peerRoutingConfiguration(routing)
+                if let current = existingThread.routingConfiguration {
+                    existingThread.routingConfiguration = try current.replacing(
+                        expectedRevision: current.revision,
+                        mode: routing.routingMode,
+                        manualSelection: peerManualSelection(routing),
+                        manualProviderInstanceId: routing.providerInstanceID,
+                        eligibleProviders: [routing.provider],
+                        policyDigest: orchestrationRuntime?.policyDigest ?? ""
+                    )
+                } else {
+                    existingThread.routingConfiguration = peerRoutingConfiguration(routing)
+                }
                 try threadRepo.upsert(existingThread)
                 thread = existingThread
             } else if let binding {
@@ -2474,24 +2485,27 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
         _ routing: BotDeskRouting
     ) -> AgentRoutingConfiguration? {
         guard routing.routingMode == .auto else { return nil }
-        let model = routing.resolvedModel(defaultModel: BotsViewModel.defaultModel(for:))
         return AgentRoutingConfiguration(
             mode: .auto,
-            manualSelection: AgentModelSelection(
-                provider: routing.provider,
-                modelId: model,
-                reasoningEffort: routing.reasoningEffort,
-                serviceTier: routing.serviceTier,
-                distillMainEffortSelection: routing.provider == .distill
-                    ? routing.distillMainEffortSelection : nil,
-                distillReasoningEffortSelection: routing.provider == .distill
-                    ? (routing.distillReasoningEffortSelection ?? .automatic) : nil,
-                distillExecutionMode: routing.distillExecutionMode
-            ),
+            manualSelection: peerManualSelection(routing),
             manualProviderInstanceId: routing.providerInstanceID,
             eligibleProviders: [routing.provider],
             policyDigest: orchestrationRuntime?.policyDigest ?? "",
             revision: 1
+        )
+    }
+
+    private func peerManualSelection(_ routing: BotDeskRouting) -> AgentModelSelection {
+        AgentModelSelection(
+            provider: routing.provider,
+            modelId: routing.resolvedModel(defaultModel: BotsViewModel.defaultModel(for:)),
+            reasoningEffort: routing.reasoningEffort,
+            serviceTier: routing.serviceTier,
+            distillMainEffortSelection: routing.provider == .distill
+                ? routing.distillMainEffortSelection : nil,
+            distillReasoningEffortSelection: routing.provider == .distill
+                ? (routing.distillReasoningEffortSelection ?? .automatic) : nil,
+            distillExecutionMode: routing.distillExecutionMode
         )
     }
 

@@ -1117,6 +1117,149 @@ final class AgentAppBotMentionTests: XCTestCase {
         ))
     }
 
+    func test_peerFollowUpAdvancesStoredRoutingRevisionInsteadOfDeletingIt() async throws {
+        // WHY: routing revisions are compare-and-set tokens for iOS and desk edits.
+        // A follow-up from a running Bot must only move a peer thread's revision
+        // forward; deleting or resetting it lets a client holding the old revision
+        // be wrongly rejected or lets a stale write land after the revision regressed.
+        let (router, botsVM, surface, quinn, threadID, ctx) = try makeWiredMentionSurface(
+            peerReply: "unused controlled reply"
+        )
+        let runner = ControlledBotHandoffRunner(provider: .codex)
+        ctx.coordinator.replaceProviderAdapter(
+            .codex,
+            adapter: TerminalRetiringOneShotAdapter(runner: runner)
+        )
+        let projectID = ProjectID()
+        let worktreePath = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent().path
+        let originalCallerThread = try XCTUnwrap(try ctx.threadRepo.get(id: threadID))
+        try ctx.threadRepo.delete(id: threadID)
+        try ctx.threadRepo.upsert(AgentThread(
+            id: threadID,
+            projectId: projectID,
+            workspaceId: originalCallerThread.workspaceId,
+            title: originalCallerThread.title,
+            provider: .codex,
+            providerInstanceId: AgentProvider.codex.rawValue,
+            model: "fake-model",
+            status: .pending,
+            permissionMode: .supervised,
+            reasoningEffort: .medium,
+            executionMode: .worktree,
+            baseBranch: "feature/caller-context",
+            worktreePath: worktreePath,
+            serviceTier: .auto,
+            modelSelection: AgentModelSelection(provider: .codex, modelId: "fake-model"),
+            runAsUser: AgentRunAsUser.current(),
+            routingConfiguration: .legacyManual(
+                selection: AgentModelSelection(provider: .codex, modelId: "fake-model"),
+                providerInstanceId: AgentProvider.codex.rawValue
+            )
+        ))
+        surface.viewModel.selectThread(threadID)
+
+        let hostSend = try await router.sendAgentMessage(
+            thread: threadID,
+            text: "Coordinate a peer review.",
+            provider: nil,
+            model: nil,
+            permissionMode: nil,
+            reasoningEffort: nil
+        )
+        let hostRunID = try XCTUnwrap(hostSend.runId)
+        let hostStarted = await waitUntil(timeout: 5) { runner.requests.count == 1 }
+        XCTAssertTrue(hostStarted)
+        let hostRequest = try XCTUnwrap(runner.requests.first)
+        let capability = try XCTUnwrap(
+            hostRequest.environment[AgentDelegationCapabilityTransport.environmentKey]
+        )
+
+        let firstAsk = Task { @MainActor in
+            try await router.askBotPeer(
+                callerThread: threadID,
+                callerRun: hostRunID,
+                handle: quinn.handle,
+                prompt: "First review.",
+                replyMode: .consult,
+                delegationCapability: capability
+            )
+        }
+        let firstStarted = await waitUntil(timeout: 5) { runner.requests.count == 2 }
+        XCTAssertTrue(firstStarted)
+        let firstPeerRequest = try XCTUnwrap(runner.requests.last)
+        XCTAssertTrue(runner.finish(runID: firstPeerRequest.runId, status: .completed, reply: "FIRST_REVIEW"))
+        let firstResult = try await firstAsk.value
+        let firstConsultationID = try XCTUnwrap(
+            firstResult.objectValue?[BotPeerDelegation.consultationIDParameterKey]?
+                .stringValue.flatMap(UUID.init(uuidString:))
+        )
+        let peerThreadID = try XCTUnwrap(botsVM.peerHandoffSnapshotsForTesting(
+            originConversationID: nil,
+            originThreadID: threadID
+        ).first?.peerThreadID)
+
+        // The peer thread has no routing row yet, so a follow-up must keep it nil.
+        let unroutedAsk = Task { @MainActor in
+            try await router.askBotPeer(
+                callerThread: threadID,
+                callerRun: hostRunID,
+                handle: quinn.handle,
+                prompt: "Second review.",
+                replyMode: .consult,
+                consultationID: firstConsultationID,
+                delegationCapability: capability
+            )
+        }
+        let unroutedStarted = await waitUntil(timeout: 5) { runner.requests.count == 3 }
+        XCTAssertTrue(unroutedStarted)
+        let unroutedRequest = try XCTUnwrap(runner.requests.last)
+        XCTAssertTrue(runner.finish(runID: unroutedRequest.runId, status: .completed, reply: "SECOND_REVIEW"))
+        _ = try await unroutedAsk.value
+        XCTAssertNil(
+            try ctx.threadRepo.get(id: peerThreadID)?.routingConfiguration,
+            "a follow-up to a thread without a routing row must not create one"
+        )
+
+        // A client configured this peer thread at revision 4; the follow-up must advance it to 5.
+        var configuredPeer = try XCTUnwrap(try ctx.threadRepo.get(id: peerThreadID))
+        configuredPeer.routingConfiguration = AgentRoutingConfiguration(
+            mode: .manual,
+            manualSelection: AgentModelSelection(provider: .codex, modelId: "client-model"),
+            manualProviderInstanceId: AgentProvider.codex.rawValue,
+            revision: 4
+        )
+        try ctx.threadRepo.upsert(configuredPeer)
+
+        let routedAsk = Task { @MainActor in
+            try await router.askBotPeer(
+                callerThread: threadID,
+                callerRun: hostRunID,
+                handle: quinn.handle,
+                prompt: "Third review.",
+                replyMode: .consult,
+                consultationID: firstConsultationID,
+                delegationCapability: capability
+            )
+        }
+        let routedStarted = await waitUntil(timeout: 5) { runner.requests.count == 4 }
+        XCTAssertTrue(routedStarted)
+        let routedRequest = try XCTUnwrap(runner.requests.last)
+        XCTAssertTrue(runner.finish(runID: routedRequest.runId, status: .completed, reply: "THIRD_REVIEW"))
+        _ = try await routedAsk.value
+
+        let stored = try XCTUnwrap(
+            try ctx.threadRepo.get(id: peerThreadID)?.routingConfiguration,
+            "a follow-up must not delete the peer thread's existing routing row"
+        )
+        XCTAssertEqual(stored.revision, 5, "the stored revision must advance, never reset or regress")
+        XCTAssertEqual(stored.mode, .manual)
+        XCTAssertEqual(stored.manualSelection.provider, .codex)
+        XCTAssertEqual(stored.manualSelection.modelId, hostRequest.model, "the follow-up must adopt the caller's active route")
+    }
+
     func test_agentAppPrimaryCanMediateMultipleBotsUntilConsensus() async throws {
         // WHY: a compound request belongs to one primary AI turn. Mentions
         // identify the peers, while that same active run authors each focused
