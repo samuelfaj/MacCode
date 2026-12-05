@@ -3164,6 +3164,12 @@ public final class AppContext {
 
     private var pendingSave: DispatchWorkItem?
     private(set) var snapshotSaveScheduleCountForTesting = 0
+    /// Sequence of the latest layout capture; advanced on main only.
+    private var snapshotCaptureSeq = 0
+    /// Highest capture sequence written. Guarded by snapshotWriteLock so a
+    /// queued older write cannot land after a newer one.
+    private var snapshotWrittenSeq = 0
+    private let snapshotWriteLock = NSLock()
 
     /// Serial utility queue for all event-log appends and snapshot writes.
     /// Keeping DB I/O off the main/publish thread avoids priority inversion
@@ -3344,10 +3350,11 @@ public final class AppContext {
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             let snap = SessionSnapshot(layout: self.state)
-            let repo = self.snapshotRepo
-            self.backgroundWriterQueue.async { [weak self] in
+            self.snapshotCaptureSeq += 1
+            let seq = self.snapshotCaptureSeq
+            self.backgroundWriterQueue.async {
                 do {
-                    try repo.save(snap)
+                    try self.writeSnapshot(snap, seq: seq)
                 } catch {
                     Task { @MainActor [weak self] in
                         self?.recordPersistenceWriteError(error, operation: L("Session layout"))
@@ -3363,11 +3370,22 @@ public final class AppContext {
         pendingSave?.cancel()
         pendingSave = nil
         let snap = SessionSnapshot(layout: state)
+        snapshotCaptureSeq += 1
         do {
-            try snapshotRepo.save(snap)
+            try writeSnapshot(snap, seq: snapshotCaptureSeq)
         } catch {
             recordPersistenceWriteError(error, operation: L("Session layout"))
         }
+    }
+
+    /// Writes `snap` unless a capture newer than `seq` already landed. The
+    /// check and the write share one lock, so a stale queued write cannot
+    /// overwrite a newer layout between its check and its insert.
+    private func writeSnapshot(_ snap: SessionSnapshot, seq: Int) throws {
+        snapshotWriteLock.lock(); defer { snapshotWriteLock.unlock() }
+        guard seq > snapshotWrittenSeq else { return }
+        try snapshotRepo.save(snap)
+        snapshotWrittenSeq = seq
     }
 
     func recordPersistenceWriteError(_ error: Error, operation: String) {
