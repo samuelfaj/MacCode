@@ -214,10 +214,14 @@ final class BrowserSurfaceTests: XCTestCase {
         defer { surface.close() }
         await waitForIdle(surface)
 
+        var loadStartsWhileHidden = 0
+        surface.onBusyStateChanged = { if $0 { loadStartsWhileHidden += 1 } }
         surface.didBecomeHidden()
         surface.navigate(to: b)
-        XCTAssertEqual(surface.currentURL(), a.absoluteString,
-                       "a hidden tab must keep its resident page until it is shown (QA-MAC_BROWSER-004)")
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(loadStartsWhileHidden, 0,
+                       "a hidden tab must not start a load for navigate; the resident page stays until shown (QA-MAC_BROWSER-004)")
+        XCTAssertEqual(surface.currentURL(), a.absoluteString)
 
         let landed = expectation(description: "Deferred target loaded on show")
         landed.assertForOverFulfill = false
@@ -225,6 +229,33 @@ final class BrowserSurfaceTests: XCTestCase {
         surface.didBecomeVisible()
         await fulfillment(of: [landed], timeout: 10)
         XCTAssertEqual(surface.currentURL(), b.absoluteString)
+    }
+
+    // A user back/forward/reload sent to a hidden tab is newer than the navigate()
+    // it follows: showing the tab must not replay the older navigate over it.
+    func test_userReloadWhileHidden_discardsOlderDeferredNavigation() async throws {
+        let a = try writeFixture("a")
+        let b = try writeFixture("b")
+        defer { try? FileManager.default.removeItem(at: a); try? FileManager.default.removeItem(at: b) }
+        let surface = BrowserSurface(workspaceID: WorkspaceID(), initialURL: a)
+        defer { surface.close() }
+        await waitForIdle(surface)
+
+        surface.didBecomeHidden()
+        surface.navigate(to: b)
+        let reloaded = expectation(description: "Hidden reload committed the resident page")
+        reloaded.assertForOverFulfill = false
+        surface.onNavigationChange = { _, url, _ in if url == a.absoluteString { reloaded.fulfill() } }
+        surface.reloadAction()
+        await fulfillment(of: [reloaded], timeout: 10)
+
+        var published: [String] = []
+        surface.onNavigationChange = { _, url, _ in published.append(url) }
+        surface.didBecomeVisible()
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertFalse(published.contains(b.absoluteString),
+                       "the reload was sent after navigate(b); showing the tab must not load b over it")
+        XCTAssertEqual(surface.currentURL(), a.absoluteString)
     }
 
     func test_showingHiddenTabWithoutPendingNavigation_doesNotReloadResidentPage() async throws {

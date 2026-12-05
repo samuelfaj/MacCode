@@ -800,9 +800,10 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
 
     public func currentURL() -> String { webView.url?.absoluteString ?? "" }
     public func currentTitle() -> String { webView.title ?? "" }
-    public func goBackAction() { webView.goBack() }
-    public func goForwardAction() { webView.goForward() }
-    public func reloadAction() { webView.reload() }
+    // A user back/forward/reload is newer than a navigate() deferred while hidden.
+    public func goBackAction() { deferredNavigationURL = nil; webView.goBack() }
+    public func goForwardAction() { deferredNavigationURL = nil; webView.goForward() }
+    public func reloadAction() { deferredNavigationURL = nil; webView.reload() }
     public func stopLoadingAction() { webView.stopLoading() }
     public func openInDefaultBrowserAction() { openCurrentURLInDefaultBrowser() }
 
