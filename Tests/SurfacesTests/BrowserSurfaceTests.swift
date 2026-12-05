@@ -297,6 +297,186 @@ final class BrowserSurfaceTests: XCTestCase {
         XCTAssertEqual(surface.currentURL(), a.absoluteString)
     }
 
+    // Text the user is typing in the address bar must survive page events that
+    // report a URL in the background (load finish, SPA route change): replacing
+    // the field discards the half-typed input. Esc must still revert to the
+    // current page URL, so the snapshot keeps tracking those events.
+    func test_pageUrlChangeDoesNotReplaceAddressBarTextBeingTyped() async throws {
+        let a = try writeFixture("a")
+        defer { try? FileManager.default.removeItem(at: a) }
+        let surface = BrowserSurface(workspaceID: WorkspaceID(), initialURL: a)
+        defer { surface.close() }
+        await waitForIdle(surface)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 360),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 360))
+        surface.view.frame = window.contentView!.bounds
+        surface.view.autoresizingMask = [.width, .height] as NSView.AutoresizingMask
+        window.contentView?.addSubview(surface.view)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+
+        surface.focusAddressBar()
+        let field = try XCTUnwrap(Self.addressField(in: surface.view))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView,
+                                   "the address bar must have a field editor while focused")
+        editor.string = "half typed"
+        XCTAssertEqual(field.stringValue, "half typed",
+                       "precondition: the field must hold the typed text, the guard reads it")
+
+        let reloaded = expectation(description: "Reload finished")
+        surface.onBusyStateChanged = { if !$0 { reloaded.fulfill() } }
+        surface.reloadAction()
+        await fulfillment(of: [reloaded], timeout: 10)
+        XCTAssertEqual(editor.string, "half typed",
+                       "a finished page load must not replace the address text the user is typing")
+
+        let hashed = expectation(description: "Page changed its own URL")
+        hashed.assertForOverFulfill = false
+        surface.onNavigationChange = { _, url, _ in if url.hasSuffix("#x") { hashed.fulfill() } }
+        surface.evaluate("location.hash = 'x'") { _, _ in }
+        await fulfillment(of: [hashed], timeout: 10)
+        XCTAssertEqual(editor.string, "half typed",
+                       "an SPA URL change must not replace the address text the user is typing")
+
+        let escaped = surface.control(field, textView: editor,
+                                      doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+        XCTAssertTrue(escaped)
+        XCTAssertTrue(surface.currentURL().hasSuffix("#x"))
+        XCTAssertEqual(field.stringValue, surface.currentURL(),
+                       "Esc must revert to the current page URL, not the URL from before the page event")
+    }
+
+    // Without focus the address bar is the page's URL mirror: a navigation that
+    // completes while the user is not typing must still update it.
+    func test_navigationWithoutEditingUpdatesAddressBar() async throws {
+        let a = try writeFixture("a")
+        let b = try writeFixture("b")
+        defer { try? FileManager.default.removeItem(at: a); try? FileManager.default.removeItem(at: b) }
+        let surface = BrowserSurface(workspaceID: WorkspaceID(), initialURL: a)
+        defer { surface.close() }
+        await waitForIdle(surface)
+
+        let landed = expectation(description: "Target loaded")
+        landed.assertForOverFulfill = false
+        surface.onNavigationChange = { _, url, _ in if url == b.absoluteString { landed.fulfill() } }
+        surface.navigate(to: b)
+        await fulfillment(of: [landed], timeout: 10)
+        XCTAssertEqual(surface.addressBarStringForTesting, b.absoluteString)
+    }
+
+    // Submitting the address bar keeps the field editor active. Page URL changes that
+    // follow must still reach the field, or it shows a stale URL until the user clicks away.
+    func test_pageUrlChangeAfterSubmitUpdatesFocusedAddressBar() async throws {
+        let a = try writeFixture("a")
+        let b = try writeFixture("b")
+        defer { try? FileManager.default.removeItem(at: a); try? FileManager.default.removeItem(at: b) }
+        let surface = BrowserSurface(workspaceID: WorkspaceID(), initialURL: a)
+        defer { surface.close() }
+        await waitForIdle(surface)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 360),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 360))
+        surface.view.frame = window.contentView!.bounds
+        surface.view.autoresizingMask = [.width, .height] as NSView.AutoresizingMask
+        window.contentView?.addSubview(surface.view)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+
+        surface.focusAddressBar()
+        let field = try XCTUnwrap(Self.addressField(in: surface.view))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        editor.insertText(b.absoluteString, replacementRange: editor.selectedRange())
+        XCTAssertEqual(field.stringValue, b.absoluteString,
+                       "precondition: typed text must reach the field, the guard reads it")
+
+        let submitted = expectation(description: "Submitted URL loaded")
+        submitted.assertForOverFulfill = false
+        surface.onBusyStateChanged = { if !$0 { submitted.fulfill() } }
+        _ = field.sendAction(field.action, to: field.target)
+        await fulfillment(of: [submitted], timeout: 10)
+        XCTAssertEqual(surface.currentURL(), b.absoluteString)
+        XCTAssertNotNil(field.currentEditor(), "precondition: focus must stay in the field after submit")
+
+        let hashed = expectation(description: "Page changed its own URL after submit")
+        hashed.assertForOverFulfill = false
+        surface.onNavigationChange = { _, url, _ in if url.hasSuffix("#x") { hashed.fulfill() } }
+        surface.evaluate("location.hash = 'x'") { _, _ in }
+        await fulfillment(of: [hashed], timeout: 10)
+        XCTAssertEqual(field.stringValue, surface.currentURL(),
+                       "a page URL change after submit must update the focused address bar")
+    }
+
+    // Submitted text is often not the URL that loads: padding, a search query, about:blank.
+    // navigate(to:) writes the normalized URL into the focused field; later page URL
+    // changes must still reach it, or the guard blocks them until the field loses focus.
+    func test_pageUrlChangeAfterSubmittingUnnormalizedTextUpdatesFocusedAddressBar() async throws {
+        let a = try writeFixture("a")
+        let b = try writeFixture("b")
+        defer { try? FileManager.default.removeItem(at: a); try? FileManager.default.removeItem(at: b) }
+        let surface = BrowserSurface(workspaceID: WorkspaceID(), initialURL: a)
+        defer { surface.close() }
+        await waitForIdle(surface)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 360),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 360))
+        surface.view.frame = window.contentView!.bounds
+        surface.view.autoresizingMask = [.width, .height] as NSView.AutoresizingMask
+        window.contentView?.addSubview(surface.view)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+
+        surface.focusAddressBar()
+        let field = try XCTUnwrap(Self.addressField(in: surface.view))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        let padded = "  \(b.absoluteString)  "
+        editor.insertText(padded, replacementRange: editor.selectedRange())
+        XCTAssertEqual(field.stringValue, padded, "precondition: typed text must reach the field, the guard reads it")
+
+        let submitted = expectation(description: "Submitted URL loaded")
+        submitted.assertForOverFulfill = false
+        surface.onBusyStateChanged = { if !$0 { submitted.fulfill() } }
+        _ = field.sendAction(field.action, to: field.target)
+        await fulfillment(of: [submitted], timeout: 10)
+        XCTAssertEqual(surface.currentURL(), b.absoluteString)
+        XCTAssertNotNil(field.currentEditor(), "precondition: focus must stay in the field after submit")
+        XCTAssertEqual(field.stringValue, b.absoluteString,
+                       "the focused field must show the normalized URL, not the padded input")
+
+        let hashed = expectation(description: "Page changed its own URL after submit")
+        hashed.assertForOverFulfill = false
+        surface.onNavigationChange = { _, url, _ in if url.hasSuffix("#x") { hashed.fulfill() } }
+        surface.evaluate("location.hash = 'x'") { _, _ in }
+        await fulfillment(of: [hashed], timeout: 10)
+        XCTAssertEqual(field.stringValue, b.absoluteString + "#x",
+                       "a page URL change after submitting padded text must still update the focused address bar")
+    }
+
+    private static func addressField(in view: NSView) -> NSTextField? {
+        if let field = view as? NSTextField, field.accessibilityIdentifier() == "browser.url-field" {
+            return field
+        }
+        for subview in view.subviews {
+            if let field = addressField(in: subview) { return field }
+        }
+        return nil
+    }
+
     private func writeFixture(_ name: String) throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-\(name).html")
         try Data("<title>\(name)</title><p>\(name)</p>".utf8).write(to: url)
