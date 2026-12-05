@@ -7839,7 +7839,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             model: m,
             cwd: runCwd,
             prompt: runPrompt,
-            userMessageContent: botPromptApplied ? text : nil,
+            userMessageContent: botPromptApplied
+                ? AgentChatTranscriptChrome.displayUserLine(text: text, attachments: resolvedAttachments)
+                : nil,
             attachments: resolvedAttachments,
             providerThreadId: resumeInterrupted ? nil : t.providerThreadId,
             permissionMode: t.permissionMode,

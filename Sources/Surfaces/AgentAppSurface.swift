@@ -13433,9 +13433,6 @@ public struct AgentAppView: View {
     /// Source/account capsule popover (Codex / Claude / Grok). Always openable so
     /// locked/single-source states fail loud instead of a dead click.
     @State private var showSourceOptions = false
-    /// Subagents activity popover (provider-neutral Active/Done list).
-    @State private var showSubagentActivity = false
-    @State private var showConcurrentWork = false
     @State private var openSubagentID: UUID?
     // UX-MAC_AGENT-013: inline custom-model entry replaces the blocking NSAlert.
     @State private var showCustomModelField = false
@@ -16283,21 +16280,13 @@ public struct AgentAppView: View {
     @ViewBuilder
     private var headerStatusControls: some View {
         botScreenControls
-        if !vm.concurrentWork.runs.isEmpty {
-            ConcurrentWorkNotice(snapshot: vm.concurrentWork, now: vm.currentTime(), isPresented: $showConcurrentWork)
-                .layoutPriority(-1)
-        }
-        // Unified working phase strip (replaces separate awaiting/shell/status pills).
-        workingPhaseStrip
-        // Provider-neutral Subagents activity for the selected thread only
-        // (admission receipts + coordinator). Compact badge + popover; does
-        // not touch transcript/composer or aggregate sibling threads.
-        // Auto (orchestrate) always exposes the chrome so delegated workers
-        // are discoverable the moment the first child receipt lands — not
-        // only after the user already knows to look for a hidden badge.
-        if showsSubagentBadge {
-            subagentBadge
-        }
+        // Working phase, concurrent-work and subagent chrome; the Bot desk
+        // header mounts the same view from its linked thread's VM.
+        AgentHeaderStatusChrome(
+            vm: vm,
+            bots: snapshotMentionableBots(),
+            onOpenSubagent: { openSubagentID = $0 }
+        )
     }
 
     // Same action as `/side`; hidden where no host can open a side pane.
@@ -16312,33 +16301,18 @@ public struct AgentAppView: View {
         }
     }
 
-    private var showsSubagentBadge: Bool {
-        !vm.subagentActivity.isEmpty || showSubagentActivity || vm.routingMode == .auto
-    }
-
-    private var subagentBadge: some View {
-        SubagentActivityBadge(
-            snapshot: vm.subagentActivity,
-            bots: snapshotMentionableBots(),
-            now: Self.subagentActivityBadgeNow(
-                snapshotEmpty: vm.subagentActivity.isEmpty,
-                popoverPresented: showSubagentActivity,
-                currentTime: vm.currentTime
-            ),
-            isPresented: $showSubagentActivity,
-            orchestrateActive: vm.routingMode == .auto,
-            liveActivity: vm.provider == .distill ? vm.distillLive?.activityByChildRun ?? [:] : [:],
-            liveDetail: vm.provider == .distill ? vm.distillLive?.detailByChildRun ?? [:] : [:],
-            onOpen: { openSubagentID = $0.id }
-        )
-    }
-
     /// Hosts that hide the header (Activity, Bot desk, groups, task pane) still show
     /// the thread's subagents; only rendered when there is something to show.
     private var headerlessSubagentBar: some View {
         HStack(spacing: DS.Space.sm) {
             Spacer(minLength: 0)
-            subagentBadge
+            AgentHeaderStatusChrome(
+                vm: vm,
+                bots: snapshotMentionableBots(),
+                showsWorkingPhase: false,
+                showsConcurrentWork: false,
+                onOpenSubagent: { openSubagentID = $0 }
+            )
         }
         .padding(.horizontal, DS.Space.lg).padding(.vertical, DS.Space.xs)
         .dsBar(edge: .bottom)
@@ -16537,16 +16511,6 @@ public struct AgentAppView: View {
     /// surfaces read the same. Pure, for unit testing the pluralization.
     nonisolated static func backgroundShellLabel(_ count: Int) -> String {
         count == 1 ? L("1 shell") : L("%1$@ shells", count)
-    }
-
-    private func statusTone(_ s: AgentRunStatus) -> DSPill.Tone {
-        switch s {
-        case .running: return .accent
-        case .completed: return .success
-        case .failed: return .danger
-        case .cancelled, .interrupted: return .warning
-        default: return .neutral
-        }
     }
 
     /// Same floating + the Bot desk shows. Only the standalone Agent App gets
@@ -19481,55 +19445,6 @@ public struct AgentAppView: View {
         .accessibilityIdentifier(item.id)
     }
 
-    @ViewBuilder
-    private var workingPhaseStrip: some View {
-        let runLive = vm.selectedThreadRunIsStartingOrRunning
-        let activeSubagents = vm.subagentActivity.activeCount
-        let phase = AgentWorkingStripPresentation.phase(
-            runIsLive: runLive,
-            isAwaitingBackground: vm.isAwaitingBackgroundWork,
-            backgroundShellCount: vm.backgroundShellCount,
-            activeSubagentCount: activeSubagents,
-            hasStreamingTools: Self.hasStreamingGroupableTools(in: vm.timeline.turns)
-        )
-        let elapsed: Int? = {
-            guard runLive || vm.isAwaitingBackgroundWork else { return nil }
-            guard let start = vm.runStartedAt else { return nil }
-            return max(0, Int(vm.currentTime().timeIntervalSince(start)))
-        }()
-        if let label = AgentWorkingStripPresentation.label(
-            phase: phase,
-            elapsedSeconds: elapsed,
-            hold: vm.backgroundHoldSummary
-        ) {
-            let tone: DSPill.Tone = {
-                switch phase {
-                case .awaitingBackground: return .warning
-                case .subagents, .tools, .thinking: return .accent
-                case .idle: return .neutral
-                }
-            }()
-            let holdHelp = vm.backgroundHoldSummary.map {
-                $0.accessibilityLabel(elapsedSeconds: elapsed ?? 0)
-            }
-            AgentChatWorkingPill(
-                label: label,
-                identifier: "agent.workingPhase",
-                tone: tone,
-                help: vm.backgroundHoldSummary?.helpText ?? phase.accessibilityLabel,
-                accessibilityLabelText: holdHelp ?? phase.accessibilityLabel,
-                padded: false
-            )
-        } else {
-            AgentChatWorkingPill(
-                label: vm.statusLabel,
-                identifier: "agent.status.pill",
-                tone: vm.openManualAction != nil ? .warning : statusTone(vm.status),
-                padded: false
-            )
-        }
-    }
-
     private var permissionMenu: some View {
         AgentPermissionCapsule(
             selected: vm.permissionMode,
@@ -20372,6 +20287,130 @@ enum ComposerKeyResolution: Equatable {
 // longer stuck with an option's radio marked, and typing also claims it via the
 // binding. Owns its own @FocusState so focusing the field on a radio tap does not
 // invalidate the perf-sensitive AgentAppView body.
+/// Working phase, concurrent-work and subagent chrome shared by the Agent
+/// header and the Bot desk header. Both mount it with the thread's Agent VM.
+public struct AgentHeaderStatusChrome: View {
+    @ObservedObject var vm: AgentAppViewModel
+    let bots: [BotDefinition]
+    var showsWorkingPhase = true
+    var showsConcurrentWork = true
+    var onOpenSubagent: ((UUID) -> Void)?
+
+    public init(
+        vm: AgentAppViewModel,
+        bots: [BotDefinition],
+        showsWorkingPhase: Bool = true,
+        showsConcurrentWork: Bool = true,
+        onOpenSubagent: ((UUID) -> Void)? = nil
+    ) {
+        self.vm = vm
+        self.bots = bots
+        self.showsWorkingPhase = showsWorkingPhase
+        self.showsConcurrentWork = showsConcurrentWork
+        self.onOpenSubagent = onOpenSubagent
+    }
+
+    @State private var showConcurrentWorkPopover = false
+    @State private var showSubagentActivity = false
+
+    public var body: some View {
+        if showsConcurrentWork, !vm.concurrentWork.runs.isEmpty {
+            ConcurrentWorkNotice(
+                snapshot: vm.concurrentWork,
+                now: vm.currentTime(),
+                isPresented: $showConcurrentWorkPopover
+            )
+            .layoutPriority(-1)
+        }
+        if showsWorkingPhase {
+            workingPhaseStrip
+        }
+        if showsSubagentBadge {
+            subagentBadge
+        }
+    }
+
+    private var showsSubagentBadge: Bool {
+        !vm.subagentActivity.isEmpty || showSubagentActivity || vm.routingMode == .auto
+    }
+
+    private var subagentBadge: some View {
+        SubagentActivityBadge(
+            snapshot: vm.subagentActivity,
+            bots: bots,
+            now: AgentAppView.subagentActivityBadgeNow(
+                snapshotEmpty: vm.subagentActivity.isEmpty,
+                popoverPresented: showSubagentActivity,
+                currentTime: vm.currentTime
+            ),
+            isPresented: $showSubagentActivity,
+            orchestrateActive: vm.routingMode == .auto,
+            liveActivity: vm.provider == .distill ? vm.distillLive?.activityByChildRun ?? [:] : [:],
+            liveDetail: vm.provider == .distill ? vm.distillLive?.detailByChildRun ?? [:] : [:],
+            onOpen: onOpenSubagent.map { open in { open($0.id) } }
+        )
+    }
+
+    @ViewBuilder
+    private var workingPhaseStrip: some View {
+        let runLive = vm.selectedThreadRunIsStartingOrRunning
+        let activeSubagents = vm.subagentActivity.activeCount
+        let phase = AgentWorkingStripPresentation.phase(
+            runIsLive: runLive,
+            isAwaitingBackground: vm.isAwaitingBackgroundWork,
+            backgroundShellCount: vm.backgroundShellCount,
+            activeSubagentCount: activeSubagents,
+            hasStreamingTools: AgentAppView.hasStreamingGroupableTools(in: vm.timeline.turns)
+        )
+        let elapsed: Int? = {
+            guard runLive || vm.isAwaitingBackgroundWork else { return nil }
+            guard let start = vm.runStartedAt else { return nil }
+            return max(0, Int(vm.currentTime().timeIntervalSince(start)))
+        }()
+        if let label = AgentWorkingStripPresentation.label(
+            phase: phase,
+            elapsedSeconds: elapsed,
+            hold: vm.backgroundHoldSummary
+        ) {
+            let tone: DSPill.Tone = {
+                switch phase {
+                case .awaitingBackground: return .warning
+                case .subagents, .tools, .thinking: return .accent
+                case .idle: return .neutral
+                }
+            }()
+            let holdHelp = vm.backgroundHoldSummary.map {
+                $0.accessibilityLabel(elapsedSeconds: elapsed ?? 0)
+            }
+            AgentChatWorkingPill(
+                label: label,
+                identifier: "agent.workingPhase",
+                tone: tone,
+                help: vm.backgroundHoldSummary?.helpText ?? phase.accessibilityLabel,
+                accessibilityLabelText: holdHelp ?? phase.accessibilityLabel,
+                padded: false
+            )
+        } else {
+            AgentChatWorkingPill(
+                label: vm.statusLabel,
+                identifier: "agent.status.pill",
+                tone: vm.openManualAction != nil ? .warning : Self.statusTone(vm.status),
+                padded: false
+            )
+        }
+    }
+
+    private static func statusTone(_ s: AgentRunStatus) -> DSPill.Tone {
+        switch s {
+        case .running: return .accent
+        case .completed: return .success
+        case .failed: return .danger
+        case .cancelled, .interrupted: return .warning
+        default: return .neutral
+        }
+    }
+}
+
 private struct AskUserQuestionOtherField: View {
     @ObservedObject var vm: AgentAppViewModel
     let question: AssistantUserInputQuestion

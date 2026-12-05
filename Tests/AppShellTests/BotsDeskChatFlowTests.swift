@@ -185,4 +185,33 @@ final class BotsDeskChatFlowTests: XCTestCase {
             "Desk timeline must not call the array rebuild overload in the per-turn loop"
         )
     }
+
+    func test_deskUserLine_imageOnlyTitlesFromRawTextNotDecoratedMarker() {
+        // WHY: the thread title is the user's words. An image-only send shows
+        // "[Image #1]" in the bubble but must not name the thread after it.
+        let image = AgentAttachment(
+            path: "/tmp/cat.png",
+            kind: .image,
+            mimeType: "image/png"
+        )
+        let line = BotsViewModel.deskUserLine(text: "", attachments: [image])
+
+        XCTAssertEqual(line.display, "[Image #1]")
+        XCTAssertEqual(line.title, AgentThreadTitle.defaultTitle)
+        XCTAssertFalse(line.title.contains("[Image"))
+    }
+
+    func test_deskUserLine_normalizesTriggerPrefixForPromptDisplayAndTitle() {
+        // WHY: Agent canonicalizes `$goal` to `/goal` before dispatch; the Bot
+        // desk must send, paint and title the same words the provider receives.
+        let line = BotsViewModel.deskUserLine(
+            text: "$goal ship it",
+            attachments: [],
+            providerSlashCommands: ["/goal"]
+        )
+
+        XCTAssertEqual(line.text, "/goal ship it")
+        XCTAssertEqual(line.display, "/goal ship it")
+        XCTAssertEqual(line.title, "/goal ship it")
+    }
 }

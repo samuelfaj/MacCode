@@ -466,6 +466,16 @@ public struct BotDeskMessage: Identifiable, Equatable, Sendable {
     }
 }
 
+/// One Bot send in its two forms: `text` is the provider prompt with composer
+/// triggers canonicalized, `display` adds `[Image #N]`/📎 decorations. Titles
+/// always come from `text`, never the decorated line.
+struct BotDeskUserLine: Equatable {
+    let text: String
+    let display: String
+
+    var title: String { AgentThreadTitle.titleFromFirstMessage(text) }
+}
+
 enum BotPeerHandoffPhase: String, Codable, Equatable {
     case peerPrepared
     case peerRunning
@@ -1828,10 +1838,7 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
     }
 
     private static func titleFromFirstMessage(_ text: String) -> String {
-        let collapsed = text
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return collapsed.count <= 72 ? collapsed : String(collapsed.prefix(72))
+        AgentThreadTitle.titleFromFirstMessage(text)
     }
 
     func beginDeletion(originBotID: BotID) -> UUID {
@@ -7332,18 +7339,22 @@ public final class BotsViewModel: ObservableObject {
             return true
         }
         do {
-            let display = AgentChatTranscriptChrome.displayUserLine(text: message, attachments: attached)
-            let conversation = try persistUserMessage(bot: bot, text: display)
+            let line = preparedDeskUserLine(message, attachments: attached)
+            let conversation = try persistUserMessage(
+                bot: bot,
+                text: line.display,
+                titleText: line.text
+            )
             // WHY here and not before the do: clearing the composer, the staged
             // attachments and the saved draft used to happen before this write, so
             // a failed persist left the user with an error message and none of the
             // words or files they had just sent.
             consumeComposerForAcceptedSend()
-            appendDeskMessage(BotDeskMessage(role: .user, text: display), botID: bot.id, conversationID: conversation.id)
+            appendDeskMessage(BotDeskMessage(role: .user, text: line.display), botID: bot.id, conversationID: conversation.id)
             if let started = try enqueueSupervisedBotRun(
                 bot: bot,
                 conversation: conversation,
-                userText: message,
+                userText: line.text,
                 attachments: attached
             ) {
                 stampDeskUserMessageIdentity(runID: started.runID, botID: bot.id)
@@ -7460,17 +7471,18 @@ public final class BotsViewModel: ObservableObject {
             }
         }
 
-        let display = AgentChatTranscriptChrome.displayUserLine(text: message, attachments: attachments)
+        let line = preparedDeskUserLine(message, attachments: attachments)
         let conversation = try persistUserMessage(
             bot: bot,
-            text: display,
+            text: line.display,
+            titleText: line.text,
             adoptSelection: false,
             createNew: conversationID == nil,
             isParallelTask: isParallelTask,
             conversationID: conversationID
         )
         appendDeskMessage(
-            BotDeskMessage(role: .user, text: display),
+            BotDeskMessage(role: .user, text: line.display),
             botID: bot.id,
             conversationID: conversation.id
         )
@@ -7478,7 +7490,7 @@ public final class BotsViewModel: ObservableObject {
         guard let prepared = try enqueueSupervisedBotRun(
             bot: bot,
             conversation: conversation,
-            userText: message,
+            userText: line.text,
             attachments: attachments,
             routingOverride: routing,
             executionCwd: executionCwd
@@ -10710,10 +10722,7 @@ public final class BotsViewModel: ObservableObject {
         attachments: [AgentAttachment]
     ) throws {
         let messageID = AgentMessageID(runID.value)
-        let human = AgentChatTranscriptChrome.displayUserLine(
-            text: humanText,
-            attachments: attachments
-        )
+        let human = preparedDeskUserLine(humanText, attachments: attachments).display
         if try context.messageRepo.exists(id: messageID) == false {
             try context.messageRepo.append(AgentMessage(
                 id: messageID,
@@ -11197,15 +11206,55 @@ public final class BotsViewModel: ObservableObject {
         }
     }
 
+    /// Same trigger normalization and decoration Agent App uses, fed by the
+    /// desk's own provider catalog.
+    private func preparedDeskUserLine(
+        _ text: String,
+        attachments: [AgentAttachment]
+    ) -> BotDeskUserLine {
+        Self.deskUserLine(
+            text: text,
+            attachments: attachments,
+            providerSlashCommands: selectedDeskSnapshot?.slashCommands ?? [],
+            skills: selectedDeskSnapshot?.skills ?? []
+        )
+    }
+
+    /// Pure core of `preparedDeskUserLine`, testable without a live desk.
+    nonisolated static func deskUserLine(
+        text: String,
+        attachments: [AgentAttachment],
+        providerSlashCommands: [String] = [],
+        skills: [String] = []
+    ) -> BotDeskUserLine {
+        let normalized = AgentComposerSuggestions.normalizingComposerTriggerPrefix(
+            text,
+            localSlashCommands: AgentAppViewModel.localSlashCommands,
+            providerSlashCommands: Array(Set(
+                providerSlashCommands + AgentComposerSuggestions.passThroughSlashCommands
+            )),
+            skills: skills
+        )
+        return BotDeskUserLine(
+            text: normalized,
+            display: AgentChatTranscriptChrome.displayUserLine(
+                text: normalized,
+                attachments: attachments
+            )
+        )
+    }
+
     @discardableResult
     private func persistUserMessage(
         bot: BotDefinition,
         text: String,
+        titleText: String? = nil,
         adoptSelection: Bool = true,
         createNew: Bool = false,
         isParallelTask: Bool = false,
         conversationID: BotConversationID? = nil
     ) throws -> BotConversation {
+        let titleText = titleText ?? text
         var conversation: BotConversation
         if let conversationID {
             guard let requested = try botStore.conversation(id: conversationID),
@@ -11216,7 +11265,7 @@ public final class BotsViewModel: ObservableObject {
         } else if createNew {
             conversation = BotConversation(
                 botID: bot.id,
-                title: Self.titleFromFirstMessage(text),
+                title: Self.titleFromFirstMessage(titleText),
                 hidden: isParallelTask
             )
         } else if let selected = selectedConversation, selected.botID == bot.id {
@@ -11227,13 +11276,13 @@ public final class BotsViewModel: ObservableObject {
         } else {
             conversation = BotConversation(
                 botID: bot.id,
-                title: Self.titleFromFirstMessage(text)
+                title: Self.titleFromFirstMessage(titleText)
             )
         }
         try requireContextualSendAuthority(conversation)
         if conversation.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || conversation.title == "New thread" {
-            conversation.title = Self.titleFromFirstMessage(text)
+            conversation.title = Self.titleFromFirstMessage(titleText)
         }
         conversation.updatedAt = Date()
         conversation.unread = false
@@ -13377,25 +13426,23 @@ public final class BotsViewModel: ObservableObject {
                   let record = try botStore.listQueuedFollowUps(botID: bot.id).first(where: { $0.id.lowercased() == next.id.uuidString.lowercased() }),
                   decodeQueuedFollowUp(record) == next else { return }
             try admitDesktopSend(bot: bot, threadID: conversation.linkedAgentThreadID)
-            let display = AgentChatTranscriptChrome.displayUserLine(
-                text: next.text,
-                attachments: next.attachments
-            )
+            let line = preparedDeskUserLine(next.text, attachments: next.attachments)
             let target = try persistUserMessage(
                 bot: bot,
-                text: display,
+                text: line.display,
+                titleText: line.text,
                 adoptSelection: false,
                 conversationID: conversation.id
             )
             appendDeskMessage(
-                BotDeskMessage(role: .user, text: display),
+                BotDeskMessage(role: .user, text: line.display),
                 botID: bot.id,
                 conversationID: target.id
             )
             if let started = try enqueueSupervisedBotRun(
                 bot: bot,
                 conversation: target,
-                userText: next.text,
+                userText: line.text,
                 attachments: next.attachments,
                 routingOverride: next.routing,
                 queuedRecord: record
@@ -13785,11 +13832,7 @@ public final class BotsViewModel: ObservableObject {
     }
 
     private static func titleFromFirstMessage(_ text: String) -> String {
-        let collapsed = text
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if collapsed.count <= 72 { return collapsed }
-        return String(collapsed.prefix(72))
+        AgentThreadTitle.titleFromFirstMessage(text)
     }
 
     static func composeRunPrompt(bot: BotDefinition, revision: BotRevision, userText: String) -> String {
@@ -15332,8 +15375,9 @@ public struct BotsRootView: View {
             .accessibilityIdentifier("bots.desk.thread.toggle")
             BotChatHeaderIdentity(
                 bot: bot,
-                permission: vm.permissionLabel(for: bot),
-                attention: vm.activityState(for: bot),
+                permission: vm.deskAgentVM?.permissionMode.displayName ?? vm.permissionLabel(for: bot),
+                attention: vm.deskAgentVM.map { $0.selectedThreadIsStoppableBusy ? .working : .none }
+                    ?? vm.activityState(for: bot),
                 identifierPrefix: "bots.desk",
                 status: AnyView(HStack(spacing: DS.Space.sm) {
                     attentionBadge(vm.activityState(for: bot))
@@ -15347,6 +15391,13 @@ public struct BotsRootView: View {
                 BotChatHeaderContext(vm: agentVM, identifierPrefix: "bots.desk")
             }
             Spacer(minLength: DS.Space.lg)
+            if let agentVM = vm.deskAgentVM {
+                AgentHeaderStatusChrome(
+                    vm: agentVM,
+                    bots: agentVM.mentionableBotsProvider(),
+                    onOpenSubagent: nil
+                )
+            }
             HStack(spacing: BotChatHeader.iconSpacing) {
                 DSIconButton("gearshape", help: L("Studio")) {
                     vm.openStudio(bot)
