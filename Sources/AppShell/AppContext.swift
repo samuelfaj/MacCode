@@ -2153,6 +2153,13 @@ public final class AppContext {
         if let workspaceID = identity?.workspaceId?.value.uuidString {
             environment["RC_REMOTE_CODE_WORKSPACE_ID"] = workspaceID
         }
+        if ((try? threadRepo.guestPlacement(of: threadId)) ?? nil)?.runsInGuest != true,
+           let directive = RemoteCodeWorkspaceDirective.render(workspaces: Array(state.workspaces.values)) {
+            environment[BotPeerDelegation.turnContextEnvironmentKey] = ConcurrentWorkContext.appending(
+                directive,
+                to: environment[BotPeerDelegation.turnContextEnvironmentKey]
+            )
+        }
         if let telemetryExecutable = Self.subagentTelemetryExecutableURL()?.path {
             environment["REMOTE_CODE_SUBAGENT_TELEMETRY_COMMAND"] = telemetryExecutable
         }
