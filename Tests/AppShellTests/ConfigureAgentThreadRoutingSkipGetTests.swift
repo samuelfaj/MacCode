@@ -170,8 +170,8 @@ final class ConfigureAgentThreadRoutingSkipGetTests: XCTestCase {
 
     /// WHY: the phone's thread list shows the provider as locked from this
     /// batch read. A forked side chat must read as locked like before 2563b7181
-    /// (when it held the copied transcript), and a side chat without a cursor
-    /// must not.
+    /// (when it held the copied transcript), and a side chat without a cursor,
+    /// or with an empty one, must not.
     func test_threadListMetadata_locksForkedSideChatOnly() async throws {
         let (ctx, router) = try makeRouter()
         let parent = AgentThread(title: "parent", provider: .codex, model: "fake-model", permissionMode: .supervised)
@@ -181,8 +181,11 @@ final class ConfigureAgentThreadRoutingSkipGetTests: XCTestCase {
         try ctx.threadRepo.upsert(forked)
         let bare = AgentThread(title: "Side", provider: .codex, model: "fake-model", permissionMode: .supervised, parentThreadId: parent.id, isEphemeral: true)
         try ctx.threadRepo.upsert(bare)
+        var empty = AgentThread(title: "Side", provider: .codex, model: "fake-model", permissionMode: .supervised, parentThreadId: parent.id, isEphemeral: true)
+        empty.providerThreadId = ""
+        try ctx.threadRepo.upsert(empty)
 
-        let (locked, _) = try await router.threadListMetadata(ids: [forked.id, bare.id])
+        let (locked, _) = try await router.threadListMetadata(ids: [forked.id, bare.id, empty.id])
         XCTAssertEqual(locked, [forked.id])
     }
 
@@ -209,6 +212,51 @@ final class ConfigureAgentThreadRoutingSkipGetTests: XCTestCase {
             routing: AgentRoutingRequest(mode: .manual, expectedRevision: 1, manualSelection: other)
         )
         XCTAssertEqual(try XCTUnwrap(try ctx.threadRepo.get(id: side.id)).provider, .claude)
+    }
+
+    /// WHY: an empty provider cursor is no session. Counting it as one would lock
+    /// a side chat that never ran on any provider, so its provider must stay switchable.
+    func test_sideChatWithEmptyProviderSessionStaysProviderUnlocked() async throws {
+        let (ctx, router) = try makeRouter()
+        let stamped = Date(timeIntervalSince1970: 1_700_000_000)
+        let parent = AgentThread(title: "parent", provider: .codex, model: "fake-model", permissionMode: .supervised)
+        try ctx.threadRepo.upsert(parent)
+        var side = AgentThread(title: "Side", provider: .codex, model: "fake-model", permissionMode: .supervised, parentThreadId: parent.id, isEphemeral: true)
+        side.providerThreadId = ""
+        side.routingConfiguration = AgentRoutingConfiguration(
+            mode: .manual, manualSelection: AgentModelSelection(provider: .codex, modelId: "fake-model"),
+            policyDigest: "", revision: 1, updatedAt: stamped
+        )
+        try ctx.threadRepo.upsert(side)
+        let other = AgentModelSelection(provider: .claude, modelId: "claude-model")
+
+        _ = try await router.configureAgentThreadRouting(
+            thread: side.id, provider: .claude, model: "claude-model", permissionMode: nil,
+            reasoningEffort: nil, serviceTier: nil, modelSelection: other,
+            providerInstanceId: nil, runAsUser: nil,
+            routing: AgentRoutingRequest(mode: .manual, expectedRevision: 1, manualSelection: other)
+        )
+        XCTAssertEqual(try XCTUnwrap(try ctx.threadRepo.get(id: side.id)).provider, .claude)
+    }
+
+    /// WHY: execution mode (Local/Worktree and base branch) locks once a thread
+    /// has started. A side chat with a forked provider cursor has no transcript
+    /// but is started; accepting a mode change would move its worktree and base
+    /// branch under the parent context it depends on.
+    func test_executionConfigOnForkedSideChatIsRefusedAndChangesNothing() throws {
+        let (ctx, router) = try makeRouter()
+        let parent = AgentThread(title: "parent", provider: .codex, model: "fake-model", permissionMode: .supervised)
+        try ctx.threadRepo.upsert(parent)
+        var side = AgentThread(title: "Side", provider: .codex, model: "fake-model", permissionMode: .supervised, parentThreadId: parent.id, isEphemeral: true)
+        side.providerThreadId = "provider-side"
+        try ctx.threadRepo.upsert(side)
+
+        XCTAssertThrowsError(try router.configureAgentThreadExecution(thread: side.id, executionMode: .worktree, baseBranch: "main")) { error in
+            XCTAssertEqual((error as? JSONRPCError)?.code, -32011)
+        }
+        let stored = try XCTUnwrap(try ctx.threadRepo.get(id: side.id))
+        XCTAssertEqual(stored.executionMode, .local)
+        XCTAssertNil(stored.baseBranch)
     }
 
     func test_startedDistillThreadCanSwitchMainUsingRevisionFromWorkerEdit() async throws {

@@ -246,12 +246,12 @@ public protocol CommandRouting: AnyObject {
         contentLimit: Int
     ) async throws -> AgentMessageBodyBudgetResult
     /// PERF-007: returns the set of thread IDs that have at least one message, via a
-    /// single SQL query. Used by agent.thread.list to derive provider_locked for every
-    /// thread without issuing one query per thread.
+    /// single SQL query. Message-only. AppCommandRouter's `threadListMetadata` uses
+    /// `threadIdsWithProviderLock` (messages or forked side cursor); this protocol default does not.
     func threadIdsWithMessages() throws -> Set<AgentThreadID>
     func threadIdsWithMessagesOffMain() async throws -> Set<AgentThreadID>
-    /// Existence only for `provider_locked` on single-thread payloads.
-    /// `agent.thread.list` uses `threadIdsWithMessages()` once instead.
+    /// Existence only. `provider_locked` callers also count `AgentThread.hasForkedProviderSession`.
+    /// `agent.thread.list` uses `threadListMetadata` once instead.
     func agentThreadHasMessages(thread: AgentThreadID) throws -> Bool
     func getAgentMessage(id: AgentMessageID) throws -> AgentMessage?
     func getAgentMessageBodyChunk(

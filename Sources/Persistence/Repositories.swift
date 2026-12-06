@@ -1328,11 +1328,8 @@ public final class AgentThreadRepository {
         return AgentRunStatus(rawValue: st.columnText(0) ?? "") ?? .pending
     }
 
-    /// Cheap side-chat probe for run finish. Avoids the full `get` when only
-    /// `is_ephemeral` decides whether the phone is told. False when the
-    /// durable row is gone.
     /// Same predicate as `AgentThread.hasForkedProviderSession`, for lock probes that skip the full row.
-    public static let forkedProviderSessionSQL = "is_ephemeral = 1 AND parent_thread_id IS NOT NULL AND provider_thread_id IS NOT NULL"
+    public static let forkedProviderSessionSQL = "is_ephemeral = 1 AND parent_thread_id IS NOT NULL AND provider_thread_id IS NOT NULL AND provider_thread_id <> ''"
 
     public func hasForkedProviderSession(of id: AgentThreadID) throws -> Bool {
         let st = try db.prepare("SELECT 1 FROM agent_threads WHERE id = ? AND \(Self.forkedProviderSessionSQL) LIMIT 1;")
@@ -1340,6 +1337,9 @@ public final class AgentThreadRepository {
         return try st.step()
     }
 
+    /// Cheap side-chat probe for run finish. Avoids the full `get` when only
+    /// `is_ephemeral` decides whether the phone is told. False when the
+    /// durable row is gone.
     public func isEphemeral(of id: AgentThreadID) throws -> Bool {
         let st = try db.prepare("SELECT is_ephemeral FROM agent_threads WHERE id = ? LIMIT 1;")
         try st.bind(1, id.value.uuidString)
@@ -3445,9 +3445,6 @@ public final class AgentMessageRepository: @unchecked Sendable {
         return false
     }
 
-    /// PERF-006: the set of thread ids that have at least one message,
-    /// computed in a single query. Lets thread-list payloads derive
-    /// `provider_locked` for every thread without one query per thread.
     /// Threads that hold messages or a forked side cursor: the provider/instance lock set.
     public func threadIdsWithProviderLock(ids: Set<AgentThreadID>? = nil) throws -> Set<AgentThreadID> {
         let values = ids?.map { $0.value.uuidString }
@@ -3469,6 +3466,9 @@ public final class AgentMessageRepository: @unchecked Sendable {
         return out
     }
 
+    /// PERF-006: the set of thread ids that have at least one message,
+    /// computed in a single query. Lets thread-list payloads derive
+    /// `provider_locked` for every thread without one query per thread.
     public func threadIdsWithMessages(ids: Set<AgentThreadID>? = nil) throws -> Set<AgentThreadID> {
         let values = ids?.map { $0.value.uuidString }
         let filter = values.map { " WHERE thread_id IN (" + Array(repeating: "?", count: $0.count).joined(separator: ",") + ")" } ?? ""

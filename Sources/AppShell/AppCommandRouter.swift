@@ -6718,7 +6718,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         // Execution chrome only. A leftover 26-column + routing `get` then
         // full-row `upsert` hitchs iOS/macOS mode switches and rewrites routing.
         guard var t = try ctx.threadRepo.threadWithoutRouting(of: thread) else { throw LayoutError.workspaceNotFound }
-        let started = (try? ctx.messageRepo.hasAny(threadId: thread)) ?? false
+        let started = ((try? ctx.messageRepo.hasAny(threadId: thread)) ?? false) || t.hasForkedProviderSession
         guard !started else {
             throw JSONRPCError(code: -32011, message: "Execution mode is locked once the thread has started.")
         }

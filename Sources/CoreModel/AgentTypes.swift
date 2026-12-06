@@ -1658,7 +1658,7 @@ public struct AgentThread: Codable, Sendable, Equatable, Identifiable {
     /// A side chat holding the parent's provider session. It has no copied
     /// transcript, so this cursor is its context and counts as started for the locks.
     public var hasForkedProviderSession: Bool {
-        isEphemeral && parentThreadId != nil && providerThreadId != nil
+        isEphemeral && parentThreadId != nil && providerThreadId?.isEmpty == false
     }
 
     public var effectiveRoutingConfiguration: AgentRoutingConfiguration {
