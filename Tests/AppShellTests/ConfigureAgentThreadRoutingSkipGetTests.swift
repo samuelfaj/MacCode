@@ -134,6 +134,83 @@ final class ConfigureAgentThreadRoutingSkipGetTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(try ctx.threadRepo.get(id: thread.id)).provider, .codex)
     }
 
+    /// WHY: a side chat has no copied transcript; its only context is the
+    /// provider cursor forked from the parent. Switching provider there drops
+    /// that cursor and the side chat silently loses its context, so it must be
+    /// refused like any started thread.
+    func test_sideChatWithForkedProviderSessionIsProviderLocked() async throws {
+        let (ctx, router) = try makeRouter()
+        let stamped = Date(timeIntervalSince1970: 1_700_000_000)
+        let parent = AgentThread(title: "parent", provider: .codex, model: "fake-model", permissionMode: .supervised)
+        try ctx.threadRepo.upsert(parent)
+        var side = AgentThread(title: "Side", provider: .codex, model: "fake-model", permissionMode: .supervised, parentThreadId: parent.id, isEphemeral: true)
+        side.providerThreadId = "provider-side"
+        side.routingConfiguration = AgentRoutingConfiguration(
+            mode: .manual, manualSelection: AgentModelSelection(provider: .codex, modelId: "fake-model"),
+            policyDigest: "", revision: 1, updatedAt: stamped
+        )
+        try ctx.threadRepo.upsert(side)
+        let other = AgentModelSelection(provider: .claude, modelId: "claude-model")
+
+        do {
+            _ = try await router.configureAgentThreadRouting(
+                thread: side.id, provider: .claude, model: "claude-model", permissionMode: nil,
+                reasoningEffort: nil, serviceTier: nil, modelSelection: other,
+                providerInstanceId: nil, runAsUser: nil,
+                routing: AgentRoutingRequest(mode: .manual, expectedRevision: 1, manualSelection: other)
+            )
+            XCTFail("a side chat holding a forked provider session must refuse another provider")
+        } catch let rejection as DefiniteMutationRejection {
+            XCTAssertEqual((rejection.underlying as? JSONRPCError)?.code, -32010)
+        }
+        let stored = try XCTUnwrap(try ctx.threadRepo.get(id: side.id))
+        XCTAssertEqual(stored.provider, .codex)
+        XCTAssertEqual(stored.providerThreadId, "provider-side")
+    }
+
+    /// WHY: the phone's thread list shows the provider as locked from this
+    /// batch read. A forked side chat must read as locked like before 2563b7181
+    /// (when it held the copied transcript), and a side chat without a cursor
+    /// must not.
+    func test_threadListMetadata_locksForkedSideChatOnly() async throws {
+        let (ctx, router) = try makeRouter()
+        let parent = AgentThread(title: "parent", provider: .codex, model: "fake-model", permissionMode: .supervised)
+        try ctx.threadRepo.upsert(parent)
+        var forked = AgentThread(title: "Side", provider: .codex, model: "fake-model", permissionMode: .supervised, parentThreadId: parent.id, isEphemeral: true)
+        forked.providerThreadId = "provider-side"
+        try ctx.threadRepo.upsert(forked)
+        let bare = AgentThread(title: "Side", provider: .codex, model: "fake-model", permissionMode: .supervised, parentThreadId: parent.id, isEphemeral: true)
+        try ctx.threadRepo.upsert(bare)
+
+        let (locked, _) = try await router.threadListMetadata(ids: [forked.id, bare.id])
+        XCTAssertEqual(locked, [forked.id])
+    }
+
+    /// WHY: a side chat whose parent had no provider session has no cursor to
+    /// lose; it must stay switchable, otherwise the lock would block providers
+    /// that were never started.
+    func test_sideChatWithoutForkedProviderSessionStaysProviderUnlocked() async throws {
+        let (ctx, router) = try makeRouter()
+        let stamped = Date(timeIntervalSince1970: 1_700_000_000)
+        let parent = AgentThread(title: "parent", provider: .codex, model: "fake-model", permissionMode: .supervised)
+        try ctx.threadRepo.upsert(parent)
+        var side = AgentThread(title: "Side", provider: .codex, model: "fake-model", permissionMode: .supervised, parentThreadId: parent.id, isEphemeral: true)
+        side.routingConfiguration = AgentRoutingConfiguration(
+            mode: .manual, manualSelection: AgentModelSelection(provider: .codex, modelId: "fake-model"),
+            policyDigest: "", revision: 1, updatedAt: stamped
+        )
+        try ctx.threadRepo.upsert(side)
+        let other = AgentModelSelection(provider: .claude, modelId: "claude-model")
+
+        _ = try await router.configureAgentThreadRouting(
+            thread: side.id, provider: .claude, model: "claude-model", permissionMode: nil,
+            reasoningEffort: nil, serviceTier: nil, modelSelection: other,
+            providerInstanceId: nil, runAsUser: nil,
+            routing: AgentRoutingRequest(mode: .manual, expectedRevision: 1, manualSelection: other)
+        )
+        XCTAssertEqual(try XCTUnwrap(try ctx.threadRepo.get(id: side.id)).provider, .claude)
+    }
+
     func test_startedDistillThreadCanSwitchMainUsingRevisionFromWorkerEdit() async throws {
         let (ctx, router) = try makeRouter()
         let opus = "anthropic/claude-opus-5-5"

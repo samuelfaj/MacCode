@@ -358,6 +358,23 @@ final class ThreadActorRemoteTests: XCTestCase {
         do { let response = await setActor(f, thread: used.id, bot: nil); XCTAssertNil(response.error, "none on a none thread changes nothing") }
     }
 
+    /// WHY: a side chat holding the parent's provider cursor carries the parent
+    /// context; before 2563b7181 it held the copied transcript, so its actor was
+    /// locked. Assigning a bot there must be refused as locked, not accepted.
+    func test_actorSet_refusesSideChatWithForkedProviderSession() async throws {
+        let f = try makeFixture()
+        var side = AgentThread(
+            workspaceId: f.workspace.id, title: "Side", provider: .codex, model: "fake-model",
+            permissionMode: .supervised, parentThreadId: f.thread.id, isEphemeral: true
+        )
+        side.providerThreadId = "provider-side"
+        try f.ctx.threadRepo.upsert(side)
+
+        let refused = await setActor(f, thread: side.id, bot: f.macBot.id)
+        XCTAssertEqual(refused.error?.code, ThreadActorWire.lockedCode)
+        XCTAssertNil(try f.ctx.threadRepo.get(id: side.id)?.actorLockedAt)
+    }
+
     /// The target follows the bot: `vm` needs a VM; `mac` is the user's choice
     /// for a VM bot and never gets a guest marker.
     func test_actorSet_targetRulesAndUnknownBot() async throws {

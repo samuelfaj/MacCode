@@ -7517,7 +7517,7 @@ public final class JSONRPCDispatcher {
     }
 
     private func providerLocked(_ thread: AgentThread) -> Bool {
-        (try? router.agentThreadHasMessages(thread: thread.id)) ?? false
+        ((try? router.agentThreadHasMessages(thread: thread.id)) ?? false) || thread.hasForkedProviderSession
     }
 }
 

@@ -1331,6 +1331,15 @@ public final class AgentThreadRepository {
     /// Cheap side-chat probe for run finish. Avoids the full `get` when only
     /// `is_ephemeral` decides whether the phone is told. False when the
     /// durable row is gone.
+    /// Same predicate as `AgentThread.hasForkedProviderSession`, for lock probes that skip the full row.
+    public static let forkedProviderSessionSQL = "is_ephemeral = 1 AND parent_thread_id IS NOT NULL AND provider_thread_id IS NOT NULL"
+
+    public func hasForkedProviderSession(of id: AgentThreadID) throws -> Bool {
+        let st = try db.prepare("SELECT 1 FROM agent_threads WHERE id = ? AND \(Self.forkedProviderSessionSQL) LIMIT 1;")
+        try st.bind(1, id.value.uuidString)
+        return try st.step()
+    }
+
     public func isEphemeral(of id: AgentThreadID) throws -> Bool {
         let st = try db.prepare("SELECT is_ephemeral FROM agent_threads WHERE id = ? LIMIT 1;")
         try st.bind(1, id.value.uuidString)
@@ -3439,6 +3448,27 @@ public final class AgentMessageRepository: @unchecked Sendable {
     /// PERF-006: the set of thread ids that have at least one message,
     /// computed in a single query. Lets thread-list payloads derive
     /// `provider_locked` for every thread without one query per thread.
+    /// Threads that hold messages or a forked side cursor: the provider/instance lock set.
+    public func threadIdsWithProviderLock(ids: Set<AgentThreadID>? = nil) throws -> Set<AgentThreadID> {
+        let values = ids?.map { $0.value.uuidString }
+        let placeholders = values.map { Array(repeating: "?", count: $0.count).joined(separator: ",") }
+        let messageFilter = placeholders.map { " WHERE thread_id IN (\($0))" } ?? ""
+        let threadFilter = placeholders.map { " AND id IN (\($0))" } ?? ""
+        let st = try db.prepare("""
+            SELECT DISTINCT thread_id FROM agent_messages\(messageFilter)
+            UNION
+            SELECT id FROM agent_threads WHERE \(AgentThreadRepository.forkedProviderSessionSQL)\(threadFilter);
+            """)
+        for (index, id) in ((values ?? []) + (values ?? [])).enumerated() { try st.bind(Int32(index + 1), id) }
+        var out: Set<AgentThreadID> = []
+        while try st.step() {
+            if let uuid = (st.columnText(0)).flatMap({ UUID(uuidString: $0) }) {
+                out.insert(AgentThreadID(uuid))
+            }
+        }
+        return out
+    }
+
     public func threadIdsWithMessages(ids: Set<AgentThreadID>? = nil) throws -> Set<AgentThreadID> {
         let values = ids?.map { $0.value.uuidString }
         let filter = values.map { " WHERE thread_id IN (" + Array(repeating: "?", count: $0.count).joined(separator: ",") + ")" } ?? ""

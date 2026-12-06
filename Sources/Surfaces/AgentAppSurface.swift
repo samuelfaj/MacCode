@@ -616,6 +616,8 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     /// True when the selected thread is an ephemeral side chat (hidden from the
     /// rail, so the row is not available through `threads`).
     @Published public private(set) var selectedThreadIsEphemeral = false
+    /// Selected side chat holds the parent's provider session: a started thread for the provider lock.
+    @Published public private(set) var selectedThreadHasForkedProviderSession = false
     /// Parent thread of the selected side chat, for the parent status strip.
     @Published public private(set) var selectedThreadParentId: AgentThreadID?
     /// Transcript paint lives on `transcriptState` so stream ticks do not
@@ -2593,6 +2595,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         }
         threadWorkspaceCache[id] = selectedThread.workspaceId ?? workspaceID
         selectedThreadIsEphemeral = selectedThread.isEphemeral
+        selectedThreadHasForkedProviderSession = selectedThread.hasForkedProviderSession
         selectedThreadParentId = selectedThread.parentThreadId
         if statusMessage.contains(Self.deletedThreadDraftRecoveryMessage) {
             statusMessage = ""
@@ -6386,7 +6389,8 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     /// "a conversation started", otherwise the source locks after the very
     /// first /status call before any user turn.
     public var providerLocked: Bool {
-        selectedThreadId != nil && messages.contains { $0.role != .system }
+        selectedThreadId != nil
+            && (selectedThreadHasForkedProviderSession || messages.contains { $0.role != .system })
     }
 
     /// Provider of the selected thread when RemoteCode no longer runs it (Distill only).
@@ -8032,6 +8036,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         let preservedUnsentDraft = !prompt.isEmpty || !attachments.isEmpty
         self.selectedThreadId = nil
         selectedThreadIsEphemeral = false
+        selectedThreadHasForkedProviderSession = false
         selectedThreadParentId = nil
         publishInterestedThreadId(nil)
         resetDeletedSelectionToFreshComposer()

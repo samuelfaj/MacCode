@@ -272,6 +272,41 @@ final class AgentAppUXGapsTests: XCTestCase {
                       "a thread with a user message must lock even if system messages came first")
     }
 
+    // MARK: - Side chat provider lock
+
+    /// WHY: a side chat has no copied transcript; its context is the provider
+    /// cursor it forked from the parent. The picker must show the provider as
+    /// locked there, as for any started thread, or the user can switch provider
+    /// and drop that cursor.
+    func test_providerLocked_trueForSideChatWithForkedProviderSession() async throws {
+        let vm = try makeVM()
+        var side = AgentThread(
+            workspaceId: vm.workspaceID, title: "Side", provider: .codex, model: "fake-model",
+            parentThreadId: AgentThreadID(), isEphemeral: true
+        )
+        side.providerThreadId = "provider-side"
+        try vm.threadRepo.upsert(side)
+        vm.selectThread(side.id)
+        await vm.waitForSelectThreadHydrationForTesting()
+
+        XCTAssertTrue(vm.providerLocked)
+    }
+
+    /// WHY: a side chat whose parent had no provider session has nothing to
+    /// lose on a provider switch; its picker must stay unlocked.
+    func test_providerLocked_falseForSideChatWithoutForkedProviderSession() async throws {
+        let vm = try makeVM()
+        let side = AgentThread(
+            workspaceId: vm.workspaceID, title: "Side", provider: .codex, model: "fake-model",
+            parentThreadId: AgentThreadID(), isEphemeral: true
+        )
+        try vm.threadRepo.upsert(side)
+        vm.selectThread(side.id)
+        await vm.waitForSelectThreadHydrationForTesting()
+
+        XCTAssertFalse(vm.providerLocked)
+    }
+
     // MARK: - P2: applyBodyBudget regression (content-omitted path)
 
     func test_applyBodyBudget_blanksOldestBodiesToMeetBudget() {
