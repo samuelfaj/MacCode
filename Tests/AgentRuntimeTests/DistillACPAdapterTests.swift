@@ -423,21 +423,31 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
         XCTAssertTrue(DistillACPAdapter.exitPlanModeMethods.contains("_x.ai/exit_plan_mode"), "ACP extension methods arrive with the leading underscore")
     }
 
-    /// The first session/load (the recovery's) answers after 2 s. Every prompt
-    /// answers after 3 s and names its process, so a test can tell which process
-    /// answered which open.
-    private func writeRecoveryRaceHarness(root: URL, requestsURL: URL) throws -> URL {
+    /// Fake peer for the recovery race. A gate is a file in `root`: a `hold-*`
+    /// file parks the first matching request until its `release-*` file exists.
+    /// The test writes each release only after the ordering it depends on has
+    /// happened, so the outcome does not depend on timing. The wait is bounded
+    /// only so a failed test cannot hang the peer.
+    private func writeRecoveryRaceHarness(root: URL) throws -> URL {
         let harnessURL = root.appendingPathComponent("distill-agent")
-        let slowMarker = root.appendingPathComponent("first-load-done")
         let harness = """
         #!/usr/bin/env python3
         import json, os, pathlib, sys, time
-        requests = pathlib.Path(\(String(reflecting: requestsURL.path)))
-        slow_marker = pathlib.Path(\(String(reflecting: slowMarker.path)))
+        root = pathlib.Path(\(String(reflecting: root.path)))
         def record(value):
-            with requests.open("a") as output:
+            with (root / "requests.jsonl").open("a") as output:
                 output.write(json.dumps(value) + "\\n")
         def send(value): print(json.dumps(value), flush=True)
+        def take(gate):
+            try:
+                os.rename(root / gate, root / (gate + ".taken"))
+                return True
+            except FileNotFoundError:
+                return False
+        def wait_for(name):
+            deadline = time.time() + 30
+            while not (root / name).exists() and time.time() < deadline:
+                time.sleep(0.01)
         for line in sys.stdin:
             message = json.loads(line)
             method = message.get("method")
@@ -450,16 +460,16 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
                 session = params.get("sessionId") or "distill-session-new"
                 model = (params.get("_meta") or {}).get("modelId")
                 record({"method":method,"sessionId":session,"pid":os.getpid()})
-                if method == "session/load" and not slow_marker.exists():
-                    slow_marker.write_text("1")
-                    time.sleep(2)
+                if method == "session/load" and take("hold-load"):
+                    wait_for("release-load")
                 send({"jsonrpc":"2.0","id":message["id"],"result":{"sessionId":session,"models":{"availableModels":[],"currentModelId":model}}})
             elif method == "_x.ai/session/execution_mode/set":
                 send({"jsonrpc":"2.0","id":message["id"],"result":{"mode":params.get("mode")}})
             elif method == "session/prompt":
                 session = params.get("sessionId")
                 record({"method":method,"sessionId":session,"pid":os.getpid()})
-                time.sleep(3)
+                if take("hold-prompt"):
+                    wait_for("release-prompt")
                 send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"reply from pid %d" % os.getpid()}}}})
                 send({"jsonrpc":"2.0","id":message["id"],"result":{"stopReason":"end_turn"}})
             else:
@@ -468,6 +478,10 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
         try harness.write(to: harnessURL, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: harnessURL.path)
         return harnessURL
+    }
+
+    private func setGate(_ name: String, in root: URL) throws {
+        try Data().write(to: root.appendingPathComponent(name))
     }
 
     private func waitForRecordedMethod(_ method: String, in url: URL) async throws {
@@ -488,17 +502,18 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
 
     func test_recoveryYieldsToSendCommittedWhileItLoads_andSendKeepsItsProcess() async throws {
         // WHY: a thread reopened from history starts a recovery that loads the
-        // provider session for seconds. A message sent in that window opens its
-        // own session and runs its turn there. The recovery used to replace that
-        // session at commit and stop its process, so the user's turn failed
-        // mid-run. The recovery must yield and stop the process it spawned.
+        // provider session for seconds. A message sent in that window commits
+        // its own session and runs its turn there. The recovery must not replace
+        // that session at commit, or the user's turn fails mid-run.
         let root = try makeTempRoot("distill-acp-recovery-yields")
         defer { try? FileManager.default.removeItem(at: root) }
+        let harness = try writeRecoveryRaceHarness(root: root)
         let requestsURL = root.appendingPathComponent("requests.jsonl")
-        let harness = try writeRecoveryRaceHarness(root: root, requestsURL: requestsURL)
         let adapter = DistillACPAdapter(binaryNameOverride: harness.path)
         defer { adapter.stopAll() }
         let thread = AgentThreadID()
+        try setGate("hold-load", in: root)
+        try setGate("hold-prompt", in: root)
 
         let recoveryEvents = DistillACPAdapterEventBox()
         let recovery = Task {
@@ -506,19 +521,22 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
                 distillRequest(thread: thread, model: "distill-main", prompt: "", root: root, providerThreadId: "resume-session")
             ) { recoveryEvents.append($0) }
         }
+        // The recovery's session/load is parked until release-load is written.
         try await waitForRecordedMethod("session/load", in: requestsURL)
 
         let sent = DistillACPAdapterEventBox()
         _ = try await adapter.sendTurn(
             distillRequest(thread: thread, model: "distill-main", prompt: "reply", root: root, providerThreadId: "resume-session")
         ) { sent.append($0) }
+        XCTAssertTrue(adapter.hasLiveSession(threadId: thread), "the send's session is committed before the recovery may commit")
+        try setGate("release-load", in: root)
         do {
             try await recovery.value
-            XCTFail("a recovery that lost to a newer session must throw, not load over it")
+            XCTFail("a recovery that finds a live session must throw, not replace it")
         } catch {
-            // The coordinator matches this error by type and treats it as a no-op.
             XCTAssertTrue(String(describing: error).hasPrefix("DistillRecoverySuperseded"), "\(error)")
         }
+        try setGate("release-prompt", in: root)
         let finished = try await sent.waitForFinish(timeout: 10)
 
         XCTAssertEqual(finished.status, .completed, "a recovery committing mid-turn must not fail the send; errors: \(sent.errors)")
@@ -535,14 +553,58 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
         try await waitForProcessExit(recoveryPid)
     }
 
+    func test_recoveryAfterSendCommittedLoadsThenYieldsAndLeavesSendAlone() async throws {
+        // WHY: the send commits before the recovery starts, as when a message
+        // lands between the coordinator's session check and the recovery. The
+        // recovery runs its own load, yields at commit and stops only its own
+        // process. The live session and its in-flight turn are not touched.
+        let root = try makeTempRoot("distill-acp-recovery-after-send")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let harness = try writeRecoveryRaceHarness(root: root)
+        let requestsURL = root.appendingPathComponent("requests.jsonl")
+        let adapter = DistillACPAdapter(binaryNameOverride: harness.path)
+        defer { adapter.stopAll() }
+        let thread = AgentThreadID()
+        try setGate("hold-prompt", in: root)
+
+        let sent = DistillACPAdapterEventBox()
+        _ = try await adapter.sendTurn(
+            distillRequest(thread: thread, model: "distill-main", prompt: "reply", root: root, providerThreadId: "resume-session")
+        ) { sent.append($0) }
+        XCTAssertTrue(adapter.hasLiveSession(threadId: thread), "the send's session is committed before the recovery starts")
+        do {
+            try await adapter.recoverSession(
+                distillRequest(thread: thread, model: "distill-main", prompt: "", root: root, providerThreadId: "resume-session")
+            ) { _ in }
+            XCTFail("a recovery that finds a live session must throw, not replace it")
+        } catch {
+            XCTAssertTrue(String(describing: error).hasPrefix("DistillRecoverySuperseded"), "\(error)")
+        }
+        XCTAssertTrue(adapter.hasLiveSession(threadId: thread), "the live session survives the superseded recovery")
+        try setGate("release-prompt", in: root)
+        let finished = try await sent.waitForFinish(timeout: 10)
+
+        XCTAssertEqual(finished.status, .completed, "a recovery after a commit must not fail the send; errors: \(sent.errors)")
+        let requests = try recordedRequests(requestsURL)
+        let loads = requests.filter { $0["method"] as? String == "session/load" }
+        XCTAssertEqual(loads.count, 2, "the send loads, then the recovery loads and yields at commit")
+        let sendPid = try XCTUnwrap(loads.first?["pid"] as? Int)
+        let recoveryPid = try XCTUnwrap(loads.last?["pid"] as? Int)
+        XCTAssertNotEqual(recoveryPid, sendPid)
+        XCTAssertEqual(requests.filter { $0["method"] as? String == "session/prompt" }.compactMap { $0["pid"] as? Int },
+                       [sendPid], "the prompt must reach the process the send opened")
+        XCTAssertTrue(sent.assistantText.contains("reply from pid \(sendPid)"), sent.assistantText)
+        try await waitForProcessExit(recoveryPid)
+    }
+
     func test_recoveryWithNothingNewerKeepsItsSessionForTheNextTurn() async throws {
         // WHY: the race guard must not change the common case. A recovery with no
         // newer session keeps its loaded session, so the next send reuses it
         // instead of loading the thread again.
         let root = try makeTempRoot("distill-acp-recovery-alone")
         defer { try? FileManager.default.removeItem(at: root) }
+        let harness = try writeRecoveryRaceHarness(root: root)
         let requestsURL = root.appendingPathComponent("requests.jsonl")
-        let harness = try writeRecoveryRaceHarness(root: root, requestsURL: requestsURL)
         let adapter = DistillACPAdapter(binaryNameOverride: harness.path)
         defer { adapter.stopAll() }
         let thread = AgentThreadID()

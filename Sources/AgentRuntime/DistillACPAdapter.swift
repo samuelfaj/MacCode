@@ -110,8 +110,8 @@ struct DistillACPHistoryRetention: Sendable {
     }
 }
 
-/// A recovery whose thread got a session committed while it loaded. The newer
-/// session is the live one, so the coordinator treats this as a no-op.
+/// A recovery that found a live session already committed for its thread. That
+/// session is kept, so the coordinator treats this as a no-op.
 struct DistillRecoverySuperseded: Error {}
 
 public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWorkReporting, @unchecked Sendable {
@@ -355,9 +355,6 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
     private static var sharedDiscoveryCache: [String: (result: DistillACPDiscoveryResult, fetchedAt: Date, scope: String)] = [:]
     private static var discoveryCacheGenerations: [String: UInt64] = [:]
     private var sessions: [AgentThreadID: Session] = [:]
-    /// Bumped on every session commit for a thread. A recovery compares it with
-    /// the value its open saw first, so a newer committed session is detected.
-    private var sessionCommitGenerations: [AgentThreadID: UInt64] = [:]
     /// Loops seeded before the thread's session exists.
     private var pendingSeedLoops: [AgentThreadID: [DistillLoopState]] = [:]
     private var onLoopsChangedStorage: (@Sendable (AgentThreadID, [DistillLoopState]) -> Void)?
@@ -1393,8 +1390,6 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         freshSession: FreshSessionSeed? = nil,
         isRecovery: Bool = false
     ) async throws -> AgentRunHandle {
-        // Read before the first suspension: any commit after this is newer than this open.
-        let commitGenerationAtStart = synchronized { sessionCommitGenerations[request.threadId, default: 0] }
         guard !request.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw AgentProviderAdapterError.unsupported("Select an explicit Distill Main model before running.")
         }
@@ -1615,8 +1610,8 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                 self.handleTermination(session: session, reason: reason, status: status, error: error)
             }
             let replaced = try synchronized { () throws -> Session? in
-                // Replacing a session committed during this recovery would stop its turn.
-                if isRecovery, sessionCommitGenerations[request.threadId, default: 0] != commitGenerationAtStart {
+                // A live session committed for this thread would be stopped by replacing it.
+                if isRecovery, let live = sessions[request.threadId], live.isLive {
                     distillAcpLog.debug("distill.recovery.superseded thread=\(request.threadId.value.uuidString, privacy: .public)")
                     throw DistillRecoverySuperseded()
                 }
@@ -1624,7 +1619,6 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                     session.ledger = DistillLoopLedger(loops: seeded)
                 }
                 let replaced = sessions.updateValue(session, forKey: request.threadId)
-                sessionCommitGenerations[request.threadId, default: 0] &+= 1
                 if let replaced {
                     replaced.isLive = false
                     replaced.promptWritePermit.invalidate()
