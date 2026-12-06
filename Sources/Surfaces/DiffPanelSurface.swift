@@ -990,6 +990,19 @@ public final class DiffPanelViewModel: ObservableObject {
         elapsed >= fsDebounceInterval
     }
 
+    /// Clock for the FSEvents debounce; tests replace it to drive the window.
+    var fsClock: () -> Date = { Date() }
+
+    /// Entry point for every FSEvents batch, always on the main actor.
+    func handleFSEvent() {
+        // A callback already queued when the panel was hidden.
+        guard fsStream != nil else { return }
+        let elapsed = fsClock().timeIntervalSince(lastFSRefresh)
+        guard Self.shouldRefresh(elapsed: elapsed) else { return }
+        lastFSRefresh = fsClock()
+        refresh()
+    }
+
     // MARK: FSEvents watcher
 
     private func startFSWatcher() {
@@ -1015,12 +1028,7 @@ public final class DiffPanelViewModel: ObservableObject {
                 guard let info else { return }
                 let vm = Unmanaged<DiffPanelViewModel>.fromOpaque(info).takeUnretainedValue()
                 DispatchQueue.main.async {
-                    // A callback already queued when the panel was hidden.
-                    guard vm.fsStream != nil else { return }
-                    let elapsed = Date().timeIntervalSince(vm.lastFSRefresh)
-                    guard DiffPanelViewModel.shouldRefresh(elapsed: elapsed) else { return }
-                    vm.lastFSRefresh = Date()
-                    vm.refresh()
+                    vm.handleFSEvent()
                 }
             },
             &ctx,
