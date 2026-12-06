@@ -236,7 +236,7 @@ public struct DistillHostCredentialRefresher: Sendable {
     }
 
     private func readStore(_ provider: DistillAccountProvider, from directory: PrivateDirectory) throws -> [String: Any]? {
-        guard directory.entries().contains(provider.credentialFileName) else { return nil }
+        guard try directory.entriesChecked().contains(provider.credentialFileName) else { return nil }
         guard let data = directory.read(provider.credentialFileName) else {
             throw DistillGuestCredentialError.unreadable(provider)
         }

@@ -184,7 +184,7 @@ public enum DistillGuestCredentials {
         let source = try? host?.child("accounts", create: false)
         defer { source?.close() }
         let ids = Set(registry.accounts.map(\.id))
-        for entry in target.entries() where !ids.contains(entry) { target.removeTree(entry) }
+        for entry in try target.entriesChecked() where !ids.contains(entry) { target.removeTree(entry) }
         for account in registry.accounts {
             let destination = try target.child(account.id, create: true)
             defer { destination.close() }
@@ -196,7 +196,7 @@ public enum DistillGuestCredentials {
                 if let data = origin?.read(name), let copy = guestCopy(account.provider, hostData: data) {
                     if destination.read(name) != copy { try destination.writeAtomically(copy, to: name) }
                 } else {
-                    for entry in destination.entries() where entry == name || entry.hasPrefix(name + ".") {
+                    for entry in try destination.entriesChecked() where entry == name || entry.hasPrefix(name + ".") {
                         destination.removeTree(entry)
                     }
                 }
@@ -293,7 +293,7 @@ public enum DistillGuestCredentials {
         directory.remove("accounts.json.lock")
         directory.removeTree("accounts")
         let names = DistillAccountProvider.allCases.map(\.credentialFileName)
-        for entry in directory.entries() where entry.hasPrefix(temporaryPrefix)
+        for entry in try directory.entriesChecked() where entry.hasPrefix(temporaryPrefix)
             || names.contains(where: { entry == $0 || entry.hasPrefix($0 + ".") }) {
             directory.remove(entry)
         }

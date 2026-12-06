@@ -1374,7 +1374,7 @@ enum BotGuestLaunchSweep {
         do {
             let directory = try PrivateDirectory(leases, create: false)
             defer { directory.close() }
-            return directory.entries().contains { $0.hasSuffix(".lease") }
+            return try directory.entriesChecked().contains { $0.hasSuffix(".lease") }
         } catch DistillGuestCredentialError.writeFailed(_, let code) where code == ENOENT {
             return false
         } catch {

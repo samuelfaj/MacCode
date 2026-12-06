@@ -65,4 +65,86 @@ final class DistillAutoRoutingAdmissionTests: XCTestCase {
             XCTAssertEqual(error as? DistillAutoRoutingError, .disabled)
         }
     }
+
+    /// Leaves `free` descriptors open for the next opens: a directory open then
+    /// succeeds and the dup() inside its listing fails with EMFILE. Closes every
+    /// descriptor it opened and restores the limit, also when `body` throws.
+    private func withDescriptorsLeft(_ free: Int, _ body: () throws -> Void) rethrows {
+        var previous = rlimit()
+        XCTAssertEqual(getrlimit(RLIMIT_NOFILE, &previous), 0)
+        var highest: Int32 = 0
+        for fd in Int32(0)..<4096 where fcntl(fd, F_GETFD) != -1 { highest = fd }
+        var lowered = previous
+        lowered.rlim_cur = rlim_t(highest) + 8
+        XCTAssertEqual(setrlimit(RLIMIT_NOFILE, &lowered), 0)
+        var opened: [Int32] = []
+        defer {
+            opened.forEach { Darwin.close($0) }
+            _ = setrlimit(RLIMIT_NOFILE, &previous)
+        }
+        var fd = open("/dev/null", O_RDONLY)
+        while fd >= 0 { opened.append(fd); fd = open("/dev/null", O_RDONLY) }
+        for _ in 0..<free { Darwin.close(opened.removeLast()) }
+        try body()
+    }
+
+    /// A user with Auto on must never be told "Auto routing is off" because the
+    /// accounts directory could not be listed. The listing failure must throw a
+    /// read error (errno logged), not the disabled-routing error.
+    func test_autoRoutingSurfacesListingErrorInsteadOfReportingAutoOff() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("DistillAutoFDs-\(UUID().uuidString)")
+        let home = root.appendingPathComponent("distill")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data(#"{"version":1,"accounts":[],"routing":{"enabled":true,"strategy":"ordered_first","options":[]}}"#.utf8)
+            .write(to: home.appendingPathComponent("accounts.json"))
+
+        try withDescriptorsLeft(1) {
+            do { _ = try DistillAccounts.readRegistry(home: home); XCTFail("listing error read as missing accounts.json") }
+            catch DistillAccountError.failed(_) {}
+        }
+        try withDescriptorsLeft(1) {
+            do { _ = try DistillAccounts.autoRoutingAccounts(home: home); XCTFail("Auto ran with a listing error") }
+            catch { XCTAssertNotEqual(error as? DistillAutoRoutingError, .disabled, "listing error reported as Auto routing off") }
+        }
+    }
+
+    /// An unlistable host registry is not "no accounts". The sync must throw
+    /// instead of returning as if the host were signed out, and the guest
+    /// registry must go with it (fail closed).
+    func test_guestSyncThrowsAndRemovesCopiesWhenHostListingFails() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("DistillGuestSyncFDs-\(UUID().uuidString)")
+        let host = root.appendingPathComponent("host/distill")
+        let guest = root.appendingPathComponent("guest/distill")
+        try FileManager.default.createDirectory(at: host, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: guest.appendingPathComponent("accounts/acct"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data(#"{"version":1,"accounts":[{"provider":"chatgpt","connected":true,"id":"acct","legacy":false}],"routing":{"enabled":true,"strategy":"ordered_first","options":[]}}"#.utf8)
+            .write(to: host.appendingPathComponent("accounts.json"))
+        try Data("guest-registry".utf8).write(to: guest.appendingPathComponent("accounts.json"))
+        let copy = guest.appendingPathComponent("accounts/acct/codex-auth.json")
+        try Data("guest-copy".utf8).write(to: copy)
+
+        // Guest dir, host dir and the registry read each take one descriptor; the listing's dup() has none left.
+        try withDescriptorsLeft(3) {
+            do { _ = try DistillGuestCredentials.sync(hostHome: host, guestDistillHome: guest); XCTFail("sync treated an unlistable host as signed out") }
+            catch DistillAccountError.failed(_) {}
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: guest.appendingPathComponent("accounts.json").path))
+    }
+
+    /// Guest cleanup runs at launch to end every copy. A listing failure must
+    /// surface as an error, not return as if the guest home had nothing to remove.
+    func test_guestCredentialCleanupReportsListingFailure() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("DistillGuestCleanupFDs-\(UUID().uuidString)")
+        let guest = root.appendingPathComponent("distill")
+        try FileManager.default.createDirectory(at: guest, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("guest-copy".utf8).write(to: guest.appendingPathComponent("codex-auth.json"))
+
+        try withDescriptorsLeft(1) {
+            do { try DistillGuestCredentials.removeCopies(guestDistillHome: guest); XCTFail("cleanup reported success after a listing failure") }
+            catch DistillGuestCredentialError.writeFailed(_, let code) { XCTAssertEqual(code, EMFILE) }
+        }
+    }
 }
