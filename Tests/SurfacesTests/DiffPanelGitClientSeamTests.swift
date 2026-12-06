@@ -464,4 +464,69 @@ final class DiffPanelGitClientSeamTests: XCTestCase {
         XCTAssertTrue(vm.summary.isGitRepo,
             "the fake's stubbedSummary (isGitRepo:true) must be used, not a real git query")
     }
+
+    /// WHY: a refresh issued while a git action runs (FSEvents from the action's
+    /// own index writes) can read git before the action changes it. If that
+    /// read lands before the action's post-op summary, the newer generation
+    /// makes the post-op summary get dropped, and the panel keeps showing the
+    /// pre-action changes after the action succeeded.
+    func test_refreshIssuedDuringActionDoesNotKeepPreActionSummary() {
+        let vm = runCheckoutWithRefreshDuringIt { $0.refresh() }
+        XCTAssertEqual(vm.summary, Self.postActionSummary,
+            "after a successful action the panel must show post-action git state, " +
+            "not the pre-action summary a refresh read during the action")
+    }
+
+    /// WHY: the Refresh button stays enabled while an action runs (only the
+    /// spinner hides it), so reloadAll must also wait for the post-op summary.
+    func test_reloadAllDuringActionDoesNotKeepPreActionSummary() {
+        let vm = runCheckoutWithRefreshDuringIt { $0.reloadAll() }
+        XCTAssertEqual(vm.summary, Self.postActionSummary,
+            "a Refresh pressed during an action must not leave the pre-action summary on screen")
+    }
+
+    private static let preActionSummary = GitSummary(
+        isGitRepo: true, branch: "main", dirty: true,
+        files: [GitFileEntry(path: "a.txt", oldPath: nil, status: .modified, additions: 1, deletions: 0, binary: false)],
+        totalAdditions: 1, totalDeletions: 0
+    )
+    private static let postActionSummary = GitSummary(isGitRepo: true, branch: "feature", dirty: false,
+                                                      files: [], totalAdditions: 0, totalDeletions: 0)
+
+    /// Runs a checkout held open while `refreshDuringIt` reads git, then lets it finish.
+    private func runCheckoutWithRefreshDuringIt(_ refreshDuringIt: (DiffPanelViewModel) -> Void) -> DiffPanelViewModel {
+        let pre = Self.preActionSummary
+        let post = Self.postActionSummary
+        let opDone = FakeGitOpFlag()
+        let opStarted = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let fake = FakeGitClient(summary: pre)
+        fake.summaryProvider = { _ in opDone.value ? post : pre }
+        fake.checkoutProvider = {
+            opStarted.signal()
+            release.wait()
+            opDone.set()
+            return GitActionResult(ok: true, message: "")
+        }
+        let vm = DiffPanelViewModel(cwd: "/fake", gitClient: fake)
+
+        vm.switchBranch("feature")
+        XCTAssertEqual(opStarted.wait(timeout: .now() + 5), .success, "the checkout must start")
+        // The read happens while the checkout is still running, so it sees pre-action state.
+        refreshDuringIt(vm)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        release.signal()
+        waitUntil("the action ends") { !vm.isBusy }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        return vm
+    }
+
+}
+
+/// Set by the fake checkout once its op has finished, so later summary reads see post-op git.
+private final class FakeGitOpFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    var value: Bool { lock.lock(); defer { lock.unlock() }; return done }
+    func set() { lock.lock(); done = true; lock.unlock() }
 }

@@ -543,6 +543,10 @@ public final class DiffPanelViewModel: ObservableObject {
     }
 
     public func refresh() {
+        // A read started during an action can see pre-action git and land after
+        // the post-op summary, which the generation guard would then drop. Run it
+        // after that summary instead.
+        guard !isBusy else { refreshDeferredByAction = true; return }
         let cwd = self.cwd
         let gc = gitClient
         let generation = nextSummaryGeneration()
@@ -570,6 +574,8 @@ public final class DiffPanelViewModel: ObservableObject {
     }
 
     private var requestedSummaryGeneration = 0
+    /// Set by a refresh requested while an action runs; cleared when that action lands.
+    private var refreshDeferredByAction = false
     private var appliedSummaryGeneration = 0
     private var appliedBranchGeneration = 0
     private var appliedHistoryGeneration = 0
@@ -614,6 +620,7 @@ public final class DiffPanelViewModel: ObservableObject {
     /// the panel never looks frozen during git work (UX-001).
     public func reloadAll() {
         guard !isLoading else { return }
+        guard !isBusy else { refreshDeferredByAction = true; return }
         let cwd = self.cwd
         let gc = gitClient
         let loading = beginLoading()
@@ -1134,6 +1141,10 @@ public final class DiffPanelViewModel: ObservableObject {
                 }
                 // A failed action keeps its own banner.
                 if s != nil || r.ok { self.applySummary(s, generation: generation) }
+                if self.refreshDeferredByAction {
+                    self.refreshDeferredByAction = false
+                    self.refresh()
+                }
             }
         }
     }
