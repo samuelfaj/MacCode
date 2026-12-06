@@ -237,10 +237,9 @@ final class FileExplorerOutlineTests: XCTestCase {
         try "new".write(to: root.appendingPathComponent("src/a/new.js"), atomically: true, encoding: .utf8)
         model.explorerDidObserveChanges(["src/lib"])
         XCTAssertTrue(waitUntil { self.router.asyncListPaths.contains("src/lib") }, "pass B must start and supersede pass A")
-        gate.release()
-
         XCTAssertTrue(waitUntil { model.allKnownEntry(relativePath: "src/a/new.js") != nil },
                       "a file written under a folder whose listing was superseded must appear after the next pass")
+        gate.release()
         pump(0.2)
         XCTAssertNotNil(model.allKnownEntry(relativePath: "src/a/new.js"),
                         "the superseded pass's stale snapshot must not overwrite the newer listing")

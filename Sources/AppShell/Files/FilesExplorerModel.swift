@@ -242,7 +242,7 @@ extension FilesViewModel {
         // Single-flight: cancel the previous pass so a burst of watcher events
         // cannot pile slow listings on top of each other.
         treeRefreshTask?.cancel()
-        inFlightRefreshDirs = requested
+        inFlightRefreshDirs = refreshCurrentDirectory ? targets.union([currentDirectoryPath]) : targets
         treeRefreshTask = Task { @MainActor [weak self] in
             var listings: [String: JSONValue?] = [:]
             var pending = targets
