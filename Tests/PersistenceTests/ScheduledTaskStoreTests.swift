@@ -603,4 +603,35 @@ final class ScheduledTaskStoreTests: XCTestCase {
 
         XCTAssertEqual(reloaded.recurrence, .multiple([morning, afternoon]))
     }
+
+    func test_saveWithoutLastRunAtKeepsStoredLastRun_becauseScheduledTaskListReportsIt() throws {
+        // WHY: scheduled_task.list reports when a task last ran to remote clients.
+        // Editor and remote saves carry no lastRunAt; a Save must not erase that history.
+        let task = makeTask(nextRunAt: Date(timeIntervalSince1970: 100))
+        try store.save(task)
+        let claim = try store.claimManual(taskID: task.id, now: Date(timeIntervalSince1970: 101), owner: "last-run")
+        try store.finish(runID: claim.run.id, status: .completed, at: Date(timeIntervalSince1970: 102))
+        let lastRun = try XCTUnwrap(store.get(id: task.id)?.lastRunAt)
+
+        var edited = try XCTUnwrap(store.get(id: task.id))
+        edited.title = "Edited"
+        edited.lastRunAt = nil
+        try store.save(edited)
+
+        let reloaded = try XCTUnwrap(store.get(id: task.id))
+        XCTAssertEqual(reloaded.title, "Edited")
+        XCTAssertEqual(reloaded.lastRunAt, lastRun, "a Save without lastRunAt must not erase the last run")
+    }
+
+    func test_saveWithExplicitLastRunAtWritesIt_becauseTheKeepRuleMustNotBlockRealUpdates() throws {
+        // WHY: the keep-on-Save rule only covers a nil lastRunAt; an explicit value must still be stored.
+        var task = makeTask(nextRunAt: Date(timeIntervalSince1970: 100))
+        task.lastRunAt = Date(timeIntervalSince1970: 500)
+        try store.save(task)
+        XCTAssertEqual(try store.get(id: task.id)?.lastRunAt, Date(timeIntervalSince1970: 500))
+
+        task.lastRunAt = Date(timeIntervalSince1970: 900)
+        try store.save(task)
+        XCTAssertEqual(try store.get(id: task.id)?.lastRunAt, Date(timeIntervalSince1970: 900))
+    }
 }
