@@ -221,8 +221,9 @@ extension AppCommandRouter {
         try store.save(task)
         ScheduledTaskCrossProcess.notifyStoreChanged(reason: "remote_save")
         if task.isEnabled { scheduledTaskScheduler?.tick() }
+        // The upsert keeps the stored last run; read before the write so a failed read cannot fail a committed save.
         var saved = task
-        saved.lastRunAt = try store.get(id: task.id)?.lastRunAt
+        saved.lastRunAt = existing?.lastRunAt
         return ScheduledTaskRemoteWire.encodeTask(saved, workspaceName: workspace.name, active: nil)
     }
 
