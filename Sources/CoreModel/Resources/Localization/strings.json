@@ -3237,7 +3237,15 @@
     "Goal paused": "Goal pausado",
     "Goal blocked": "Goal bloqueado",
     "Goal reached its token budget": "Goal atingiu o limite de tokens",
-    "Retrying in %1$@": "Tentando de novo em %1$@"
+    "Retrying in %1$@": "Tentando de novo em %1$@",
+    "Background task %1$@": "Tarefa em segundo plano %1$@",
+    "exit %1$@": "saída %1$@",
+    "Running %1$@": "Executando há %1$@",
+    "%1$@ · no output since it started": "%1$@ · sem saída desde o início",
+    "%1$@ · no output yet": "%1$@ · ainda sem saída",
+    "%1$@ · no new output for %2$@": "%1$@ · sem saída nova há %2$@",
+    "%1$@ · last output %2$@ ago": "%1$@ · última saída há %2$@",
+    "Watching %1$@": "Acompanhando %1$@"
   },
   "es": {
     "\n\n---\n\n_Preview truncated after %1$@ bytes._": "\n\n---\n\n_Vista previa truncada después de %1$@ bytes._",
@@ -6477,7 +6485,15 @@
     "Goal paused": "Objetivo en pausa",
     "Goal blocked": "Objetivo bloqueado",
     "Goal reached its token budget": "El objetivo alcanzó su límite de tokens",
-    "Retrying in %1$@": "Reintentando en %1$@"
+    "Retrying in %1$@": "Reintentando en %1$@",
+    "Background task %1$@": "Tarea en segundo plano %1$@",
+    "exit %1$@": "salida %1$@",
+    "Running %1$@": "En ejecución desde hace %1$@",
+    "%1$@ · no output since it started": "%1$@ · sin salida desde que empezó",
+    "%1$@ · no output yet": "%1$@ · aún sin salida",
+    "%1$@ · no new output for %2$@": "%1$@ · sin salida nueva desde hace %2$@",
+    "%1$@ · last output %2$@ ago": "%1$@ · última salida hace %2$@",
+    "Watching %1$@": "Siguiendo %1$@"
   },
   "fr": {
     "\n\n---\n\n_Preview truncated after %1$@ bytes._": "\n\n---\n\n_Aperçu tronqué après %1$@ octets._",
@@ -9717,7 +9733,15 @@
     "Goal paused": "Objectif en pause",
     "Goal blocked": "Objectif bloqué",
     "Goal reached its token budget": "L'objectif a atteint son budget de tokens",
-    "Retrying in %1$@": "Nouvel essai dans %1$@"
+    "Retrying in %1$@": "Nouvel essai dans %1$@",
+    "Background task %1$@": "Tâche en arrière-plan %1$@",
+    "exit %1$@": "code de sortie %1$@",
+    "Running %1$@": "En cours depuis %1$@",
+    "%1$@ · no output since it started": "%1$@ · aucune sortie depuis le démarrage",
+    "%1$@ · no output yet": "%1$@ · aucune sortie pour le moment",
+    "%1$@ · no new output for %2$@": "%1$@ · aucune nouvelle sortie depuis %2$@",
+    "%1$@ · last output %2$@ ago": "%1$@ · dernière sortie il y a %2$@",
+    "Watching %1$@": "Suivi de %1$@"
   },
   "ar": {
     "\n\n---\n\n_Preview truncated after %1$@ bytes._": "\n\n---\n\n_تم اقتطاع المعاينة بعد %1$@ بايت._",
@@ -12957,7 +12981,15 @@
     "Goal paused": "الهدف متوقف مؤقتًا",
     "Goal blocked": "الهدف محظور",
     "Goal reached its token budget": "بلغ الهدف حد الرموز المخصص له",
-    "Retrying in %1$@": "إعادة المحاولة خلال %1$@"
+    "Retrying in %1$@": "إعادة المحاولة خلال %1$@",
+    "Background task %1$@": "مهمة في الخلفية %1$@",
+    "exit %1$@": "رمز الخروج %1$@",
+    "Running %1$@": "قيد التشغيل منذ %1$@",
+    "%1$@ · no output since it started": "%1$@ · لا توجد مخرجات منذ البدء",
+    "%1$@ · no output yet": "%1$@ · لا توجد مخرجات بعد",
+    "%1$@ · no new output for %2$@": "%1$@ · لا توجد مخرجات جديدة منذ %2$@",
+    "%1$@ · last output %2$@ ago": "%1$@ · آخر مخرجات قبل %2$@",
+    "Watching %1$@": "تتم متابعة %1$@"
   },
   "zh-Hans": {
     "\n\n---\n\n_Preview truncated after %1$@ bytes._": "\n\n---\n\n_预览已在 %1$@ 字节后截断。_",
@@ -16197,7 +16229,15 @@
     "Goal paused": "目标已暂停",
     "Goal blocked": "目标受阻",
     "Goal reached its token budget": "目标已用完 token 预算",
-    "Retrying in %1$@": "%1$@ 后重试"
+    "Retrying in %1$@": "%1$@ 后重试",
+    "Background task %1$@": "后台任务 %1$@",
+    "exit %1$@": "退出码 %1$@",
+    "Running %1$@": "已运行 %1$@",
+    "%1$@ · no output since it started": "%1$@ · 启动以来没有输出",
+    "%1$@ · no output yet": "%1$@ · 暂无输出",
+    "%1$@ · no new output for %2$@": "%1$@ · %2$@ 没有新输出",
+    "%1$@ · last output %2$@ ago": "%1$@ · 最近输出于 %2$@ 前",
+    "Watching %1$@": "正在查看 %1$@"
   },
   "zh-Hant": {
     "\n\n---\n\n_Preview truncated after %1$@ bytes._": "\n\n---\n\n_預覽已在 %1$@ 位元組後截斷。_",
@@ -19437,6 +19477,14 @@
     "Goal paused": "目標已暫停",
     "Goal blocked": "目標受阻",
     "Goal reached its token budget": "目標已用完 token 預算",
-    "Retrying in %1$@": "%1$@ 後重試"
+    "Retrying in %1$@": "%1$@ 後重試",
+    "Background task %1$@": "背景工作 %1$@",
+    "exit %1$@": "結束代碼 %1$@",
+    "Running %1$@": "已執行 %1$@",
+    "%1$@ · no output since it started": "%1$@ · 啟動以來沒有輸出",
+    "%1$@ · no output yet": "%1$@ · 尚無輸出",
+    "%1$@ · no new output for %2$@": "%1$@ · %2$@ 沒有新輸出",
+    "%1$@ · last output %2$@ ago": "%1$@ · 最近輸出於 %2$@ 前",
+    "Watching %1$@": "正在查看 %1$@"
   }
 }

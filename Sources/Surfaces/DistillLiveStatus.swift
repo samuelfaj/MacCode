@@ -87,6 +87,21 @@ public struct DistillLiveStatus: Equatable, Sendable {
         public var lastFiredAt: Date?
     }
 
+    /// Distill background task from `background_tasks`, so a wait row can name what it waits on.
+    public struct BackgroundTask: Equatable, Sendable, Identifiable {
+        public var id: String
+        public var command: String?
+        public var description: String?
+        /// running / completed / failed / killed, as Distill reports it.
+        public var status: String
+        public var exitCode: Int?
+        /// Distill's capture of the task's stdout and stderr.
+        public var outputFile: String?
+        public var startedAt: Date?
+
+        public var isRunning: Bool { status == "running" }
+    }
+
     public struct Operation: Equatable, Sendable {
         public var id: String
         public var sequence: Int
@@ -116,6 +131,7 @@ public struct DistillLiveStatus: Equatable, Sendable {
 
     public static let maxSubagents = 50
     public static let maxScheduledTasks = 50
+    public static let maxBackgroundTasks = 50
 
     /// Run these events belong to; the owner resets the value when it changes.
     public var runId: AgentRunID?
@@ -129,6 +145,8 @@ public struct DistillLiveStatus: Equatable, Sendable {
     public var subagents: [Subagent] = []
     public var goal: Goal?
     public var scheduledTasks: [ScheduledTask] = []
+    /// Session-wide, so they outlive the run that started them.
+    public var backgroundTasks: [BackgroundTask] = []
     /// Guest run startup ("Starting Linux agent…") until its agent is up.
     public var guestStage: DistillGuestStage?
     public var guestStageSince: Date?
@@ -261,6 +279,16 @@ public struct DistillLiveStatus: Equatable, Sendable {
             )
         }
         return status.goal
+    }
+
+    /// Background tasks as the persisted `background_tasks` reports left them, so a
+    /// reopened thread can name what a running wait is waiting on.
+    public static func latestBackgroundTasks(in events: [ProviderRuntimeEvent]) -> [BackgroundTask] {
+        var status = DistillLiveStatus()
+        for event in events where event.provider == .distill && event.payloadJSON.contains("background_tasks") {
+            status.apply(method: event.method, payloadJSON: event.payloadJSON)
+        }
+        return status.backgroundTasks
     }
 
     /// Fold one Distill runtime event. Unrelated methods/kinds are ignored.
@@ -407,6 +435,24 @@ public struct DistillLiveStatus: Equatable, Sendable {
                 scheduledTasks.append(task)
                 if scheduledTasks.count > Self.maxScheduledTasks { scheduledTasks.removeFirst() }
             }
+        case "background_tasks":
+            for raw in update["tasks"] as? [[String: Any]] ?? [] {
+                guard let id = Self.string(raw["task_id"]) else { continue }
+                let task = BackgroundTask(
+                    id: id,
+                    command: Self.string(raw["command"]),
+                    description: Self.string(raw["description"]),
+                    status: Self.string(raw["status"]) ?? "running",
+                    exitCode: Self.int(raw["exit_code"]),
+                    outputFile: Self.string(raw["output_file"]),
+                    startedAt: Self.isoDate(raw["started_at"]))
+                if let index = backgroundTasks.firstIndex(where: { $0.id == id }) {
+                    backgroundTasks[index] = task
+                } else {
+                    backgroundTasks.append(task)
+                    if backgroundTasks.count > Self.maxBackgroundTasks { backgroundTasks.removeFirst() }
+                }
+            }
         case "scheduled_task_deleted":
             guard let id = Self.string(update["task_id"]) else { return }
             scheduledTasks.removeAll(where: { $0.id == id })
@@ -490,6 +536,17 @@ public struct DistillLiveStatus: Equatable, Sendable {
     /// "claude/claude-sonnet-5-5" → "claude-sonnet-5-5".
     private static func bareModelId(_ model: String) -> String {
         model.split(separator: "/").last.map(String.init) ?? model
+    }
+
+    /// "2026-12-06T22:28:00.913318+00:00". Distill writes microseconds, which
+    /// ISO8601DateFormatter does not read, so the fraction is dropped.
+    static func isoDate(_ value: Any?) -> Date? {
+        guard var text = string(value) else { return nil }
+        if let dot = text.firstIndex(of: ".") {
+            let end = text[dot...].dropFirst().firstIndex(where: { !$0.isNumber }) ?? text.endIndex
+            text.removeSubrange(dot..<end)
+        }
+        return ISO8601DateFormatter().date(from: text)
     }
 
     private static func lastString(_ value: Any?) -> String? {

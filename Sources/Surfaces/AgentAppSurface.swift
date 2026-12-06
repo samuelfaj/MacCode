@@ -3076,6 +3076,14 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             next.goal = goal
             distillLive = next
         }
+        if distillLive?.backgroundTasks.isEmpty ?? true {
+            let tasks = DistillLiveStatus.latestBackgroundTasks(in: opened.providerRuntimeEvents)
+            if !tasks.isEmpty {
+                var next = distillLive ?? DistillLiveStatus()
+                next.backgroundTasks = tasks
+                distillLive = next
+            }
+        }
         // The replay read predates anything painted while it was in flight, so a
         // live error that landed during the open is strictly newer than the
         // bundle's error field (nil here when the replay window carries none).
@@ -11414,6 +11422,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             next = DistillLiveStatus(runId: run)
             next.goal = distillLive?.goal
             next.scheduledTasks = distillLive?.scheduledTasks ?? []
+            next.backgroundTasks = distillLive?.backgroundTasks ?? []
             next.model = distillLive?.model
         }
         next.apply(method: runtime.method, payloadJSON: runtime.payloadJSON)
@@ -15821,6 +15830,7 @@ public struct AgentAppView: View {
         .environment(\.openURL, OpenURLAction { url in
             vm.handleTranscriptLink(url) ? .handled : .systemAction
         })
+        .environment(\.distillBackgroundTasks, vm.provider == .distill ? vm.distillLive?.backgroundTasks ?? [] : [])
         .task {
             // Let the first transcript/composer frame paint before provider
             // catalog probes (claude/codex/grok model lists) compete for CPU.
@@ -18567,25 +18577,7 @@ public struct AgentAppView: View {
             }
 
             // Liveness strip: one "not frozen" line (no second elapsed — trailing owns the clock).
-            if let activityHint {
-                HStack(alignment: .center, spacing: DS.Space.sm) {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .accessibilityHidden(true)
-                    Text(activityHint)
-                        .font(DS.Font.caption)
-                        .foregroundColor(DS.Palette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.horizontal, DS.Space.sm)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(DS.Palette.accent.opacity(0.06))
-                .clipShape(RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(activityHint)
-                .accessibilityIdentifier("agent.tool.activityHint.\(item.id)")
-            }
+            AgentToolActivityStrip(item: item, hint: activityHint)
 
             // Expanded: full command (when longer/different than the summary) + output.
             if expanded, let full = commandFull, fullDiffersFromSummary, !full.isEmpty {

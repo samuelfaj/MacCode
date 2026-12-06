@@ -723,22 +723,7 @@ public struct AgentChatLiveToolRow: View, Equatable {
                 .clipShape(RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
             }
 
-            if let activityHint {
-                HStack(alignment: .center, spacing: DS.Space.sm) {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .accessibilityHidden(true)
-                    Text(activityHint)
-                        .font(DS.Font.caption)
-                        .foregroundColor(DS.Palette.textSecondary)
-                }
-                .padding(.horizontal, DS.Space.sm)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(DS.Palette.accent.opacity(0.06))
-                .clipShape(RoundedRectangle(cornerRadius: DS.Radius.card, style: .continuous))
-                .accessibilityIdentifier("agent.tool.activityHint.\(item.id)")
-            }
+            AgentToolActivityStrip(item: item, hint: activityHint)
 
             if expanded, let full = commandFull, fullDiffersFromSummary, !full.isEmpty {
                 AgentSelectablePlainText(
