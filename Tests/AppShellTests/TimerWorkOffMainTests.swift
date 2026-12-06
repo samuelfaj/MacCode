@@ -167,6 +167,40 @@ final class TimerWorkOffMainTests: XCTestCase {
         XCTAssertEqual(runs.first?.status, .completed, "the deferred pass must still finish the run")
     }
 
+    func test_resumingSchedulesSkipsOccurrencesThatPassedWhilePaused_becauseReplayingThemRunsStaleWork() async throws {
+        // WHY: a user who pauses Schedule Tasks expects nothing to run during the pause.
+        // Turning them back on must not fire the slot that passed while paused; only
+        // occurrences due after the resume may run.
+        let (ctx, tmp) = try makeContext("scheduler-resume-backlog")
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+        let scheduler = ScheduledTaskScheduler(context: ctx, router: AppCommandRouter(context: ctx))
+        let pausedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let resumedAt = pausedAt.addingTimeInterval(3_600)
+        scheduler.tick(now: pausedAt)
+        await scheduler.tickTaskForTesting?.value
+
+        SettingsStore(db: ctx.db).update { $0.scheduledTasksActive = false }
+        let store = ScheduledTaskStore(db: ctx.db)
+        let stale = makeDailyTask(title: "stale", nextRunAt: pausedAt.addingTimeInterval(60))
+        let upcoming = makeDailyTask(title: "upcoming", nextRunAt: resumedAt.addingTimeInterval(60))
+        try store.save(stale)
+        try store.save(upcoming)
+
+        scheduler.tick(now: resumedAt)
+        await scheduler.tickTaskForTesting?.value
+        SettingsStore(db: ctx.db).update { $0.scheduledTasksActive = true }
+        scheduler.tick(now: resumedAt)
+        await scheduler.tickTaskForTesting?.value
+
+        XCTAssertTrue(try store.listRuns(taskID: stale.id).isEmpty, "a slot that passed while paused must not run on resume")
+        let staleNext = try XCTUnwrap(store.get(id: stale.id)?.nextRunAt)
+        XCTAssertGreaterThan(staleNext, resumedAt, "the skipped slot must move to its next future occurrence")
+
+        scheduler.tick(now: resumedAt.addingTimeInterval(120))
+        await scheduler.tickTaskForTesting?.value
+        XCTAssertEqual(try store.listRuns(taskID: upcoming.id).count, 1, "an occurrence due after the resume must still fire")
+    }
+
     func test_schedulerTickFailureKeepsTheLaunchReclaimPending_andTheNextTickCompletesIt() async throws {
         let (ctx, tmp) = try makeContext("scheduler-off-main-failure")
         defer { try? FileManager.default.removeItem(atPath: tmp) }
@@ -212,6 +246,16 @@ final class TimerWorkOffMainTests: XCTestCase {
     private func makeContext(_ name: String) throws -> (AppContext, String) {
         let tmp = NSTemporaryDirectory() + "rc2-\(name)-" + UUID().uuidString
         return (try AppContext(channel: .debug, appSupportOverride: tmp), tmp)
+    }
+
+    private func makeDailyTask(title: String, nextRunAt: Date) -> ScheduledTask {
+        ScheduledTask(
+            title: title, prompt: "Run tests", workspaceID: WorkspaceID(), workspacePathSnapshot: "/tmp",
+            runAsUser: NSUserName(), runAsUID: 501, provider: .distill, providerInstanceID: "distill",
+            model: "grok-4.6", reasoningEffort: .high,
+            recurrence: .daily(at: ScheduledLocalTime(hour: 9, minute: 0)!), timeZoneIdentifier: "UTC",
+            nextRunAt: nextRunAt
+        )
     }
 
     /// A scheduled run already marked running and linked to an agent run that

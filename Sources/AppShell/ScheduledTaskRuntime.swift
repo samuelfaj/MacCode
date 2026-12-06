@@ -818,6 +818,8 @@ public final class ScheduledTaskScheduler {
             // do not claim new automatic occurrences while inactive.
             let settings = SettingsStore(db: context.db).load()
             guard settings.scheduledTasksActive else {
+                // Fires that pass while paused are skipped here, not replayed on resume.
+                try skipMissedOccurrencesOnLaunch(now: now)
                 scheduledTaskLog.debug("scheduler.tick_skipped global_active=false")
                 return pass
             }

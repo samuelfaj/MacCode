@@ -736,9 +736,7 @@ public final class ScheduledTasksViewModel: ObservableObject {
     public func setSchedulerActive(_ active: Bool) {
         settingsStore.update { $0.scheduledTasksActive = active }
         schedulerActive = settingsStore.load().scheduledTasksActive
-        if active {
-            router.scheduledTaskScheduler?.tick()
-        }
+        router.scheduledTaskScheduler?.tick()
         ScheduledTaskCrossProcess.notifyStoreChanged(reason: active ? "global_active" : "global_paused")
     }
 
