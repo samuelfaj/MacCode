@@ -328,16 +328,45 @@ extension FilesViewModel {
     func startExplorerWatching() {
         guard fileWatcher == nil, FileManager.default.fileExists(atPath: root) else { return }
         fileWatcher = ExplorerFileWatcher(root: root) { [weak self] dirs in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if dirs == [".git"] {
-                    self.refreshGitStatus()
-                } else {
-                    self.explorerDidObserveChanges(dirs.subtracting([".git"]))
-                }
-            }
+            MainActor.assumeIsolated { self?.explorerWatcherDidFire(dirs) }
         }
-        refreshGitStatus()
+    }
+
+    /// FSEvents blocks queued before `stop()` can still arrive after a hide; ignore them.
+    func explorerWatcherDidFire(_ dirs: Set<String>) {
+        guard !explorerHidden else { return }
+        if dirs == [".git"] {
+            refreshGitStatus()
+        } else {
+            explorerDidObserveChanges(dirs.subtracting([".git"]))
+        }
+    }
+
+    func stopExplorerWatching() {
+        fileWatcher?.stop()
+        fileWatcher = nil
+        watcherRefreshTimer?.invalidate()
+        watcherRefreshTimer = nil
+        pendingWatcherDirs = []
+        treeRefreshTask?.cancel()
+        treeRefreshTask = nil
+        // Drops a git status result still in flight so it cannot land on a hidden tab.
+        gitGeneration &+= 1
+    }
+
+    /// A hidden tab releases its FSEvents stream and any pending refresh.
+    func didBecomeHidden() {
+        explorerHidden = true
+        stopExplorerWatching()
+    }
+
+    /// Re-arms the watcher and runs one coalesced tree + git refresh so changes made
+    /// while hidden show up. A tab that was never hidden is armed by loadInitialState.
+    func didBecomeVisible() {
+        guard explorerHidden else { return }
+        explorerHidden = false
+        startExplorerWatching()
+        refreshTreeOffMain(directories: Set(treeStore.cachedDirectoryPaths).union([currentDirectory]))
     }
 
     /// Latest-wins git refresh; stale results are discarded.

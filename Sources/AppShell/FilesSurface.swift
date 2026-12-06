@@ -31,7 +31,7 @@ private func sizeBucket(_ bytes: Int) -> String {
 final class FilesSurface: NSObject, Surface {
     private(set) var descriptor: SurfaceDescriptor
     let view: NSView
-    private let model: FilesViewModel
+    let model: FilesViewModel
     private var initialStateLoaded = false
 
     init(workspaceID: WorkspaceID, cwd: String, title: String = L("Files"), router: AppCommandRouter, initialState: String?, selectedPath: String? = nil, restoredSurfaceID: SurfaceID? = nil) {
@@ -58,6 +58,8 @@ final class FilesSurface: NSObject, Surface {
     func focus() { view.window?.makeFirstResponder(model.editorTextView ?? view) }
     func unfocus() {}
     func close() { model.close() }
+    func didBecomeVisible() { model.didBecomeVisible() }
+    func didBecomeHidden() { model.didBecomeHidden() }
     func sendText(_ text: String) { model.insertText(text) }
     func readText() -> String { model.visibleText }
     func snapshot() -> [String: String] { ["selected_path": model.selectedPath ?? ""] }
@@ -1165,6 +1167,7 @@ final class FilesViewModel: ObservableObject {
     var pendingWatcherDirs: Set<String> = []
     var treeRefreshGeneration = 0
     var treeRefreshTask: Task<Void, Never>?
+    var explorerHidden = false
     @Published var caretLine = 1
     @Published var caretColumn = 1
     /// Status-bar values read from the edit session on load: "LF"/"CRLF" and the file encoding id.
@@ -1255,12 +1258,7 @@ final class FilesViewModel: ObservableObject {
         flushPendingEditorChange()
         if let eventToken { EventBus.shared.unsubscribe(eventToken) }
         if let sessionID { _ = try? router?.filesEditClose(sessionID: sessionID) }
-        fileWatcher?.stop()
-        fileWatcher = nil
-        watcherRefreshTimer?.invalidate()
-        watcherRefreshTimer = nil
-        treeRefreshTask?.cancel()
-        treeRefreshTask = nil
+        stopExplorerWatching()
         expansionPersistTimer?.invalidate()
         persistExpansionNow()
     }
@@ -1285,7 +1283,11 @@ final class FilesViewModel: ObservableObject {
             }
             loadDirectory(currentDirectory)
             restoreExpansion(restoredExpansion)
-            startExplorerWatching()
+            // Same gate as before: git runs only when a root exists to watch.
+            if !explorerHidden, FileManager.default.fileExists(atPath: root) {
+                startExplorerWatching()
+                refreshGitStatus()
+            }
             if let initialSelectedPath,
                let entry = expandAncestors(of: initialSelectedPath), !entry.isDirectory {
                 selectedEntry = entry
