@@ -543,6 +543,10 @@ public final class DiffPanelViewModel: ObservableObject {
     }
 
     public func refresh() {
+        // A read started during an action can see pre-action git and land after
+        // the post-op summary, which the generation guard would then drop. Run it
+        // after that summary instead.
+        guard !isBusy else { refreshDeferredByAction = true; return }
         let cwd = self.cwd
         let gc = gitClient
         let generation = nextSummaryGeneration()
@@ -570,6 +574,11 @@ public final class DiffPanelViewModel: ObservableObject {
     }
 
     private var requestedSummaryGeneration = 0
+    /// Reads requested while an action runs. runAction re-runs them after the
+    /// action's post-op summary, branches and log land.
+    private var refreshDeferredByAction = false
+    private var historyDeferredByAction = false
+    private var loadMoreDeferredByAction = false
     private var appliedSummaryGeneration = 0
     private var appliedBranchGeneration = 0
     private var appliedHistoryGeneration = 0
@@ -614,6 +623,7 @@ public final class DiffPanelViewModel: ObservableObject {
     /// the panel never looks frozen during git work (UX-001).
     public func reloadAll() {
         guard !isLoading else { return }
+        guard !isBusy else { refreshDeferredByAction = true; return }
         let cwd = self.cwd
         let gc = gitClient
         let loading = beginLoading()
@@ -646,6 +656,7 @@ public final class DiffPanelViewModel: ObservableObject {
     public func loadHistory(force: Bool = false) {
         if historyLoaded && !force { return }
         historyLoaded = true
+        guard !isBusy else { historyDeferredByAction = true; return }
         let cwd = self.cwd
         let limit = historyLoadLimit
         let gc = gitClient
@@ -662,6 +673,12 @@ public final class DiffPanelViewModel: ObservableObject {
     /// communicate this contract clearly.
     public func loadMoreHistory() {
         historyLoadLimit = Self.historyNextLimit(loaded: historyLoadLimit)
+        guard !isBusy else { loadMoreDeferredByAction = true; return }
+        fetchHistoryPage()
+    }
+
+    /// Reads `historyLoadLimit` commits. Runs directly, or from runAction after an action lands.
+    private func fetchHistoryPage() {
         let cwd = self.cwd
         let limit = historyLoadLimit
         let gc = gitClient
@@ -1134,6 +1151,18 @@ public final class DiffPanelViewModel: ObservableObject {
                 }
                 // A failed action keeps its own banner.
                 if s != nil || r.ok { self.applySummary(s, generation: generation) }
+                if self.refreshDeferredByAction {
+                    self.refreshDeferredByAction = false
+                    self.refresh()
+                }
+                if self.historyDeferredByAction {
+                    self.historyDeferredByAction = false
+                    self.loadHistory(force: true)
+                }
+                if self.loadMoreDeferredByAction {
+                    self.loadMoreDeferredByAction = false
+                    self.fetchHistoryPage()
+                }
             }
         }
     }

@@ -464,4 +464,105 @@ final class DiffPanelGitClientSeamTests: XCTestCase {
         XCTAssertTrue(vm.summary.isGitRepo,
             "the fake's stubbedSummary (isGitRepo:true) must be used, not a real git query")
     }
+
+    /// WHY: a refresh issued during a git action takes a newer generation and
+    /// can read git before the action changes it. The action's post-op summary
+    /// has an older generation, so the generation guard drops it and the panel
+    /// keeps the pre-action changes after the action succeeded.
+    func test_refreshIssuedDuringActionDoesNotKeepPreActionSummary() {
+        let vm = runCheckoutWhileReading { $0.refresh() }
+        XCTAssertEqual(vm.summary, Self.postOpSummary,
+            "after a successful action the panel must show post-action git state, " +
+            "not the pre-action summary a refresh read during the action")
+    }
+
+    /// WHY: the Refresh button stays enabled during an action (only the spinner
+    /// is hidden), and reloadAll takes the same newer generation as refresh.
+    func test_reloadAllDuringActionDoesNotKeepPreActionSummary() {
+        let vm = runCheckoutWhileReading { $0.reloadAll() }
+        XCTAssertEqual(vm.summary, Self.postOpSummary,
+            "a Refresh pressed during an action must not leave the pre-action summary on screen")
+    }
+
+    /// WHY: the History tab can be opened while a commit runs. Its log read takes
+    /// the same newer generation, so without the fix the post-op log is dropped
+    /// and the new commit is missing until Refresh.
+    func test_loadHistoryDuringActionDoesNotDropPostOpCommit() {
+        let vm = runCheckoutWhileReading { $0.loadHistory() }
+        XCTAssertEqual(vm.commits, Self.postOpLog,
+            "History opened during an action must list the commit the action made")
+    }
+
+    /// WHY: "Load more" during an action has the same race as loadHistory, so the
+    /// page it fetches must be the post-op page, not the pre-action one.
+    func test_loadMoreHistoryDuringActionDoesNotDropPostOpCommit() {
+        let vm = runCheckoutWhileReading { $0.loadMoreHistory() }
+        XCTAssertEqual(vm.commits, Self.postOpLog,
+            "Load more pressed during an action must list the commit the action made")
+    }
+
+    private static let preOpSummary = GitSummary(
+        isGitRepo: true, branch: "main", dirty: true,
+        files: [GitFileEntry(path: "a.txt", oldPath: nil, status: .modified, additions: 1, deletions: 0, binary: false)],
+        totalAdditions: 1, totalDeletions: 0
+    )
+    private static let postOpSummary = GitSummary(isGitRepo: true, branch: "feature", dirty: false,
+                                                  files: [], totalAdditions: 0, totalDeletions: 0)
+    private static let preOpLog = [GitCommit(hash: "aaa1111", shortHash: "aaa1111", author: "dev",
+                                             date: "2026-12-06", subject: "Before the action")]
+    private static let postOpLog = [GitCommit(hash: "bbb2222", shortHash: "bbb2222", author: "dev",
+                                              date: "2026-12-06", subject: "Made by the action")] + preOpLog
+
+    /// Holds a checkout open while `readDuringOp` runs, then lets it finish.
+    /// Summary and log reads that reach the fake during the hold get pre-op
+    /// git and signal `readReturned`; reads after the checkout get post-op git.
+    /// `checkout` stands in for any git action: every action goes through runAction.
+    private func runCheckoutWhileReading(_ readDuringOp: (DiffPanelViewModel) -> Void) -> DiffPanelViewModel {
+        let pre = Self.preOpSummary, post = Self.postOpSummary
+        let preLog = Self.preOpLog, postLog = Self.postOpLog
+        let op = FakeGitOp()
+        let opStarted = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let readReturned = DispatchSemaphore(value: 0)
+        // Runs on every exit, so a failed assertion cannot leave the checkout blocked on its thread.
+        defer { release.signal() }
+        let fake = FakeGitClient(summary: pre, log: preLog)
+        fake.summaryProvider = { _ in
+            if op.isRunning { readReturned.signal(); return pre }
+            return op.isFinished ? post : pre
+        }
+        fake.logProvider = { _ in
+            if op.isRunning { readReturned.signal(); return preLog }
+            return op.isFinished ? postLog : preLog
+        }
+        fake.checkoutProvider = {
+            op.start()
+            opStarted.signal()
+            release.wait()
+            op.finish()
+            return GitActionResult(ok: true, message: "")
+        }
+        let vm = DiffPanelViewModel(cwd: "/fake", gitClient: fake)
+
+        vm.switchBranch("feature")
+        XCTAssertEqual(opStarted.wait(timeout: .now() + 5), .success, "the checkout must start")
+        readDuringOp(vm)
+        // Bounded wait: the fixed code makes no read while busy, so this can time out.
+        // The final assertions decide the outcome either way.
+        _ = readReturned.wait(timeout: .now() + 1)
+        release.signal()
+        waitUntil("the action ends") { !vm.isBusy }
+        return vm
+    }
+}
+
+/// Marks when a fake git op runs, so fake reads can tell which side of it they see.
+private final class FakeGitOp: @unchecked Sendable {
+    private let lock = NSLock()
+    private var started = false
+    private var finished = false
+    var isRunning: Bool { lock.lock(); defer { lock.unlock() }; return started && !finished }
+    var isFinished: Bool { lock.lock(); defer { lock.unlock() }; return finished }
+    func start() { lock.lock(); started = true; lock.unlock() }
+    func finish() { lock.lock(); finished = true; lock.unlock() }
 }
