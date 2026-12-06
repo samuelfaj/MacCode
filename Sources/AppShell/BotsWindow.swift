@@ -7339,7 +7339,7 @@ public final class BotsViewModel: ObservableObject {
             return true
         }
         do {
-            let line = preparedDeskUserLine(message, attachments: attached)
+            let line = preparedDeskUserLine(message, attachments: attached, routing: deskRouting)
             let conversation = try persistUserMessage(
                 bot: bot,
                 text: line.display,
@@ -7471,7 +7471,11 @@ public final class BotsViewModel: ObservableObject {
             }
         }
 
-        let line = preparedDeskUserLine(message, attachments: attachments)
+        let line = preparedDeskUserLine(
+            message,
+            attachments: attachments,
+            routing: hostSendCatalogRouting(explicitRouting, conversation: existingConversation)
+        )
         let conversation = try persistUserMessage(
             bot: bot,
             text: line.display,
@@ -9736,8 +9740,13 @@ public final class BotsViewModel: ObservableObject {
     public var deskRunPermissionMode: AgentPermissionMode { deskRouting.permissionMode }
 
     public var selectedDeskSnapshot: AgentProviderSnapshot? {
-        providers.first(where: { $0.id == deskRouting.providerInstanceID })
-            ?? providers.first(where: { $0.provider == deskRouting.provider })
+        deskSnapshot(for: deskRouting)
+    }
+
+    /// Loaded catalog of the provider that runs `routing`, nil when not loaded.
+    func deskSnapshot(for routing: BotDeskRouting) -> AgentProviderSnapshot? {
+        providers.first(where: { $0.id == routing.providerInstanceID })
+            ?? providers.first(where: { $0.provider == routing.provider })
     }
 
     public var deskModels: [AgentModelDescriptor] {
@@ -10722,7 +10731,9 @@ public final class BotsViewModel: ObservableObject {
         attachments: [AgentAttachment]
     ) throws {
         let messageID = AgentMessageID(runID.value)
-        let human = preparedDeskUserLine(humanText, attachments: attachments).display
+        // humanText is already the provider line from preparedDeskUserLine. Only
+        // decorate it: normalizing again could store a different line than the run got.
+        let human = AgentChatTranscriptChrome.displayUserLine(text: humanText, attachments: attachments)
         if try context.messageRepo.exists(id: messageID) == false {
             try context.messageRepo.append(AgentMessage(
                 id: messageID,
@@ -11207,17 +11218,37 @@ public final class BotsViewModel: ObservableObject {
     }
 
     /// Same trigger normalization and decoration Agent App uses, fed by the
-    /// desk's own provider catalog.
+    /// catalog of the route that runs the line. Without a loaded catalog for
+    /// that route only the local commands are canonicalized, as Agent App does.
+    /// Another route's catalog never stands in.
     private func preparedDeskUserLine(
         _ text: String,
-        attachments: [AgentAttachment]
+        attachments: [AgentAttachment],
+        routing: BotDeskRouting
     ) -> BotDeskUserLine {
-        Self.deskUserLine(
+        let snapshot = deskSnapshot(for: routing)
+        return Self.deskUserLine(
             text: text,
             attachments: attachments,
-            providerSlashCommands: selectedDeskSnapshot?.slashCommands ?? [],
-            skills: selectedDeskSnapshot?.skills ?? []
+            providerSlashCommands: snapshot?.slashCommands ?? [],
+            skills: snapshot?.skills ?? []
         )
+    }
+
+    /// The route a host send will run on, known before its user line is stored.
+    /// Same choice as `hostSendRouting`, without its adopt side effects.
+    private func hostSendCatalogRouting(
+        _ explicitRouting: BotDeskRouting?,
+        conversation: BotConversation?
+    ) -> BotDeskRouting {
+        let isInbox = conversation.map { $0.id == titioInboxConversationID } ?? false
+        if let explicitRouting, !isInbox {
+            return explicitRouting
+        }
+        if let conversation {
+            return frozenDeskRouting(for: conversation)
+        }
+        return BotDeskRouting()
     }
 
     /// Pure core of `preparedDeskUserLine`, testable without a live desk.
@@ -13426,7 +13457,11 @@ public final class BotsViewModel: ObservableObject {
                   let record = try botStore.listQueuedFollowUps(botID: bot.id).first(where: { $0.id.lowercased() == next.id.uuidString.lowercased() }),
                   decodeQueuedFollowUp(record) == next else { return }
             try admitDesktopSend(bot: bot, threadID: conversation.linkedAgentThreadID)
-            let line = preparedDeskUserLine(next.text, attachments: next.attachments)
+            let line = preparedDeskUserLine(
+                next.text,
+                attachments: next.attachments,
+                routing: next.routing ?? frozenDeskRouting(for: conversation)
+            )
             let target = try persistUserMessage(
                 bot: bot,
                 text: line.display,
