@@ -574,8 +574,11 @@ public final class DiffPanelViewModel: ObservableObject {
     }
 
     private var requestedSummaryGeneration = 0
-    /// Set by a refresh requested while an action runs; cleared when that action lands.
+    /// Reads requested while an action runs. runAction re-runs them after the
+    /// action's post-op summary, branches and log land.
     private var refreshDeferredByAction = false
+    private var historyDeferredByAction = false
+    private var loadMoreDeferredByAction = false
     private var appliedSummaryGeneration = 0
     private var appliedBranchGeneration = 0
     private var appliedHistoryGeneration = 0
@@ -653,6 +656,7 @@ public final class DiffPanelViewModel: ObservableObject {
     public func loadHistory(force: Bool = false) {
         if historyLoaded && !force { return }
         historyLoaded = true
+        guard !isBusy else { historyDeferredByAction = true; return }
         let cwd = self.cwd
         let limit = historyLoadLimit
         let gc = gitClient
@@ -669,6 +673,12 @@ public final class DiffPanelViewModel: ObservableObject {
     /// communicate this contract clearly.
     public func loadMoreHistory() {
         historyLoadLimit = Self.historyNextLimit(loaded: historyLoadLimit)
+        guard !isBusy else { loadMoreDeferredByAction = true; return }
+        fetchHistoryPage()
+    }
+
+    /// Reads `historyLoadLimit` commits. Runs directly, or from runAction after an action lands.
+    private func fetchHistoryPage() {
         let cwd = self.cwd
         let limit = historyLoadLimit
         let gc = gitClient
@@ -1144,6 +1154,14 @@ public final class DiffPanelViewModel: ObservableObject {
                 if self.refreshDeferredByAction {
                     self.refreshDeferredByAction = false
                     self.refresh()
+                }
+                if self.historyDeferredByAction {
+                    self.historyDeferredByAction = false
+                    self.loadHistory(force: true)
+                }
+                if self.loadMoreDeferredByAction {
+                    self.loadMoreDeferredByAction = false
+                    self.fetchHistoryPage()
                 }
             }
         }
