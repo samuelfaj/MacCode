@@ -228,9 +228,11 @@ extension FilesViewModel {
     /// started while they were in flight.
     func refreshTreeOffMain(directories: Set<String>) {
         guard let router else { return }
+        // Folders of a superseded pass were never applied; this pass lists them too.
+        let requested = inFlightRefreshDirs.union(directories)
         let loaded = Set(treeStore.cachedDirectoryPaths)
-        let targets = directories.intersection(loaded)
-        let refreshCurrentDirectory = directories.contains(currentDirectory)
+        let targets = requested.intersection(loaded)
+        let refreshCurrentDirectory = requested.contains(currentDirectory)
         let expanded = expandedPaths
         let workspace = workspaceID
         let rootPath = root
@@ -240,6 +242,7 @@ extension FilesViewModel {
         // Single-flight: cancel the previous pass so a burst of watcher events
         // cannot pile slow listings on top of each other.
         treeRefreshTask?.cancel()
+        inFlightRefreshDirs = requested
         treeRefreshTask = Task { @MainActor [weak self] in
             var listings: [String: JSONValue?] = [:]
             var pending = targets
@@ -271,6 +274,7 @@ extension FilesViewModel {
             guard let self, !Task.isCancelled,
                   generation == self.treeRefreshGeneration,
                   self.currentDirectory == currentDirectoryPath else { return }
+            self.inFlightRefreshDirs = []
             for (path, value) in listings {
                 guard let value else {
                     self.treeStore.invalidate(path: path)
@@ -350,6 +354,8 @@ extension FilesViewModel {
         pendingWatcherDirs = []
         treeRefreshTask?.cancel()
         treeRefreshTask = nil
+        // The next visible refresh covers every cached folder, so the carried set is dropped.
+        inFlightRefreshDirs = []
         // Drops a git status result still in flight so it cannot land on a hidden tab.
         gitGeneration &+= 1
     }

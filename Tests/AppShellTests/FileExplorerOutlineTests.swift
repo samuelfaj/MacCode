@@ -212,6 +212,40 @@ final class FileExplorerOutlineTests: XCTestCase {
                        "off-main refresh listings must not run on the MainActor")
     }
 
+    /// WHY: a file written under a folder while its watcher listing is still in flight must appear
+    /// when a newer burst in another folder supersedes that listing. The cancelled pass never applies,
+    /// so without carrying its folders forward the tree keeps stale children for that folder.
+    func test_watcherPassSupersededMidListingStillRefreshesItsFolders() throws {
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("src/a"), withIntermediateDirectories: true)
+        try "old".write(to: root.appendingPathComponent("src/a/old.js"), atomically: true, encoding: .utf8)
+        let model = makeModel()
+        defer { model.close() }
+        model.loadInitialState()
+        // The real FSEvents stream would re-list src/a on its own and hide the race, so drive the callbacks directly.
+        model.stopExplorerWatching()
+        let src = try XCTUnwrap(model.entries.first { $0.name == "src" })
+        let a = try XCTUnwrap(model.childEntries(for: src).first { $0.name == "a" })
+        _ = model.childEntries(for: a)
+        let lib = try XCTUnwrap(model.childEntries(for: src).first { $0.name == "lib" })
+        _ = model.childEntries(for: lib)
+
+        let gate = router.gateNextListing(of: "src/a")
+        defer { gate.release() }
+        model.explorerDidObserveChanges(["src/a"])
+        XCTAssertTrue(waitUntil { gate.held }, "pass A must park after listing src/a")
+
+        try "new".write(to: root.appendingPathComponent("src/a/new.js"), atomically: true, encoding: .utf8)
+        model.explorerDidObserveChanges(["src/lib"])
+        XCTAssertTrue(waitUntil { self.router.asyncListPaths.contains("src/lib") }, "pass B must start and supersede pass A")
+        gate.release()
+
+        XCTAssertTrue(waitUntil { model.allKnownEntry(relativePath: "src/a/new.js") != nil },
+                      "a file written under a folder whose listing was superseded must appear after the next pass")
+        pump(0.2)
+        XCTAssertNotNil(model.allKnownEntry(relativePath: "src/a/new.js"),
+                        "the superseded pass's stale snapshot must not overwrite the newer listing")
+    }
+
     func test_copyIntoFolderNeverOverwrites() throws {
         let outside = FileManager.default.temporaryDirectory.appendingPathComponent("drop-\(UUID().uuidString).json")
         try "dropped".write(to: outside, atomically: true, encoding: .utf8)
@@ -223,6 +257,25 @@ final class FileExplorerOutlineTests: XCTestCase {
         let copy = root.appendingPathComponent(outside.deletingPathExtension().lastPathComponent + " copy.json")
         XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "dropped")
     }
+}
+
+/// Holds one off-main listing after it has read the disk. Bounded wait so a failing test cannot hang.
+private final class ListingGate: @unchecked Sendable {
+    private let releaseSignal = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var heldStorage = false
+
+    var held: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return heldStorage
+    }
+
+    func hold() {
+        lock.lock(); heldStorage = true; lock.unlock()
+        _ = releaseSignal.wait(timeout: .now() + 10)
+    }
+
+    func release() { releaseSignal.signal() }
 }
 
 private final class ExplorerDiskRouter: FilesSurfaceRouting {
@@ -250,6 +303,21 @@ private final class ExplorerDiskRouter: FilesSurfaceRouting {
     private var asyncListPathsStorage: [String] = []
     private var asyncListRanOnMainThreadStorage = false
     private var syncListCountStorage = 0
+    private var gatedListing: (path: String, gate: ListingGate)?
+
+    /// Parks the next off-main listing of `path` after it has read the disk, until `ListingGate.release()`.
+    func gateNextListing(of path: String) -> ListingGate {
+        let gate = ListingGate()
+        trackingLock.lock(); gatedListing = (path, gate); trackingLock.unlock()
+        return gate
+    }
+
+    private func takeGate(for path: String) -> ListingGate? {
+        trackingLock.lock(); defer { trackingLock.unlock() }
+        guard let gated = gatedListing, gated.path == path else { return nil }
+        gatedListing = nil
+        return gated.gate
+    }
 
     var asyncListPaths: [String] {
         trackingLock.lock(); defer { trackingLock.unlock() }
@@ -281,10 +349,13 @@ private final class ExplorerDiskRouter: FilesSurfaceRouting {
     func fsWorkspaceListOffMain(workspace: WorkspaceID, path: String?) async throws -> JSONValue {
         let listing = service
         let rootPath = root.path
+        let gate = takeGate(for: path ?? "")
         // pthread_main_np reports real isolation without the async-context
         // ban on Thread.isMainThread.
         let listed = try await Task.detached(priority: .userInitiated) { () throws -> (JSONValue, Bool) in
-            (try listing.list(root: rootPath, path: path), pthread_main_np() != 0)
+            let result = (try listing.list(root: rootPath, path: path), pthread_main_np() != 0)
+            gate?.hold()
+            return result
         }.value
         recordAsyncList(path: path ?? "", ranOnMain: listed.1)
         return listed.0
