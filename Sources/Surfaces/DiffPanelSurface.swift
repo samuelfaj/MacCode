@@ -367,6 +367,8 @@ public final class DiffPanelViewModel: ObservableObject {
     var isWatchingFileSystem: Bool { fsStream != nil }
     /// Wall-clock time of the last auto-refresh triggered by FSEvents.
     private var lastFSRefresh: Date = .distantPast
+    /// Trailing refresh armed by an FSEvents batch that landed inside the window.
+    private var fsTrailingRefresh: Task<Void, Never>?
 
     /// C8: diff view prefs persist across launches via SettingsStore.
     /// When `asyncLoad` is false (default, used in tests) git is called
@@ -993,14 +995,29 @@ public final class DiffPanelViewModel: ObservableObject {
     /// Clock for the FSEvents debounce; tests replace it to drive the window.
     var fsClock: () -> Date = { Date() }
 
-    /// Entry point for every FSEvents batch, always on the main actor.
+    /// Entry point for every FSEvents batch, always on the main actor. A batch
+    /// inside the window is not dropped: it arms one trailing refresh for the
+    /// window's end, and later batches in that window join it.
     func handleFSEvent() {
         // A callback already queued when the panel was hidden.
         guard fsStream != nil else { return }
         let elapsed = fsClock().timeIntervalSince(lastFSRefresh)
-        guard Self.shouldRefresh(elapsed: elapsed) else { return }
-        lastFSRefresh = fsClock()
-        refresh()
+        if Self.shouldRefresh(elapsed: elapsed) {
+            fsTrailingRefresh?.cancel()
+            fsTrailingRefresh = nil
+            lastFSRefresh = fsClock()
+            refresh()
+            return
+        }
+        guard fsTrailingRefresh == nil else { return }
+        let remaining = Self.fsDebounceInterval - elapsed
+        fsTrailingRefresh = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+            guard !Task.isCancelled, let self, self.fsStream != nil else { return }
+            self.fsTrailingRefresh = nil
+            self.lastFSRefresh = self.fsClock()
+            self.refresh()
+        }
     }
 
     // MARK: FSEvents watcher
@@ -1048,6 +1065,8 @@ public final class DiffPanelViewModel: ObservableObject {
     /// `passRetained(self)` keeps the VM alive until the stream is released,
     /// so hidden/closed panels must explicitly stop (S11).
     func stopFSWatcher() {
+        fsTrailingRefresh?.cancel()
+        fsTrailingRefresh = nil
         if let s = fsStream {
             FSEventStreamStop(s)
             FSEventStreamInvalidate(s)
@@ -1058,6 +1077,7 @@ public final class DiffPanelViewModel: ObservableObject {
 
     deinit {
         findTask?.cancel()
+        fsTrailingRefresh?.cancel()
         // deinit is nonisolated; mirror stopFSWatcher without calling it.
         if let s = fsStream {
             FSEventStreamStop(s)
