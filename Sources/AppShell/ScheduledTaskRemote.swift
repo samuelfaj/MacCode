@@ -221,7 +221,10 @@ extension AppCommandRouter {
         try store.save(task)
         ScheduledTaskCrossProcess.notifyStoreChanged(reason: "remote_save")
         if task.isEnabled { scheduledTaskScheduler?.tick() }
-        return ScheduledTaskRemoteWire.encodeTask(task, workspaceName: workspace.name, active: nil)
+        // The upsert keeps the stored last run; read before the write so a failed read cannot fail a committed save.
+        var saved = task
+        saved.lastRunAt = existing?.lastRunAt
+        return ScheduledTaskRemoteWire.encodeTask(saved, workspaceName: workspace.name, active: nil)
     }
 
     public func deleteScheduledTaskRemote(id: UUID) throws -> JSONValue {

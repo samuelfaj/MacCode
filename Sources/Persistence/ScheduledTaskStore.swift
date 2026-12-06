@@ -69,6 +69,8 @@ public final class ScheduledTaskStore: @unchecked Sendable {
         }
     }
 
+    /// WHY: a save from the editor or remote draft has no `lastRunAt`; on conflict
+    /// the stored value is kept, so a Save cannot erase the last run.
     public func save(_ task: ScheduledTask) throws {
         let errors = task.validationErrors()
         guard errors.isEmpty else { throw ScheduledTaskStoreError.invalidRow(errors.joined(separator: " ")) }
@@ -94,7 +96,7 @@ public final class ScheduledTaskStore: @unchecked Sendable {
                     distill_reasoning_effort_json=excluded.distill_reasoning_effort_json,
                     routing_mode=excluded.routing_mode, recurrence_json=excluded.recurrence_json,
                     timezone_id=excluded.timezone_id, enabled=excluded.enabled,
-                    next_run_at=excluded.next_run_at, last_run_at=excluded.last_run_at,
+                    next_run_at=excluded.next_run_at, last_run_at=COALESCE(excluded.last_run_at, scheduled_tasks.last_run_at),
                     updated_at=excluded.updated_at,
                     distill_ultracode=excluded.distill_ultracode, permission_mode=excluded.permission_mode,
                     interaction_mode=excluded.interaction_mode, execution_mode=excluded.execution_mode,

@@ -433,6 +433,34 @@ final class ScheduledTasksWindowTests: XCTestCase {
     }
 
     @MainActor
+    func test_editorSaveKeepsLastRunAt_becauseScheduledTaskListReportsIt() throws {
+        // WHY: scheduled_task.list reports when a task last ran. The editor draft
+        // carries no lastRunAt, so a plain Save used to write NULL over the
+        // scheduler's finish time and erase that history for remote clients.
+        let directory = NSTemporaryDirectory() + "rc-scheduled-editor-last-run-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let context = try AppContext(channel: .debug, appSupportOverride: directory)
+        let store = ScheduledTaskStore(db: context.db)
+        let task = ScheduledTask(
+            title: "Digest", prompt: "Summarize", workspaceID: WorkspaceID(),
+            workspacePathSnapshot: "/tmp", runAsUser: NSUserName(), runAsUID: 501,
+            provider: .codex, providerInstanceID: "codex", model: "gpt-5", reasoningEffort: .high,
+            recurrence: .hourly(anchor: Date(timeIntervalSince1970: 0), intervalHours: 1),
+            timeZoneIdentifier: "UTC",
+            createdAt: Date(timeIntervalSince1970: 10), updatedAt: Date(timeIntervalSince1970: 10)
+        )
+        try store.save(task)
+        let claim = try store.claimManual(taskID: task.id, now: Date(timeIntervalSince1970: 30), owner: "last-run-test")
+        try store.finish(runID: claim.run.id, status: .completed, at: Date(timeIntervalSince1970: 60))
+        let lastRun = try XCTUnwrap(store.get(id: task.id)?.lastRunAt)
+
+        let saved = try XCTUnwrap(store.get(id: task.id))
+        try store.save(try ScheduledTaskEditorDraft(task: saved).makeTask(now: Date(timeIntervalSince1970: 90)))
+
+        XCTAssertEqual(try store.get(id: task.id)?.lastRunAt, lastRun, "an editor Save must not erase the last run")
+    }
+
+    @MainActor
     private func makePollFixture(_ name: String) throws -> (
         directory: String, context: AppContext, router: AppCommandRouter, store: ScheduledTaskStore, task: ScheduledTask
     ) {
