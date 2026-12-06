@@ -110,6 +110,10 @@ struct DistillACPHistoryRetention: Sendable {
     }
 }
 
+/// A recovery that found a live session already committed for its thread. That
+/// session is kept, so the coordinator treats this as a no-op.
+struct DistillRecoverySuperseded: Error {}
+
 public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWorkReporting, @unchecked Sendable {
     /// Discovery is still a provider runtime. It must enter the same durable
     /// ownership ledger as interactive distill sessions so a host crash cannot
@@ -1101,7 +1105,13 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         // started to reopen a thread. The next send loads the session in the
         // guest, and the transcript comes from the app's own record.
         if isGuestThread(request.threadId) { return }
-        _ = try await openSession(request, loadExisting: true, onEvent: onEvent, startPrompt: false)
+        _ = try await openSession(
+            request,
+            loadExisting: true,
+            onEvent: onEvent,
+            startPrompt: false,
+            isRecovery: true
+        )
     }
 
     public func listSessions() -> [AgentProviderSessionSummary] {
@@ -1377,7 +1387,8 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         loadExisting: Bool,
         onEvent: @escaping @Sendable (AgentRunEvent) -> Void,
         startPrompt shouldStartPrompt: Bool,
-        freshSession: FreshSessionSeed? = nil
+        freshSession: FreshSessionSeed? = nil,
+        isRecovery: Bool = false
     ) async throws -> AgentRunHandle {
         guard !request.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw AgentProviderAdapterError.unsupported("Select an explicit Distill Main model before running.")
@@ -1598,7 +1609,12 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                 guard let self, let session else { return }
                 self.handleTermination(session: session, reason: reason, status: status, error: error)
             }
-            let replaced = synchronized { () -> Session? in
+            let replaced = try synchronized { () throws -> Session? in
+                // A live session committed for this thread would be stopped by replacing it.
+                if isRecovery, let live = sessions[request.threadId], live.isLive {
+                    distillAcpLog.debug("distill.recovery.superseded thread=\(request.threadId.value.uuidString, privacy: .public)")
+                    throw DistillRecoverySuperseded()
+                }
                 if let seeded = pendingSeedLoops.removeValue(forKey: request.threadId), session.ledger.loops.isEmpty {
                     session.ledger = DistillLoopLedger(loops: seeded)
                 }
@@ -1657,7 +1673,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
             }
             guestPlan?.finish(.failed)
             client.stop()
-            if error is AgentProviderAdapterError || error is AgentRunAcceptanceError { throw error }
+            if error is AgentProviderAdapterError || error is AgentRunAcceptanceError || error is DistillRecoverySuperseded { throw error }
             throw DistillACPFailureTaxonomy.normalize(
                 error,
                 context: loadExisting ? .resume : .start
