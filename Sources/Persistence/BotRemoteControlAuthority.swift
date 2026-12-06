@@ -2265,16 +2265,16 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         let key = string(params, "key") ?? ""
         let value = bool(params, "value")
         guard let value else { throw Error.invalidParams }
-        var current = settings.load()
+        let field: WritableKeyPath<AppSettings, Bool>
         switch key {
-        case "control_plane": current.botsControlPlaneEnabled = value
-        case "memory": current.botsMemoryEnabled = value
-        case "effects": current.botsEffectsEnabled = value
-        case "channels": current.botsChannelsEnabled = value
-        case "autonomy": current.botsAutonomyEnabled = value
+        case "control_plane": field = \.botsControlPlaneEnabled
+        case "memory": field = \.botsMemoryEnabled
+        case "effects": field = \.botsEffectsEnabled
+        case "channels": field = \.botsChannelsEnabled
+        case "autonomy": field = \.botsAutonomyEnabled
         default: throw Error.invalidParams
         }
-        settings.save(current)
+        settings.update { $0[keyPath: field] = value }
         let pair = effectiveSettings()
         return receipt(
             requestID: requestID,

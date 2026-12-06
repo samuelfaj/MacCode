@@ -307,6 +307,26 @@ final class BotRemoteControlAuthorityTests: XCTestCase {
         XCTAssertEqual(effective?["effects"], false)
     }
 
+    /// WHY: a paired iPhone flipping a Bot flag must not undo the user's newer
+    /// Mac settings (e.g. resuming paused Schedule Tasks). The authority caches
+    /// settings across calls, so a Bot write must read the canonical row instead.
+    func test_settingsSet_botFlagKeepsMacSettingsChangedAfterAuthorityPrimedCache() throws {
+        _ = try authority.dispatch(method: "bot.settings.get", params: [:])
+        SettingsStore(db: db).update {
+            $0.scheduledTasksActive = false
+            $0.titioLanguage = "fr"
+        }
+        _ = try authority.dispatch(method: "bot.settings.set", params: [
+            "client_request_id": "set-sched",
+            "key": "effects",
+            "value": true,
+        ])
+        let saved = SettingsStore(db: db).load()
+        XCTAssertFalse(saved.scheduledTasksActive, "Paused Schedule Tasks must stay paused")
+        XCTAssertEqual(saved.titioLanguage, "fr")
+        XCTAssertTrue(saved.botsEffectsEnabled)
+    }
+
     /// WHY: Studio's authored Instructions are revision-owned. A successful
     /// soul mutation is not authoritative to iOS unless both exact read paths
     /// expose the newly published revision for the same Bot.
