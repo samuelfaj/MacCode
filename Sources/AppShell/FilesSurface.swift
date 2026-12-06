@@ -1167,6 +1167,9 @@ final class FilesViewModel: ObservableObject {
     var pendingWatcherDirs: Set<String> = []
     var treeRefreshGeneration = 0
     var treeRefreshTask: Task<Void, Never>?
+    /// Directories requested by the in-flight watcher pass. A superseded pass never applies, so the
+    /// next pass lists these too; cleared when a pass applies or the watcher stops.
+    var inFlightRefreshDirs: Set<String> = []
     var explorerHidden = false
     @Published var caretLine = 1
     @Published var caretColumn = 1
