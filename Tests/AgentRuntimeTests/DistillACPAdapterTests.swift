@@ -423,6 +423,149 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
         XCTAssertTrue(DistillACPAdapter.exitPlanModeMethods.contains("_x.ai/exit_plan_mode"), "ACP extension methods arrive with the leading underscore")
     }
 
+    /// The first session/load (the recovery's) answers after 2 s. Every prompt
+    /// answers after 3 s and names its process, so a test can tell which process
+    /// answered which open.
+    private func writeRecoveryRaceHarness(root: URL, requestsURL: URL) throws -> URL {
+        let harnessURL = root.appendingPathComponent("distill-agent")
+        let slowMarker = root.appendingPathComponent("first-load-done")
+        let harness = """
+        #!/usr/bin/env python3
+        import json, os, pathlib, sys, time
+        requests = pathlib.Path(\(String(reflecting: requestsURL.path)))
+        slow_marker = pathlib.Path(\(String(reflecting: slowMarker.path)))
+        def record(value):
+            with requests.open("a") as output:
+                output.write(json.dumps(value) + "\\n")
+        def send(value): print(json.dumps(value), flush=True)
+        for line in sys.stdin:
+            message = json.loads(line)
+            method = message.get("method")
+            params = message.get("params", {}) or {}
+            if "id" not in message:
+                continue
+            if method == "initialize":
+                send({"jsonrpc":"2.0","id":message["id"],"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":True,"promptCapabilities":{}}}})
+            elif method in ("session/new", "session/load"):
+                session = params.get("sessionId") or "distill-session-new"
+                model = (params.get("_meta") or {}).get("modelId")
+                record({"method":method,"sessionId":session,"pid":os.getpid()})
+                if method == "session/load" and not slow_marker.exists():
+                    slow_marker.write_text("1")
+                    time.sleep(2)
+                send({"jsonrpc":"2.0","id":message["id"],"result":{"sessionId":session,"models":{"availableModels":[],"currentModelId":model}}})
+            elif method == "_x.ai/session/execution_mode/set":
+                send({"jsonrpc":"2.0","id":message["id"],"result":{"mode":params.get("mode")}})
+            elif method == "session/prompt":
+                session = params.get("sessionId")
+                record({"method":method,"sessionId":session,"pid":os.getpid()})
+                time.sleep(3)
+                send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"reply from pid %d" % os.getpid()}}}})
+                send({"jsonrpc":"2.0","id":message["id"],"result":{"stopReason":"end_turn"}})
+            else:
+                send({"jsonrpc":"2.0","id":message["id"],"result":{}})
+        """
+        try harness.write(to: harnessURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: harnessURL.path)
+        return harnessURL
+    }
+
+    private func waitForRecordedMethod(_ method: String, in url: URL) async throws {
+        for _ in 0..<500 {
+            if (try? recordedRequests(url))?.contains(where: { $0["method"] as? String == method }) == true { return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("\(method) never reached the peer")
+    }
+
+    private func waitForProcessExit(_ pid: Int) async throws {
+        for _ in 0..<500 {
+            if kill(pid_t(pid), 0) == -1 { return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("process \(pid) of a recovery that lost its race is still running")
+    }
+
+    func test_recoveryYieldsToSendCommittedWhileItLoads_andSendKeepsItsProcess() async throws {
+        // WHY: a thread reopened from history starts a recovery that loads the
+        // provider session for seconds. A message sent in that window opens its
+        // own session and runs its turn there. The recovery used to replace that
+        // session at commit and stop its process, so the user's turn failed
+        // mid-run. The recovery must yield and stop the process it spawned.
+        let root = try makeTempRoot("distill-acp-recovery-yields")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let requestsURL = root.appendingPathComponent("requests.jsonl")
+        let harness = try writeRecoveryRaceHarness(root: root, requestsURL: requestsURL)
+        let adapter = DistillACPAdapter(binaryNameOverride: harness.path)
+        defer { adapter.stopAll() }
+        let thread = AgentThreadID()
+
+        let recoveryEvents = DistillACPAdapterEventBox()
+        let recovery = Task {
+            try await adapter.recoverSession(
+                distillRequest(thread: thread, model: "distill-main", prompt: "", root: root, providerThreadId: "resume-session")
+            ) { recoveryEvents.append($0) }
+        }
+        try await waitForRecordedMethod("session/load", in: requestsURL)
+
+        let sent = DistillACPAdapterEventBox()
+        _ = try await adapter.sendTurn(
+            distillRequest(thread: thread, model: "distill-main", prompt: "reply", root: root, providerThreadId: "resume-session")
+        ) { sent.append($0) }
+        do {
+            try await recovery.value
+            XCTFail("a recovery that lost to a newer session must throw, not load over it")
+        } catch {
+            // The coordinator matches this error by type and treats it as a no-op.
+            XCTAssertTrue(String(describing: error).hasPrefix("DistillRecoverySuperseded"), "\(error)")
+        }
+        let finished = try await sent.waitForFinish(timeout: 10)
+
+        XCTAssertEqual(finished.status, .completed, "a recovery committing mid-turn must not fail the send; errors: \(sent.errors)")
+        XCTAssertEqual(recoveryEvents.errors, [], "a recovery that loses reports nothing to the thread")
+        let requests = try recordedRequests(requestsURL)
+        let loads = requests.filter { $0["method"] as? String == "session/load" }
+        XCTAssertEqual(loads.count, 2, "one load for the recovery, one for the send")
+        let recoveryPid = try XCTUnwrap(loads.first?["pid"] as? Int)
+        let sendPid = try XCTUnwrap(loads.last?["pid"] as? Int)
+        XCTAssertEqual(requests.filter { $0["method"] as? String == "session/prompt" }.compactMap { $0["pid"] as? Int },
+                       [sendPid], "the prompt must reach the process the send opened")
+        XCTAssertTrue(sent.assistantText.contains("reply from pid \(sendPid)"), sent.assistantText)
+        XCTAssertTrue(adapter.hasLiveSession(threadId: thread), "the send's session stays resident")
+        try await waitForProcessExit(recoveryPid)
+    }
+
+    func test_recoveryWithNothingNewerKeepsItsSessionForTheNextTurn() async throws {
+        // WHY: the race guard must not change the common case. A recovery with no
+        // newer session keeps its loaded session, so the next send reuses it
+        // instead of loading the thread again.
+        let root = try makeTempRoot("distill-acp-recovery-alone")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let requestsURL = root.appendingPathComponent("requests.jsonl")
+        let harness = try writeRecoveryRaceHarness(root: root, requestsURL: requestsURL)
+        let adapter = DistillACPAdapter(binaryNameOverride: harness.path)
+        defer { adapter.stopAll() }
+        let thread = AgentThreadID()
+
+        try await adapter.recoverSession(
+            distillRequest(thread: thread, model: "distill-main", prompt: "", root: root, providerThreadId: "resume-session")
+        ) { _ in }
+        XCTAssertTrue(adapter.hasLiveSession(threadId: thread), "a recovery with no newer session stays resident")
+
+        let sent = DistillACPAdapterEventBox()
+        _ = try await adapter.sendTurn(
+            distillRequest(thread: thread, model: "distill-main", prompt: "reply", root: root, providerThreadId: "resume-session")
+        ) { sent.append($0) }
+        let finished = try await sent.waitForFinish(timeout: 10)
+
+        XCTAssertEqual(finished.status, .completed)
+        let requests = try recordedRequests(requestsURL)
+        let loads = requests.filter { $0["method"] as? String == "session/load" }
+        XCTAssertEqual(loads.count, 1, "the recovered session is reused, not loaded again")
+        XCTAssertEqual(requests.filter { $0["method"] as? String == "session/prompt" }.compactMap { $0["pid"] as? Int },
+                       [try XCTUnwrap(loads.first?["pid"] as? Int)])
+    }
+
     private func recordedRequests(_ url: URL) throws -> [[String: Any]] {
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
         return try text.split(whereSeparator: \.isNewline)

@@ -5415,8 +5415,13 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             extraArgs: activeTurnId.map { ["remotecode.recovery.activeTurnId=\($0)"] } ?? [],
             runAsUser: thread.runAsUser
         )
-        try await adapter.recoverSession(request) { [weak self] event in
-            self?.handle(event: event, runId: recoveryEventRunId, threadId: threadId)
+        do {
+            try await adapter.recoverSession(request) { [weak self] event in
+                self?.handle(event: event, runId: recoveryEventRunId, threadId: threadId)
+            }
+        } catch is DistillRecoverySuperseded {
+            // A newer session for this thread committed during the open and is live; the recovery leaves it alone.
+            return
         }
         lock.lock()
         providerTurnScopes[threadId] = ProviderTurnScope(environment: request.environment)
