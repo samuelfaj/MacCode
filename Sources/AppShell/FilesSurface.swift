@@ -1283,7 +1283,8 @@ final class FilesViewModel: ObservableObject {
             }
             loadDirectory(currentDirectory)
             restoreExpansion(restoredExpansion)
-            if !explorerHidden {
+            // Same gate as before: git runs only when a root exists to watch.
+            if !explorerHidden, FileManager.default.fileExists(atPath: root) {
                 startExplorerWatching()
                 refreshGitStatus()
             }

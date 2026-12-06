@@ -332,7 +332,9 @@ extension FilesViewModel {
         }
     }
 
+    /// FSEvents blocks queued before `stop()` can still arrive after a hide; ignore them.
     func explorerWatcherDidFire(_ dirs: Set<String>) {
+        guard !explorerHidden else { return }
         if dirs == [".git"] {
             refreshGitStatus()
         } else {

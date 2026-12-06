@@ -33,11 +33,13 @@ final class FilesHiddenWatcherTests: XCTestCase {
     }
 
     func test_hiddenFilesTabStopsWatcher_andShowingAgainCatchesUpWithOneRefresh() throws {
+        // Dirty before the restored-hidden load: a git pass that ran on load would list this file.
+        try "dirty".write(toFile: root + "/dirty.txt", atomically: true, encoding: .utf8)
         let (surface, id) = try makeSurface()
         defer { tearDown(surface, id) }
 
         // A tab restored hidden at launch must not arm the watcher or run git when its state loads.
-        pump(0.2)
+        pump(1.0)
         XCTAssertNil(surface.model.fileWatcher, "a tab restored hidden must not start the FSEvents stream on load")
         XCTAssertTrue(surface.model.gitStatuses.isEmpty, "a tab restored hidden must not run git status on load")
 
@@ -76,6 +78,22 @@ final class FilesHiddenWatcherTests: XCTestCase {
         pump(0.2)
         XCTAssertTrue(surface.model.fileWatcher === armed, "the deferred initial load must not replace the running watcher")
         XCTAssertTrue(surface.model.entries.contains { $0.name == "a.txt" }, "the tree still loads its root after the early show")
+    }
+
+    /// WHY: FSEvents blocks already queued on the main queue when the stream stops can still
+    /// fire after the tab is hidden. They must not schedule a tree or git refresh on that tab.
+    func test_watcherCallbackQueuedBeforeHideIsIgnoredWhileHidden() throws {
+        let (surface, id) = try makeSurface()
+        defer { tearDown(surface, id) }
+        pump(0.5)
+        XCTAssertTrue(surface.model.entries.contains { $0.name == "a.txt" }, "the hidden tab loads its root before the callback")
+
+        try "b".write(toFile: root + "/late.txt", atomically: true, encoding: .utf8)
+        surface.model.explorerWatcherDidFire([""])
+        XCTAssertNil(surface.model.watcherRefreshTimer, "a hidden tab must not schedule a debounced refresh from a stale callback")
+        pump(1.0)
+        XCTAssertFalse(surface.model.entries.contains { $0.name == "late.txt" }, "a hidden tab must not re-list its tree from a stale callback")
+        XCTAssertNil(surface.model.gitStatuses["late.txt"], "a hidden tab must not run git status from a stale callback")
     }
 
     private func makeSurface() throws -> (FilesSurface, SurfaceID) {
