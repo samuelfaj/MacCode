@@ -190,6 +190,9 @@ final class DistillAutoRoutingAdmissionTests: XCTestCase {
         let account = guest.appendingPathComponent("accounts/acct", isDirectory: true)
         try FileManager.default.createDirectory(at: account, withIntermediateDirectories: true)
         try Data("guest-copy".utf8).write(to: account.appendingPathComponent("codex-auth.json"))
+        // Top-level copies are still removed when the accounts tree cannot be.
+        try Data("top-copy".utf8).write(to: guest.appendingPathComponent("codex-auth.json"))
+        try Data("temp-copy".utf8).write(to: guest.appendingPathComponent(".rc-credential-stale.tmp"))
         defer { try? FileManager.default.removeItem(at: root) }
         defer { _ = chmod(account.path, 0o700) }
         guard chmod(account.path, 0) == 0 else { throw XCTSkip("chmod failed") }
@@ -199,5 +202,9 @@ final class DistillAutoRoutingAdmissionTests: XCTestCase {
             guard case DistillGuestCredentialError.writeFailed(_, let code) = error else { return XCTFail("unexpected \(error)") }
             XCTAssertEqual(code, ENOTEMPTY)
         }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: guest.appendingPathComponent("codex-auth.json").path),
+            "top-level provider copy survived the throw")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: guest.appendingPathComponent(".rc-credential-stale.tmp").path),
+            "temp copy survived the throw")
     }
 }

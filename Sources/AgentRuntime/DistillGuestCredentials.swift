@@ -291,15 +291,15 @@ public enum DistillGuestCredentials {
         directory.remove("accounts.json")
         directory.remove("accounts.json.lock")
         directory.removeTree("accounts")
-        // removeTree is silent when a child cannot be listed: a tree still present is not removed.
-        guard try !directory.entriesChecked().contains("accounts") else {
-            throw DistillGuestCredentialError.writeFailed(
-                path: guestDistillHome.appendingPathComponent("accounts").path, errno: ENOTEMPTY)
-        }
         let names = DistillAccountProvider.allCases.map(\.credentialFileName)
         for entry in try directory.entriesChecked() where entry.hasPrefix(temporaryPrefix)
             || names.contains(where: { entry == $0 || entry.hasPrefix($0 + ".") }) {
             directory.remove(entry)
+        }
+        // removeTree is silent when a child cannot be listed: a tree still present is not removed.
+        guard try !directory.entriesChecked().contains("accounts") else {
+            throw DistillGuestCredentialError.writeFailed(
+                path: guestDistillHome.appendingPathComponent("accounts").path, errno: ENOTEMPTY)
         }
     }
 
