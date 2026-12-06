@@ -1,5 +1,8 @@
 import Foundation
+import os
 import CoreModel
+
+private let distillAccountsLog = Logger(subsystem: "io.remotecode.agent", category: "distill.accounts")
 
 public enum DistillAccountProvider: String, CaseIterable, Codable, Sendable {
     case grok, chatgpt, claude, openrouter
@@ -240,7 +243,13 @@ public final class DistillAccounts: Sendable {
         do { directory = try PrivateDirectory(home.resolvingSymlinksInPath(), create: false) }
         catch DistillGuestCredentialError.writeFailed(_, let code) where code == ENOENT { return nil }
         defer { directory.close() }
-        guard directory.entries().contains("accounts.json") else { return nil }
+        let entries: [String]
+        do { entries = try directory.entriesChecked() }
+        catch DistillGuestCredentialError.writeFailed(_, let code) {
+            distillAccountsLog.error("distill.accounts.listing_failed errno=\(code, privacy: .public)")
+            throw DistillAccountError.failed(L("Distill account metadata cannot be read safely."))
+        }
+        guard entries.contains("accounts.json") else { return nil }
         guard let data = directory.read("accounts.json"),
               let registry = try? JSONDecoder().decode(DistillAccountRegistry.self, from: data),
               registry.version == 1,

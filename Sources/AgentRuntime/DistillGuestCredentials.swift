@@ -167,24 +167,22 @@ public enum DistillGuestCredentials {
     }
 
     private static func syncNamed(hostHome: URL, host: PrivateDirectory?, guest: PrivateDirectory) throws {
-        let registry: DistillAccountRegistry?
-        do { registry = try DistillAccounts.readRegistry(home: hostHome) }
-        catch {
-            guest.remove("accounts.json")
-            guest.removeTree("accounts")
-            throw error
+        // Any failure, or no named account, leaves no guest copy: a stale
+        // registry could keep routing to an account signed out on the Mac.
+        var synced = false
+        defer {
+            if !synced {
+                guest.remove("accounts.json")
+                guest.removeTree("accounts")
+            }
         }
-        guard let registry else {
-            guest.remove("accounts.json")
-            guest.removeTree("accounts")
-            return
-        }
+        guard let registry = try DistillAccounts.readRegistry(home: hostHome) else { return }
         let target = try guest.child("accounts", create: true)
         defer { target.close() }
         let source = try? host?.child("accounts", create: false)
         defer { source?.close() }
         let ids = Set(registry.accounts.map(\.id))
-        for entry in target.entries() where !ids.contains(entry) { target.removeTree(entry) }
+        for entry in try target.entriesChecked() where !ids.contains(entry) { target.removeTree(entry) }
         for account in registry.accounts {
             let destination = try target.child(account.id, create: true)
             defer { destination.close() }
@@ -196,7 +194,7 @@ public enum DistillGuestCredentials {
                 if let data = origin?.read(name), let copy = guestCopy(account.provider, hostData: data) {
                     if destination.read(name) != copy { try destination.writeAtomically(copy, to: name) }
                 } else {
-                    for entry in destination.entries() where entry == name || entry.hasPrefix(name + ".") {
+                    for entry in try destination.entriesChecked() where entry == name || entry.hasPrefix(name + ".") {
                         destination.removeTree(entry)
                     }
                 }
@@ -221,6 +219,7 @@ public enum DistillGuestCredentials {
         }
         let data = try JSONEncoder().encode(GuestRegistry(registry))
         if guest.read("accounts.json") != data { try guest.writeAtomically(data, to: "accounts.json") }
+        synced = true
     }
 
     /// `accounts.json` exactly as Distill defines it. `DistillAccountStatus`
@@ -293,9 +292,14 @@ public enum DistillGuestCredentials {
         directory.remove("accounts.json.lock")
         directory.removeTree("accounts")
         let names = DistillAccountProvider.allCases.map(\.credentialFileName)
-        for entry in directory.entries() where entry.hasPrefix(temporaryPrefix)
+        for entry in try directory.entriesChecked() where entry.hasPrefix(temporaryPrefix)
             || names.contains(where: { entry == $0 || entry.hasPrefix($0 + ".") }) {
             directory.remove(entry)
+        }
+        // removeTree is silent when a child cannot be listed: a tree still present is not removed.
+        guard try !directory.entriesChecked().contains("accounts") else {
+            throw DistillGuestCredentialError.writeFailed(
+                path: guestDistillHome.appendingPathComponent("accounts").path, errno: ENOTEMPTY)
         }
     }
 
