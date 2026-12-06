@@ -521,6 +521,12 @@ public final class AgentAppReadGateway: @unchecked Sendable {
         }
     }
 
+    public func threadIdsWithProviderLock(ids: Set<AgentThreadID>? = nil) async throws -> Set<AgentThreadID> {
+        try await execute(on: messagesLane) { db in
+            try AgentMessageRepository(db: db).threadIdsWithProviderLock(ids: ids)
+        }
+    }
+
     public func guestRuntimesByThread(ids: Set<AgentThreadID>? = nil) async throws -> [AgentThreadID: String] {
         try await execute(on: threadsLane) { db in
             try AgentThreadRepository(db: db).guestRuntimesByThread(ids: ids)
@@ -1369,7 +1375,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     /// blue badge and Live Activity never learn about live agent runs that
     /// only surface as coordinator-owned work on the Mac pet.
     private func agentThreadPayload(_ thread: AgentThread) -> JSONValue {
-        let locked = (try? context?.messageRepo.hasAny(threadId: thread.id)) ?? false
+        let locked = ((try? context?.messageRepo.hasAny(threadId: thread.id)) ?? false) || thread.hasForkedProviderSession
         var payload: [String: JSONValue] = [
             "id": .string(thread.id.value.uuidString),
             "thread_id": .string(thread.id.value.uuidString),
@@ -6494,7 +6500,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         var startedMemo: Bool?
         func threadHasStarted() -> Bool {
             if let startedMemo { return startedMemo }
-            let value = (try? ctx.messageRepo.hasAny(threadId: thread)) ?? false
+            let value = ((try? ctx.messageRepo.hasAny(threadId: thread)) ?? false) || before.hasForkedProviderSession
             startedMemo = value
             return value
         }
@@ -6712,7 +6718,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         // Execution chrome only. A leftover 26-column + routing `get` then
         // full-row `upsert` hitchs iOS/macOS mode switches and rewrites routing.
         guard var t = try ctx.threadRepo.threadWithoutRouting(of: thread) else { throw LayoutError.workspaceNotFound }
-        let started = (try? ctx.messageRepo.hasAny(threadId: thread)) ?? false
+        let started = ((try? ctx.messageRepo.hasAny(threadId: thread)) ?? false) || t.hasForkedProviderSession
         guard !started else {
             throw JSONRPCError(code: -32011, message: "Execution mode is locked once the thread has started.")
         }
@@ -6854,7 +6860,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     }
 
     public func threadListMetadata(ids: Set<AgentThreadID>?) async throws -> (Set<AgentThreadID>, [AgentThreadID: String]) {
-        let locked = try await agentAppReadGateway.threadIdsWithMessages(ids: ids)
+        let locked = try await agentAppReadGateway.threadIdsWithProviderLock(ids: ids)
         return (locked, try await agentAppReadGateway.guestRuntimesByThread(ids: ids))
     }
 
@@ -7638,7 +7644,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         // genuine provider mismatch stays a loud -32010 rather than silently mutating
         // model/session state. The explicit agent.thread.configure RPC keeps enforcing
         // both locks for the UI's change-provider gesture.
-        let alreadyStarted = (try? ctx.messageRepo.hasAny(threadId: thread)) ?? false
+        let alreadyStarted = ((try? ctx.messageRepo.hasAny(threadId: thread)) ?? false)
+            || ((try? ctx.threadRepo.hasForkedProviderSession(of: thread)) ?? false)
         var t = try configureAgentThread(
             thread: thread,
             provider: autoRoutingActive ? nil : provider,

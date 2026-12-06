@@ -41,7 +41,7 @@ extension AppCommandRouter {
         let runActive = (try? activeAgentRun(thread: thread)) != nil
             || ctx.coordinator.hasPendingProviderStart(threadId: thread)
         let identityLocked = AgentRunAsUserPresentation.identityLocked(
-            providerLocked: try ctx.messageRepo.hasAny(threadId: thread),
+            providerLocked: try ctx.messageRepo.hasAny(threadId: thread) || stored.hasForkedProviderSession,
             actorLockedAt: stored.actorLockedAt
         )
         guard !identityLocked, !runActive, actor != .none else {
