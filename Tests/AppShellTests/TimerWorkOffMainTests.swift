@@ -231,7 +231,7 @@ final class TimerWorkOffMainTests: XCTestCase {
         try store.save(stale)
         try ctx.db.execute("""
             CREATE TRIGGER fail_scheduled_task_advance
-            BEFORE UPDATE ON scheduled_tasks
+            BEFORE UPDATE OF next_run_at ON scheduled_tasks
             BEGIN
                 SELECT RAISE(ABORT, 'forced scheduled task write failure');
             END;
