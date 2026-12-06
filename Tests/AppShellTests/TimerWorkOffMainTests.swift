@@ -167,6 +167,89 @@ final class TimerWorkOffMainTests: XCTestCase {
         XCTAssertEqual(runs.first?.status, .completed, "the deferred pass must still finish the run")
     }
 
+    func test_resumeSkipsStaleSlotWithoutAPausedTick_becauseResumeMustNotReplayPausedWork() async throws {
+        // WHY: nothing may run while Schedule Tasks is paused. This slot comes due during
+        // the pause with no tick after it (ticks are ~30 s apart), so resuming must still
+        // skip it instead of starting it.
+        let (ctx, tmp, scheduler, viewModel) = try await makeResumeFixture("scheduler-resume-stale")
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+        let store = ScheduledTaskStore(db: ctx.db)
+        viewModel.setSchedulerActive(false)
+        let stale = makeDailyTask(title: "stale", nextRunAt: Date().addingTimeInterval(-60))
+        try store.save(stale)
+
+        viewModel.setSchedulerActive(true)
+        await scheduler.tickTaskForTesting?.value
+
+        XCTAssertTrue(try store.listRuns(taskID: stale.id).isEmpty, "a slot that passed while paused must not run on resume")
+        let next = try XCTUnwrap(store.get(id: stale.id)?.nextRunAt)
+        XCTAssertGreaterThan(next, Date(), "the skipped slot must move to its next future occurrence")
+    }
+
+    func test_slotDueAfterResumeStillFires_becauseOnlyStaleSlotsAreSkipped() async throws {
+        // WHY: the resume skip must not drop real work. An occurrence that comes due after
+        // the user turns the switch back on must run on a later tick.
+        let (ctx, tmp, scheduler, viewModel) = try await makeResumeFixture("scheduler-resume-upcoming")
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+        let store = ScheduledTaskStore(db: ctx.db)
+        viewModel.setSchedulerActive(false)
+        let upcoming = makeDailyTask(title: "upcoming", nextRunAt: Date().addingTimeInterval(30))
+        try store.save(upcoming)
+
+        viewModel.setSchedulerActive(true)
+        await scheduler.tickTaskForTesting?.value
+        XCTAssertTrue(try store.listRuns(taskID: upcoming.id).isEmpty, "a slot not yet due at resume must not run early")
+
+        scheduler.tick(now: Date().addingTimeInterval(120))
+        await scheduler.tickTaskForTesting?.value
+        XCTAssertEqual(try store.listRuns(taskID: upcoming.id).count, 1, "an occurrence due after the resume must still fire")
+    }
+
+    func test_resumeWhileAlreadyActiveKeepsDueTask_becauseNoPauseMeansNoBacklog() async throws {
+        // WHY: the resume skip may only follow a real paused-to-active change. A no-op
+        // toggle while the switch is on must not skip a due task that was never paused.
+        let (ctx, tmp, scheduler, viewModel) = try await makeResumeFixture("scheduler-resume-noop")
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+        let store = ScheduledTaskStore(db: ctx.db)
+        let due = makeDailyTask(title: "due", nextRunAt: Date().addingTimeInterval(-60))
+        try store.save(due)
+
+        viewModel.setSchedulerActive(true)
+        await scheduler.tickTaskForTesting?.value
+
+        XCTAssertEqual(try store.listRuns(taskID: due.id).count, 1, "a due task must run when the switch was never paused")
+    }
+
+    func test_failedResumeSkipKeepsTheMarker_andTheNextPassCompletesIt() async throws {
+        // WHY: the resume marker is cleared only after the skip succeeds. If the skip
+        // fails, the pass must not claim the stale slot, and the retry must still skip it.
+        let (ctx, tmp, scheduler, viewModel) = try await makeResumeFixture("scheduler-resume-failure")
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+        let store = ScheduledTaskStore(db: ctx.db)
+        viewModel.setSchedulerActive(false)
+        let stale = makeDailyTask(title: "stale", nextRunAt: Date().addingTimeInterval(-60))
+        try store.save(stale)
+        try ctx.db.execute("""
+            CREATE TRIGGER fail_scheduled_task_advance
+            BEFORE UPDATE OF next_run_at ON scheduled_tasks
+            BEGIN
+                SELECT RAISE(ABORT, 'forced scheduled task write failure');
+            END;
+        """)
+
+        viewModel.setSchedulerActive(true)
+        await scheduler.tickTaskForTesting?.value
+        XCTAssertTrue(try store.listRuns(taskID: stale.id).isEmpty, "a failed skip must not let the stale slot be claimed")
+
+        try ctx.db.execute("DROP TRIGGER fail_scheduled_task_advance;")
+        scheduler.tick(now: Date())
+        await scheduler.tickTaskForTesting?.value
+
+        XCTAssertTrue(try store.listRuns(taskID: stale.id).isEmpty, "the retried skip must still skip the stale slot")
+        let next = try XCTUnwrap(store.get(id: stale.id)?.nextRunAt)
+        XCTAssertGreaterThan(next, Date(), "the retried skip must move the slot to its next future occurrence")
+    }
+
     func test_schedulerTickFailureKeepsTheLaunchReclaimPending_andTheNextTickCompletesIt() async throws {
         let (ctx, tmp) = try makeContext("scheduler-off-main-failure")
         defer { try? FileManager.default.removeItem(atPath: tmp) }
@@ -212,6 +295,31 @@ final class TimerWorkOffMainTests: XCTestCase {
     private func makeContext(_ name: String) throws -> (AppContext, String) {
         let tmp = NSTemporaryDirectory() + "rc2-\(name)-" + UUID().uuidString
         return (try AppContext(channel: .debug, appSupportOverride: tmp), tmp)
+    }
+
+    /// Scheduler and window view model wired as in the app. The launch skip is
+    /// consumed by a first tick, so later ticks are ordinary active ticks.
+    private func makeResumeFixture(
+        _ name: String
+    ) async throws -> (AppContext, String, ScheduledTaskScheduler, ScheduledTasksViewModel) {
+        let (ctx, tmp) = try makeContext(name)
+        let router = AppCommandRouter(context: ctx)
+        let scheduler = ScheduledTaskScheduler(context: ctx, router: router)
+        router.scheduledTaskScheduler = scheduler
+        let viewModel = ScheduledTasksViewModel(context: ctx, router: router, loadImmediately: false)
+        scheduler.tick(now: Date())
+        await scheduler.tickTaskForTesting?.value
+        return (ctx, tmp, scheduler, viewModel)
+    }
+
+    private func makeDailyTask(title: String, nextRunAt: Date) -> ScheduledTask {
+        ScheduledTask(
+            title: title, prompt: "Run tests", workspaceID: WorkspaceID(), workspacePathSnapshot: "/tmp",
+            runAsUser: NSUserName(), runAsUID: 501, provider: .distill, providerInstanceID: "distill",
+            model: "grok-4.6", reasoningEffort: .high,
+            recurrence: .daily(at: ScheduledLocalTime(hour: 9, minute: 0)!), timeZoneIdentifier: "UTC",
+            nextRunAt: nextRunAt
+        )
     }
 
     /// A scheduled run already marked running and linked to an agent run that
