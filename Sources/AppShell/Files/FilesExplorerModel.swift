@@ -337,7 +337,33 @@ extension FilesViewModel {
                 }
             }
         }
-        refreshGitStatus()
+    }
+
+    func stopExplorerWatching() {
+        fileWatcher?.stop()
+        fileWatcher = nil
+        watcherRefreshTimer?.invalidate()
+        watcherRefreshTimer = nil
+        pendingWatcherDirs = []
+        treeRefreshTask?.cancel()
+        treeRefreshTask = nil
+        // Drops a git status result still in flight so it cannot land on a hidden tab.
+        gitGeneration &+= 1
+    }
+
+    /// A hidden tab releases its FSEvents stream and any pending refresh.
+    func didBecomeHidden() {
+        explorerHidden = true
+        stopExplorerWatching()
+    }
+
+    /// Re-arms the watcher and runs one coalesced tree + git refresh so changes made
+    /// while hidden show up. A tab that was never hidden is armed by loadInitialState.
+    func didBecomeVisible() {
+        guard explorerHidden else { return }
+        explorerHidden = false
+        startExplorerWatching()
+        refreshTreeOffMain(directories: Set(treeStore.cachedDirectoryPaths).union([currentDirectory]))
     }
 
     /// Latest-wins git refresh; stale results are discarded.
