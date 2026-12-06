@@ -300,14 +300,17 @@ final class BotGuestPrepareCallCountTests: XCTestCase {
         _ guest: Guest,
         rememberingArchitecture: Bool = true,
         macResolves: Bool = true,
-        macResolvConf: @escaping @Sendable () -> String = { "nameserver 192.0.2.1\n" }
+        macResolvConf: @escaping @Sendable () -> String = { "nameserver 192.0.2.1\n" },
+        restartEngine: @escaping @Sendable (String) throws -> Void = { _ in throw BotComputerDockerError.cliMissing },
+        otherBotsRun: Bool = false
     ) -> BotGuestDockerVM {
         let daemon = guest.daemon
         return BotGuestDockerVM(
             appSupport: guest.support, docker: guest.docker, service: guest.service,
             resolveExecutable: rememberingArchitecture ? { "/usr/local/bin/docker" } : nil,
             hostResolves: { _ in macResolves }, hostResolvConf: macResolvConf,
-            engineName: { "Kiri" }, useDNSStrategy: { strategy, _ in daemon.dnsStrategy = strategy }
+            engineName: { "Kiri" }, useDNSStrategy: { strategy, _ in daemon.dnsStrategy = strategy },
+            restartEngine: restartEngine, otherBotsRun: { _ in otherBotsRun }, pause: { _ in }
         )
     }
 
@@ -686,6 +689,64 @@ final class BotGuestPrepareCallCountTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(
             atPath: BotGuestDockerVM.dnsStrategiesURL(appSupport: guest.support).path
         ))
+    }
+
+    func test_whenNoDNSWorksInANewContainer_theEngineIsRestartedOnce_andTheSendGoesThrough() throws {
+        // WHY: when every DNS strategy fails in a fresh container, the engine's
+        // own network is broken and only an engine restart fixes it. The send
+        // used to fail asking the user to restart the engine by hand; MacCode
+        // must do it and go on.
+        let guest = try makeRunningGuest()
+        let restarts = OSAllocatedUnfairLock(initialState: [String]())
+        let daemon = guest.daemon
+        let vm = makeVM(guest, restartEngine: { engine in
+            restarts.withLock { $0.append(engine) }
+            daemon.createRestoresDNS = true
+        })
+        try prepare(vm, guest)
+        restartEngineWithStaleDNS(guest)
+        guest.daemon.createRestoresDNS = false
+        guest.daemon.createdWith = []
+
+        XCTAssertEqual(try prepare(vm, guest).container, guest.container)
+
+        XCTAssertEqual(restarts.withLock { $0 }, ["Kiri"])
+        let order = BotComputerDNSStrategy.order(engine: "Kiri")
+        XCTAssertEqual(guest.daemon.createdWith, order + [order[0]],
+                       "every strategy once, then the usual one again on the restarted engine")
+        XCTAssertFalse(guest.daemon.dnsBroken)
+    }
+
+    func test_anEngineRestartThatDoesNotHelp_failsTheSend_andIsNotRepeatedByTheAutomaticRetry() throws {
+        // WHY: a failed send is retried on its own. Restarting the engine on
+        // every retry would stop every container on it again and again.
+        let guest = try makeRunningGuest()
+        let restarts = OSAllocatedUnfairLock(initialState: 0)
+        let vm = makeVM(guest, restartEngine: { _ in restarts.withLock { $0 += 1 } })
+        try prepare(vm, guest)
+        restartEngineWithStaleDNS(guest)
+        guest.daemon.createRestoresDNS = false
+
+        for _ in 0..<2 {
+            XCTAssertThrowsError(try prepare(vm, guest)) { error in
+                XCTAssertEqual(error as? DistillGuestLaunchError, .unavailable(BotGuestDockerVM.unresolvedNamesMessage))
+            }
+        }
+        XCTAssertEqual(restarts.withLock { $0 }, 1)
+    }
+
+    func test_whileAnotherBotRuns_theEngineIsNotRestarted() throws {
+        // WHY: an engine restart stops every container on it, which would end
+        // the other Bot's run.
+        let guest = try makeRunningGuest()
+        let restarts = OSAllocatedUnfairLock(initialState: 0)
+        let vm = makeVM(guest, restartEngine: { _ in restarts.withLock { $0 += 1 } }, otherBotsRun: true)
+        try prepare(vm, guest)
+        restartEngineWithStaleDNS(guest)
+        guest.daemon.createRestoresDNS = false
+
+        XCTAssertThrowsError(try prepare(vm, guest))
+        XCTAssertEqual(restarts.withLock { $0 }, 0)
     }
 
     func test_whenKirisUsualDNSFails_theFirstStrategyThatResolvesIsKept_evenAfterARelaunch() throws {

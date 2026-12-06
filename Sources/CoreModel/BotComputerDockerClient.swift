@@ -471,6 +471,46 @@ public struct BotComputerDockerCLI: BotComputerDockerClienting {
         _ = try run(["start", name])
     }
 
+    /// Restarts the engine `docker info` named (`engineName`) with its own
+    /// CLI, which stops every container on it. Throws for an engine it does
+    /// not know how to restart, or when the engine's command fails.
+    public static func restartEngine(_ engine: String, homeDirectory: String = NSHomeDirectory()) throws {
+        if isRunningUnderXCTest, ProcessInfo.processInfo.environment["RC_LIVE_DOCKER"] != "1" {
+            throw BotComputerDockerError.cliMissing
+        }
+        func firstExecutable(_ paths: [String]) throws -> URL {
+            guard let path = paths.first(where: FileManager.default.isExecutableFile(atPath:)) else {
+                throw BotComputerDockerError.cliMissing
+            }
+            return URL(fileURLWithPath: path)
+        }
+        let commands: [(URL, [String])]
+        switch engine {
+        case "Kiri":
+            let kiri = try firstExecutable([(homeDirectory as NSString).appendingPathComponent(".kiri/bin/kiri"),
+                                            "/usr/local/bin/kiri", "/opt/homebrew/bin/kiri"])
+            commands = [(kiri, ["engine", "restart"])]
+        case "OrbStack":
+            let orbctl = try firstExecutable(["/usr/local/bin/orbctl",
+                                              "/Applications/OrbStack.app/Contents/MacOS/bin/orbctl",
+                                              (homeDirectory as NSString).appendingPathComponent(".orbstack/bin/orbctl")])
+            commands = [(orbctl, ["stop"]), (orbctl, ["start"])]
+        case "Docker Desktop":
+            let docker = URL(fileURLWithPath: try BotComputerDockerResolver.shared.resolveHealthyExecutable())
+            commands = [(docker, ["desktop", "restart"])]
+        default:
+            throw BotComputerDockerError.provisioningFailed
+        }
+        for (executable, arguments) in commands {
+            let result = try runProcess(executableURL: executable, arguments: arguments, timeout: 180)
+            guard !result.timedOut, result.terminationStatus == 0 else {
+                botComputerDockerLog.error("docker.engine.restart.failed engine=\(engine, privacy: .public) status=\(result.terminationStatus, privacy: .public) timedOut=\(result.timedOut, privacy: .public)")
+                throw BotComputerDockerError.provisioningFailed
+            }
+        }
+        BotComputerDockerResolver.shared.invalidate()
+    }
+
     public func stop(name: String) throws {
         _ = try run(["stop", name])
     }

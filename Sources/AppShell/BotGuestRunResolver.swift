@@ -868,6 +868,17 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
     private let hostResolvConf: @Sendable () -> String
     private let engineName: @Sendable () -> String
     private let useDNSStrategy: @Sendable (BotComputerDNSStrategy?, String) -> Void
+    private let restartEngine: @Sendable (String) throws -> Void
+    /// Whether another Bot has a run that restarting the engine would end.
+    private let otherBotsRun: @Sendable (BotID) -> Bool
+    private let pause: @Sendable (TimeInterval) -> Void
+    /// Engine name → when a DNS repair last restarted it.
+    private var engineRestartedAt: [String: Date] = [:]
+    /// A failed send is retried on its own; one engine restart per this long
+    /// keeps those retries from restarting it again and again.
+    static let engineRestartCooldown: TimeInterval = 10 * 60
+    /// How long a restarted engine gets to answer `docker info` again.
+    static let engineRestartReadyTimeout: TimeInterval = 120
     /// Engine name → the DNS strategy that last made a guest resolve there,
     /// as kept in `dnsStrategiesURL`.
     private var keptDNSStrategies: [String: BotComputerDNSStrategy] = [:]
@@ -891,7 +902,10 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
             (try? String(contentsOfFile: "/etc/resolv.conf", encoding: .utf8)) ?? ""
         },
         engineName: @escaping @Sendable () -> String = { BotComputerDockerCLI.engineName },
-        useDNSStrategy: @escaping @Sendable (BotComputerDNSStrategy?, String) -> Void = BotComputerDockerCLI.setDNSStrategy
+        useDNSStrategy: @escaping @Sendable (BotComputerDNSStrategy?, String) -> Void = BotComputerDockerCLI.setDNSStrategy,
+        restartEngine: @escaping @Sendable (String) throws -> Void = { try BotComputerDockerCLI.restartEngine($0) },
+        otherBotsRun: @escaping @Sendable (BotID) -> Bool = { BotVMRunRegistry.shared.hasRuns(otherThan: $0) },
+        pause: @escaping @Sendable (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
     ) {
         self.appSupport = appSupport
         self.docker = docker
@@ -901,6 +915,9 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
         self.hostResolvConf = hostResolvConf
         self.engineName = engineName
         self.useDNSStrategy = useDNSStrategy
+        self.restartEngine = restartEngine
+        self.otherBotsRun = otherBotsRun
+        self.pause = pause
         // Every Bot container created from now on, by a run or the desktop,
         // gets the DNS that worked last time.
         let kept = (try? Data(contentsOf: Self.dnsStrategiesURL(appSupport: appSupport)))
@@ -963,23 +980,40 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
                 let engine = engineName()
                 let kept = lock.withLock { keptDNSStrategies[engine] }
                 let current = kept ?? BotComputerDNSStrategy.order(engine: engine)[0]
-                let candidates = (recreated ? [] : [current])
-                    + BotComputerDNSStrategy.order(engine: engine).filter { $0 != current }
                 defer { if !resolved { useDNSStrategy(kept, engine) } }
-                for strategy in candidates {
-                    guestResolverLog.error("bot.guest.dns.replacing container=\(container, privacy: .public) strategy=\(strategy.rawValue, privacy: .public)")
-                    useDNSStrategy(strategy, engine)
-                    let ready = try service.provision(botID: botID, requestingThreadID: threadID, replacing: true)
-                    container = ready.containerID
-                    image = ready.imageReference
-                    recreated = !ready.resumed
-                    startedAt = ready.startedAt
-                    // Kept while another conversation runs in it: nothing to try.
-                    guard recreated else { break }
-                    if try namesResolve(in: container) {
-                        resolved = true
-                        if strategy != kept { keepDNSStrategy(strategy, engine: engine) }
-                        break
+                // False when another conversation runs in the container, so it was kept.
+                func tryStrategies(_ candidates: [BotComputerDNSStrategy]) throws -> Bool {
+                    for strategy in candidates {
+                        guestResolverLog.error("bot.guest.dns.replacing container=\(container, privacy: .public) strategy=\(strategy.rawValue, privacy: .public)")
+                        useDNSStrategy(strategy, engine)
+                        let ready = try service.provision(botID: botID, requestingThreadID: threadID, replacing: true)
+                        container = ready.containerID
+                        image = ready.imageReference
+                        recreated = !ready.resumed
+                        startedAt = ready.startedAt
+                        // Kept while another conversation runs in it: nothing to try.
+                        guard recreated else { return false }
+                        if try namesResolve(in: container) {
+                            resolved = true
+                            if strategy != kept { keepDNSStrategy(strategy, engine: engine) }
+                            return true
+                        }
+                    }
+                    return true
+                }
+                let order = BotComputerDNSStrategy.order(engine: engine)
+                let replaceable = try tryStrategies((recreated ? [] : [current]) + order.filter { $0 != current })
+                // No DNS works in any new container: the engine's own network is
+                // broken, which only an engine restart fixes. It stops every
+                // container on the engine, so it waits until no other run would end.
+                if !resolved, replaceable, !otherBotsRun(botID), claimEngineRestart(engine) {
+                    guestResolverLog.error("bot.guest.dns.restarting-engine engine=\(engine, privacy: .public)")
+                    do {
+                        try restartEngine(engine)
+                        try waitForEngine()
+                        _ = try tryStrategies([kept ?? order[0]] + order.filter { $0 != (kept ?? order[0]) })
+                    } catch {
+                        guestResolverLog.error("bot.guest.dns.engine-restart-failed engine=\(engine, privacy: .public) error=\(String(describing: error), privacy: .public)")
                     }
                 }
                 guard resolved else {
@@ -1006,6 +1040,30 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
             throw DistillGuestLaunchError.unavailable(L("Docker did not report its CPU architecture."))
         }
         return arch
+    }
+
+    /// Records the restart and returns true unless one ran within the cooldown.
+    private func claimEngineRestart(_ engine: String) -> Bool {
+        lock.withLock {
+            if let last = engineRestartedAt[engine], Date().timeIntervalSince(last) < Self.engineRestartCooldown {
+                return false
+            }
+            engineRestartedAt[engine] = Date()
+            return true
+        }
+    }
+
+    private func waitForEngine() throws {
+        let deadline = Date().addingTimeInterval(Self.engineRestartReadyTimeout)
+        while true {
+            do {
+                _ = try docker.info()
+                return
+            } catch {
+                guard Date() < deadline else { throw error }
+                pause(2)
+            }
+        }
     }
 
     func runFailed(container: String) {

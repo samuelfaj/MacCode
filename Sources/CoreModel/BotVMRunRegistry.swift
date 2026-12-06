@@ -141,6 +141,11 @@ public final class BotVMRunRegistry: @unchecked Sendable {
         lock.withLock { claims[resourceID ?? botID]?.first }
     }
 
+    /// Whether a VM other than `botID`'s has a run on it.
+    public func hasRuns(otherThan botID: BotID) -> Bool {
+        lock.withLock { claims.contains { $0.key != botID && !$0.value.isEmpty } }
+    }
+
     /// The oldest claim of `threadID` on the VM.
     public func claim(botID: BotID, threadID: AgentThreadID?, resourceID: BotID? = nil) -> Entry? {
         lock.withLock { claims[resourceID ?? botID]?.first { $0.threadID == threadID } }
