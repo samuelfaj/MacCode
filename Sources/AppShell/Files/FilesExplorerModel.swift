@@ -328,14 +328,15 @@ extension FilesViewModel {
     func startExplorerWatching() {
         guard fileWatcher == nil, FileManager.default.fileExists(atPath: root) else { return }
         fileWatcher = ExplorerFileWatcher(root: root) { [weak self] dirs in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if dirs == [".git"] {
-                    self.refreshGitStatus()
-                } else {
-                    self.explorerDidObserveChanges(dirs.subtracting([".git"]))
-                }
-            }
+            MainActor.assumeIsolated { self?.explorerWatcherDidFire(dirs) }
+        }
+    }
+
+    func explorerWatcherDidFire(_ dirs: Set<String>) {
+        if dirs == [".git"] {
+            refreshGitStatus()
+        } else {
+            explorerDidObserveChanges(dirs.subtracting([".git"]))
         }
     }
 
