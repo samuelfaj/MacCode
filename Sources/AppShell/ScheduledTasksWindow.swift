@@ -734,6 +734,11 @@ public final class ScheduledTasksViewModel: ObservableObject {
     }
 
     public func setSchedulerActive(_ active: Bool) {
+        let wasActive = settingsStore.load().scheduledTasksActive
+        if active && !wasActive {
+            // Before the write, so any pass that reads the switch as active sees the marker.
+            router.scheduledTaskScheduler?.noteSchedulesResumed(at: Date())
+        }
         settingsStore.update { $0.scheduledTasksActive = active }
         schedulerActive = settingsStore.load().scheduledTasksActive
         if active {

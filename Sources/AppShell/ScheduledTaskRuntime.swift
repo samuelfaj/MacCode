@@ -97,6 +97,32 @@ public enum ScheduledTaskPreflightError: Error, CustomStringConvertible, Localiz
     public var errorDescription: String? { description }
 }
 
+/// Moment the global Schedule Tasks switch was turned back on. Written on the main
+/// actor before the switch is saved; read and cleared on the maintenance queue.
+nonisolated final class ScheduledResumeMarker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var resumedAt: Date?
+
+    func set(_ date: Date) {
+        lock.lock()
+        resumedAt = date
+        lock.unlock()
+    }
+
+    func value() -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return resumedAt
+    }
+
+    /// Clears only the value the caller consumed, so a newer resume is kept.
+    func clear(ifStill date: Date) {
+        lock.lock()
+        if resumedAt == date { resumedAt = nil }
+        lock.unlock()
+    }
+}
+
 /// In-memory phase of a run that is queued or starting. Read by the window's
 /// active-run poll; never persisted.
 nonisolated enum ScheduledTaskRunPhases {
@@ -755,6 +781,9 @@ public final class ScheduledTaskScheduler {
     /// First tick after process start skips every past-due occurrence so reopening
     /// the app never replays work that fired while RemoteCode was closed.
     private var didSkipMissedOnLaunch = false
+    /// Set when the switch turns back on; the first active pass skips occurrences
+    /// that passed before it, so no pass can replay work from the pause.
+    private nonisolated let resumeMarker = ScheduledResumeMarker()
     /// Serial queue for the tick's SQLite work. A write can wait out a busy
     /// writer (busy_timeout plus retries), which must never stall the main thread.
     private nonisolated static let maintenanceQueue = DispatchQueue(
@@ -776,6 +805,12 @@ public final class ScheduledTaskScheduler {
 
     /// The tick in flight, so tests can await its exact completion.
     var tickTaskForTesting: Task<Void, Never>? { tickTask }
+
+    /// Called before the switch is saved as active, so every pass that reads the
+    /// switch as active also sees this marker.
+    public func noteSchedulesResumed(at date: Date) {
+        resumeMarker.set(date)
+    }
 
     public func tick(now: Date = Date()) {
         guard tickTask == nil else { return }
@@ -820,6 +855,12 @@ public final class ScheduledTaskScheduler {
             guard settings.scheduledTasksActive else {
                 scheduledTaskLog.debug("scheduler.tick_skipped global_active=false")
                 return pass
+            }
+            if let resumedAt = resumeMarker.value() {
+                // Occurrences that passed while paused are skipped, not replayed.
+                // Marker is cleared only after the skip succeeds.
+                try skipMissedOccurrencesOnLaunch(now: resumedAt)
+                resumeMarker.clear(ifStill: resumedAt)
             }
             pass.claims = try store.claimDue(now: now, owner: owner)
         } catch {
