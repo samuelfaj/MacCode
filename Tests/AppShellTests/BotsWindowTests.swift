@@ -6750,6 +6750,126 @@ final class BotsWindowTests: XCTestCase {
         vm.beforeBotRunDispatchForTesting = nil
     }
 
+    private struct CrossRouteHarness {
+        let context: AppContext
+        let vm: BotsViewModel
+        let codexBot: BotDefinition
+        let claudeBot: BotDefinition
+        let codexRunner: ControlledBotHandoffRunner
+        let claudeRunner: ControlledBotHandoffRunner
+    }
+
+    /// Desk on a Codex Bot whose catalog has no `review` skill; the Claude Bot's
+    /// catalog has skill `review`.
+    private func makeCrossRouteHarness() throws -> CrossRouteHarness {
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let codexRunner = ControlledBotHandoffRunner(provider: .codex)
+        let claudeRunner = ControlledBotHandoffRunner(provider: .claude)
+        context.coordinator.replaceProvider(.codex, runner: codexRunner)
+        context.coordinator.replaceProvider(.claude, runner: claudeRunner)
+        let codex = AgentProviderSnapshotFactory.snapshot(
+            provider: .codex,
+            models: [AgentModelDescriptor(id: "gpt-5", label: "GPT-5", provider: .codex)],
+            binaryPath: "/usr/bin/true",
+            authenticated: true,
+            id: "codex"
+        )
+        let claude = AgentProviderSnapshotFactory.snapshot(
+            provider: .claude,
+            models: [AgentModelDescriptor(id: "opus", label: "Opus", provider: .claude)],
+            binaryPath: "/usr/bin/true",
+            authenticated: true,
+            skills: ["review"],
+            id: "claude"
+        )
+        router.rememberProviderSnapshotsForSend([codex, claude])
+        let vm = BotsViewModel(context: context, router: router)
+        vm.replaceProvidersForTests([codex, claude])
+        let codexBot = try vm.create(name: "Alpha", title: "Codex", provider: .codex)
+        let claudeBot = try vm.create(name: "Piper", title: "Scout", provider: .claude)
+        vm.openDesk(codexBot)
+        vm.setDeskProvider(.codex)
+        return CrossRouteHarness(
+            context: context,
+            vm: vm,
+            codexBot: codexBot,
+            claudeBot: claudeBot,
+            codexRunner: codexRunner,
+            claudeRunner: claudeRunner
+        )
+    }
+
+    func test_hostSendToClaudeBotNormalizesWithClaudeCatalogWhileDeskShowsCodex() async throws {
+        // WHY: a paired or Agent App send to Bot B runs on B's provider. Its
+        // `/review` is the skill B's catalog knows, so Claude must get the
+        // canonical `$review`. Normalizing with the Codex desk's catalog leaves
+        // `/review`, which the run does not read as the skill.
+        let h = try makeCrossRouteHarness()
+        let claudeRoute = BotDeskRouting(provider: .claude, providerInstanceID: "claude", model: "opus")
+        let sent = try h.vm.enqueueHostMessage(
+            botID: h.claudeBot.id, text: "/review go", conversationID: nil, routing: claudeRoute
+        )
+        let started = await waitUntil(timeout: 5) { !h.claudeRunner.requests.isEmpty }
+        XCTAssertTrue(started)
+        XCTAssertEqual(h.vm.lastSupervisedRunUserTextForTesting, "$review go")
+        // The stored user row must match the provider text, or the transcript
+        // shows one command form while the Bot acted on another.
+        let threadID = AgentThreadID(try XCTUnwrap(
+            sent.objectValue?["thread_id"]?.stringValue.flatMap(UUID.init)
+        ))
+        let storedUsers = try h.context.messageRepo.list(threadId: threadID).filter { $0.role == .user }
+        XCTAssertEqual(storedUsers.map(\.content), ["$review go"])
+        let run = try XCTUnwrap(h.claudeRunner.requests.first)
+        XCTAssertTrue(h.claudeRunner.finish(runID: run.runId, status: .completed, reply: "done"))
+    }
+
+    func test_hostSendToCodexBotKeepsTextWhenDeskShowsClaude() async throws {
+        // WHY: the reverse case. With the desk on Claude, a send to Codex Bot A
+        // (no `review` skill) must keep `/review` as typed. Claude's skill must
+        // not rewrite the text Codex receives.
+        let h = try makeCrossRouteHarness()
+        h.vm.openDesk(h.claudeBot)
+        h.vm.setDeskProvider(.claude)
+        let codexRoute = BotDeskRouting(provider: .codex, providerInstanceID: "codex", model: "gpt-5")
+        _ = try h.vm.enqueueHostMessage(
+            botID: h.codexBot.id, text: "/review go", conversationID: nil, routing: codexRoute
+        )
+        let started = await waitUntil(timeout: 5) { !h.codexRunner.requests.isEmpty }
+        XCTAssertTrue(started)
+        XCTAssertEqual(h.vm.lastSupervisedRunUserTextForTesting, "/review go")
+        let run = try XCTUnwrap(h.codexRunner.requests.first)
+        XCTAssertTrue(h.codexRunner.finish(runID: run.runId, status: .completed, reply: "done"))
+    }
+
+    func test_queuedHostFollowUpDrainsWithItsStoredRouteCatalog() async throws {
+        // WHY: a follow-up accepted while Bot B's run is live drains later, when
+        // the Mac may show another Bot. It must be canonical for the route stored
+        // with it (Claude), not for whichever desk is on screen at drain time.
+        let h = try makeCrossRouteHarness()
+        let claudeRoute = BotDeskRouting(provider: .claude, providerInstanceID: "claude", model: "opus")
+        let first = try h.vm.enqueueHostMessage(
+            botID: h.claudeBot.id, text: "first", conversationID: nil, routing: claudeRoute
+        )
+        let firstStarted = await waitUntil(timeout: 5) { h.claudeRunner.requests.count == 1 }
+        XCTAssertTrue(firstStarted)
+        let firstRun = try XCTUnwrap(h.claudeRunner.requests.first)
+        let conversationID = BotConversationID(
+            try XCTUnwrap(first.objectValue?["conversation_id"]?.stringValue.flatMap(UUID.init))
+        )
+        let queued = try h.vm.enqueueHostMessage(
+            botID: h.claudeBot.id, text: "/review go", conversationID: conversationID, routing: claudeRoute
+        )
+        XCTAssertEqual(queued.objectValue?["queued_follow_up"]?.boolValue, true)
+        XCTAssertTrue(h.claudeRunner.finish(runID: firstRun.runId, status: .completed, reply: "first done"))
+        let drained = await waitUntil(timeout: 5) { h.claudeRunner.requests.count == 2 }
+        XCTAssertTrue(drained)
+        XCTAssertEqual(h.vm.lastSupervisedRunUserTextForTesting, "$review go")
+        let second = try XCTUnwrap(h.claudeRunner.requests.last)
+        XCTAssertTrue(h.claudeRunner.finish(runID: second.runId, status: .completed, reply: "second done"))
+    }
+
     func test_pairedExactStopDuringReservedPreflightSettlesAndDoesNotStartProvider() async throws {
         // WHY: bot.send returns the exact run identity before provider dispatch.
         // A paired bot.stop for that identity must cancel the reserved Desk work;
