@@ -71,6 +71,9 @@ final class DiffPanelFSDebounceTests: XCTestCase {
         XCTAssertEqual(git.summaryCallCount, base + 2, "four events in one window produce one trailing refresh")
     }
 
+    /// WHY: a panel hidden with a trailing refresh pending must not run it after
+    /// it is shown again inside the same window. The stream is back up by then,
+    /// so a leftover refresh would repeat a git summary the show already ran.
     func test_hidingThePanelCancelsThePendingTrailingRefresh() {
         let git = FakeGitClient()
         let vm = DiffPanelViewModel(cwd: cwd, gitClient: git)
@@ -86,13 +89,14 @@ final class DiffPanelFSDebounceTests: XCTestCase {
         vm.handleFSEvent() // A opens the window
         waitUntil("A refreshes") { git.summaryCallCount == base + 1 }
         now = now.addingTimeInterval(0.5)
-        vm.handleFSEvent() // B arms a trailing refresh
+        vm.handleFSEvent() // B arms a trailing refresh for the window end
         vm.stopFSWatcher() // what DiffPanelSurface.didBecomeHidden calls
-        vm.handleFSEvent() // a callback queued before hiding must not refresh either
-        spin(2.2)
+        vm.didBecomeVisible() // shown again inside the same window
+        waitUntil("show refreshes") { git.summaryCallCount == base + 2 }
+        spin(2.2) // past the original window end
 
-        XCTAssertEqual(git.summaryCallCount, base + 1, "a hidden panel must not run a refresh it scheduled before hiding")
-        XCTAssertFalse(vm.isWatchingFileSystem)
+        XCTAssertEqual(git.summaryCallCount, base + 2, "a panel hidden with a refresh pending must not run it after being shown again")
+        XCTAssertTrue(vm.isWatchingFileSystem)
     }
 
     private func waitUntil(_ desc: String, timeout: TimeInterval = 5, _ cond: () -> Bool) {
