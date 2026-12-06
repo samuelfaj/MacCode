@@ -11219,24 +11219,19 @@ public final class BotsViewModel: ObservableObject {
 
     /// Same trigger normalization and decoration Agent App uses, fed by the
     /// catalog of the route that runs the line. Without a loaded catalog for
-    /// that route the text stays raw (as before ba00c56dc); another route's
-    /// catalog never stands in.
+    /// that route only the local commands are canonicalized, as Agent App does.
+    /// Another route's catalog never stands in.
     private func preparedDeskUserLine(
         _ text: String,
         attachments: [AgentAttachment],
         routing: BotDeskRouting
     ) -> BotDeskUserLine {
-        guard let snapshot = deskSnapshot(for: routing) else {
-            return BotDeskUserLine(
-                text: text,
-                display: AgentChatTranscriptChrome.displayUserLine(text: text, attachments: attachments)
-            )
-        }
+        let snapshot = deskSnapshot(for: routing)
         return Self.deskUserLine(
             text: text,
             attachments: attachments,
-            providerSlashCommands: snapshot.slashCommands,
-            skills: snapshot.skills
+            providerSlashCommands: snapshot?.slashCommands ?? [],
+            skills: snapshot?.skills ?? []
         )
     }
 

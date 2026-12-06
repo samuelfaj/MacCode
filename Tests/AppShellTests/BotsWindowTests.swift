@@ -6843,6 +6843,23 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertTrue(h.codexRunner.finish(runID: run.runId, status: .completed, reply: "done"))
     }
 
+    func test_deskSendWithoutLoadedCatalogStillCanonicalizesLocalCommand() async throws {
+        // WHY: Agent App canonicalizes local commands (`$status` → `/status`)
+        // even before a provider catalog loads. The Desk must do the same, or
+        // the provider gets a different command than the Agent App would send.
+        let h = try makeCrossRouteHarness()
+        // openDesk loads providers asynchronously and would refill the catalog.
+        try await Task.sleep(nanoseconds: 200_000_000)
+        h.vm.replaceProvidersForTests([])
+        h.vm.composerText = "$status"
+        XCTAssertTrue(h.vm.send())
+        let started = await waitUntil(timeout: 5) { !h.codexRunner.requests.isEmpty }
+        XCTAssertTrue(started)
+        XCTAssertEqual(h.vm.lastSupervisedRunUserTextForTesting, "/status")
+        let run = try XCTUnwrap(h.codexRunner.requests.first)
+        XCTAssertTrue(h.codexRunner.finish(runID: run.runId, status: .completed, reply: "done"))
+    }
+
     func test_queuedHostFollowUpDrainsWithItsStoredRouteCatalog() async throws {
         // WHY: a follow-up accepted while Bot B's run is live drains later, when
         // the Mac may show another Bot. It must be canonical for the route stored
