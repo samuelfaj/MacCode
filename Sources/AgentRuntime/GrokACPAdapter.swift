@@ -694,7 +694,13 @@ public final class GrokACPAdapter: AgentProviderAdapter, @unchecked Sendable {
         guard request.providerThreadId?.isEmpty == false else {
             throw AgentProviderAdapterError.unsupported("Grok ACP recovery requires providerThreadId")
         }
-        _ = try await openSession(request, loadExisting: true, onEvent: onEvent, startPrompt: false)
+        _ = try await openSession(
+            request,
+            loadExisting: true,
+            onEvent: onEvent,
+            startPrompt: false,
+            isRecovery: true
+        )
     }
 
     public func listSessions() -> [AgentProviderSessionSummary] {
@@ -763,7 +769,8 @@ public final class GrokACPAdapter: AgentProviderAdapter, @unchecked Sendable {
         _ request: AgentRunRequest,
         loadExisting: Bool,
         onEvent: @escaping @Sendable (AgentRunEvent) -> Void,
-        startPrompt shouldStartPrompt: Bool
+        startPrompt shouldStartPrompt: Bool,
+        isRecovery: Bool = false
     ) async throws -> AgentRunHandle {
         let binary = request.providerBinary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
             ? request.providerBinary!
@@ -866,7 +873,11 @@ public final class GrokACPAdapter: AgentProviderAdapter, @unchecked Sendable {
                 guard let self, let session else { return }
                 self.handleTermination(session: session, reason: reason, status: status, error: error)
             }
-            let replaced = synchronized { () -> Session? in
+            let replaced = try synchronized { () throws -> Session? in
+                // A live session committed for this thread would be stopped by replacing it.
+                if isRecovery, let live = sessions[request.threadId], live.isLive {
+                    throw DistillRecoverySuperseded()
+                }
                 let replaced = sessions.updateValue(session, forKey: request.threadId)
                 if let replaced {
                     replaced.isLive = false
@@ -921,7 +932,7 @@ public final class GrokACPAdapter: AgentProviderAdapter, @unchecked Sendable {
                 }
             }
             client.stop()
-            if error is AgentProviderAdapterError { throw error }
+            if error is AgentProviderAdapterError || error is DistillRecoverySuperseded { throw error }
             throw GrokACPFailureTaxonomy.normalize(
                 error,
                 context: loadExisting ? .resume : .start
