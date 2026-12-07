@@ -2997,6 +2997,9 @@ public final class TerminalSurface: NSObject, Surface, TerminalHistoryCoordinato
     }
 
     private func autoSubmitSavedSSHPasswordIfNeeded(from data: Data) {
+        // Only an SSH launch with a saved password can answer a prompt. Checked
+        // before the decode so local terminals skip the per-chunk scan.
+        guard let savedSSHPassword, !savedSSHPassword.isEmpty else { return }
         // PERF: case-insensitive scan avoids lowercased() copying the whole
         // PTY chunk on every output arrival; same prompt verdicts.
         guard let raw = String(data: data, encoding: .utf8),
@@ -3006,9 +3009,7 @@ public final class TerminalSurface: NSObject, Surface, TerminalHistoryCoordinato
         if let notice = Self.autoSubmitNotice(promptCount: passwordPromptCount) {
             appendString("\r\n" + notice + "\r\n")
         }
-        guard !didSendSavedSSHPassword,
-              let savedSSHPassword,
-              !savedSSHPassword.isEmpty else { return }
+        guard !didSendSavedSSHPassword else { return }
         didSendSavedSSHPassword = true
         _ = sendTextStatus(savedSSHPassword + "\n")
     }
