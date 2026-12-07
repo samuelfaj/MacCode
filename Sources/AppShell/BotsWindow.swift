@@ -11676,6 +11676,8 @@ public final class BotsViewModel: ObservableObject {
     }
 
     private var deskAgentKey: DeskAgentKey?
+    /// Latest-wins token for side chat requests: a fork that finishes after a newer request is dropped.
+    private var deskSideChatRequest: UInt64 = 0
     private struct DeskThreadRuntime: Equatable {
         let threadID: AgentThreadID
         /// The stored guest placement (marker on a `.vm` thread), whatever
@@ -11909,9 +11911,20 @@ public final class BotsViewModel: ObservableObject {
         // `/side` and the header button: ephemeral fork shown in a split pane beside the Desk chat.
         vm.onRequestSideChat = { [weak self, weak vm, weak router] _ in
             guard let self, let vm, let router, let source = vm.selectedThreadId else { return }
+            self.deskSideChatRequest &+= 1
+            let request = self.deskSideChatRequest
             Task { @MainActor in
                 do {
                     let child = try await router.sideAgentThread(sourceThreadId: source, text: nil)
+                    // The fork is async: drop it if the desk moved on (conversation, Bot, or
+                    // a newer side request) so no pane opens beside another conversation.
+                    guard self.deskSideChatRequest == request, self.deskAgentVM === vm,
+                          self.deskAgentKey?.conversationID == live.id else {
+                        try? await router.closeSideThread(threadId: child.id)
+                        return
+                    }
+                    // One side chat at a time: close the open one before showing the new one.
+                    self.closeDeskSideChat()
                     self.deskSideAgentVM = self.makeDeskAgentVM(
                         bot: bot, conversation: live, threadID: child.id, thread: child,
                         router: router, isTitioInbox: false, isSideChat: true
