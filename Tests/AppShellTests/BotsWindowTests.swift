@@ -8350,6 +8350,60 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertNil(vm.resolvedProvider(for: bot))
     }
 
+    func test_distillDeskSendWithoutMainModelFitsEffortToTheFilledModel() async throws {
+        // WHY: a Bot route saved with no Main model and the legacy effort Medium was sent as
+        // fixed Medium to the default model it filled in, which offers only Max/High/Low.
+        // Distill refuses that pair, so the desk must fit the effort to the filled model.
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .distill)
+        context.coordinator.replaceProvider(.distill, runner: runner)
+        let eco = AgentProviderSnapshotFactory.snapshot(
+            provider: .distill,
+            models: [
+                AgentModelDescriptor(id: "deepseek-v4.1-flash-eco", label: "Flash Eco", provider: .distill,
+                                     supportsReasoning: true, supportedReasoningEfforts: [.max, .high, .low]),
+                AgentModelDescriptor(id: "main-b", label: "Main B", provider: .distill),
+            ],
+            binaryPath: "/usr/bin/true", authenticated: true, id: "distill-acp"
+        )
+        router.rememberProviderSnapshotsForSend([eco])
+        let vm = BotsViewModel(context: context, router: router)
+        router.botsViewModel = vm
+        vm.replaceProvidersForTests([eco])
+        let suiteName = "rc-desk-default-model-\(UUID().uuidString)"
+        let suite = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        addTeardownBlock { suite.removePersistentDomain(forName: suiteName) }
+        vm.lastModelStore = AgentLastModelStore(defaults: suite)
+        vm.lastModelStore.remember(model: "deepseek-v4.1-flash-eco", for: .distill)
+        let bot = try vm.create(name: "Star", title: "Developer", provider: .distill)
+        vm.openDesk(bot)
+        vm.createDeskThread()
+        // BotDeskRouting() defaults to Codex in tests, so the saved Distill route is spelled out.
+        vm.deskRouting = BotDeskRouting(
+            provider: .distill,
+            providerInstanceID: "distill",
+            model: "",
+            reasoningEffort: .medium,
+            distillMainEffortSelection: nil
+        )
+        XCTAssertEqual(vm.deskRouting.provider, .distill)
+        XCTAssertEqual(vm.deskRouting.model, "")
+        XCTAssertEqual(vm.deskRouting.reasoningEffort, .medium)
+        XCTAssertNil(vm.deskRouting.distillMainEffortSelection)
+        vm.composerText = "Fill the tech debts"
+        XCTAssertTrue(vm.send())
+        let started = await waitUntil(timeout: 8) { !runner.requests.isEmpty }
+        XCTAssertTrue(started, "the desk send must reach the provider")
+        let request = try XCTUnwrap(runner.requests.first)
+        XCTAssertEqual(request.model, "deepseek-v4.1-flash-eco", "the default model fills the empty Main model")
+        // The effort that reaches Distill must be one the filled model offers.
+        XCTAssertEqual(request.distillMainEffortSelection?.effort, .high, "Main effort must be one the model offers")
+        XCTAssertEqual(request.reasoningEffort, .high)
+        runner.finish(runID: request.runId, status: .completed, reply: "ok")
+    }
+
     func test_distillACPBotDeskSendAndReopenUsesPersistedSession() async throws {
         // WHY: Bot Desk must run through Distill ACP, preserve the conversation on reopen, and keep compression off.
         let root = URL(fileURLWithPath: directory, isDirectory: true)

@@ -8317,6 +8317,26 @@ public final class BotsViewModel: ObservableObject {
         return routing
     }
 
+    /// A Distill route saved without a Main model runs the default model; its saved effort was not chosen for it, so fit it like the desk does.
+    private func fillingDistillDefaultModel(_ route: BotDeskRouting) -> BotDeskRouting {
+        guard route.provider == .distill,
+              route.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return route
+        }
+        var filled = route
+        filled.model = runDefaultModel(for: .distill)
+        let snapshot = providers.first(where: { $0.id == filled.providerInstanceID })
+            ?? providers.first(where: { $0.provider == filled.provider })
+        let supported = snapshot?.models.first(where: { $0.id == filled.model })?.supportedReasoningEfforts ?? []
+        if !supported.isEmpty {
+            filled.fitReasoning(
+                to: supported,
+                supportsMainEffortAuto: snapshot?.effectiveCapabilities.supportsDistillMainEffortAuto == true
+            )
+        }
+        return filled
+    }
+
     /// A scheduled slot or a paired Run now: a NEW conversation sends the
     /// Instruction on the task's route, kept as that conversation's desk
     /// route for follow-ups. The user's selection and panels stay as they are.
@@ -8327,21 +8347,7 @@ public final class BotsViewModel: ObservableObject {
         }
         var route = routine.definition.scheduleSpec.map { Self.routineRouting($0, base: BotDeskRouting()) }
         // A schedule saved without a Main model must not reach Distill empty.
-        if var filled = route, filled.provider == .distill,
-           filled.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            filled.model = runDefaultModel(for: .distill)
-            // The saved effort was not chosen for this model; fit it like the desk does.
-            let snapshot = providers.first(where: { $0.id == filled.providerInstanceID })
-                ?? providers.first(where: { $0.provider == filled.provider })
-            let supported = snapshot?.models.first(where: { $0.id == filled.model })?.supportedReasoningEfforts ?? []
-            if !supported.isEmpty {
-                filled.fitReasoning(
-                    to: supported,
-                    supportsMainEffortAuto: snapshot?.effectiveCapabilities.supportsDistillMainEffortAuto == true
-                )
-            }
-            route = filled
-        }
+        route = route.map { fillingDistillDefaultModel($0) }
         let pinned = try contextualRoutineConversation(
             botID: routine.definition.botID,
             route: route ?? BotDeskRouting(),
@@ -13144,7 +13150,7 @@ public final class BotsViewModel: ObservableObject {
         guard !Task.isCancelled, (deskStopEpoch[bot.id] ?? 0) == expectedEpoch else {
             return nil
         }
-        let routing = prepared.routing
+        let routing = fillingDistillDefaultModel(prepared.routing)
         let model = routing.resolvedModel(defaultModel: runDefaultModel(for:))
         let effort = routing.reasoningEffort
         lastDeskRunProviderForTesting = routing.provider
