@@ -358,6 +358,10 @@ public enum AgentProviderAdapterError: Error, CustomStringConvertible {
     }
 }
 
+extension AgentProviderAdapterError: LocalizedError {
+    public var errorDescription: String? { description }
+}
+
 /// Provider-side fork is only safe to expose when repeating the same request
 /// key is guaranteed to return the same provider child. Without that contract,
 /// a crash after the provider response but before the local SQLite commit can

@@ -199,6 +199,16 @@ final class AgentRuntimeUXGapTests: XCTestCase {
         XCTAssertTrue(desc.contains("checkpoint"),
                       "Must explain checkpoint so users know context can be restored. got: \(desc)")
     }
+
+    // MARK: - Provider adapter errors are user-readable
+
+    /// WHY: a start failure surfaced as "(AgentRuntime.AgentProviderAdapterError error 0.)"
+    /// because the error type only conformed to CustomStringConvertible.
+    func test_providerAdapterError_unsupported_localizedDescriptionCarriesOperation() {
+        let message = AgentProviderAdapterError.unsupported("x").localizedDescription
+        XCTAssertTrue(message.contains("x"), message)
+        XCTAssertFalse(message.contains("error 0"), message)
+    }
 }
 
 private final class GatedStartRunner: AgentProviderRunner, @unchecked Sendable {
