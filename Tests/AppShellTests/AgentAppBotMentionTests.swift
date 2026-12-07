@@ -3267,6 +3267,46 @@ final class AgentAppBotMentionTests: XCTestCase {
                        "the same request to a different Bot is not a repetition")
     }
 
+    func test_aMacBotRunsSeveralConversationsAtOnce() async throws {
+        // WHY: Bots must handle several conversations at once. Each new
+        // consultation gets its own peer thread, so only reuse of the same
+        // consultation is serialized; a running one must not block new work.
+        let host = try await makeDelegatingHost(title: "Parallel conversations")
+        defer { host.ctx.coordinator.stopRun(threadId: host.threadID) }
+
+        let first = try await ask(host, prompt: "FIRST_CONVERSATION")
+        let firstRunning = await waitUntil(timeout: 5) {
+            (try? host.ctx.runRepo.status(of: first.runID)) == .running
+        }
+        XCTAssertTrue(firstRunning, "the first consultation must be running before the second is admitted")
+        XCTAssertEqual(host.runner.requests.count, 2)
+
+        let catalog = try host.router.listBotPeers(callerThread: host.threadID, callerRun: host.hostRun,
+                                                   delegationCapability: host.capability)
+        let listed = try XCTUnwrap(catalog.objectValue?["bots"]?.arrayValue?.first {
+            $0.objectValue?["handle"]?.stringValue == host.peer.handle
+        })
+        XCTAssertEqual(listed.objectValue?["busy"], .bool(false),
+                       "a Mac Bot that can accept a new consultation must not advertise itself as busy")
+
+        let second = try await ask(host, prompt: "SECOND_CONVERSATION")
+        XCTAssertNotEqual(second.runID, first.runID)
+        XCTAssertEqual(host.runner.requests.count, 3)
+        let secondRunning = await waitUntil(timeout: 5) {
+            (try? host.ctx.runRepo.status(of: second.runID)) == .running
+        }
+        XCTAssertTrue(secondRunning, "the second consultation must run alongside the first")
+        XCTAssertEqual(try host.ctx.runRepo.status(of: first.runID), .running,
+                       "starting another conversation must not disturb the in-flight one")
+
+        XCTAssertTrue(host.runner.finish(runID: first.runID, status: .completed, reply: "FIRST_DONE"))
+        XCTAssertTrue(host.runner.finish(runID: second.runID, status: .completed, reply: "SECOND_DONE"))
+        let firstReply = try await settledActivity(host, first.activityID)
+        let secondReply = try await settledActivity(host, second.activityID)
+        XCTAssertEqual(firstReply.objectValue?["reply"], .string("FIRST_DONE"))
+        XCTAssertEqual(secondReply.objectValue?["reply"], .string("SECOND_DONE"))
+    }
+
     func test_aBotThatKeepsWorkingIsNeverCutByElapsedTimeButASilentOneIs() async throws {
         let host = try await makeDelegatingHost(title: "Long work")
         defer { host.ctx.coordinator.stopRun(threadId: host.threadID) }

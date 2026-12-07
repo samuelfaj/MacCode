@@ -1211,6 +1211,35 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
         }
     }
 
+    /// A Mac Bot starts a fresh peer thread for every new consultation, so a
+    /// running conversation does not block unrelated work. Only reusing an
+    /// in-flight consultation is serialized. A VM Bot shares its guest, so any
+    /// running consultation blocks a new one there.
+    func peerAcceptsConsultation(
+        _ botID: BotID,
+        consultationID: UUID?,
+        callerThread: AgentThreadID? = nil,
+        hostRunID: AgentRunID? = nil
+    ) -> Bool {
+        refreshStorageProjection()
+        if let consultationID {
+            if activePeerHandoffs.contains(where: { $0.consultationID == consultationID }) { return false }
+            guard let callerThread, let hostRunID else { return true }
+            let peerThreadID = continuationHandoff(
+                consultationID: consultationID, callerThread: callerThread,
+                hostRunID: hostRunID, peerBotID: botID
+            )?.peerThreadID ?? handoffs.values.first {
+                $0.consultationID == consultationID && $0.peerBotID == botID
+                    && $0.hostThreadID == callerThread
+            }?.peerThreadID
+            guard let peerThreadID else { return true }
+            return coordinator.activeRunId(threadId: peerThreadID) == nil
+                && !coordinator.hasPendingProviderStart(threadId: peerThreadID)
+        }
+        guard (try? botStore.executionDestination(botID: botID))?.target == .vm else { return true }
+        return !peerIsBusy(botID)
+    }
+
     /// Private peer threads stay outside the workspace rail; their durable
     /// parent chain still owns the inherited working directory.
     func inheritedWorkspaceScope(thread: AgentThread, runID: AgentRunID?) throws -> AgentThread? {
@@ -1243,7 +1272,8 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
         callerRun: AgentRunID,
         peerBotID: BotID,
         prompt: String,
-        wait: Bool = true
+        wait: Bool = true,
+        consultationID: UUID? = nil
     ) throws {
         refreshStorageProjection()
         var root = callerRun
@@ -1298,8 +1328,12 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
         guard active.count < 8, active.filter({ $0.hostRunID.map(descendants.contains) == true }).count < 4 else {
             throw JSONRPCError(code: -32054, message: "Bot execution capacity is full. Observe an existing activity before submitting more work.")
         }
-        guard !peerIsBusy(peerBotID) else {
-            throw JSONRPCError(code: -32051, message: "This Bot is still executing a consultation. Wait for its terminal state before reusing its resources.")
+        guard peerAcceptsConsultation(peerBotID, consultationID: consultationID,
+            callerThread: callerThread, hostRunID: callerRun) else {
+            let message = consultationID == nil
+                ? "This Bot's VM is still executing another consultation. Wait for its terminal state before reusing it."
+                : "This consultation is still running. Wait for its terminal state before reusing its resources."
+            throw JSONRPCError(code: -32051, message: message)
         }
         if let caller = try threadRepo.get(id: callerThread),
            let scope = try inheritedWorkspaceScope(thread: caller, runID: callerRun) {
@@ -1725,7 +1759,7 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
         refreshStorageProjection()
         do {
             try validateAdmission(callerThread: originThread.id, callerRun: hostRunID, peerBotID: peer.id,
-                                  prompt: prompt, wait: wait)
+                                  prompt: prompt, wait: wait, consultationID: consultationID)
         } catch let error as JSONRPCError {
             throw JSONRPCError(code: error.code, message: error.message,
                 data: .object(["admission": .string("rejected")]))

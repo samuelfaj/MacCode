@@ -4324,7 +4324,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                     "context_actions": binding.map { .array($0.actions.map(\.rawValue).sorted().map(JSONValue.string)) } ?? .null,
                     "context_available": .bool(unavailableReason == nil),
                     "unavailable_reason": unavailableReason.map(JSONValue.string) ?? .null,
-                    "busy": .bool(ctx.botPeerHandoffAuthority.peerIsBusy(bot.id)),
+                    "busy": .bool(!ctx.botPeerHandoffAuthority.peerAcceptsConsultation(
+                        bot.id, consultationID: nil, callerThread: callerThread, hostRunID: callerRun)),
                     "async_available": .bool(unavailableReason == nil && !inheritsWorkspace),
                     "execution_readiness": .string("validated_at_dispatch"),
                     "route": .string("inherits_current_caller"),
