@@ -8435,6 +8435,8 @@ final class BotsWindowTests: XCTestCase {
             reasoningEffort: .medium,
             distillMainEffortSelection: nil
         )
+        var threadsAtDispatch: [AgentThread] = []
+        vm.beforeBotRunDispatchForTesting = { _ in threadsAtDispatch = (try? context.threadRepo.list()) ?? [] }
         vm.composerText = "Fill the tech debts"
         XCTAssertTrue(vm.send())
         let started = await waitUntil(timeout: 8) { !runner.requests.isEmpty }
@@ -8443,6 +8445,15 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertEqual(request.model, "deepseek-v4.1-flash-eco")
         XCTAssertEqual(request.distillMainEffortSelection?.effort, .high, "Main effort must be one the model offers")
         XCTAssertEqual(request.reasoningEffort, .high)
+        // The thread is written before dispatch; a send that fails before the router writes it must not leave Medium stored.
+        let dispatchedThread = try XCTUnwrap(threadsAtDispatch.first { $0.provider == .distill })
+        XCTAssertEqual(dispatchedThread.reasoningEffort, .high)
+        XCTAssertEqual(dispatchedThread.modelSelection.distillMainEffortSelection?.effort, .high)
+        // The thread must store the effort the run sends, or its chip and the locked-Bot send keep the effort the model refuses.
+        let threadID = try XCTUnwrap(vm.selectedConversation?.linkedAgentThreadID)
+        let thread = try XCTUnwrap(context.threadRepo.get(id: threadID))
+        XCTAssertEqual(thread.reasoningEffort, .high)
+        XCTAssertEqual(thread.modelSelection.distillMainEffortSelection?.effort, .high)
         runner.finish(runID: request.runId, status: .completed, reply: "ok")
     }
 

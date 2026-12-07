@@ -12981,7 +12981,7 @@ public final class BotsViewModel: ObservableObject {
             recordNeedsAttention(bot: bot, conversation: conversation)
             return nil
         }
-        var routing = routingOverride ?? frozenDeskRouting(for: conversation)
+        var routing = fittingDistillRunEffort(routingOverride ?? frozenDeskRouting(for: conversation))
         // Titio acts through host catalog mutations, which require fullAccess.
         let destination = try conversation.linkedAgentThreadID.flatMap { try botStore.threadExecutionDestination($0) }
             ?? routing.executionDestination ?? botStore.executionDestination(botID: bot.id)
@@ -13150,7 +13150,7 @@ public final class BotsViewModel: ObservableObject {
         guard !Task.isCancelled, (deskStopEpoch[bot.id] ?? 0) == expectedEpoch else {
             return nil
         }
-        let routing = fittingDistillRunEffort(prepared.routing)
+        let routing = prepared.routing
         let model = routing.resolvedModel(defaultModel: runDefaultModel(for:))
         let effort = routing.reasoningEffort
         lastDeskRunProviderForTesting = routing.provider
