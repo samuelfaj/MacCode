@@ -110,6 +110,59 @@ final class AgentSurfaceThreadBindingTests: XCTestCase {
             "A binding to a non-existent thread must not fall back to threads.first.")
     }
 
+    // MARK: Deferred restore vs. user selection (latest-wins)
+
+    func test_deferredRestore_doesNotOverrideThreadPickedDuringRailLoad() throws {
+        // WHY: a restored tab opens its thread only after the async rail read. If the
+        // user picked another thread in that window, the late restore must not switch
+        // the pane back or persist the stale thread as the tab's binding.
+        let h = try makeHarness()
+        let restored = try seedThread(h, title: "Restored")
+        let picked = try seedThread(h, title: "Picked")
+        let vm = h.vmFactory(nil)
+        var observed: [AgentThreadID?] = []
+        vm.onSelectedThreadChanged = { observed.append($0) }
+
+        vm.selectThread(picked.id)
+        // Generation 0 is the value captured before any selection on a fresh view model.
+        vm.applyDeferredRestoredSelection(restored.id, selectionGeneration: 0)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertEqual(vm.selectedThreadId, picked.id,
+            "A late restore must not replace the thread the user picked during the rail read.")
+        XCTAssertEqual(observed, [picked.id],
+            "The stale restored thread must not be persisted as the tab's binding.")
+    }
+
+    func test_deferredRestore_doesNotOverrideThreadCreatedDuringRailLoad() throws {
+        // WHY: '+' creates and selects a thread without waiting for the rail read, so
+        // the same late restore would silently swap the new chat for the old one.
+        let h = try makeHarness()
+        let restored = try seedThread(h, title: "Restored")
+        let vm = h.vmFactory(nil)
+
+        vm.createThread(title: "New thread")
+        let created = vm.selectedThreadId
+        vm.applyDeferredRestoredSelection(restored.id, selectionGeneration: 0)
+
+        XCTAssertNotNil(created)
+        XCTAssertEqual(vm.selectedThreadId, created,
+            "A late restore must not replace the thread the user created during the rail read.")
+    }
+
+    func test_deferredRestore_selectsRestoredThreadWhenUserMadeNoSelection() throws {
+        // WHY: the guard must not break the normal restore. A tab with no user action
+        // in the rail-load window must still open the thread it was bound to.
+        let h = try makeHarness()
+        let restored = try seedThread(h, title: "Restored")
+        let vm = h.vmFactory(nil)
+
+        vm.applyDeferredRestoredSelection(restored.id, selectionGeneration: 0)
+
+        XCTAssertEqual(vm.selectedThreadId, restored.id,
+            "A restored tab with no user selection must open its bound thread.")
+    }
+
     // MARK: Persistence callback
 
     func test_selectThread_firesBindingCallback() throws {

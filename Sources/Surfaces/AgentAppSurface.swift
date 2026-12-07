@@ -1243,24 +1243,36 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             // A restored tab opens its thread only after the rail read: until
             // then that thread's page is unread, not empty.
             if pendingInitialThreadId != nil { messagePageLoadState = .pending }
+            let selectionGenerationAtRestore = selectThreadOpenGeneration
             Task { @MainActor [weak self] in
                 guard let self, !self.isDisposed else { return }
                 let snapshot = await self.loadRailSnapshotOffMainActor()
                 self.applyRailSnapshot(snapshot)
                 self.applyNewThreadDefaultsFromRailIfNeeded()
-                if let pendingInitialThreadId,
-                   self.threads.contains(where: { $0.id == pendingInitialThreadId }) {
-                    self.selectThread(pendingInitialThreadId)
-                } else {
-                    self.publishInterestedThreadId(self.selectedThreadId)
-                }
-                // The restored thread did not open, so nothing is being read.
-                // A thread the user opened meanwhile owns its own page state.
-                if self.selectedThreadId == nil { self.messagePageLoadState = .idle }
+                self.applyDeferredRestoredSelection(
+                    pendingInitialThreadId,
+                    selectionGeneration: selectionGenerationAtRestore
+                )
             }
         }
         loadGitBranch()
         AgentWorkspaceRailReloadCoordinator.shared.register(self)
+    }
+
+    /// Applies the restored thread chosen at init once the rail read lands.
+    func applyDeferredRestoredSelection(_ pendingInitialThreadId: AgentThreadID?, selectionGeneration: UInt64) {
+        // Latest-wins: a thread selected after the restore was scheduled (rail pick or '+')
+        // is newer than this restore and must not be replaced or persisted over.
+        if let pendingInitialThreadId,
+           selectThreadOpenGeneration == selectionGeneration,
+           threads.contains(where: { $0.id == pendingInitialThreadId }) {
+            selectThread(pendingInitialThreadId)
+        } else {
+            publishInterestedThreadId(selectedThreadId)
+        }
+        // The restored thread did not open, so nothing is being read.
+        // A thread the user opened meanwhile owns its own page state.
+        if selectedThreadId == nil { messagePageLoadState = .idle }
     }
 
     private func applyNewThreadDefaultsFromRailIfNeeded() {
