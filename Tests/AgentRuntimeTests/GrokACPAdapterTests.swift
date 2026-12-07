@@ -360,16 +360,15 @@ final class GrokACPAdapterTests: ProviderProcessTestCase {
             threadId: threadId,
             providerThreadId: "old-session"
         )) { _ in }
-        try await adapter.recoverSession(makeRequest(
-            threadId: threadId,
-            providerThreadId: "replacement-session"
-        )) { _ in }
+        // A recovery that finds a live session now yields instead of replacing
+        // it, so the replacement is a normal open. session/new reports "session-fixed".
+        _ = try await adapter.startSession(makeRequest(threadId: threadId)) { _ in }
 
         XCTAssertEqual(peer.launchCount, 2)
         XCTAssertTrue(adapter.hasSession(threadId: threadId))
         XCTAssertEqual(
             adapter.listSessions().first { $0.threadId == threadId }?.providerThreadId,
-            "replacement-session"
+            "session-fixed"
         )
         adapter.stopAll()
     }
@@ -406,6 +405,42 @@ final class GrokACPAdapterTests: ProviderProcessTestCase {
         )) { _ in }
         XCTAssertTrue(adapter.hasSession(threadId: threadId))
         XCTAssertEqual(peer.launchCount, 2)
+        adapter.stopAll()
+    }
+
+    func test_recoverySupersededByLiveSendSessionKeepsSendTurn() async throws {
+        // WHY: a recovery loads the provider session for seconds before it
+        // commits. A send that commits its own live session in that window must
+        // keep its turn; replacing the session stops its process and fails the
+        // user's in-flight turn with a transport error.
+        let peer = try FakeGrokACPPeer(mode: .heldFirstLoad)
+        defer { peer.remove() }
+        defer { _ = FileManager.default.createFile(atPath: peer.loadGatePath, contents: nil) }
+        let adapter = GrokACPAdapter(binaryNameOverride: peer.path)
+        let threadId = AgentThreadID()
+        let recovery = Task {
+            try await adapter.recoverSession(makeRequest(threadId: threadId, providerThreadId: "saved-session")) { _ in }
+        }
+        let heldDeadline = Date().addingTimeInterval(10)
+        while !FileManager.default.fileExists(atPath: peer.loadHeldPath) {
+            guard Date() < heldDeadline else { throw GrokACPTestWaitError.timedOut("held session/load launches=\(peer.launchCount)") }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let send = GrokACPEventBox()
+        _ = try await adapter.sendTurn(makeRequest(threadId: threadId, providerThreadId: "saved-session")) { send.append($0) }
+        let pending = try await send.waitForRequest(timeout: 3)
+
+        _ = FileManager.default.createFile(atPath: peer.loadGatePath, contents: nil)
+        do {
+            try await recovery.value
+            XCTFail("a recovery that finds a live session must yield, not replace it")
+        } catch {
+            XCTAssertTrue(error is DistillRecoverySuperseded, "\(error)")
+        }
+        try await adapter.respondToRequest(threadId: threadId, requestId: pending.id, response: .approve)
+        let finished = try await send.waitFinished(timeout: 3)
+        XCTAssertEqual(finished.status, .completed, "a superseded recovery must not fail the send's turn")
         adapter.stopAll()
     }
 
@@ -504,6 +539,9 @@ final class GrokACPAdapterTests: ProviderProcessTestCase {
         }
         await fulfillment(of: [entered], timeout: 3)
 
+        // A recovery that finds a live session yields, so the old session is
+        // stopped first. stopSession invalidates the same permits a commit did.
+        try adapter.stopSession(threadId: threadId)
         try await adapter.recoverSession(makeRequest(
             threadId: threadId,
             providerThreadId: "replacement-session"
@@ -546,6 +584,9 @@ final class GrokACPAdapterTests: ProviderProcessTestCase {
         }
         await entered.wait()
 
+        // A recovery that finds a live session yields, so the old session is
+        // stopped first. stopSession invalidates the same permits a commit did.
+        try adapter.stopSession(threadId: threadId)
         try await adapter.recoverSession(makeRequest(
             threadId: threadId,
             providerThreadId: "replacement-session"
@@ -1356,6 +1397,9 @@ private final class FakeGrokACPPeer {
         /// Streams `burstChunkCount` one-character chunks, then never resolves
         /// session/prompt — a long stream under the default inactivity bound.
         case burstThenHang
+        /// The first launch holds session/load until the load gate file exists,
+        /// then requests permission for the loaded session id. Later launches never hold.
+        case heldFirstLoad
     }
     static let burstChunkCount = 2_000
     let root: URL
@@ -1364,6 +1408,8 @@ private final class FakeGrokACPPeer {
     let promptCountPath: String
     let sessionIdPath: String
     let backgroundChildPIDPath: String
+    let loadHeldPath: String
+    let loadGatePath: String
 
     var launchCount: Int {
         ((try? String(contentsOfFile: launchCountPath, encoding: .utf8)) ?? "").count
@@ -1384,6 +1430,8 @@ private final class FakeGrokACPPeer {
         promptCountPath = root.appendingPathComponent("prompt-count").path
         sessionIdPath = root.appendingPathComponent("session-id").path
         backgroundChildPIDPath = root.appendingPathComponent("background-child-pid").path
+        loadHeldPath = root.appendingPathComponent("load-held").path
+        loadGatePath = root.appendingPathComponent("load-gate").path
         let body = #"""
         #!/bin/sh
         mode="MODE"
@@ -1414,6 +1462,10 @@ private final class FakeGrokACPPeer {
               loaded_session=$(printf '%s' "$line" | sed -E 's/.*"sessionId":"([^"]+)".*/\1/')
               session_id="$loaded_session"
               printf '%s' "$session_id" > "SESSION_ID_PATH"
+              if [ "$mode" = heldFirstLoad ] && [ "$(cat "COUNT_PATH")" = x ]; then
+                printf held > "LOAD_HELD_PATH"
+                while [ ! -f "LOAD_GATE_PATH" ]; do sleep 0.01; done
+              fi
               if [ "$mode" = invalidResume ]; then
                 printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"session not found: invalid resume"}}\n' "$id"
                 continue
@@ -1522,6 +1574,12 @@ private final class FakeGrokACPPeer {
                 printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
                 continue
               fi
+              if [ "$mode" = heldFirstLoad ]; then
+                printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"tool_call","toolCallId":"tool-1","title":"run_terminal_command","rawInput":{"command":"echo hi"}}}}\n' "$session_id"
+                printf '{"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"%s","toolCall":{"toolCallId":"tool-1","title":"Run command","rawInput":{"command":"echo hi"}},"options":[{"optionId":"allow-once","name":"Yes","kind":"allow_once"},{"optionId":"reject-once","name":"No","kind":"reject_once"}]}}\n' "$session_id"
+                prompt_id="$id"
+                continue
+              fi
               printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-fixed","update":{"sessionUpdate":"tool_call","toolCallId":"tool-1","title":"run_terminal_command","rawInput":{"command":"echo hi"}}}}\n'
               printf '{"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"session-fixed","toolCall":{"toolCallId":"tool-1","title":"Run command","rawInput":{"command":"echo hi"}},"options":[{"optionId":"allow-once","name":"Yes","kind":"allow_once"},{"optionId":"reject-once","name":"No","kind":"reject_once"}]}}\n'
               prompt_id="$id"
@@ -1540,6 +1598,8 @@ private final class FakeGrokACPPeer {
             .replacingOccurrences(of: "COUNT_PATH", with: launchCountPath)
             .replacingOccurrences(of: "SESSION_ID_PATH", with: sessionIdPath)
             .replacingOccurrences(of: "BACKGROUND_CHILD_PID_PATH", with: backgroundChildPIDPath)
+            .replacingOccurrences(of: "LOAD_HELD_PATH", with: loadHeldPath)
+            .replacingOccurrences(of: "LOAD_GATE_PATH", with: loadGatePath)
         try body.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         path = script.path
