@@ -216,49 +216,18 @@ struct RPC {
         data.append(0x0A)
         let writeResult = RC2CLIWriteLoop.writeAll(fd: fd, data: data)
         if !writeResult.success {
+            // The server may have refused the line and closed mid-write. Its
+            // refusal is definitive; anything else stays an ambiguous write failure.
+            if let refusal = RC2CLIReply.refusal(fd: fd, receiveTimeoutMS: receiveTimeoutMS) {
+                return refusal
+            }
             return ["error": [
                 "code": -1,
                 "message": "write failed",
                 "_mutation_delivery": "ambiguous"
             ]]
         }
-        // read until newline
-        var buf = Data()
-        var tmp = [UInt8](repeating: 0, count: 4096)
-        while true {
-            let n = read(fd, &tmp, tmp.count)
-            if n == 0 {
-                return ["error": [
-                    "code": -1,
-                    "message": RC2CLIDiagnostics.responseClosedBeforeReply(),
-                    "_mutation_delivery": "ambiguous"
-                ]]
-            }
-            if n < 0 {
-                if (errno == EAGAIN || errno == EWOULDBLOCK), let receiveTimeoutMS {
-                    return ["error": [
-                        "code": -1,
-                        "message": RC2CLIDiagnostics.responseTimedOut(afterMilliseconds: receiveTimeoutMS),
-                        "_mutation_delivery": "ambiguous"
-                    ]]
-                }
-                return ["error": [
-                    "code": -1,
-                    "message": "read failed: \(String(cString: strerror(errno)))",
-                    "_mutation_delivery": "ambiguous"
-                ]]
-            }
-            buf.append(tmp, count: n)
-            if buf.last == 0x0A { break }
-        }
-        guard let any = try? JSONSerialization.jsonObject(with: buf) as? [String: Any] else {
-            return ["error": [
-                "code": -1,
-                "message": "decode failed: \(String(data: buf, encoding: .utf8) ?? "")",
-                "_mutation_delivery": "ambiguous"
-            ]]
-        }
-        return any
+        return RC2CLIReply.read(fd: fd, receiveTimeoutMS: receiveTimeoutMS)
     }
 }
 
