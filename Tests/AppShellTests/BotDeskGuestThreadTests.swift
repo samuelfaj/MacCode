@@ -402,6 +402,73 @@ final class BotDeskGuestThreadTests: XCTestCase {
         await finishAll(f)
     }
 
+    func test_aSecondDeskSideChatClosesTheFirstSideThread() async throws {
+        // WHY: a second /side or header tap in a Bot desk put the new side chat
+        // over the open one without closing it. The first side run then kept going
+        // with no pane, Stop control or close path, and its ephemeral thread stayed
+        // until the next launch. Only one side chat may be live at a time.
+        let f = try makeFixture()
+        let bot = try makeBot(f, docker: false)
+        _ = try await firstSend(f, bot: bot, provider: .distill)
+        await finishAll(f)
+        f.ctx.coordinator.replaceProviderAdapter(
+            .distill, adapter: ForkingDeskAdapter(inner: OneShotProviderAdapter(runner: f.distill))
+        )
+        let conversationID = try XCTUnwrap(f.vm.selectedConversation?.id)
+        XCTAssertTrue(f.vm.createDeskThread())
+        f.vm.selectDeskThread(conversationID)
+        let agent = try XCTUnwrap(f.vm.deskAgentVM)
+
+        agent.onRequestSideChat?("")
+        let opened = await waitUntil { f.vm.deskSideAgentVM != nil }
+        XCTAssertTrue(opened, agent.statusMessage)
+        let firstID = try XCTUnwrap(f.vm.deskSideAgentVM?.selectedThreadId)
+
+        agent.onRequestSideChat?("")
+        let replaced = await waitUntil {
+            f.vm.deskSideAgentVM?.selectedThreadId.map { $0 != firstID } == true
+        }
+        XCTAssertTrue(replaced, agent.statusMessage)
+        let secondID = try XCTUnwrap(f.vm.deskSideAgentVM?.selectedThreadId)
+        let firstClosed = await waitUntil { (try? f.ctx.threadRepo.get(id: firstID)) == nil }
+        XCTAssertTrue(firstClosed, "the replaced side thread must be deleted, not left running")
+        XCTAssertNotNil(try f.ctx.threadRepo.get(id: secondID), "the shown side chat must keep its thread")
+        await finishAll(f)
+    }
+
+    func test_aDeskSideChatForkThatFinishesAfterTheDeskMovedOnIsNotShown() async throws {
+        // WHY: the side fork is async. When the user switched conversation (or left
+        // the Desk) while it was in flight, the late result opened a side pane beside
+        // the new conversation, while its sends still went to the old Bot
+        // conversation. The forked thread must be closed, and no pane shown.
+        let f = try makeFixture()
+        let bot = try makeBot(f, docker: false)
+        _ = try await firstSend(f, bot: bot, provider: .distill)
+        await finishAll(f)
+        let adapter = ForkingDeskAdapter(inner: OneShotProviderAdapter(runner: f.distill))
+        f.ctx.coordinator.replaceProviderAdapter(.distill, adapter: adapter)
+        let conversationID = try XCTUnwrap(f.vm.selectedConversation?.id)
+        XCTAssertTrue(f.vm.createDeskThread())
+        f.vm.selectDeskThread(conversationID)
+        let agent = try XCTUnwrap(f.vm.deskAgentVM)
+
+        adapter.holdForks()
+        agent.onRequestSideChat?("")
+        let inFlight = await waitUntil { adapter.heldForkCount == 1 }
+        XCTAssertTrue(inFlight, agent.statusMessage)
+        let child = try XCTUnwrap(adapter.forkedChildIDs.first)
+
+        XCTAssertTrue(f.vm.createDeskThread())
+        XCTAssertNotEqual(f.vm.selectedConversation?.id, conversationID)
+        adapter.releaseForks()
+        let returned = await waitUntil { adapter.returnedForkCount == 1 }
+        XCTAssertTrue(returned, agent.statusMessage)
+        let closed = await waitUntil { (try? f.ctx.threadRepo.get(id: child)) == nil }
+        XCTAssertTrue(closed, "the late side thread must be closed")
+        XCTAssertNil(f.vm.deskSideAgentVM, "a side pane must not open beside another conversation")
+        await finishAll(f)
+    }
+
     func test_deskGateAsksDockerInsteadOfTrustingACachedRunningDesktop() async throws {
         // WHY (D11): the cached "desktop running" flag only knows the app's own
         // launches and stops. A container stopped outside the app (`docker stop`,
@@ -861,10 +928,32 @@ final class BotDeskGuestThreadTests: XCTestCase {
 /// `OneShotProviderAdapter` itself reports forks as unsupported.
 private final class ForkingDeskAdapter: AgentProviderAdapter, @unchecked Sendable {
     private let inner: AgentProviderAdapter
+    private let lock = NSLock()
+    private var holdingForks = false
+    private var heldForks: [CheckedContinuation<Void, Never>] = []
+    private var forkChildren: [AgentThreadID] = []
+    private var returnedForks = 0
 
     init(inner: AgentProviderAdapter) {
         self.inner = inner
     }
+
+    /// Forks called while held wait until `releaseForks()`; `heldForkCount` counts them.
+    func holdForks() { lock.withLock { holdingForks = true } }
+
+    func releaseForks() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            holdingForks = false
+            defer { heldForks = [] }
+            return heldForks
+        }
+        waiting.forEach { $0.resume() }
+    }
+
+    var heldForkCount: Int { lock.withLock { heldForks.count } }
+    var forkedChildIDs: [AgentThreadID] { lock.withLock { forkChildren } }
+    /// Forks whose provider call has returned to the coordinator.
+    var returnedForkCount: Int { lock.withLock { returnedForks } }
 
     var provider: AgentProvider { inner.provider }
     var forkSafety: AgentProviderForkSafety { .keyedIdempotent(compensationSupported: true) }
@@ -939,7 +1028,17 @@ private final class ForkingDeskAdapter: AgentProviderAdapter, @unchecked Sendabl
         "fork-\(threadId.value.uuidString.lowercased())"
     }
     func forkThread(_ request: AgentProviderForkRequest) async throws -> String {
-        "fork-\(request.childThreadId.value.uuidString.lowercased())"
+        lock.withLock { forkChildren.append(request.childThreadId) }
+        await withCheckedContinuation { continuation in
+            let hold = lock.withLock { () -> Bool in
+                guard holdingForks else { return false }
+                heldForks.append(continuation)
+                return true
+            }
+            if !hold { continuation.resume() }
+        }
+        lock.withLock { returnedForks += 1 }
+        return "fork-\(request.childThreadId.value.uuidString.lowercased())"
     }
     func compensateFork(_ request: AgentProviderForkRequest, providerChildThreadId: String) async throws {}
     func btw(threadId: AgentThreadID, question: String) async throws -> String {
