@@ -6272,6 +6272,13 @@ final class AgentAppViewModelTests: XCTestCase {
             "only an unopened tab is released to idle"
         )
         XCTAssertLessThan(open.lowerBound, release.lowerBound)
+        // Latest-wins: the generation is captured before the rail read starts, and the
+        // restore opens only while no newer selection has bumped it.
+        let capture = try XCTUnwrap(restore.range(of: "let selectionGenerationAtRestore = selectThreadOpenGeneration"))
+        let task = try XCTUnwrap(restore.range(of: "Task { @MainActor"))
+        XCTAssertLessThan(capture.lowerBound, task.lowerBound, "the generation must be read before the rail read")
+        XCTAssertNotNil(deferred.range(of: "selectThreadOpenGeneration == selectionGeneration"),
+                        "a thread picked during the rail read must not be replaced by the restore")
     }
 
     func test_emptyConversationKeepsSideChatAndEmbeddingCopy_becauseTwoChangesMeetInThisView() throws {
