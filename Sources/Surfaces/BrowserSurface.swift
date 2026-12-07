@@ -785,10 +785,12 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
         return navigate(to: u)
     }
 
-    /// Maps raw address-bar input to a URL. Scheme-less input that looks like
-    /// a host (has a dot, no spaces) is treated as `https://…`; anything else
-    /// (e.g. "weather tomorrow") becomes a search query against the default
-    /// engine — matching Safari/Chrome omnibox behavior.
+    /// Maps raw address-bar input to a URL. Scheme-less loopback input
+    /// (`localhost:3000`, `127.0.0.1:8080`) is treated as `http://…`. Other
+    /// scheme-less input that looks like a host (has a dot, no spaces) is
+    /// treated as `https://…`; anything else (e.g. "weather tomorrow") becomes
+    /// a search query against the default engine — matching Safari/Chrome
+    /// omnibox behavior.
     static func resolveURL(from input: String) -> URL? {
         let s = input.trimmingCharacters(in: .whitespaces)
         if s.isEmpty { return nil }
@@ -796,12 +798,29 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
         // Bare schemes with no authority (e.g. about:blank) are valid URLs and
         // must pass through rather than becoming a search query.
         if s.lowercased().hasPrefix("about:"), let u = URL(string: s) { return u }
+        // Dev servers are plain http. "localhost:3000" has no dot, so the host
+        // check below would send it to search; "127.0.0.1" would get https.
+        let authority = s.prefix { !"/?#".contains($0) }
+        if !s.contains(" "), !authority.hasSuffix(":"),
+           let c = URLComponents(string: "http://" + s), let host = c.host?.lowercased(),
+           isLoopbackHost(host), let u = c.url {
+            return u
+        }
         let looksLikeHost = !s.contains(" ") && s.contains(".")
         if looksLikeHost, let u = URL(string: "https://" + s) {
             return u
         }
         let q = s.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? s
         return URL(string: "https://www.google.com/search?q=\(q)")
+    }
+
+    /// Lowercased host from `URLComponents` (IPv6 keeps its brackets).
+    static func isLoopbackHost(_ host: String) -> Bool {
+        if host == "localhost" || host.hasSuffix(".localhost") || host == "0.0.0.0" || host == "[::1]" {
+            return true
+        }
+        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
+        return octets.count == 4 && octets[0] == "127" && octets.allSatisfy { UInt8($0) != nil }
     }
 
     // A navigate deferred while hidden is the tab's URL until it loads; readers must agree with the push.
