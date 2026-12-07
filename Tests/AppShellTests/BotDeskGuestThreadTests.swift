@@ -362,6 +362,46 @@ final class BotDeskGuestThreadTests: XCTestCase {
         XCTAssertEqual(f.vm.deskAgentVM?.selectedThreadId, thread.id)
     }
 
+    func test_aDeskSideChatSendReachesTheProvider_andIsNotRecordedInTheBotConversation() async throws {
+        // WHY: a side chat send in a Bot desk failed with "The calling conversation
+        // does not belong to this Bot." because the memory gate was asked about the
+        // side thread, which has no Bot conversation row. The send must reach the
+        // provider and must not record into the parent Bot conversation's thread.
+        let f = try makeFixture()
+        let bot = try makeBot(f, docker: false)
+        let thread = try await firstSend(f, bot: bot, provider: .distill)
+        await finishAll(f)
+        // finishAll restores the plain one-shot adapter, which cannot fork; the
+        // forking wrapper must be installed after it for /side to open.
+        f.ctx.coordinator.replaceProviderAdapter(
+            .distill, adapter: ForkingDeskAdapter(inner: OneShotProviderAdapter(runner: f.distill))
+        )
+        let conversationID = try XCTUnwrap(f.vm.selectedConversation?.id)
+        XCTAssertTrue(f.vm.createDeskThread())
+        f.vm.selectDeskThread(conversationID)
+        let agent = try XCTUnwrap(f.vm.deskAgentVM)
+        XCTAssertEqual(agent.selectedThreadId, thread.id)
+        let parentMessagesBefore = try f.ctx.messageRepo.listRecent(threadId: thread.id, limit: 50).count
+
+        agent.onRequestSideChat?("")
+        let opened = await waitUntil { f.vm.deskSideAgentVM != nil }
+        XCTAssertTrue(opened, agent.statusMessage)
+        let side = try XCTUnwrap(f.vm.deskSideAgentVM)
+        side.providerSnapshots = f.snapshots
+        side.providerLaunchConfig = { _, _ in ("/usr/bin/true", [:]) }
+
+        side.prompt = "side hello"
+        await side.send()
+        let reached = await waitUntil { f.distill.requests.contains { $0.prompt.contains("side hello") } }
+        XCTAssertTrue(reached, side.statusMessage)
+        XCTAssertFalse(side.statusMessage.contains("does not belong"), side.statusMessage)
+        XCTAssertFalse(side.statusMessage.contains("Failed to start"), side.statusMessage)
+        let parentMessages = try f.ctx.messageRepo.listRecent(threadId: thread.id, limit: 50)
+        XCTAssertEqual(parentMessages.count, parentMessagesBefore, "a side chat send must not record into the Bot conversation")
+        XCTAssertFalse(parentMessages.contains { $0.content.contains("side hello") })
+        await finishAll(f)
+    }
+
     func test_deskGateAsksDockerInsteadOfTrustingACachedRunningDesktop() async throws {
         // WHY (D11): the cached "desktop running" flag only knows the app's own
         // launches and stops. A container stopped outside the app (`docker stop`,
@@ -814,5 +854,106 @@ final class BotDeskGuestThreadTests: XCTestCase {
             .appendingPathComponent("Downloads/approved.txt")
         XCTAssertEqual(paths, ["/home/remotecode/Downloads/approved.txt"])
         XCTAssertEqual(try Data(contentsOf: copied), Data("approved contents".utf8))
+    }
+}
+
+/// One-shot fake runner plus the durable fork contract the /side path requires;
+/// `OneShotProviderAdapter` itself reports forks as unsupported.
+private final class ForkingDeskAdapter: AgentProviderAdapter, @unchecked Sendable {
+    private let inner: AgentProviderAdapter
+
+    init(inner: AgentProviderAdapter) {
+        self.inner = inner
+    }
+
+    var provider: AgentProvider { inner.provider }
+    var forkSafety: AgentProviderForkSafety { .keyedIdempotent(compensationSupported: true) }
+
+    func forkSafety(threadId: AgentThreadID) -> AgentProviderForkSafety {
+        .keyedIdempotent(compensationSupported: true)
+    }
+
+    func listModels() async -> [AgentModelDescriptor] { await inner.listModels() }
+
+    func startSession(
+        _ request: AgentRunRequest,
+        onEvent: @escaping @Sendable (AgentRunEvent) -> Void
+    ) async throws -> AgentRunHandle {
+        try await inner.startSession(request, onEvent: onEvent)
+    }
+
+    func sendTurn(
+        _ request: AgentRunRequest,
+        onEvent: @escaping @Sendable (AgentRunEvent) -> Void
+    ) async throws -> AgentRunHandle {
+        try await inner.sendTurn(request, onEvent: onEvent)
+    }
+
+    func interruptTurn(threadId: AgentThreadID) throws {
+        try inner.interruptTurn(threadId: threadId)
+    }
+
+    func interruptTurn(threadId: AgentThreadID, ifCurrent runId: AgentRunID) -> Bool {
+        inner.interruptTurn(threadId: threadId, ifCurrent: runId)
+    }
+
+    func respondToRequest(
+        threadId: AgentThreadID,
+        requestId: String,
+        response: AgentProviderRequestResponse
+    ) async throws {
+        try await inner.respondToRequest(threadId: threadId, requestId: requestId, response: response)
+    }
+
+    func respondToUserInput(threadId: AgentThreadID, requestId: String, text: String) throws {
+        try inner.respondToUserInput(threadId: threadId, requestId: requestId, text: text)
+    }
+
+    func respondToUserInput(threadId: AgentThreadID, requestId: String, verbatimText: String, outboundText: String) throws {
+        try inner.respondToUserInput(
+            threadId: threadId, requestId: requestId, verbatimText: verbatimText, outboundText: outboundText
+        )
+    }
+
+    func cancelUserInput(threadId: AgentThreadID, requestId: String) throws {
+        try inner.cancelUserInput(threadId: threadId, requestId: requestId)
+    }
+
+    func stopSession(threadId: AgentThreadID) throws {
+        try inner.stopSession(threadId: threadId)
+    }
+
+    func recoverSession(
+        _ request: AgentRunRequest,
+        onEvent: @escaping @Sendable (AgentRunEvent) -> Void
+    ) async throws {
+        try await inner.recoverSession(request, onEvent: onEvent)
+    }
+
+    func listSessions() -> [AgentProviderSessionSummary] { inner.listSessions() }
+    func hasSession(threadId: AgentThreadID) -> Bool { inner.hasSession(threadId: threadId) }
+    func readThread(threadId: AgentThreadID) async throws -> [AssistantEvent] {
+        try await inner.readThread(threadId: threadId)
+    }
+    func forkThread(threadId: AgentThreadID) async throws -> String {
+        "fork-\(threadId.value.uuidString.lowercased())"
+    }
+    func forkThread(_ request: AgentProviderForkRequest) async throws -> String {
+        "fork-\(request.childThreadId.value.uuidString.lowercased())"
+    }
+    func compensateFork(_ request: AgentProviderForkRequest, providerChildThreadId: String) async throws {}
+    func btw(threadId: AgentThreadID, question: String) async throws -> String {
+        try await inner.btw(threadId: threadId, question: question)
+    }
+    func rollbackThread(threadId: AgentThreadID, toTurnId: String) async throws {
+        try await inner.rollbackThread(threadId: threadId, toTurnId: toTurnId)
+    }
+    func stopAll() { inner.stopAll() }
+    func stopAllForAppTermination() { inner.stopAllForAppTermination() }
+    func streamEvents(
+        threadId: AgentThreadID,
+        onEvent: @escaping @Sendable (AgentRunEvent) -> Void
+    ) throws {
+        try inner.streamEvents(threadId: threadId, onEvent: onEvent)
     }
 }

@@ -11900,7 +11900,7 @@ public final class BotsViewModel: ObservableObject {
                 }
             }
         }
-        // `/side` and the header button: ephemeral fork shown in a sheet over the Desk.
+        // `/side` and the header button: ephemeral fork shown in a split pane beside the Desk chat.
         vm.onRequestSideChat = { [weak self, weak vm, weak router] _ in
             guard let self, let vm, let router, let source = vm.selectedThreadId else { return }
             Task { @MainActor in
@@ -12250,7 +12250,10 @@ public final class BotsViewModel: ObservableObject {
         let conversation = conversations.first(where: { $0.id == conversationID })
             ?? ((try? botStore.conversation(id: conversationID)) ?? nil)
         let brain = destBrainInputs(for: bot, deskCache: deskBrainCache(for: bot))
-        let memoryAllowed = try botStore.globalMemoryUnavailableReason(botID: bot.id, threadID: threadID) == nil
+        // A side chat is a fork of the conversation's thread with no Bot conversation
+        // of its own; it reads memory as that conversation does.
+        let memoryThreadID = recordsToConversation ? threadID : pinnedConversation.linkedAgentThreadID ?? threadID
+        let memoryAllowed = try botStore.globalMemoryUnavailableReason(botID: bot.id, threadID: memoryThreadID) == nil
         let receipt = BotBrainCompiler.assemble(
             bot: bot,
             revision: revision,
@@ -15471,9 +15474,13 @@ public struct BotsRootView: View {
         .dsBar(edge: .bottom)
     }
 
-    private func deskSideChatSheet(_ side: AgentAppViewModel) -> some View {
+    private func deskSideChatPane(_ side: AgentAppViewModel) -> some View {
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: DS.Space.sm) {
+                Image(systemName: "rectangle.split.2x1")
+                    .font(DS.Font.caption)
+                    .foregroundColor(DS.Palette.textSecondary)
+                    .accessibilityHidden(true)
                 Text(L("Side chat"))
                     .font(DS.Font.bodyStrong)
                     .foregroundColor(DS.Palette.text)
@@ -15482,11 +15489,11 @@ public struct BotsRootView: View {
                     .accessibilityIdentifier("bots.desk.sideChat.close")
             }
             .padding(.horizontal, DS.Space.lg)
-            .frame(height: 44)
+            .frame(height: BotChatHeader.height)
             .dsBar(edge: .bottom)
             AgentAppView(vm: side, layout: AgentAppViewLayout(showsThreadRail: false, showsHeader: false))
         }
-        .frame(minWidth: 560, minHeight: 560)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("bots.desk.sideChat")
     }
 
@@ -15526,7 +15533,16 @@ public struct BotsRootView: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("bots.desk.timeline")
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if vm.isDeskSidePaneVisible {
+            if let side = vm.deskSideAgentVM {
+                Rectangle()
+                    .fill(DS.Palette.line)
+                    .frame(width: DS.Border.hairline)
+                deskSideChatPane(side)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+            // The side chat takes the inspector's place, as the Agent App's split does.
+            if vm.isDeskSidePaneVisible, vm.deskSideAgentVM == nil {
                 DSResizeDivider(axis: .vertical, help: L("Resize inspector")) { delta in
                     // Divider reports + when the pointer moves right. This
                     // pane is trailing, so pull the handle left to widen.
@@ -15540,15 +15556,8 @@ public struct BotsRootView: View {
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
-        .sheet(isPresented: Binding(
-            get: { vm.deskSideAgentVM != nil },
-            set: { if !$0 { vm.closeDeskSideChat() } }
-        )) {
-            if let side = vm.deskSideAgentVM {
-                deskSideChatSheet(side)
-            }
-        }
         .animation(reduceMotion ? nil : DS.Motion.standard, value: vm.isDeskSidePaneVisible)
+        .animation(reduceMotion ? nil : DS.Motion.standard, value: vm.deskSideAgentVM != nil)
         .animation(reduceMotion ? nil : DS.Motion.standard, value: vm.isDeskThreadRailVisible)
         .animation(nil, value: vm.selectedBotID)
         .animation(nil, value: vm.selectedConversation?.id)
