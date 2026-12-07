@@ -928,12 +928,13 @@ final class BotDeskGuestThreadTests: XCTestCase {
 
 /// One-shot fake runner plus the durable fork contract the /side path requires;
 /// `OneShotProviderAdapter` itself reports forks as unsupported.
-private final class ForkingDeskAdapter: AgentProviderAdapter, @unchecked Sendable {
+final class ForkingDeskAdapter: AgentProviderAdapter, @unchecked Sendable {
     private let inner: AgentProviderAdapter
     private let lock = NSLock()
     private var holdingForks = false
     private var heldForks: [CheckedContinuation<Void, Never>] = []
     private var forkChildren: [AgentThreadID] = []
+    private var compensations: [AgentThreadID] = []
     private var returnedForks = 0
 
     init(inner: AgentProviderAdapter) {
@@ -954,6 +955,8 @@ private final class ForkingDeskAdapter: AgentProviderAdapter, @unchecked Sendabl
 
     var heldForkCount: Int { lock.withLock { heldForks.count } }
     var forkedChildIDs: [AgentThreadID] { lock.withLock { forkChildren } }
+    /// Child threads whose provider fork was compensated (one entry per call).
+    var compensatedChildIDs: [AgentThreadID] { lock.withLock { compensations } }
     /// Forks whose provider call has returned to the coordinator.
     var returnedForkCount: Int { lock.withLock { returnedForks } }
 
@@ -1042,7 +1045,9 @@ private final class ForkingDeskAdapter: AgentProviderAdapter, @unchecked Sendabl
         lock.withLock { returnedForks += 1 }
         return "fork-\(request.childThreadId.value.uuidString.lowercased())"
     }
-    func compensateFork(_ request: AgentProviderForkRequest, providerChildThreadId: String) async throws {}
+    func compensateFork(_ request: AgentProviderForkRequest, providerChildThreadId: String) async throws {
+        lock.withLock { compensations.append(request.childThreadId) }
+    }
     func btw(threadId: AgentThreadID, question: String) async throws -> String {
         try await inner.btw(threadId: threadId, question: question)
     }

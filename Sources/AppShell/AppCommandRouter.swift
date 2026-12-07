@@ -1096,6 +1096,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     var pendingProviderWakes: [AgentThreadID: [(promptId: String, label: String)]] = [:]
     /// Wake prompt ids already adopted (or being adopted) per thread, oldest first, capped.
     var startedProviderWakePromptIds: [AgentThreadID: [String]] = [:]
+    /// Side-chat surfaces whose close handler is registered; reuse must not stack another.
+    private var sideChatCloseRegistered = Set<SurfaceID>()
     var botThreadPromptTransform: (@MainActor (AgentThreadID, String, AgentRunID) async throws -> BotThreadQueuedPrompt?)?
     /// Fires after a queue-drained run starts on any thread; the bot desk records its receipt here.
     var botThreadRunStarted: (@MainActor (AgentRunID, AgentThreadID) -> Void)?
@@ -2851,6 +2853,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         if let sourcePane, let neighbor = ws.layout.rightNeighborPane(of: sourcePane),
            let agentDesc = neighbor.surfaces.first(where: { $0.type == .agentApp && $0.metadata["side_thread"] != nil }),
            let agent = SurfaceRegistry.shared.surface(agentDesc.id) as? AgentAppSurface {
+            // The pane's previous side thread is replaced; close it as the pane close would.
+            if let replaced = agent.viewModel.selectedThreadId, replaced != threadId {
+                Task { @MainActor in try? await self.closeSideThread(threadId: replaced) }
+            }
             agent.viewModel.selectThread(threadId)
             updateSurfaceDescriptor(workspace: workspace, surface: agentDesc.id) { descriptor in
                 descriptor.title = L("Side chat")
@@ -2882,9 +2888,13 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     /// Closing the side chat pane deletes the ephemeral thread (local delete +
     /// provider compensation). Chains onto the surface's existing onClose.
     private func registerSideChatClose(surface: AgentAppSurface) {
+        // One handler per surface: each reuse would otherwise run another close of the same thread.
+        let surfaceID = surface.descriptor.id
+        guard sideChatCloseRegistered.insert(surfaceID).inserted else { return }
         let previous = surface.onClose
         surface.onClose = { [weak self, weak surface] in
             previous?()
+            self?.sideChatCloseRegistered.remove(surfaceID)
             guard let self, let threadId = surface?.viewModel.selectedThreadId else { return }
             Task { @MainActor in
                 try? await self.closeSideThread(threadId: threadId)
