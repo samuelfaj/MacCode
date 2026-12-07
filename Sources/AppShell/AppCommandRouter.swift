@@ -2043,7 +2043,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             descriptorsByWorkspace[workspace.id.value.uuidString] = descriptors
             for descriptor in descriptors where descriptor.type == .browser {
                 let browser = try? browserSurface(descriptor.id)
-                var target = ["url": browser?.mirrorTargetURL() ?? descriptor.metadata["url"] ?? ""]
+                var target = ["url": browser?.currentURL() ?? descriptor.metadata["url"] ?? ""]
                 if let browser, browser.documentRevision > 0 { target["browser_document_revision"] = String(browser.documentRevision) }
                 browserTargets[descriptor.id.value.uuidString] = target
             }
@@ -10954,7 +10954,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     public func browserStop(surface: SurfaceID) throws { try browserSurface(surface).stopLoadingAction() }
     public func browserURL(surface: SurfaceID) throws -> String { try browserSurface(surface).currentURL() }
     public func browserMirrorURL(surface: SurfaceID) throws -> [String: JSONValue] {
-        let raw = try browserSurface(surface).mirrorTargetURL()
+        let raw = try browserSurface(surface).currentURL()
         var out: [String: JSONValue] = ["url": .string(raw), "is_file": .bool(false)]
         if let url = URL(string: raw), url.isFileURL,
            let grant = DirectStaticFileRegistry.shared.register(fileURL: url) {

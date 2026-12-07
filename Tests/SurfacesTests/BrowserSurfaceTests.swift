@@ -204,11 +204,23 @@ final class BrowserSurfaceTests: XCTestCase {
 
         surface.didBecomeHidden()
         surface.navigate(to: b)
-        let hashed = expectation(description: "Hidden page changed its own URL")
-        hashed.assertForOverFulfill = false
-        surface.onNavigationChange = { _, url, _ in if url.hasSuffix("#x") { hashed.fulfill() } }
+        var published: [String] = []
+        surface.onNavigationChange = { _, url, _ in published.append(url) }
         surface.evaluate("location.hash = 'x'") { _, _ in }
-        await fulfillment(of: [hashed], timeout: 10)
+        var href: String?
+        for _ in 0..<200 {
+            href = await withCheckedContinuation { continuation in
+                surface.evaluate("location.href") { value, _ in continuation.resume(returning: value as? String) }
+            }
+            if href?.hasSuffix("#x") == true { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(href?.hasSuffix("#x") == true, "resident page must reach #x while hidden")
+        XCTAssertEqual(surface.descriptor.metadata["url"], b.absoluteString,
+                       "a resident page URL change must not overwrite a pending hidden target")
+        XCTAssertEqual(surface.currentURL(), b.absoluteString)
+        XCTAssertFalse(published.contains { $0.hasSuffix("#x") },
+                       "the resident page's #x change must not publish while the target is pending")
 
         let landed = expectation(description: "Deferred target loaded on show")
         landed.assertForOverFulfill = false
@@ -240,7 +252,8 @@ final class BrowserSurfaceTests: XCTestCase {
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertEqual(loadStartsWhileHidden, 0,
                        "a hidden tab must not start a load for navigate; the resident page stays until shown (QA-MAC_BROWSER-004)")
-        XCTAssertEqual(surface.currentURL(), a.absoluteString)
+        XCTAssertEqual(surface.currentURL(), b.absoluteString,
+                       "a pending hidden navigate is the tab's URL until it loads")
 
         let landed = expectation(description: "Deferred target loaded on show")
         landed.assertForOverFulfill = false
@@ -253,7 +266,7 @@ final class BrowserSurfaceTests: XCTestCase {
     // WHY: the iOS pull paths (mirror_url.get, reconnect snapshot) must report the
     // same target as the surface.browser push for a hidden tab. browser.url.get keeps
     // the page the tab actually shows until it is shown.
-    func test_mirrorTargetURL_reportsHiddenTargetUntilShown() async throws {
+    func test_currentURL_reportsHiddenTargetUntilShown() async throws {
         let a = try writeFixture("a")
         let b = try writeFixture("b")
         defer { try? FileManager.default.removeItem(at: a); try? FileManager.default.removeItem(at: b) }
@@ -263,10 +276,8 @@ final class BrowserSurfaceTests: XCTestCase {
 
         surface.didBecomeHidden()
         surface.navigate(to: b)
-        XCTAssertEqual(surface.mirrorTargetURL(), b.absoluteString,
-                       "a hidden navigate must be the mirror target before the tab is shown")
-        XCTAssertEqual(surface.currentURL(), a.absoluteString,
-                       "the resident page stays the current URL until the tab is shown")
+        XCTAssertEqual(surface.currentURL(), b.absoluteString,
+                       "a hidden navigate must be the tab's URL for every reader before the tab is shown")
 
         let landed = expectation(description: "Deferred target loaded on show")
         landed.assertForOverFulfill = false
@@ -275,8 +286,9 @@ final class BrowserSurfaceTests: XCTestCase {
         surface.onNavigationChange = { _, url, _ in if url == b.absoluteString { landed.fulfill() } }
         surface.onBusyStateChanged = { if !$0 { settled.fulfill() } }
         surface.didBecomeVisible()
+        XCTAssertEqual(surface.currentURL(), b.absoluteString,
+                       "post-show window: the target stays the URL until it commits")
         await fulfillment(of: [landed, settled], timeout: 10)
-        XCTAssertEqual(surface.mirrorTargetURL(), b.absoluteString)
         XCTAssertEqual(surface.currentURL(), b.absoluteString)
     }
 

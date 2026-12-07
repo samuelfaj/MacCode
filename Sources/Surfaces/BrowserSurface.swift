@@ -804,10 +804,8 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
         return URL(string: "https://www.google.com/search?q=\(q)")
     }
 
-    public func currentURL() -> String { webView.url?.absoluteString ?? "" }
-    /// The URL this tab will show: a navigate deferred while hidden, else the loaded page.
-    /// The iOS mirror reads this so a pull agrees with the `surface.browser` push.
-    public func mirrorTargetURL() -> String { deferredNavigationURL?.absoluteString ?? currentURL() }
+    // A navigate deferred while hidden is the tab's URL until it loads; readers must agree with the push.
+    public func currentURL() -> String { deferredNavigationURL?.absoluteString ?? webView.url?.absoluteString ?? "" }
     public func currentTitle() -> String { webView.title ?? "" }
     // Back/forward only supersede a navigate() deferred while hidden when they can act.
     public func goBackAction() {
@@ -1095,6 +1093,9 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
     // link URLs through onOpenLinkInNewSurface and onCopyLink callbacks.
 
     public func publishNavigationChange(url: URL, title: String?) {
+        // A navigate deferred while hidden owns the tab's URL until it loads; the
+        // resident page's own title/url/commit events must not revert it.
+        if let pending = deferredNavigationURL, url != pending { return }
         descriptor.metadata["url"] = url.absoluteString
         if let title, !title.isEmpty {
             descriptor.title = title

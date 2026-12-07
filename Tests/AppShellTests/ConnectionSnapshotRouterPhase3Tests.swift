@@ -74,7 +74,7 @@ final class ConnectionSnapshotRouterPhase3Tests: XCTestCase {
         await fulfillment(of: [loaded], timeout: 10)
 
         surface.didBecomeHidden()
-        try router.browserNavigate(surface: id, url: target.absoluteString)
+        _ = try router.browserNavigate(surface: id, url: target.absoluteString)
 
         XCTAssertEqual(try router.browserMirrorURL(surface: id)["url"]?.stringValue, target.absoluteString,
                        "mirror_url.get must report the hidden tab's accepted target, matching the surface.browser push")
@@ -82,8 +82,8 @@ final class ConnectionSnapshotRouterPhase3Tests: XCTestCase {
         let row = try XCTUnwrap(snapshot.browserStates.first { $0.surfaceId == id.value.uuidString })
         XCTAssertEqual(row.state.objectValue?["url"]?.stringValue, target.absoluteString,
                        "reconnect snapshot must report the hidden tab's accepted target")
-        XCTAssertEqual(try router.browserURL(surface: id), resident.absoluteString,
-                       "browser.url.get keeps reporting the page the tab actually shows until it is shown")
+        XCTAssertEqual(try router.browserURL(surface: id), target.absoluteString,
+                       "browser.url.get must report the hidden tab's accepted target, matching the push and mirror")
     }
 
     func test_realRouterSnapshot_groupsAllDomainsAndIsDeterministic() async throws {
