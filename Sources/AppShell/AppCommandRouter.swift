@@ -10943,9 +10943,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         }
     }
 
-    public func browserNavigate(surface: SurfaceID, url: String) throws {
+    public func browserNavigate(surface: SurfaceID, url: String) throws -> String {
         let b = try browserSurface(surface)
-        if !b.navigate(string: url) { throw LayoutError.invalidLayout }
+        guard let accepted = b.navigate(string: url) else { throw LayoutError.invalidLayout }
+        return accepted.absoluteString
     }
     public func browserBack(surface: SurfaceID) throws { try browserSurface(surface).goBackAction() }
     public func browserForward(surface: SurfaceID) throws { try browserSurface(surface).goForwardAction() }

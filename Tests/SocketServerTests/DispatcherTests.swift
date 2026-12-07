@@ -1071,7 +1071,7 @@ class FakeRouter: CommandRouting, TerminalCommandRouting {
         projectOpenInEditorOffMainCallCount += 1
         return try projectOpenInEditor(workspace: workspace)
     }
-    func browserNavigate(surface: SurfaceID, url: String) throws {}
+    func browserNavigate(surface: SurfaceID, url: String) throws -> String { url }
     func browserBack(surface: SurfaceID) throws {}
     func browserForward(surface: SurfaceID) throws {}
     func browserReload(surface: SurfaceID) throws {}
@@ -1806,6 +1806,36 @@ final class DispatcherTests: XCTestCase {
         XCTAssertEqual(body["url"], .string("http://localhost:3000/demo"),
                        "iOS needs the exact host browser URL before it can map localhost to the paired Mac")
         XCTAssertEqual(body["is_file"], .bool(false))
+    }
+
+    // Stands in for BrowserSurface.navigate(string:), which accepts "example.com" as https://example.com.
+    private final class BrowserResolvingRouter: FakeRouter {
+        override func browserNavigate(surface: SurfaceID, url: String) throws -> String {
+            "https://" + url
+        }
+    }
+
+    // WHY: iOS mirrors the URL carried by this event. It must be the URL the Mac
+    // accepted, not the raw text typed on iOS, or the mirror shows a URL the Mac
+    // never loads.
+    @MainActor
+    func test_browserNavigateEmitsAcceptedURLNotRawInput() async {
+        let router = BrowserResolvingRouter()
+        let d = JSONRPCDispatcher(router: router)
+        var browserEvents: [EventBus.Event] = []
+        let token = EventBus.shared.subscribe(since: EventBus.shared.currentSeq) { event in
+            if event.kind == "surface.browser" { browserEvents.append(event) }
+        }
+        defer { EventBus.shared.unsubscribe(token) }
+
+        let resp = await d.dispatch(JSONRPCRequest(jsonrpc: "2.0", id: .number(1), method: "browser.navigate", params: [
+            "id": .string(UUID().uuidString),
+            "url": .string("example.com"),
+        ]))
+
+        XCTAssertNil(resp.error)
+        XCTAssertEqual(browserEvents.last?.payload.objectValue?["url"], .string("https://example.com"),
+                       "surface.browser must carry the URL the surface accepted, not the raw input")
     }
 
     @MainActor

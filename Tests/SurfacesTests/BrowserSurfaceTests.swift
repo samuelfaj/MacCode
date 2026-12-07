@@ -55,6 +55,24 @@ final class BrowserSurfaceTests: XCTestCase {
         XCTAssertEqual(surface.descriptor.title, "Local file")
     }
 
+    // WHY: a browser.navigate aimed at a background tab must still reach the
+    // layout and iOS mirror as the accepted URL. Otherwise quitting before the
+    // tab is shown drops the navigation, and iOS shows a URL the Mac never loads.
+    func test_navigateWhileHidden_publishesAcceptedURLBeforeTabIsShown() {
+        let surface = BrowserSurface(workspaceID: WorkspaceID(), initialURL: nil, title: "browser")
+        var published: [(url: String, title: String?)] = []
+        surface.onNavigationChange = { _, url, title in published.append((url, title)) }
+        surface.didBecomeHidden()
+
+        _ = surface.navigate(string: "example.com")
+
+        XCTAssertEqual(published.last?.url, "https://example.com",
+                       "a hidden tab must publish the normalized URL it accepted")
+        XCTAssertEqual(surface.descriptor.metadata["url"], "https://example.com",
+                       "the accepted URL must be the tab's retained URL before it is shown")
+        XCTAssertFalse(surface.isVisibleForTesting, "publishing the URL must not show the hidden tab")
+    }
+
     func test_toolbarExposesOpenInDefaultBrowserButton() {        let surface = BrowserSurface(workspaceID: WorkspaceID(), initialURL: nil, title: "browser")
 
         XCTAssertTrue(Self.containsButtonTooltip("Open in Default Browser", in: surface.view),

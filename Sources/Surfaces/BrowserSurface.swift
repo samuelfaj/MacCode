@@ -721,7 +721,8 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
         }
     }
 
-    public func navigate(to url: URL) {
+    @discardableResult
+    public func navigate(to url: URL) -> URL {
         let url = Self.normalizedInitialURL(url)
         retainedURL = url
         addressBar.stringValue = url.absoluteString
@@ -731,13 +732,15 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
         waitForToken &+= 1
         guard isVisible else {
             deferredNavigationURL = url
-            return
+            publishNavigationChange(url: url, title: nil)
+            return url
         }
         deferredNavigationURL = nil
         webView.load(URLRequest(url: url))
         if Self.isGoogleHost(url.host) {
             scheduleGoogleLegacyLayoutRefresh(for: url.absoluteString)
         }
+        return url
     }
 
     static func safariLikeUserAgent(safariVersion: String) -> String {
@@ -775,12 +778,11 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
         return nil
     }
 
-    public func navigate(string: String) -> Bool {
+    public func navigate(string: String) -> URL? {
         let s = string.trimmingCharacters(in: .whitespaces)
-        if s.isEmpty { return false }
-        guard let u = Self.resolveURL(from: s) else { return false }
-        navigate(to: u)
-        return true
+        if s.isEmpty { return nil }
+        guard let u = Self.resolveURL(from: s) else { return nil }
+        return navigate(to: u)
     }
 
     /// Maps raw address-bar input to a URL. Scheme-less input that looks like

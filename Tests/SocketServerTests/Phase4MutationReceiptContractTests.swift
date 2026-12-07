@@ -686,8 +686,9 @@ private final class Phase4ReceiptFakeRouter: FakeRouter, CommandReceiptStateRout
         try super.selectAgentThread(thread: thread, surfaceID: surfaceID)
     }
 
-    override func browserNavigate(surface: SurfaceID, url: String) throws {
+    override func browserNavigate(surface: SurfaceID, url: String) throws -> String {
         synchronousBatchEffectCallCount += 1
+        return url
     }
 
     override func browserBack(surface: SurfaceID) throws {
