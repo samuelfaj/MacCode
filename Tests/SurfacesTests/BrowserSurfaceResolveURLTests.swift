@@ -80,6 +80,37 @@ final class BrowserSurfaceResolveURLTests: XCTestCase {
         XCTAssertEqual(result.absoluteString, "about:blank")
     }
 
+    // WHY: a dev server typed as localhost:port or 127.0.0.1:port must open that
+    // server over http. Without a dot, "localhost:3000" became a Google search, and
+    // "127.0.0.1:3000" became https, which fails TLS against a plain-HTTP dev server.
+    func test_resolveURL_schemelessLoopback_defaultsToHTTP() {
+        let cases: [(input: String, expected: String)] = [
+            ("localhost:3000", "http://localhost:3000"),
+            ("localhost:3000/app?x=1", "http://localhost:3000/app?x=1"),
+            ("127.0.0.1:8080", "http://127.0.0.1:8080"),
+            ("localhost", "http://localhost"),
+            ("app.localhost:5173", "http://app.localhost:5173"),
+            ("[::1]:8080", "http://[::1]:8080"),
+        ]
+        for (input, expected) in cases {
+            XCTAssertEqual(BrowserSurface.resolveURL(from: input)?.absoluteString, expected,
+                           "scheme-less loopback input \(input) must resolve to http")
+        }
+    }
+
+    // WHY: only loopback hosts change. Public dotted hosts keep https, free text
+    // keeps the search fallback, an explicit scheme is never rewritten, and a
+    // dotted host that merely starts with a loopback name stays https.
+    func test_resolveURL_nonLoopbackAndExplicitSchemeInputs_unchanged() {
+        XCTAssertEqual(BrowserSurface.resolveURL(from: "example.com")?.absoluteString, "https://example.com")
+        XCTAssertEqual(BrowserSurface.resolveURL(from: "127.0.0.1.nip.io")?.absoluteString, "https://127.0.0.1.nip.io")
+        XCTAssertEqual(BrowserSurface.resolveURL(from: "localhost.example.com")?.absoluteString, "https://localhost.example.com")
+        XCTAssertEqual(BrowserSurface.resolveURL(from: "https://localhost:3000")?.absoluteString, "https://localhost:3000")
+        let search = BrowserSurface.resolveURL(from: "hello world")?.absoluteString ?? ""
+        XCTAssertTrue(search.hasPrefix("https://www.google.com/search?q="),
+                      "text with spaces must stay a Google search, got \(search)")
+    }
+
     // MARK: - hidden-navigation deferral (T038)
 
     // WHY: navigate(to:) while the surface is hidden must NOT trigger a
