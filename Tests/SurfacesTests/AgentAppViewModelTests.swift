@@ -6261,12 +6261,24 @@ final class AgentAppViewModelTests: XCTestCase {
         )
         let railRead = try XCTUnwrap(restore.range(of: "await self.loadRailSnapshotOffMainActor()"))
         XCTAssertLessThan(hold.lowerBound, railRead.lowerBound, "pending is set on the turn the tab is built")
-        let open = try XCTUnwrap(restore.range(of: "self.selectThread(pendingInitialThreadId)"))
+        let seamStart = try XCTUnwrap(source.range(of: "func applyDeferredRestoredSelection("))
+        let seamEnd = try XCTUnwrap(
+            source.range(of: "private func applyNewThreadDefaultsFromRailIfNeeded()", range: seamStart.upperBound..<source.endIndex)
+        )
+        let deferred = String(source[seamStart.lowerBound..<seamEnd.lowerBound])
+        let open = try XCTUnwrap(deferred.range(of: "selectThread(pendingInitialThreadId)"))
         let release = try XCTUnwrap(
-            restore.range(of: "if self.selectedThreadId == nil { self.messagePageLoadState = .idle }"),
+            deferred.range(of: "if selectedThreadId == nil { messagePageLoadState = .idle }"),
             "only an unopened tab is released to idle"
         )
         XCTAssertLessThan(open.lowerBound, release.lowerBound)
+        // Latest-wins: the generation is captured before the rail read starts, and the
+        // restore opens only while no newer selection has bumped it.
+        let capture = try XCTUnwrap(restore.range(of: "let selectionGenerationAtRestore = selectThreadOpenGeneration"))
+        let task = try XCTUnwrap(restore.range(of: "Task { @MainActor"))
+        XCTAssertLessThan(capture.lowerBound, task.lowerBound, "the generation must be read before the rail read")
+        XCTAssertNotNil(deferred.range(of: "selectThreadOpenGeneration == selectionGeneration"),
+                        "a thread picked during the rail read must not be replaced by the restore")
     }
 
     func test_emptyConversationKeepsSideChatAndEmbeddingCopy_becauseTwoChangesMeetInThisView() throws {
