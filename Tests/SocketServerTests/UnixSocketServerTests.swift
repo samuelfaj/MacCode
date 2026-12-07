@@ -1211,7 +1211,6 @@ final class UnixSocketServerTests: XCTestCase {
         )
         let payload = String(repeating: "r", count: 600 * 1_024)
         let writeGate = UnixLargeWriteGate()
-        let bHandled = DispatchSemaphore(value: 0)
         let server = UnixSocketServer(
             socketPath: socketURL.path,
             dispatcher: JSONRPCDispatcher(router: FakeRouter()),
@@ -1221,7 +1220,6 @@ final class UnixSocketServerTests: XCTestCase {
                 if request.id == .string("a") {
                     return JSONRPCResponse(id: request.id, result: .string(payload))
                 }
-                bHandled.signal()
                 return JSONRPCResponse(id: request.id, result: .string("b"))
             }
         )
@@ -1241,12 +1239,10 @@ final class UnixSocketServerTests: XCTestCase {
             _ = setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
             let requestA = #"{"jsonrpc":"2.0","id":"a","method":"workspace.list"}"# + "\n"
             let requestB = #"{"jsonrpc":"2.0","id":"b","method":"workspace.list"}"# + "\n"
+            // Both requests share one write, so B is already buffered while A is in flight.
             try self.writeAll(fd: client, data: Data((requestA + requestB).utf8))
             let blocked = writeGate.waitUntilBlocked(timeout: 3)
-            // Hold A's write until B's handler has returned, then give B's drain
-            // time to reach the queue before A is released.
-            _ = bHandled.wait(timeout: .now() + 3)
-            Thread.sleep(forTimeInterval: 0.2)
+            // Release A without waiting for B's processing: B must still follow A.
             writeGate.release()
             var lines: [String] = []
             for _ in 0..<2 {
@@ -1257,6 +1253,78 @@ final class UnixSocketServerTests: XCTestCase {
         }.value
         XCTAssertTrue(blocked, "reply A must reach the socket writer before B is pipelined")
         XCTAssertEqual(lines.count, 2, "B must arrive after A; got \(lines.count) complete line(s)")
+        guard lines.count == 2 else { return }
+        let replyA = try JSONSerialization.jsonObject(with: Data(lines[0].utf8)) as? [String: Any]
+        let replyB = try JSONSerialization.jsonObject(with: Data(lines[1].utf8)) as? [String: Any]
+        XCTAssertEqual(replyA?["id"] as? String, "a")
+        XCTAssertTrue(replyA?["result"] as? String == payload, "A must arrive whole")
+        XCTAssertEqual(replyB?["id"] as? String, "b")
+    }
+
+    @MainActor
+    func testReaderStopsTakingRequestsWhileReplyBacklogExceedsStreamBudget() async throws {
+        // WHY: replies are admitted regardless of the byte budget, so nothing else
+        // stops a client that pipelines without reading from growing the reply
+        // backlog. The reader must wait while the queue is over the stream budget.
+        // A parked read wakes on the first bytes of B; the rest of B must stay
+        // unread until A drains, so B's handler cannot run while A is held.
+        let socketURL = URL(
+            fileURLWithPath: "/tmp/rc2-u-backpressure-\(UUID().uuidString.prefix(8)).sock"
+        )
+        let payload = String(repeating: "r", count: 600 * 1_024)
+        let writeGate = UnixLargeWriteGate()
+        let handled = UnixRequestCounter()
+        let server = UnixSocketServer(
+            socketPath: socketURL.path,
+            dispatcher: JSONRPCDispatcher(router: FakeRouter()),
+            localRequestTimeoutForTesting: .seconds(10),
+            activeRequestLimitForTesting: 2,
+            localRequestHandlerForTesting: { request in
+                handled.record(request.id)
+                if request.id == .string("a") {
+                    return JSONRPCResponse(id: request.id, result: .string(payload))
+                }
+                return JSONRPCResponse(id: request.id, result: .string("b"))
+            }
+        )
+        server.outboundWriteWillBeginForTesting = { writeGate.blockFirstLargeWrite($0) }
+        try server.start()
+        defer {
+            writeGate.release()
+            server.stop()
+            try? FileManager.default.removeItem(at: socketURL)
+        }
+
+        let path = socketURL.path
+        let requestA = #"{"jsonrpc":"2.0","id":"a","method":"workspace.list"}"# + "\n"
+        let requestB = #"{"jsonrpc":"2.0","id":"b","method":"workspace.list"}"# + "\n"
+        let splitB = requestB.index(requestB.startIndex, offsetBy: 20)
+        let (blocked, ranWhileHeld, lines) = try await Task.detached { () throws -> (Bool, Int, [String]) in
+            let client = try self.connectUnix(path: path)
+            defer { Darwin.close(client) }
+            var timeout = timeval(tv_sec: 3, tv_usec: 0)
+            _ = setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            try self.writeAll(fd: client, data: Data(requestA.utf8))
+            let blocked = writeGate.waitUntilBlocked(timeout: 3)
+            // B arrives in two writes. The first wakes the reader; the second must
+            // stay unread while A is still queued above the stream budget.
+            try self.writeAll(fd: client, data: Data(requestB[..<splitB].utf8))
+            Thread.sleep(forTimeInterval: 0.2)
+            try self.writeAll(fd: client, data: Data(requestB[splitB...].utf8))
+            Thread.sleep(forTimeInterval: 0.3)
+            let ranWhileHeld = handled.count(.string("b"))
+            writeGate.release()
+            var lines: [String] = []
+            for _ in 0..<2 {
+                guard let line = try? self.readLine(fd: client) else { break }
+                lines.append(line)
+            }
+            return (blocked, ranWhileHeld, lines)
+        }.value
+        XCTAssertTrue(blocked, "reply A must reach the socket writer before B is sent")
+        XCTAssertEqual(ranWhileHeld, 0,
+                       "request B must not be read while reply A is still queued above the stream budget")
+        XCTAssertEqual(lines.count, 2, "A and B must both arrive once A drains; got \(lines.count) line(s)")
         guard lines.count == 2 else { return }
         let replyA = try JSONSerialization.jsonObject(with: Data(lines[0].utf8)) as? [String: Any]
         let replyB = try JSONSerialization.jsonObject(with: Data(lines[1].utf8)) as? [String: Any]
@@ -1465,6 +1533,21 @@ private final class UnixLargeWriteGate: @unchecked Sendable {
 
     func release() {
         released.signal()
+    }
+}
+
+private final class UnixRequestCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [JSONRPCID: Int] = [:]
+
+    func record(_ id: JSONRPCID?) {
+        guard let id else { return }
+        lock.lock(); counts[id, default: 0] += 1; lock.unlock()
+    }
+
+    func count(_ id: JSONRPCID) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return counts[id] ?? 0
     }
 }
 

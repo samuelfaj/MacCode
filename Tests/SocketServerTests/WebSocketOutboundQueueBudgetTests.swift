@@ -117,8 +117,8 @@ final class WebSocketOutboundQueueBudgetTests: XCTestCase {
     }
 
     /// A JSON-RPC reply is admitted regardless of the byte budget. The budget
-    /// bounds stream backlog; a reply is one frame already in memory, and the
-    /// connection's outstanding-reply limit bounds how many can queue.
+    /// bounds stream backlog; a reply is one frame already in memory. The Unix
+    /// reader stops taking requests while the queue is over the stream budget.
     func testReplyLargerThanBudgetIsAdmittedOnEmptyQueue() {
         let written = WrittenSizes()
         let queue = makeFloorBudgetQueue(onWrite: { written.append($0.count) })

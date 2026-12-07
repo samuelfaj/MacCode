@@ -467,8 +467,9 @@ final class WebSocketOutboundQueue: @unchecked Sendable {
     }
 
     /// A JSON-RPC reply is admitted regardless of the byte budget: the budget
-    /// bounds stream backlog, while replies are already bounded in count by the
-    /// connection's outstanding-reply limit and their bytes are already in memory.
+    /// bounds stream backlog, and the reply bytes are already in memory. The Unix
+    /// reader stops taking requests while the queue is over the stream budget, so
+    /// only replies for requests already dispatched can land above it.
     func enqueueReply(_ data: Data) -> EnqueueResult {
         guard !data.isEmpty else { return .accepted }
         return enqueueApplicationFrame(.raw(data), exemptFromByteBudget: true)

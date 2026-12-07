@@ -494,6 +494,10 @@ public final class UnixSocketServer: @unchecked Sendable {
         var buffer = Data()
         var tmp = [UInt8](repeating: 0, count: 4096)
         while isRunning(generation: generation) {
+            // Replies are queued regardless of the stream byte budget; stop reading new
+            // requests until the client has taken the backlog, like a blocked write would.
+            while isRunning(generation: generation),
+                  outbound.waitForRoom(atMost: Self.maxStreamQueuedBytes, timeout: 1) == .timedOut {}
             let n = read(fd, &tmp, tmp.count)
             if n <= 0 {
                 if n == 0 {
