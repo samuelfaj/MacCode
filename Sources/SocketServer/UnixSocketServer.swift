@@ -520,6 +520,20 @@ public final class UnixSocketServer: @unchecked Sendable {
             }
             buffer.append(tmp, count: n)
             if buffer.count > Self.maxClientLineBytes {
+                // The line is never parsed, so the id is unknown. Without a reply
+                // the client sees a bare close and cannot tell the request was refused.
+                if let slot = pipeline.reserveSlot() {
+                    let resp = JSONRPCResponse(id: nil, error: JSONRPCError(
+                        code: -32600,
+                        message: "Request line exceeds \(Self.maxClientLineBytes) bytes"
+                    ))
+                    pipeline.complete(slot: slot, frame: .response(encoder.encode(resp)))
+                    // Teardown closes the outbound queue, so the reply must reach
+                    // the socket first. Same wait as the half-close path above.
+                    let drainTimeout = Self.timeoutSeconds(botPeerAskRequestTimeout)
+                    pipeline.waitUntilDrained(timeout: drainTimeout)
+                    _ = outbound.waitForRoom(atMost: 0, timeout: drainTimeout)
+                }
                 return
             }
             // process line-delimited JSON

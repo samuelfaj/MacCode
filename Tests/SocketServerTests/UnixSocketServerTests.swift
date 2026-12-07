@@ -1157,6 +1157,134 @@ final class UnixSocketServerTests: XCTestCase {
         suspended.resumeAll()
     }
 
+    /// WHY: a request line over `maxClientLineBytes` is never parsed, so the id
+    /// is unknown. A bare close reads as "delivery unknown" to the CLI and agent
+    /// app, which then poll for an hour. A JSON-RPC error says the request was
+    /// refused and never ran.
+    @MainActor
+    func testOversizeRequestLineGetsJSONRPCErrorBeforeClose() async throws {
+        let socketURL = URL(
+            fileURLWithPath: "/tmp/rc2-u-oversize-\(UUID().uuidString.prefix(8)).sock"
+        )
+        let server = UnixSocketServer(
+            socketPath: socketURL.path,
+            dispatcher: JSONRPCDispatcher(router: FakeRouter())
+        )
+        try server.start()
+        defer { server.stop() }
+
+        let prefix = #"{"jsonrpc":"2.0","id":"big","method":"workspace.list","params":{"pad":""#
+        let suffix = #""}}"#
+        let padding = String(
+            repeating: "a",
+            count: UnixSocketServer.maxClientLineBytes + 100 - prefix.utf8.count - suffix.utf8.count
+        )
+        let line = Data((prefix + padding + suffix + "\n").utf8)
+
+        let client = try connectUnix(path: socketURL.path)
+        defer { Darwin.close(client) }
+        var noSIGPIPE: Int32 = 1
+        setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSIGPIPE, socklen_t(MemoryLayout<Int32>.size))
+        var timeout = timeval(tv_sec: 3, tv_usec: 0)
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        let reply = await Task.detached {
+            // The server closes once it reads past the limit, so the write tail may fail.
+            _ = try? self.writeAll(fd: client, data: line)
+            return (try? self.readLine(fd: client)) ?? ""
+        }.value
+        let object = (try? JSONSerialization.jsonObject(with: Data(reply.utf8))) as? [String: Any]
+        let error = object?["error"] as? [String: Any]
+        XCTAssertEqual(
+            error?["code"] as? Int,
+            -32600,
+            "an oversize line must get a JSON-RPC error before the close, got: \(reply)"
+        )
+    }
+
+    /// WHY: the ceiling must reject only lines over the limit. A request just under
+    /// it still has to reach its handler, or ordinary large prompts would break.
+    @MainActor
+    func testRequestLineJustUnderLimitReachesHandler() async throws {
+        let socketURL = URL(
+            fileURLWithPath: "/tmp/rc2-u-under-limit-\(UUID().uuidString.prefix(8)).sock"
+        )
+        let server = UnixSocketServer(
+            socketPath: socketURL.path,
+            dispatcher: JSONRPCDispatcher(router: FakeRouter()),
+            localRequestTimeoutForTesting: .seconds(5),
+            activeRequestLimitForTesting: 8,
+            localRequestHandlerForTesting: { request in
+                JSONRPCResponse(id: request.id, result: .object(["ok": .bool(true)]))
+            }
+        )
+        try server.start()
+        defer { server.stop() }
+
+        let prefix = #"{"jsonrpc":"2.0","id":"under","method":"workspace.list","params":{"pad":""#
+        let suffix = #""}}"#
+        let padding = String(
+            repeating: "a",
+            count: UnixSocketServer.maxClientLineBytes - 1 - prefix.utf8.count - suffix.utf8.count
+        )
+        let line = Data((prefix + padding + suffix + "\n").utf8)
+
+        let client = try connectUnix(path: socketURL.path)
+        defer { Darwin.close(client) }
+        var timeout = timeval(tv_sec: 3, tv_usec: 0)
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        let reply = try await Task.detached {
+            try self.writeAll(fd: client, data: line)
+            return (try? self.readLine(fd: client)) ?? ""
+        }.value
+        XCTAssertTrue(reply.contains(#""id":"under""#), "a line under the limit reaches the handler: \(reply)")
+    }
+
+    /// WHY: an oversize send must end as the server's definite refusal. If rc2
+    /// reports only "write failed" (ambiguous), Agent App keeps an empty thread
+    /// and polls for up to an hour for a request the server never parsed.
+    @MainActor
+    func testRC2CLIReturnsOversizeRefusalWhenServerCutsTheWriteShort() async throws {
+        let socketURL = URL(
+            fileURLWithPath: "/tmp/rc2-u-rc2-refusal-\(UUID().uuidString.prefix(8)).sock"
+        )
+        let server = UnixSocketServer(
+            socketPath: socketURL.path,
+            dispatcher: JSONRPCDispatcher(router: FakeRouter())
+        )
+        try server.start()
+        defer { server.stop() }
+
+        let prefix = #"{"jsonrpc":"2.0","id":"rc2","method":"workspace.list","params":{"pad":""#
+        let suffix = #""}}"#
+        let padding = String(
+            repeating: "a",
+            count: 1_500_000 - prefix.utf8.count - suffix.utf8.count
+        )
+        let line = Data((prefix + padding + suffix + "\n").utf8)
+
+        let client = try connectUnix(path: socketURL.path)
+        defer { Darwin.close(client) }
+        var noSIGPIPE: Int32 = 1
+        setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSIGPIPE, socklen_t(MemoryLayout<Int32>.size))
+        // rc2 always sets SO_RCVTIMEO; without it a missing reply would hang the test.
+        var timeout = timeval(tv_sec: 3, tv_usec: 0)
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        let outcome = await Task.detached { () -> (writeSucceeded: Bool, refusalCode: Int?) in
+            // Same calls as rc2 RPC.call: write with RC2CLIWriteLoop, then read after a failed write.
+            let write = RC2CLIWriteLoop.writeAll(fd: client, data: line)
+            guard !write.success else { return (true, nil) }
+            let refusal = RC2CLIReply.refusal(fd: client, receiveTimeoutMS: 3_000)
+            let code = (refusal?["error"] as? [String: Any])?["code"] as? Int
+            return (false, code)
+        }.value
+        XCTAssertFalse(outcome.writeSucceeded, "a 1.5 MiB line must fail the write: the server closes after its 1 MiB ceiling")
+        XCTAssertEqual(
+            outcome.refusalCode,
+            -32600,
+            "rc2 must return the server's refusal, not write failed"
+        )
+    }
+
     private func connectUnix(path: String) throws -> Int32 {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         XCTAssertGreaterThanOrEqual(fd, 0)
