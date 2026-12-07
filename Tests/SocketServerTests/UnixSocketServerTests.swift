@@ -1266,6 +1266,9 @@ final class UnixSocketServerTests: XCTestCase {
         defer { Darwin.close(client) }
         var noSIGPIPE: Int32 = 1
         setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSIGPIPE, socklen_t(MemoryLayout<Int32>.size))
+        // rc2 always sets SO_RCVTIMEO; without it a missing reply would hang the test.
+        var timeout = timeval(tv_sec: 3, tv_usec: 0)
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         let outcome = await Task.detached { () -> (writeSucceeded: Bool, refusalCode: Int?) in
             // Same calls as rc2 RPC.call: write with RC2CLIWriteLoop, then read after a failed write.
             let write = RC2CLIWriteLoop.writeAll(fd: client, data: line)
