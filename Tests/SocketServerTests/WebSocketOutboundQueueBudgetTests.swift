@@ -116,7 +116,73 @@ final class WebSocketOutboundQueueBudgetTests: XCTestCase {
         queue.finish()
     }
 
+    /// A JSON-RPC reply is admitted regardless of the byte budget. The budget
+    /// bounds stream backlog; a reply is one frame already in memory, and the
+    /// connection's outstanding-reply limit bounds how many can queue.
+    func testReplyLargerThanBudgetIsAdmittedOnEmptyQueue() {
+        let written = WrittenSizes()
+        let queue = makeFloorBudgetQueue(onWrite: { written.append($0.count) })
+        let reply = Data(repeating: UInt8(ascii: "r"), count: 100 * 1_024)
+        XCTAssertGreaterThan(reply.count, WebSocketOutboundQueue.minimumQueuedBytes)
+
+        XCTAssertEqual(queue.enqueueReply(reply), .accepted)
+        queue.finish()
+        XCTAssertEqual(written.all, [reply.count], "the reply must reach the client whole")
+    }
+
+    /// A reply pipelined behind a reply that is still being written must queue
+    /// too. Queued bytes stay charged until the write returns, so a byte check
+    /// here would refuse the second reply, and the connection close that follows
+    /// would cut the first reply mid-write.
+    func testSecondReplyIsAdmittedWhileFirstReplyIsStillInFlight() {
+        let gate = WriterGate()
+        let written = WrittenSizes()
+        let queue = makeFloorBudgetQueue(onWrite: { data in
+            gate.passIfBlocking(data)
+            written.append(data.count)
+        })
+        let first = Data(repeating: UInt8(ascii: "a"), count: 100 * 1_024)
+        let second = Data(repeating: UInt8(ascii: "b"), count: 100 * 1_024)
+
+        gate.blockNextWrite()
+        XCTAssertEqual(queue.enqueueReply(first), .accepted)
+        gate.waitUntilBlocked()
+        XCTAssertEqual(queue.enqueueReply(second), .accepted,
+                       "a reply behind an in-flight reply must not be refused by the byte budget")
+        gate.release()
+        queue.finish()
+        XCTAssertEqual(written.all, [first.count, second.count])
+    }
+
+    /// Only replies are exempt. An application frame above the floor on an empty
+    /// queue is still refused, so the WebSocket backpressure contract is unchanged.
+    func testOversizeApplicationFrameStillRefusedOnEmptyQueue() {
+        let queue = makeFloorBudgetQueue(onWrite: { _ in })
+        XCTAssertEqual(
+            queue.enqueueApplication(Data(repeating: UInt8(ascii: "c"), count: 100 * 1_024)),
+            .queueFull
+        )
+        queue.finish()
+    }
+
     // MARK: - Helpers
+
+    /// Budget held at the floor with no drain samples, so the configured budget applies as written.
+    private func makeFloorBudgetQueue(onWrite: @escaping @Sendable (Data) -> Void) -> WebSocketOutboundQueue {
+        let clock = FakeClock()
+        return WebSocketOutboundQueue(
+            maxQueuedBytes: WebSocketOutboundQueue.minimumQueuedBytes,
+            applicationWriter: { data in
+                onWrite(data)
+                return true
+            },
+            controlWriter: { _, _ in true },
+            writeFailureClosingData: Data(),
+            onTerminal: { _ in },
+            didSendTerminal: {},
+            now: { clock.now }
+        )
+    }
 
     /// Blocks exactly one write (the next one) until released.
     private final class WriterGate: @unchecked Sendable {

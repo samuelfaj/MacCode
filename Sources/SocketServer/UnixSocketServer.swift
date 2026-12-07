@@ -1237,9 +1237,10 @@ private final class UnixConnectionReplyPipeline: @unchecked Sendable {
             switch frame {
             case .response(let data):
                 // A reply that cannot be queued must not be skipped: the client
-                // would wait for it until its timeout.
+                // would wait for it until its timeout. enqueueReply refuses only
+                // a closed queue or a full frame count.
                 if let data, outbound.enqueueReply(data) != .accepted {
-                    _ = outbound.terminate(errorData: nil, closingData: nil, reason: "queue_full")
+                    _ = outbound.terminate(errorData: nil, closingData: nil, reason: "reply_refused")
                     return true
                 }
             case .stream(let ack, let detach, let install):
@@ -1248,7 +1249,7 @@ private final class UnixConnectionReplyPipeline: @unchecked Sendable {
                 // in-flight frames are stale from this moment on.
                 let generation = detach()
                 guard outbound.enqueueReply(ack) == .accepted else {
-                    _ = outbound.terminate(errorData: nil, closingData: nil, reason: "queue_full")
+                    _ = outbound.terminate(errorData: nil, closingData: nil, reason: "reply_refused")
                     return true
                 }
                 // Subscribe only once the ack is queued, so replay and live

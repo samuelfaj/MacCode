@@ -1200,6 +1200,71 @@ final class UnixSocketServerTests: XCTestCase {
         XCTAssertTrue(object?["result"] as? String == payload, "reply payload was truncated or replaced")
     }
 
+    @MainActor
+    func testSmallReplyPipelinedBehindLargeInFlightReplyIsNotDropped() async throws {
+        // WHY: a frame stays charged to the queue until its write returns. While
+        // the 600 KiB reply A is still being written, a small reply B on the same
+        // connection must queue behind it. A refusal closes the socket and cuts A
+        // mid-write, so the client must receive A whole and then B.
+        let socketURL = URL(
+            fileURLWithPath: "/tmp/rc2-u-pipelined-\(UUID().uuidString.prefix(8)).sock"
+        )
+        let payload = String(repeating: "r", count: 600 * 1_024)
+        let writeGate = UnixLargeWriteGate()
+        let bHandled = DispatchSemaphore(value: 0)
+        let server = UnixSocketServer(
+            socketPath: socketURL.path,
+            dispatcher: JSONRPCDispatcher(router: FakeRouter()),
+            localRequestTimeoutForTesting: .seconds(10),
+            activeRequestLimitForTesting: 2,
+            localRequestHandlerForTesting: { request in
+                if request.id == .string("a") {
+                    return JSONRPCResponse(id: request.id, result: .string(payload))
+                }
+                bHandled.signal()
+                return JSONRPCResponse(id: request.id, result: .string("b"))
+            }
+        )
+        server.outboundWriteWillBeginForTesting = { writeGate.blockFirstLargeWrite($0) }
+        try server.start()
+        defer {
+            writeGate.release()
+            server.stop()
+            try? FileManager.default.removeItem(at: socketURL)
+        }
+
+        let path = socketURL.path
+        let (blocked, lines) = try await Task.detached { () throws -> (Bool, [String]) in
+            let client = try self.connectUnix(path: path)
+            defer { Darwin.close(client) }
+            var timeout = timeval(tv_sec: 3, tv_usec: 0)
+            _ = setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            let requestA = #"{"jsonrpc":"2.0","id":"a","method":"workspace.list"}"# + "\n"
+            let requestB = #"{"jsonrpc":"2.0","id":"b","method":"workspace.list"}"# + "\n"
+            try self.writeAll(fd: client, data: Data((requestA + requestB).utf8))
+            let blocked = writeGate.waitUntilBlocked(timeout: 3)
+            // Hold A's write until B's handler has returned, then give B's drain
+            // time to reach the queue before A is released.
+            _ = bHandled.wait(timeout: .now() + 3)
+            Thread.sleep(forTimeInterval: 0.2)
+            writeGate.release()
+            var lines: [String] = []
+            for _ in 0..<2 {
+                guard let line = try? self.readLine(fd: client) else { break }
+                lines.append(line)
+            }
+            return (blocked, lines)
+        }.value
+        XCTAssertTrue(blocked, "reply A must reach the socket writer before B is pipelined")
+        XCTAssertEqual(lines.count, 2, "B must arrive after A; got \(lines.count) complete line(s)")
+        guard lines.count == 2 else { return }
+        let replyA = try JSONSerialization.jsonObject(with: Data(lines[0].utf8)) as? [String: Any]
+        let replyB = try JSONSerialization.jsonObject(with: Data(lines[1].utf8)) as? [String: Any]
+        XCTAssertEqual(replyA?["id"] as? String, "a")
+        XCTAssertTrue(replyA?["result"] as? String == payload, "A must arrive whole")
+        XCTAssertEqual(replyB?["id"] as? String, "b")
+    }
+
     private func connectUnix(path: String) throws -> Int32 {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         XCTAssertGreaterThanOrEqual(fd, 0)

@@ -466,11 +466,12 @@ final class WebSocketOutboundQueue: @unchecked Sendable {
         return enqueueApplicationFrame(.raw(data))
     }
 
-    /// A JSON-RPC reply on an empty application queue is not backlog: admit it
-    /// at any size. The configured budget bounds stream backlog, not one reply.
+    /// A JSON-RPC reply is admitted regardless of the byte budget: the budget
+    /// bounds stream backlog, while replies are already bounded in count by the
+    /// connection's outstanding-reply limit and their bytes are already in memory.
     func enqueueReply(_ data: Data) -> EnqueueResult {
         guard !data.isEmpty else { return .accepted }
-        return enqueueApplicationFrame(.raw(data), admitsLoneFrameAtAnySize: true)
+        return enqueueApplicationFrame(.raw(data), exemptFromByteBudget: true)
     }
 
     func enqueueEvent(_ frame: KnownConnectionEventFrame) -> EnqueueResult {
@@ -479,7 +480,7 @@ final class WebSocketOutboundQueue: @unchecked Sendable {
 
     private func enqueueApplicationFrame(
         _ frame: ApplicationFrame,
-        admitsLoneFrameAtAnySize: Bool = false
+        exemptFromByteBudget: Bool = false
     ) -> EnqueueResult {
         let byteCount = frame.byteCount
         lock.lock()
@@ -497,10 +498,10 @@ final class WebSocketOutboundQueue: @unchecked Sendable {
         // A single frame on an empty application queue is not backlog: admit it
         // up to the cold-start budget so a large non-sheddable event (e.g. a
         // whole tool_result) is not dropped when the drain-sized budget is small.
-        let hardBudget = applicationQueued == 0 ? (admitsLoneFrameAtAnySize ? Int.max : max(budget, configuredMaxQueuedBytes)) : budget
+        let hardBudget = applicationQueued == 0 ? max(budget, configuredMaxQueuedBytes) : budget
         // Hard bound: never exceed the total byte/frame budget.
         guard queuedFrames < maxQueuedFrames,
-              byteCount <= hardBudget - queuedBytes else {
+              exemptFromByteBudget || byteCount <= hardBudget - queuedBytes else {
             lock.unlock()
             return .queueFull
         }
@@ -510,12 +511,12 @@ final class WebSocketOutboundQueue: @unchecked Sendable {
         // those slices (cold start / oversized payload) still uses the hard budget.
         switch priority {
         case .bulk:
-            if afterApp > softBulkCeiling, byteCount <= interactiveReserve + controlReserve {
+            if !exemptFromByteBudget, afterApp > softBulkCeiling, byteCount <= interactiveReserve + controlReserve {
                 lock.unlock()
                 return .queueFull
             }
         case .priority, .normal:
-            if afterApp > softAppCeiling, byteCount <= controlReserve {
+            if !exemptFromByteBudget, afterApp > softAppCeiling, byteCount <= controlReserve {
                 lock.unlock()
                 return .queueFull
             }
