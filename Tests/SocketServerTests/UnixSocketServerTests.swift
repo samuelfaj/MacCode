@@ -1157,6 +1157,49 @@ final class UnixSocketServerTests: XCTestCase {
         suspended.resumeAll()
     }
 
+    @MainActor
+    func testReplyLargerThanStreamBudgetIsDeliveredOnFreshConnection() async throws {
+        // WHY: rc2 opens a new socket per call, so a reply over the 512 KiB
+        // stream budget (read-text, thread list, git.diff) is the first write
+        // on its connection. Dropping it leaves the CLI waiting until its
+        // timeout even though the command already ran.
+        let socketURL = URL(
+            fileURLWithPath: "/tmp/rc2-u-large-reply-\(UUID().uuidString.prefix(8)).sock"
+        )
+        let payload = String(repeating: "r", count: 600 * 1_024)
+        let server = UnixSocketServer(
+            socketPath: socketURL.path,
+            dispatcher: JSONRPCDispatcher(router: FakeRouter()),
+            localRequestTimeoutForTesting: .seconds(10),
+            activeRequestLimitForTesting: 1,
+            localRequestHandlerForTesting: { request in
+                JSONRPCResponse(id: request.id, result: .string(payload))
+            }
+        )
+        try server.start()
+        defer {
+            server.stop()
+            try? FileManager.default.removeItem(at: socketURL)
+        }
+
+        let path = socketURL.path
+        let reply = try await Task.detached {
+            let client = try self.connectUnix(path: path)
+            defer { Darwin.close(client) }
+            var timeout = timeval(tv_sec: 3, tv_usec: 0)
+            _ = setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            try self.writeAll(
+                fd: client,
+                data: Data((#"{"jsonrpc":"2.0","id":"large","method":"workspace.list"}"# + "\n").utf8)
+            )
+            return try? self.readLine(fd: client)
+        }.value
+        let line = try XCTUnwrap(reply, "no reply line within 3 s for a 600 KiB result")
+        let object = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+        XCTAssertEqual(object?["id"] as? String, "large")
+        XCTAssertTrue(object?["result"] as? String == payload, "reply payload was truncated or replaced")
+    }
+
     private func connectUnix(path: String) throws -> Int32 {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         XCTAssertGreaterThanOrEqual(fd, 0)

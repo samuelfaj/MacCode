@@ -1236,13 +1236,18 @@ private final class UnixConnectionReplyPipeline: @unchecked Sendable {
             nextToEmit &+= 1
             switch frame {
             case .response(let data):
-                if let data { _ = outbound.enqueue(data) }
+                // A reply that cannot be queued must not be skipped: the client
+                // would wait for it until its timeout.
+                if let data, outbound.enqueueReply(data) != .accepted {
+                    _ = outbound.terminate(errorData: nil, closingData: nil, reason: "queue_full")
+                    return true
+                }
             case .stream(let ack, let detach, let install):
                 // Detach before the ack reaches the wire: no event from the
                 // previous subscription can be written after it, and its
                 // in-flight frames are stale from this moment on.
                 let generation = detach()
-                guard outbound.enqueue(ack) == .accepted else {
+                guard outbound.enqueueReply(ack) == .accepted else {
                     _ = outbound.terminate(errorData: nil, closingData: nil, reason: "queue_full")
                     return true
                 }

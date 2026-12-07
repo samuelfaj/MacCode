@@ -466,11 +466,21 @@ final class WebSocketOutboundQueue: @unchecked Sendable {
         return enqueueApplicationFrame(.raw(data))
     }
 
+    /// A JSON-RPC reply on an empty application queue is not backlog: admit it
+    /// at any size. The configured budget bounds stream backlog, not one reply.
+    func enqueueReply(_ data: Data) -> EnqueueResult {
+        guard !data.isEmpty else { return .accepted }
+        return enqueueApplicationFrame(.raw(data), admitsLoneFrameAtAnySize: true)
+    }
+
     func enqueueEvent(_ frame: KnownConnectionEventFrame) -> EnqueueResult {
         enqueueApplicationFrame(.knownEvent(frame))
     }
 
-    private func enqueueApplicationFrame(_ frame: ApplicationFrame) -> EnqueueResult {
+    private func enqueueApplicationFrame(
+        _ frame: ApplicationFrame,
+        admitsLoneFrameAtAnySize: Bool = false
+    ) -> EnqueueResult {
         let byteCount = frame.byteCount
         lock.lock()
         guard state == .open else {
@@ -487,7 +497,7 @@ final class WebSocketOutboundQueue: @unchecked Sendable {
         // A single frame on an empty application queue is not backlog: admit it
         // up to the cold-start budget so a large non-sheddable event (e.g. a
         // whole tool_result) is not dropped when the drain-sized budget is small.
-        let hardBudget = applicationQueued == 0 ? max(budget, configuredMaxQueuedBytes) : budget
+        let hardBudget = applicationQueued == 0 ? (admitsLoneFrameAtAnySize ? Int.max : max(budget, configuredMaxQueuedBytes)) : budget
         // Hard bound: never exceed the total byte/frame budget.
         guard queuedFrames < maxQueuedFrames,
               byteCount <= hardBudget - queuedBytes else {
