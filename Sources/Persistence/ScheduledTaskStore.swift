@@ -287,6 +287,7 @@ public final class ScheduledTaskStore: @unchecked Sendable {
                     _ = try insertRunIfNew(skipped)
                     try advance(
                         taskID: task.id,
+                        expectedNextRunAt: task.nextRunAt,
                         nextRunAt: task.calculatedNextRunAfterSpent(scheduledAt),
                         lastRunAt: task.lastRunAt,
                         at: now
@@ -299,6 +300,7 @@ public final class ScheduledTaskStore: @unchecked Sendable {
                     // would re-select the same hourly/once instant forever).
                     try advance(
                         taskID: task.id,
+                        expectedNextRunAt: task.nextRunAt,
                         nextRunAt: task.calculatedNextRunAfterSpent(scheduledAt),
                         lastRunAt: task.lastRunAt,
                         at: now
@@ -441,20 +443,27 @@ public final class ScheduledTaskStore: @unchecked Sendable {
         )
     }
 
-    public func advance(taskID: UUID, nextRunAt: Date?, lastRunAt: Date?, at date: Date = Date()) throws {
+    /// WHY: the caller's claim snapshot can predate a finish or a save. last_run_at only
+    /// moves forward, and nothing is written once next_run_at differs from the snapshot,
+    /// so a stale advance cannot roll history back or replace an edited schedule.
+    public func advance(taskID: UUID, expectedNextRunAt: Date?, nextRunAt: Date?, lastRunAt: Date?, at date: Date = Date()) throws {
         try db.performSync { database in
             let statement = try database.prepare("""
                 UPDATE scheduled_tasks
-                SET next_run_at = ?, last_run_at = ?, updated_at = ?,
+                SET next_run_at = ?,
+                    last_run_at = CASE WHEN last_run_at IS NULL OR last_run_at < ? THEN ? ELSE last_run_at END,
+                    updated_at = ?,
                     enabled = CASE WHEN ? IS NULL THEN 0 ELSE enabled END
-                WHERE id = ?;
+                WHERE id = ? AND next_run_at IS ?;
                 """)
             defer { statement.reset() }
             try statement.bind(1, string(nextRunAt))
             try statement.bind(2, string(lastRunAt))
-            try statement.bind(3, string(date))
-            try statement.bind(4, string(nextRunAt))
-            try statement.bind(5, taskID.uuidString.lowercased())
+            try statement.bind(3, string(lastRunAt))
+            try statement.bind(4, string(date))
+            try statement.bind(5, string(nextRunAt))
+            try statement.bind(6, taskID.uuidString.lowercased())
+            try statement.bind(7, string(expectedNextRunAt))
             _ = try statement.step()
         }
     }

@@ -900,7 +900,12 @@ public final class ScheduledTaskScheduler {
             // Spent-slot advance (+1s) so whole-second persistence / subsecond
             // anchors cannot re-select the occurrence that just claimed.
             let next = claim.task.calculatedNextRunAfterSpent(claim.run.scheduledAt)
-            try store.advance(taskID: claim.task.id, nextRunAt: next, lastRunAt: claim.task.lastRunAt)
+            try store.advance(
+                taskID: claim.task.id,
+                expectedNextRunAt: claim.task.nextRunAt,
+                nextRunAt: next,
+                lastRunAt: claim.task.lastRunAt
+            )
             ScheduledTaskCrossProcess.notifyStoreChanged(reason: "queued")
             let identifiers = try await executor.execute(claim.task) { [self] threadID in
                 // Link ownership before provider start so main-app Stop can route.
@@ -1026,6 +1031,7 @@ public final class ScheduledTaskScheduler {
             let future = task.calculatedNextRun(after: now)
             try store.advance(
                 taskID: task.id,
+                expectedNextRunAt: task.nextRunAt,
                 nextRunAt: future,
                 lastRunAt: task.lastRunAt,
                 at: now
@@ -1144,7 +1150,13 @@ public final class ScheduledTaskScheduler {
         for task in try store.list() where task.isEnabled {
             let reconciled = Self.reconciledDueDate(task: task, now: now)
             if reconciled != task.nextRunAt {
-                try store.advance(taskID: task.id, nextRunAt: reconciled, lastRunAt: task.lastRunAt, at: now)
+                try store.advance(
+                    taskID: task.id,
+                    expectedNextRunAt: task.nextRunAt,
+                    nextRunAt: reconciled,
+                    lastRunAt: task.lastRunAt,
+                    at: now
+                )
             }
         }
     }
