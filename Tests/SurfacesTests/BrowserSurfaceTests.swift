@@ -263,9 +263,9 @@ final class BrowserSurfaceTests: XCTestCase {
         XCTAssertEqual(surface.currentURL(), b.absoluteString)
     }
 
-    // WHY: the iOS pull paths (mirror_url.get, reconnect snapshot) must report the
-    // same target as the surface.browser push for a hidden tab. browser.url.get keeps
-    // the page the tab actually shows until it is shown.
+    // WHY: every reader (browser.url.get, mirror_url.get, reconnect snapshot) must
+    // report the same target as the surface.browser push for a hidden tab, or the
+    // iOS readback flips the mirror back to the resident page.
     func test_currentURL_reportsHiddenTargetUntilShown() async throws {
         let a = try writeFixture("a")
         let b = try writeFixture("b")
@@ -287,7 +287,7 @@ final class BrowserSurfaceTests: XCTestCase {
         surface.onBusyStateChanged = { if !$0 { settled.fulfill() } }
         surface.didBecomeVisible()
         XCTAssertEqual(surface.currentURL(), b.absoluteString,
-                       "post-show window: the target stays the URL until it commits")
+                       "right after show, the tab reports the target it is loading")
         await fulfillment(of: [landed, settled], timeout: 10)
         XCTAssertEqual(surface.currentURL(), b.absoluteString)
     }
