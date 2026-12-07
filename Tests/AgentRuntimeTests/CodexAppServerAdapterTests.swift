@@ -1541,6 +1541,84 @@ final class CodexAppServerAdapterTests: ProviderProcessTestCase {
                        "a passive relaunch recovery must allow Continue on the same provider context")
     }
 
+    func test_recoverySupersededByLiveSendKeepsSendTurnTerminal() async throws {
+        // WHY: a recovery holds the provider open for seconds before it commits.
+        // A send that commits its own live session in that window must keep its
+        // turn. Replacing that session orphans the turn: it never gets its
+        // terminal, and its later events land in the recovery's callback.
+        let (release, releaseContinuation) = AsyncStream<Void>.makeStream()
+        let recoveryEntered = expectation(description: "recovery held in openThread")
+        let recoveryClient = MockCodexAppServerClient(
+            autoComplete: false,
+            openThreadBehavior: .held(onEnter: { recoveryEntered.fulfill() }, release: release)
+        )
+        let sendClient = MockCodexAppServerClient(autoComplete: false)
+        let factoryCalls = LockedCounter()
+        let adapter = CodexAppServerAdapter(
+            clientFactory: { _, notificationHandler, _ in
+                factoryCalls.increment()
+                let client = factoryCalls.value == 1 ? recoveryClient : sendClient
+                client.notificationHandler = notificationHandler
+                return client
+            }
+        )
+        let threadId = AgentThreadID()
+
+        let recovery: Task<Error?, Never> = Task {
+            do {
+                try await adapter.recoverSession(AgentRunRequest(
+                    threadId: threadId,
+                    provider: .codex,
+                    model: "gpt-5.5",
+                    cwd: "/tmp/remotecode-app-server-adapter",
+                    prompt: "",
+                    providerThreadId: "codex-thread-1"
+                )) { _ in }
+                return nil
+            } catch {
+                return error
+            }
+        }
+        await fulfillment(of: [recoveryEntered], timeout: 3)
+
+        let sink = EventSink()
+        let finishCount = LockedCounter()
+        _ = try await adapter.sendTurn(AgentRunRequest(
+            threadId: threadId,
+            provider: .codex,
+            model: "gpt-5.5",
+            cwd: "/tmp/remotecode-app-server-adapter",
+            prompt: "send during recovery"
+        )) { event in
+            if case .finished = event { finishCount.increment() }
+            Task { await sink.record(event) }
+        }
+        sendClient.notificationHandler?("turn/started", [
+            "threadId": "codex-thread-1",
+            "turn": ["id": "turn-send-1"]
+        ])
+        XCTAssertEqual(adapter.listSessions().first?.status, .running,
+                       "the send's session must be committed and in flight before the recovery commits")
+
+        releaseContinuation.yield(())
+        let recoveryError = await recovery.value
+        XCTAssertTrue(recoveryError is DistillRecoverySuperseded,
+                      "recovery must yield to the live send, got \(String(describing: recoveryError))")
+        XCTAssertTrue(recoveryClient.didStop, "the superseded recovery must stop its own client")
+        XCTAssertFalse(sendClient.didStop, "the live send's client must not be stopped")
+        XCTAssertTrue(adapter.hasSession(threadId: threadId))
+
+        sendClient.notificationHandler?("turn/completed", [
+            "threadId": "codex-thread-1",
+            "turnId": "turn-send-1",
+            "finalMessage": "send done"
+        ])
+        let finish = try await waitForFinish(in: sink, timeout: 3)
+        XCTAssertEqual(finish.0, .completed)
+        XCTAssertEqual(finish.1, "send done")
+        XCTAssertEqual(finishCount.value, 1, "the send's run must get exactly one terminal")
+    }
+
     func test_adapterReplacesTimedOutResumeClientBeforeStartingFreshThread() async throws {
         // WHY: a single timed-out resume used to start a brand-new thread and
         // drop context. Recovery now retries resume on a fresh client first;
@@ -5857,6 +5935,8 @@ private enum MockOpenThreadBehavior: Sendable {
     case throwError(Error)
     /// Deterministic cancel path: await until the surrounding Task is cancelled.
     case hangUntilCancelled(onEnter: @Sendable () -> Void)
+    /// Deterministic hold: suspend openThread until the test yields `release`.
+    case held(onEnter: @Sendable () -> Void, release: AsyncStream<Void>)
 }
 
 private final class MockCodexAppServerClient: CodexAppServerControlling, @unchecked Sendable {
@@ -6031,6 +6111,9 @@ private final class MockCodexAppServerClient: CodexAppServerControlling, @unchec
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
             throw CancellationError()
+        case .held(let onEnter, let release):
+            onEnter()
+            for await _ in release { break }
         }
         let providerThreadId = request.providerThreadId?.isEmpty == false ? request.providerThreadId! : "codex-thread-1"
         return CodexAppServerThreadOpenResult(providerThreadId: providerThreadId, response: ["id": providerThreadId])

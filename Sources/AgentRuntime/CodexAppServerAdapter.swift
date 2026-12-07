@@ -459,7 +459,7 @@ public final class CodexAppServerAdapter: AgentProviderAdapter, @unchecked Senda
             client = opened.client
             providerThreadId = opened.result.providerThreadId
             resumeFellBackToStart = opened.resumeFellBackToStart
-            recordSession(
+            try recordSession(
                 threadId: request.threadId,
                 runId: request.runId,
                 client: client,
@@ -672,7 +672,7 @@ public final class CodexAppServerAdapter: AgentProviderAdapter, @unchecked Senda
             let activeTurnId = opened.resumeFellBackToStart
                 ? nil
                 : Self.recoveryActiveTurnId(from: request.extraArgs)
-            recordSession(
+            try recordSession(
                 threadId: request.threadId,
                 runId: request.runId,
                 client: opened.client,
@@ -681,7 +681,8 @@ public final class CodexAppServerAdapter: AgentProviderAdapter, @unchecked Senda
                 onEvent: onEvent,
                 permissionMode: request.permissionMode,
                 status: activeTurnId == nil ? .completed : .running,
-                awaitingSeedPublish: opened.resumeFellBackToStart
+                awaitingSeedPublish: opened.resumeFellBackToStart,
+                isRecovery: true
             )
             if let activeTurnId {
                 setActiveTurn(threadId: request.threadId, turnId: activeTurnId)
@@ -2361,9 +2362,16 @@ public final class CodexAppServerAdapter: AgentProviderAdapter, @unchecked Senda
         onEvent: @escaping @Sendable (AgentRunEvent) -> Void,
         permissionMode: AgentPermissionMode,
         status: AgentRunStatus = .running,
-        awaitingSeedPublish: Bool = false
-    ) {
+        awaitingSeedPublish: Bool = false,
+        isRecovery: Bool = false
+    ) throws {
         lock.lock()
+        // A stored session is live: stop, termination and a failed send remove it.
+        // A recovery must not replace a live session, or its turn loses its terminal.
+        if isRecovery, sessions[threadId] != nil {
+            lock.unlock()
+            throw DistillRecoverySuperseded()
+        }
         sessions[threadId] = Session(
             runId: runId,
             client: client,
