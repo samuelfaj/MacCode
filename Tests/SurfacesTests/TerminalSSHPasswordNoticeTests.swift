@@ -1,4 +1,5 @@
 import XCTest
+@testable import CoreModel
 @testable import Surfaces
 
 // Tests for TerminalSurface.autoSubmitNotice(promptCount:).
@@ -63,5 +64,82 @@ final class TerminalSSHPasswordNoticeTests: XCTestCase {
             "third prompt must return nil -- app is no longer auto-submitting")
         XCTAssertNil(TerminalSurface.autoSubmitNotice(promptCount: 99),
             "large prompt counts must also return nil")
+    }
+}
+
+// Surface-level gate for the auto-submit path: the notice and the submit both
+// depend on a saved SSH password, so only SSH launches with one may reach them.
+@MainActor
+final class TerminalSSHPasswordAutoSubmitGateTests: XCTestCase {
+
+    private final class OutputCollector: @unchecked Sendable {
+        private let lock = NSLock()
+        private var bytes = Data()
+
+        func append(_ data: Data) {
+            lock.lock()
+            bytes.append(data)
+            lock.unlock()
+        }
+
+        var text: String {
+            lock.lock()
+            defer { lock.unlock() }
+            return String(decoding: bytes, as: UTF8.self)
+        }
+    }
+
+    func test_localShellPasswordPromptGetsNoSavedPasswordNotice() throws {
+        // WHY: A local shell (sudo, ssh-keygen) has no saved password. Telling the
+        // user "the app answered this prompt" is a false statement that lands in
+        // the terminal transcript and persisted history, and the app sends nothing.
+        let collector = OutputCollector()
+        let bus = SurfaceOutputBus(flushDelay: 0)
+        bus.sink = { collector.append($0.data) }
+        let surface = try TerminalSurface(
+            workspaceID: WorkspaceID(),
+            title: "local sudo",
+            launch: .shell(cwd: NSTemporaryDirectory()),
+            outputBus: bus
+        )
+        defer { surface.close() }
+
+        surface.injectReaderOutputForTesting(Data("Password:".utf8))
+        surface.injectReaderOutputForTesting(Data("Password:".utf8))
+        bus.flushNow(surface.descriptor.id)
+
+        for count in [1, 2] {
+            let notice = try XCTUnwrap(TerminalSurface.autoSubmitNotice(promptCount: count))
+            XCTAssertFalse(collector.text.contains(notice),
+                "a local shell has no saved password, so prompt \(count) must not announce an auto-submit; got output \(collector.text.debugDescription)")
+        }
+    }
+
+    func test_sshWithSavedPasswordStillAnnouncesAutoSubmit() throws {
+        // WHY: The gate must only remove false notices. A real saved-password SSH
+        // login still has to tell the user the app answered the first prompt.
+        let collector = OutputCollector()
+        let bus = SurfaceOutputBus(flushDelay: 0)
+        bus.sink = { collector.append($0.data) }
+        let profile = SSHHostProfile(
+            label: "gate test",
+            destination: "gate@127.0.0.1",
+            port: 1,
+            password: "saved-\(UUID().uuidString)"
+        )
+        let surface = try TerminalSurface(
+            workspaceID: WorkspaceID(),
+            title: "ssh gate",
+            launch: .ssh(profile: profile, cwd: NSTemporaryDirectory()),
+            outputBus: bus
+        )
+        defer { surface.close() }
+
+        surface.injectReaderOutputForTesting(Data("Password:".utf8))
+        bus.flushNow(surface.descriptor.id)
+
+        let notice = try XCTUnwrap(TerminalSurface.autoSubmitNotice(promptCount: 1))
+        XCTAssertTrue(collector.text.contains(notice),
+            "an SSH launch with a saved password must announce the auto-submit on the first prompt")
     }
 }
