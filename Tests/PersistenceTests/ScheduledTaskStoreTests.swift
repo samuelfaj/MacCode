@@ -479,7 +479,13 @@ final class ScheduledTaskStoreTests: XCTestCase {
         let task = makeTask(nextRunAt: Date(timeIntervalSince1970: 100))
         try store.save(task)
 
-        try store.advance(taskID: task.id, nextRunAt: nil, lastRunAt: nil, at: Date(timeIntervalSince1970: 101))
+        try store.advance(
+            taskID: task.id,
+            expectedNextRunAt: Date(timeIntervalSince1970: 100),
+            nextRunAt: nil,
+            lastRunAt: nil,
+            at: Date(timeIntervalSince1970: 101)
+        )
 
         let stored = try XCTUnwrap(store.get(id: task.id))
         XCTAssertFalse(stored.isEnabled)
@@ -517,7 +523,13 @@ final class ScheduledTaskStoreTests: XCTestCase {
         XCTAssertEqual(first.first?.run.scheduledAt, spent)
 
         // Simulate execute advancing incorrectly to the same spent second (legacy).
-        try store.advance(taskID: task.id, nextRunAt: spent, lastRunAt: spent, at: Date(timeIntervalSince1970: 1_700_000_020))
+        try store.advance(
+            taskID: task.id,
+            expectedNextRunAt: spent,
+            nextRunAt: spent,
+            lastRunAt: spent,
+            at: Date(timeIntervalSince1970: 1_700_000_020)
+        )
         try store.finish(runID: first[0].run.id, status: .completed, at: Date(timeIntervalSince1970: 1_700_000_030))
 
         // Next claim hits duplicate occurrence_key and must jump to anchor+2h.
@@ -633,5 +645,80 @@ final class ScheduledTaskStoreTests: XCTestCase {
         task.lastRunAt = Date(timeIntervalSince1970: 900)
         try store.save(task)
         XCTAssertEqual(try store.get(id: task.id)?.lastRunAt, Date(timeIntervalSince1970: 900))
+    }
+
+    func test_advanceKeepsNewerLastRunWhenClaimSnapshotIsStale_becauseHistoryMustNotRollBack() throws {
+        // WHY: last_run_at is the last-run history remote clients read. A claim snapshot
+        // taken before a newer run finished must not roll that history back.
+        let task = makeTask(nextRunAt: Date(timeIntervalSince1970: 100))
+        try store.save(task)
+        let earlier = try store.claimManual(taskID: task.id, now: Date(timeIntervalSince1970: 150), owner: "manual-a")
+        try store.markStarted(runID: earlier.run.id, threadID: AgentThreadID(), agentRunID: AgentRunID())
+        try store.finish(runID: earlier.run.id, status: .completed, at: Date(timeIntervalSince1970: 200))
+        let snapshot = try store.claimManual(taskID: task.id, now: Date(timeIntervalSince1970: 300), owner: "manual-b")
+        XCTAssertEqual(snapshot.task.lastRunAt, Date(timeIntervalSince1970: 200))
+        try store.markStarted(runID: snapshot.run.id, threadID: AgentThreadID(), agentRunID: AgentRunID())
+        try store.finish(runID: snapshot.run.id, status: .completed, at: Date(timeIntervalSince1970: 400))
+
+        try store.advance(
+            taskID: task.id,
+            expectedNextRunAt: snapshot.task.nextRunAt,
+            nextRunAt: Date(timeIntervalSince1970: 86_500),
+            lastRunAt: snapshot.task.lastRunAt,
+            at: Date(timeIntervalSince1970: 401)
+        )
+
+        XCTAssertEqual(
+            try store.get(id: task.id)?.lastRunAt,
+            Date(timeIntervalSince1970: 400),
+            "a stale claim snapshot must not roll last_run_at back to the earlier run"
+        )
+    }
+
+    func test_advanceKeepsEditedNextRunWhenScheduleChangedAfterClaim_becauseTheEditDecidesTheNextFire() throws {
+        // WHY: a schedule edit saved while a claim is in flight owns the next fire. The
+        // claim's advance must not write the old recurrence's slot over the edited one.
+        let task = makeTask(nextRunAt: Date(timeIntervalSince1970: 100))
+        try store.save(task)
+        let claim = try XCTUnwrap(store.claimDue(now: Date(timeIntervalSince1970: 101), owner: "tick").first)
+        var edited = try XCTUnwrap(store.get(id: task.id))
+        let editedNext = Date(timeIntervalSince1970: 5_000)
+        edited.nextRunAt = editedNext
+        try store.save(edited)
+
+        try store.advance(
+            taskID: task.id,
+            expectedNextRunAt: claim.task.nextRunAt,
+            nextRunAt: claim.task.calculatedNextRunAfterSpent(claim.run.scheduledAt),
+            lastRunAt: claim.task.lastRunAt,
+            at: Date(timeIntervalSince1970: 102)
+        )
+
+        XCTAssertEqual(
+            try store.get(id: task.id)?.nextRunAt,
+            editedNext,
+            "an advance from a pre-edit snapshot must not overwrite the saved next fire"
+        )
+    }
+
+    func test_advanceMovesLastRunAndNextRunOnNormalTick_becauseTheGuardMustOnlyDropStaleWrites() throws {
+        // WHY: the guards only drop stale writes. A normal tick advance must still move the
+        // next fire and record a newer last run.
+        let task = makeTask(nextRunAt: Date(timeIntervalSince1970: 100))
+        try store.save(task)
+        let claim = try XCTUnwrap(store.claimDue(now: Date(timeIntervalSince1970: 101), owner: "tick").first)
+        let next = claim.task.calculatedNextRunAfterSpent(claim.run.scheduledAt)
+
+        try store.advance(
+            taskID: task.id,
+            expectedNextRunAt: claim.task.nextRunAt,
+            nextRunAt: next,
+            lastRunAt: Date(timeIntervalSince1970: 150),
+            at: Date(timeIntervalSince1970: 102)
+        )
+
+        let stored = try XCTUnwrap(store.get(id: task.id))
+        XCTAssertEqual(stored.nextRunAt, next)
+        XCTAssertEqual(stored.lastRunAt, Date(timeIntervalSince1970: 150))
     }
 }
