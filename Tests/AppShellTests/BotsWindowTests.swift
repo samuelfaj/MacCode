@@ -8404,6 +8404,89 @@ final class BotsWindowTests: XCTestCase {
         runner.finish(runID: request.runId, status: .completed, reply: "ok")
     }
 
+    func test_distillDeskSendWithASavedModelFitsAnEffortTheModelDoesNotOffer() async throws {
+        // WHY: a thread whose saved route already names the model but keeps an effort that model does not
+        // offer must still start, not fail every send.
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .distill)
+        context.coordinator.replaceProvider(.distill, runner: runner)
+        let eco = AgentProviderSnapshotFactory.snapshot(
+            provider: .distill,
+            models: [
+                AgentModelDescriptor(id: "deepseek-v4.1-flash-eco", label: "Flash Eco", provider: .distill,
+                                     supportsReasoning: true, supportedReasoningEfforts: [.max, .high, .low]),
+                AgentModelDescriptor(id: "main-b", label: "Main B", provider: .distill),
+            ],
+            binaryPath: "/usr/bin/true", authenticated: true, id: "distill-acp"
+        )
+        router.rememberProviderSnapshotsForSend([eco])
+        let vm = BotsViewModel(context: context, router: router)
+        router.botsViewModel = vm
+        vm.replaceProvidersForTests([eco])
+        let bot = try vm.create(name: "Star", title: "Developer", provider: .distill)
+        vm.openDesk(bot)
+        vm.createDeskThread()
+        vm.deskRouting = BotDeskRouting(
+            provider: .distill,
+            providerInstanceID: "distill",
+            model: "deepseek-v4.1-flash-eco",
+            reasoningEffort: .medium,
+            distillMainEffortSelection: nil
+        )
+        vm.composerText = "Fill the tech debts"
+        XCTAssertTrue(vm.send())
+        let started = await waitUntil(timeout: 8) { !runner.requests.isEmpty }
+        XCTAssertTrue(started, "the desk send must reach the provider")
+        let request = try XCTUnwrap(runner.requests.first)
+        XCTAssertEqual(request.model, "deepseek-v4.1-flash-eco")
+        XCTAssertEqual(request.distillMainEffortSelection?.effort, .high, "Main effort must be one the model offers")
+        XCTAssertEqual(request.reasoningEffort, .high)
+        runner.finish(runID: request.runId, status: .completed, reply: "ok")
+    }
+
+    func test_distillDeskSendKeepsASupportedSavedEffort() async throws {
+        // WHY: an effort the run model offers is the user's choice; fitting the route must not override it.
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .distill)
+        context.coordinator.replaceProvider(.distill, runner: runner)
+        let eco = AgentProviderSnapshotFactory.snapshot(
+            provider: .distill,
+            models: [
+                AgentModelDescriptor(id: "deepseek-v4.1-flash-eco", label: "Flash Eco", provider: .distill,
+                                     supportsReasoning: true, supportedReasoningEfforts: [.max, .high, .low]),
+                AgentModelDescriptor(id: "main-b", label: "Main B", provider: .distill),
+            ],
+            binaryPath: "/usr/bin/true", authenticated: true, id: "distill-acp"
+        )
+        router.rememberProviderSnapshotsForSend([eco])
+        let vm = BotsViewModel(context: context, router: router)
+        router.botsViewModel = vm
+        vm.replaceProvidersForTests([eco])
+        let bot = try vm.create(name: "Star", title: "Developer", provider: .distill)
+        vm.openDesk(bot)
+        vm.createDeskThread()
+        vm.deskRouting = BotDeskRouting(
+            provider: .distill,
+            providerInstanceID: "distill",
+            model: "deepseek-v4.1-flash-eco",
+            reasoningEffort: .low,
+            distillMainEffortSelection: .fixed(.low)
+        )
+        vm.composerText = "Fill the tech debts"
+        XCTAssertTrue(vm.send())
+        let started = await waitUntil(timeout: 8) { !runner.requests.isEmpty }
+        XCTAssertTrue(started, "the desk send must reach the provider")
+        let request = try XCTUnwrap(runner.requests.first)
+        XCTAssertEqual(request.model, "deepseek-v4.1-flash-eco")
+        XCTAssertEqual(request.distillMainEffortSelection?.effort, .low, "a supported Main effort must be kept")
+        XCTAssertEqual(request.reasoningEffort, .low)
+        runner.finish(runID: request.runId, status: .completed, reply: "ok")
+    }
+
     func test_distillACPBotDeskSendAndReopenUsesPersistedSession() async throws {
         // WHY: Bot Desk must run through Distill ACP, preserve the conversation on reopen, and keep compression off.
         let root = URL(fileURLWithPath: directory, isDirectory: true)
