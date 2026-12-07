@@ -721,7 +721,8 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
         }
     }
 
-    public func navigate(to url: URL) {
+    @discardableResult
+    public func navigate(to url: URL) -> URL {
         let url = Self.normalizedInitialURL(url)
         retainedURL = url
         addressBar.stringValue = url.absoluteString
@@ -731,13 +732,15 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
         waitForToken &+= 1
         guard isVisible else {
             deferredNavigationURL = url
-            return
+            publishNavigationChange(url: url, title: nil)
+            return url
         }
         deferredNavigationURL = nil
         webView.load(URLRequest(url: url))
         if Self.isGoogleHost(url.host) {
             scheduleGoogleLegacyLayoutRefresh(for: url.absoluteString)
         }
+        return url
     }
 
     static func safariLikeUserAgent(safariVersion: String) -> String {
@@ -775,12 +778,11 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
         return nil
     }
 
-    public func navigate(string: String) -> Bool {
+    public func navigate(string: String) -> URL? {
         let s = string.trimmingCharacters(in: .whitespaces)
-        if s.isEmpty { return false }
-        guard let u = Self.resolveURL(from: s) else { return false }
-        navigate(to: u)
-        return true
+        if s.isEmpty { return nil }
+        guard let u = Self.resolveURL(from: s) else { return nil }
+        return navigate(to: u)
     }
 
     /// Maps raw address-bar input to a URL. Scheme-less input that looks like
@@ -802,7 +804,8 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
         return URL(string: "https://www.google.com/search?q=\(q)")
     }
 
-    public func currentURL() -> String { webView.url?.absoluteString ?? "" }
+    // A navigate deferred while hidden is the tab's URL until it loads; readers must agree with the push.
+    public func currentURL() -> String { deferredNavigationURL?.absoluteString ?? webView.url?.absoluteString ?? "" }
     public func currentTitle() -> String { webView.title ?? "" }
     // Back/forward only supersede a navigate() deferred while hidden when they can act.
     public func goBackAction() {
@@ -1090,6 +1093,9 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
     // link URLs through onOpenLinkInNewSurface and onCopyLink callbacks.
 
     public func publishNavigationChange(url: URL, title: String?) {
+        // A navigate deferred while hidden owns the tab's URL until it loads; the
+        // resident page's own title/url/commit events must not revert it.
+        if let pending = deferredNavigationURL, url != pending { return }
         descriptor.metadata["url"] = url.absoluteString
         if let title, !title.isEmpty {
             descriptor.title = title

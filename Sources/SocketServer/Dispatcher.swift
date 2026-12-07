@@ -398,7 +398,7 @@ public protocol CommandRouting: AnyObject {
     func projectOpenInEditor(workspace: WorkspaceID) throws -> String
     func projectOpenInEditorOffMain(workspace: WorkspaceID) async throws -> String
     // browser P0
-    func browserNavigate(surface: SurfaceID, url: String) throws
+    func browserNavigate(surface: SurfaceID, url: String) throws -> String
     func browserBack(surface: SurfaceID) throws
     func browserForward(surface: SurfaceID) throws
     func browserReload(surface: SurfaceID) throws
@@ -5650,8 +5650,8 @@ public final class JSONRPCDispatcher {
             case "browser.navigate":
                 guard let sid = params["id"]?.stringValue.flatMap(UUID.init).map(SurfaceID.init),
                       let url = params["url"]?.stringValue else { throw JSONRPCError.invalidParams }
-                try router.browserNavigate(surface: sid, url: url)
-                EventBus.shared.publish(kind: .surfaceBrowser, payload: .object(["surface_id": .string(sid.value.uuidString), "url": .string(url)]))
+                let accepted = try router.browserNavigate(surface: sid, url: url)
+                EventBus.shared.publish(kind: .surfaceBrowser, payload: .object(["surface_id": .string(sid.value.uuidString), "url": .string(accepted)]))
                 return .init(id: id, result: .bool(true))
             case "browser.back":
                 guard let sid = params["id"]?.stringValue.flatMap(UUID.init).map(SurfaceID.init) else { throw JSONRPCError.invalidParams }
