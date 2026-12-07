@@ -453,6 +453,8 @@ final class BotDeskGuestThreadTests: XCTestCase {
         let agent = try XCTUnwrap(f.vm.deskAgentVM)
 
         adapter.holdForks()
+        // A failed assertion before the release must not leave the held fork suspended.
+        defer { adapter.releaseForks() }
         agent.onRequestSideChat?("")
         let inFlight = await waitUntil { adapter.heldForkCount == 1 }
         XCTAssertTrue(inFlight, agent.statusMessage)
