@@ -805,6 +805,9 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
     }
 
     public func currentURL() -> String { webView.url?.absoluteString ?? "" }
+    /// The URL this tab will show: a navigate deferred while hidden, else the loaded page.
+    /// The iOS mirror reads this so a pull agrees with the `surface.browser` push.
+    public func mirrorTargetURL() -> String { deferredNavigationURL?.absoluteString ?? currentURL() }
     public func currentTitle() -> String { webView.title ?? "" }
     // Back/forward only supersede a navigate() deferred while hidden when they can act.
     public func goBackAction() {

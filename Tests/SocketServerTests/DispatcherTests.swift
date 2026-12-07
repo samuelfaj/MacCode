@@ -1832,6 +1832,7 @@ final class DispatcherTests: XCTestCase {
             "id": .string(UUID().uuidString),
             "url": .string("example.com"),
         ]))
+        EventBus.shared.flushFanout()
 
         XCTAssertNil(resp.error)
         XCTAssertEqual(browserEvents.last?.payload.objectValue?["url"], .string("https://example.com"),

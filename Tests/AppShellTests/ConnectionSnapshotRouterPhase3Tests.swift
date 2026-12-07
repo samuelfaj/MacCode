@@ -51,6 +51,41 @@ final class ConnectionSnapshotRouterPhase3Tests: XCTestCase {
         XCTAssertEqual(row.state.objectValue?["url"]?.stringValue, url.absoluteString)
     }
 
+    // WHY: iOS mirrors a hidden browser tab from both the pushed surface.browser
+    // event and its pull paths (mirror_url.get, reconnect snapshot). A pull that
+    // still reports the resident page would flip the mirror back to the old URL
+    // after the push announced the target.
+    func testHiddenBrowserPullPathsReportPendingNavigationTarget() async throws {
+        let (context, router) = try make()
+        defer { withExtendedLifetime(context) {} }
+        let directory = context.appSupportDirectory
+        let resident = directory.appendingPathComponent("resident.html")
+        let target = directory.appendingPathComponent("target.html")
+        try Data("<title>Resident</title><p>resident</p>".utf8).write(to: resident)
+        try Data("<title>Target</title><p>target</p>".utf8).write(to: target)
+        let workspace = try router.createWorkspace(name: "Hidden browser", cwd: directory.path)
+        let pane = try XCTUnwrap(workspace.focusedPaneID.flatMap { workspace.layout.find(paneID: $0) })
+        let source = try XCTUnwrap(pane.selectedSurfaceID)
+        router.openURLInAdjacentSplit(workspace: workspace.id, sourceSurface: source, url: resident)
+        let surface = try XCTUnwrap(SurfaceRegistry.shared.all().compactMap { $0 as? BrowserSurface }.first)
+        let id = surface.descriptor.id
+        let loaded = expectation(description: "Resident page finished")
+        surface.onBusyStateChanged = { if !$0 { loaded.fulfill() } }
+        await fulfillment(of: [loaded], timeout: 10)
+
+        surface.didBecomeHidden()
+        try router.browserNavigate(surface: id, url: target.absoluteString)
+
+        XCTAssertEqual(try router.browserMirrorURL(surface: id)["url"]?.stringValue, target.absoluteString,
+                       "mirror_url.get must report the hidden tab's accepted target, matching the surface.browser push")
+        let snapshot = try await router.readConnectionSnapshotState()
+        let row = try XCTUnwrap(snapshot.browserStates.first { $0.surfaceId == id.value.uuidString })
+        XCTAssertEqual(row.state.objectValue?["url"]?.stringValue, target.absoluteString,
+                       "reconnect snapshot must report the hidden tab's accepted target")
+        XCTAssertEqual(try router.browserURL(surface: id), resident.absoluteString,
+                       "browser.url.get keeps reporting the page the tab actually shows until it is shown")
+    }
+
     func test_realRouterSnapshot_groupsAllDomainsAndIsDeterministic() async throws {
         let (context, router) = try make()
         let workspaceOne = try router.createWorkspace(name: "One", cwd: NSTemporaryDirectory())

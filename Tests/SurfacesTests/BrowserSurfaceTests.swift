@@ -60,6 +60,7 @@ final class BrowserSurfaceTests: XCTestCase {
     // tab is shown drops the navigation, and iOS shows a URL the Mac never loads.
     func test_navigateWhileHidden_publishesAcceptedURLBeforeTabIsShown() {
         let surface = BrowserSurface(workspaceID: WorkspaceID(), initialURL: nil, title: "browser")
+        defer { surface.close() }
         var published: [(url: String, title: String?)] = []
         surface.onNavigationChange = { _, url, title in published.append((url, title)) }
         surface.didBecomeHidden()
@@ -246,6 +247,36 @@ final class BrowserSurfaceTests: XCTestCase {
         surface.onNavigationChange = { _, url, _ in if url == b.absoluteString { landed.fulfill() } }
         surface.didBecomeVisible()
         await fulfillment(of: [landed], timeout: 10)
+        XCTAssertEqual(surface.currentURL(), b.absoluteString)
+    }
+
+    // WHY: the iOS pull paths (mirror_url.get, reconnect snapshot) must report the
+    // same target as the surface.browser push for a hidden tab. browser.url.get keeps
+    // the page the tab actually shows until it is shown.
+    func test_mirrorTargetURL_reportsHiddenTargetUntilShown() async throws {
+        let a = try writeFixture("a")
+        let b = try writeFixture("b")
+        defer { try? FileManager.default.removeItem(at: a); try? FileManager.default.removeItem(at: b) }
+        let surface = BrowserSurface(workspaceID: WorkspaceID(), initialURL: a)
+        defer { surface.close() }
+        await waitForIdle(surface)
+
+        surface.didBecomeHidden()
+        surface.navigate(to: b)
+        XCTAssertEqual(surface.mirrorTargetURL(), b.absoluteString,
+                       "a hidden navigate must be the mirror target before the tab is shown")
+        XCTAssertEqual(surface.currentURL(), a.absoluteString,
+                       "the resident page stays the current URL until the tab is shown")
+
+        let landed = expectation(description: "Deferred target loaded on show")
+        landed.assertForOverFulfill = false
+        let settled = expectation(description: "Deferred load finished")
+        settled.assertForOverFulfill = false
+        surface.onNavigationChange = { _, url, _ in if url == b.absoluteString { landed.fulfill() } }
+        surface.onBusyStateChanged = { if !$0 { settled.fulfill() } }
+        surface.didBecomeVisible()
+        await fulfillment(of: [landed, settled], timeout: 10)
+        XCTAssertEqual(surface.mirrorTargetURL(), b.absoluteString)
         XCTAssertEqual(surface.currentURL(), b.absoluteString)
     }
 
