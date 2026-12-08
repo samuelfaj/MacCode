@@ -26,6 +26,55 @@ final class GitDiffTests: XCTestCase {
         }
     }
 
+    // MARK: agentExecutionDir -- worktree run cwd
+
+    /// WHY: a worktree-mode run must start in the folder the user picked, not at the checkout root.
+    /// `.git` is an empty directory on purpose: git rejects it, so the subpath assertions below only pass
+    /// when the lookup reads the filesystem. The main-actor callers must not spawn git.
+    func test_agentExecutionDir_repoRootWorkspaceMapsToWorktreeRoot() throws {
+        let repo = try mkFakeCheckout()
+        defer { try? FileManager.default.removeItem(atPath: repo) }
+        let worktree = repo + "-agent-worktrees/abcd1234"
+        XCTAssertEqual(GitDiff.agentExecutionDir(worktreeRoot: worktree, workspaceCwd: repo), worktree)
+    }
+
+    func test_agentExecutionDir_subfolderWorkspaceMapsToSameSubfolderOfWorktree() throws {
+        let repo = try mkFakeCheckout()
+        defer { try? FileManager.default.removeItem(atPath: repo) }
+        try FileManager.default.createDirectory(atPath: repo + "/apps/app", withIntermediateDirectories: true)
+        let worktree = repo + "-agent-worktrees/abcd1234"
+        XCTAssertEqual(GitDiff.agentExecutionDir(worktreeRoot: worktree, workspaceCwd: repo + "/apps/app"), worktree + "/apps/app")
+    }
+
+    /// WHY: the same folder can be reached through a symlink (macOS temp dirs live under /var, which is
+    /// /private/var). Both spellings must map to the same subfolder, or a run would miss the user's project.
+    func test_agentExecutionDir_symlinkedSpellingMapsToSameSubfolder() throws {
+        let repo = try mkFakeCheckout()
+        defer { try? FileManager.default.removeItem(atPath: repo) }
+        try FileManager.default.createDirectory(atPath: repo + "/apps/app", withIntermediateDirectories: true)
+        let link = NSTemporaryDirectory() + "rc2-link-" + UUID().uuidString
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: repo)
+        defer { try? FileManager.default.removeItem(atPath: link) }
+        let worktree = repo + "-agent-worktrees/abcd1234"
+        XCTAssertEqual(GitDiff.agentExecutionDir(worktreeRoot: worktree, workspaceCwd: link + "/apps/app"), worktree + "/apps/app")
+    }
+
+    /// WHY: a workspace outside any repository has no checkout to mirror; the run must use the worktree
+    /// root as before instead of guessing a subfolder.
+    func test_agentExecutionDir_nonRepoFolderMapsToWorktreeRoot() throws {
+        let dir = NSTemporaryDirectory() + "rc2-plain-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: dir + "/apps/app", withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let worktree = dir + "-agent-worktrees/abcd1234"
+        XCTAssertEqual(GitDiff.agentExecutionDir(worktreeRoot: worktree, workspaceCwd: dir + "/apps/app"), worktree)
+    }
+
+    private func mkFakeCheckout() throws -> String {
+        let dir = NSTemporaryDirectory() + "rc2-fake-checkout-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: dir + "/.git", withIntermediateDirectories: true)
+        return dir
+    }
+
     private func mkTmpRepo() throws -> String {
         let dir = NSTemporaryDirectory() + "rc2-git-" + UUID().uuidString
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)

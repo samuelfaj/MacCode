@@ -28,7 +28,9 @@ extension AppCommandRouter {
             // a follow-up queues behind the running task, otherwise it starts a run.
             let preview = AgentAppViewModel(
                 workspaceID: thread.workspaceId ?? BotsViewModel.botDeskWorkspaceID,
-                cwd: thread.worktreePath ?? context.appSupportDirectory.path,
+                cwd: thread.worktreePath.map { worktree in
+                    GitDiff.agentExecutionDir(worktreeRoot: worktree, workspaceCwd: thread.workspaceId.flatMap { context.state.workspaces[$0]?.cwd } ?? worktree)
+                } ?? context.appSupportDirectory.path,
                 coordinator: context.coordinator,
                 threadRepo: context.threadRepo,
                 messageRepo: context.messageRepo,

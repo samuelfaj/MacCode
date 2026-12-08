@@ -12069,7 +12069,9 @@ public final class BotsViewModel: ObservableObject {
     /// Workspace-linked threads keep running in their workspace (or worktree), not the bot home.
     private func workspaceExecutionCwd(for thread: AgentThread?) -> String? {
         guard let thread, let workspaceID = thread.workspaceId else { return nil }
-        if let worktree = thread.worktreePath, !worktree.isEmpty { return worktree }
+        if let worktree = thread.worktreePath, !worktree.isEmpty {
+            return GitDiff.agentExecutionDir(worktreeRoot: worktree, workspaceCwd: context.state.workspaces[workspaceID]?.cwd ?? worktree)
+        }
         return context.state.workspaces[workspaceID]?.cwd
     }
 

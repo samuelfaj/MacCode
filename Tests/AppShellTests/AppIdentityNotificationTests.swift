@@ -1759,6 +1759,145 @@ final class AppIdentityNotificationTests: XCTestCase {
                       "the first provider prompt must run in a real isolated git worktree, not the original workspace")
     }
 
+    func testWorktreeExecutionRunsInWorkspaceSubfolderOutsideCheckout() async throws {
+        // WHY: a workspace can be a subfolder of its repository. The isolated run must start in the
+        // same subfolder of its own checkout; a run at the checkout root would miss the project the
+        // user picked, and a worktree inside the main checkout would be mixed into the user's files.
+        let appSupport = NSTemporaryDirectory() + "RC2WorktreeSubfolder-" + UUID().uuidString
+        let repo = NSTemporaryDirectory() + "RC2WorktreeSubfolderRepo-" + UUID().uuidString
+        let worktreeRoot = repo + "-agent-worktrees"
+        defer {
+            closeAndUnregisterAllSurfaces()
+            try? FileManager.default.removeItem(atPath: appSupport)
+            try? FileManager.default.removeItem(atPath: repo)
+            try? FileManager.default.removeItem(atPath: worktreeRoot)
+        }
+        try FileManager.default.createDirectory(atPath: repo + "/apps/app", withIntermediateDirectories: true)
+        runShell(["git", "init", "-q", "-b", "main", repo])
+        runShell(["git", "-C", repo, "config", "user.email", "t@t.t"])
+        runShell(["git", "-C", repo, "config", "user.name", "test"])
+        try "app\n".write(toFile: repo + "/apps/app/a.txt", atomically: true, encoding: .utf8)
+        runShell(["git", "-C", repo, "add", "apps/app/a.txt"])
+        runShell(["git", "-C", repo, "commit", "-q", "-m", "init"])
+
+        let ctx = try AppContext(channel: .debug, appSupportOverride: appSupport)
+        let router = AppCommandRouter(context: ctx)
+        ctx.router = router
+        let runner = CwdCaptureRunner()
+        ctx.coordinator.replaceProvider(.codex, runner: runner)
+        router.providerSnapshotsOverrideForTesting = [AgentProviderSnapshotFactory.snapshot(
+            provider: .codex, models: [AgentModelDescriptor(id: "fake-model", label: "Fixture", provider: .codex)],
+            binaryPath: "/usr/bin/true", authenticated: true
+        )]
+        let workspace = try router.createWorkspace(name: "app", cwd: repo + "/apps/app")
+        let thread = try router.createAgentThread(workspace: workspace.id, title: "worktree", provider: .codex, model: "fake-model", permissionMode: .supervised, reasoningEffort: .medium)
+        _ = try router.configureAgentThreadExecution(thread: thread.id, executionMode: .worktree, baseBranch: "main")
+
+        _ = try await router.sendAgentMessage(thread: thread.id, text: "run in subfolder", provider: nil, model: nil, permissionMode: nil, reasoningEffort: nil)
+        await waitAsync("fake provider receives worktree cwd") { runner.lastCwd != nil }
+
+        let cwd = try XCTUnwrap(runner.lastCwd)
+        let worktree = try XCTUnwrap(try ctx.threadRepo.get(id: thread.id)?.worktreePath)
+        let resolvedRepo = URL(fileURLWithPath: repo).resolvingSymlinksInPath().path
+        let shortId = String(thread.id.value.uuidString.prefix(8)).lowercased()
+        XCTAssertFalse(worktree.hasPrefix(resolvedRepo + "/"),
+                       "the worktree must be placed beside the repository, never inside the main checkout")
+        XCTAssertEqual(worktree, resolvedRepo + "-agent-worktrees/" + shortId)
+        XCTAssertEqual(cwd, worktree + "/apps/app",
+                       "the run must start in the workspace subfolder of the worktree, not at its root")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cwd + "/a.txt"),
+                      "the subfolder of the isolated checkout must hold the files the user is working on")
+    }
+
+    func testWorktreeExecutionFailsWhenWorkspaceSubfolderIsMissingFromBaseBranch() async throws {
+        // WHY: the worktree is a checkout of the base branch. If the workspace folder is not committed
+        // there, running at the checkout root would make the agent edit different files than the user
+        // picked, so the send must fail loudly instead.
+        let appSupport = NSTemporaryDirectory() + "RC2WorktreeNoSubfolder-" + UUID().uuidString
+        let repo = NSTemporaryDirectory() + "RC2WorktreeNoSubfolderRepo-" + UUID().uuidString
+        let worktreeRoot = repo + "-agent-worktrees"
+        defer {
+            closeAndUnregisterAllSurfaces()
+            try? FileManager.default.removeItem(atPath: appSupport)
+            try? FileManager.default.removeItem(atPath: repo)
+            try? FileManager.default.removeItem(atPath: worktreeRoot)
+        }
+        try FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
+        runShell(["git", "init", "-q", "-b", "main", repo])
+        runShell(["git", "-C", repo, "config", "user.email", "t@t.t"])
+        runShell(["git", "-C", repo, "config", "user.name", "test"])
+        try "base\n".write(toFile: repo + "/README.md", atomically: true, encoding: .utf8)
+        runShell(["git", "-C", repo, "add", "README.md"])
+        runShell(["git", "-C", repo, "commit", "-q", "-m", "init"])
+        try FileManager.default.createDirectory(atPath: repo + "/apps/app", withIntermediateDirectories: true)
+        try "uncommitted\n".write(toFile: repo + "/apps/app/u.txt", atomically: true, encoding: .utf8)
+
+        let ctx = try AppContext(channel: .debug, appSupportOverride: appSupport)
+        let router = AppCommandRouter(context: ctx)
+        ctx.router = router
+        let runner = CwdCaptureRunner()
+        ctx.coordinator.replaceProvider(.codex, runner: runner)
+        router.providerSnapshotsOverrideForTesting = [AgentProviderSnapshotFactory.snapshot(
+            provider: .codex, models: [AgentModelDescriptor(id: "fake-model", label: "Fixture", provider: .codex)],
+            binaryPath: "/usr/bin/true", authenticated: true
+        )]
+        let workspace = try router.createWorkspace(name: "app", cwd: repo + "/apps/app")
+        let thread = try router.createAgentThread(workspace: workspace.id, title: "worktree", provider: .codex, model: "fake-model", permissionMode: .supervised, reasoningEffort: .medium)
+        _ = try router.configureAgentThreadExecution(thread: thread.id, executionMode: .worktree, baseBranch: "main")
+
+        do {
+            _ = try await router.sendAgentMessage(thread: thread.id, text: "run in missing subfolder", provider: nil, model: nil, permissionMode: nil, reasoningEffort: nil)
+            XCTFail("a send must not run the agent at the worktree root when the workspace folder is not on the base branch")
+        } catch let error as JSONRPCError {
+            XCTAssertEqual(error.code, -32013)
+            XCTAssertEqual(error.message, L("The workspace folder is missing from the agent worktree."))
+        }
+        XCTAssertEqual(runner.runCount, 0)
+    }
+
+    func testEffectiveWorktreeCwdStillResolvesAfterWorkspaceIsClosed() async throws {
+        // WHY: closing a workspace keeps its thread rows. Peer admission and the Bot desk resolve the
+        // thread's cwd through this path, so it must return the stored worktree instead of throwing.
+        let appSupport = NSTemporaryDirectory() + "RC2WorktreeClosed-" + UUID().uuidString
+        let repo = NSTemporaryDirectory() + "RC2WorktreeClosedRepo-" + UUID().uuidString
+        let worktreeRoot = repo + "-agent-worktrees"
+        defer {
+            closeAndUnregisterAllSurfaces()
+            try? FileManager.default.removeItem(atPath: appSupport)
+            try? FileManager.default.removeItem(atPath: repo)
+            try? FileManager.default.removeItem(atPath: worktreeRoot)
+        }
+        try FileManager.default.createDirectory(atPath: repo + "/apps/app", withIntermediateDirectories: true)
+        runShell(["git", "init", "-q", "-b", "main", repo])
+        runShell(["git", "-C", repo, "config", "user.email", "t@t.t"])
+        runShell(["git", "-C", repo, "config", "user.name", "test"])
+        try "app\n".write(toFile: repo + "/apps/app/a.txt", atomically: true, encoding: .utf8)
+        runShell(["git", "-C", repo, "add", "apps/app/a.txt"])
+        runShell(["git", "-C", repo, "commit", "-q", "-m", "init"])
+
+        let ctx = try AppContext(channel: .debug, appSupportOverride: appSupport)
+        let router = AppCommandRouter(context: ctx)
+        ctx.router = router
+        let runner = CwdCaptureRunner()
+        ctx.coordinator.replaceProvider(.codex, runner: runner)
+        router.providerSnapshotsOverrideForTesting = [AgentProviderSnapshotFactory.snapshot(
+            provider: .codex, models: [AgentModelDescriptor(id: "fake-model", label: "Fixture", provider: .codex)],
+            binaryPath: "/usr/bin/true", authenticated: true
+        )]
+        let workspace = try router.createWorkspace(name: "app", cwd: repo + "/apps/app")
+        let thread = try router.createAgentThread(workspace: workspace.id, title: "worktree", provider: .codex, model: "fake-model", permissionMode: .supervised, reasoningEffort: .medium)
+        _ = try router.configureAgentThreadExecution(thread: thread.id, executionMode: .worktree, baseBranch: "main")
+        _ = try await router.sendAgentMessage(thread: thread.id, text: "create worktree", provider: nil, model: nil, permissionMode: nil, reasoningEffort: nil)
+        await waitAsync("fake provider receives worktree cwd") { runner.lastCwd != nil }
+        let worktree = try XCTUnwrap(try ctx.threadRepo.get(id: thread.id)?.worktreePath)
+
+        try router.closeWorkspace(workspace.id)
+        let stored = try XCTUnwrap(try ctx.threadRepo.get(id: thread.id))
+        // The subfolder is only known from the workspace row, which is gone, so the stored root is the answer.
+        XCTAssertEqual(try router.effectiveAgentExecutionCwd(for: stored), worktree,
+                       "a thread whose workspace row was closed must still resolve to its stored worktree")
+    }
+
     func testWorktreeExecutionReattachesWorktreeRemovedFromDiskOnNextSend() async throws {
         // WHY: the user can delete an agent worktree folder while its thread still
         // points at it. The surviving rc-agent branch must be reattached on the next

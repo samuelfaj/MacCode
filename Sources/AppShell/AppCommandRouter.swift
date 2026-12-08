@@ -8321,8 +8321,18 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                     message: L("Agent worktree is unavailable.")
                 )
             }
-            return path
+            let workspace = thread.workspaceId.flatMap { try? workspaceCwd($0) } ?? path
+            return try Self.requireAgentRunDir(GitDiff.agentExecutionDir(worktreeRoot: path, workspaceCwd: workspace))
         }
+    }
+
+    /// Worktree runs start in the workspace subfolder of the checkout. Fails when the base branch lacks that
+    /// folder, so the agent never runs at the checkout root on files the user did not pick.
+    private static func requireAgentRunDir(_ dir: String) throws -> String {
+        guard FileManager.default.fileExists(atPath: dir) else {
+            throw JSONRPCError(code: -32013, message: L("The workspace folder is missing from the agent worktree."))
+        }
+        return dir
     }
 
     private func prepareAgentExecutionCwd(thread: inout AgentThread) async throws -> String {
@@ -8332,20 +8342,23 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         guard thread.executionMode == .worktree else { return cwd }
         if let path = thread.worktreePath, FileManager.default.fileExists(atPath: path),
            await Task.detached(priority: .userInitiated) { GitDiff.isRegisteredWorktree(in: workspaceCwd, path: path) }.value {
-            return path
+            let dir = await Task.detached(priority: .userInitiated) { GitDiff.agentExecutionDir(worktreeRoot: path, workspaceCwd: workspaceCwd) }.value
+            return try Self.requireAgentRunDir(dir)
         }
         let base = thread.baseBranch?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !base.isEmpty else {
             throw JSONRPCError(code: -32012, message: "Worktree mode requires a base branch before the first agent prompt.")
         }
-        let root = URL(fileURLWithPath: workspaceCwd)
+        // The worktree is a checkout of the repository root, so it is placed beside that root, never inside it.
+        let repoRoot = await Task.detached(priority: .userInitiated) { GitDiff.repoIdentity(in: workspaceCwd)?.repoRoot ?? workspaceCwd }.value
+        let root = URL(fileURLWithPath: repoRoot)
         let parent = root.deletingLastPathComponent()
         let name = root.lastPathComponent.isEmpty ? "workspace" : root.lastPathComponent
         let shortId = String(thread.id.value.uuidString.prefix(8)).lowercased()
         let path = parent.appendingPathComponent("\(name)-agent-worktrees").appendingPathComponent(shortId).path
         let branch = "rc-agent/\(shortId)"
         try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        let result = await Task.detached(priority: .userInitiated) { GitDiff.ensureWorktree(in: workspaceCwd, path: path, branch: branch, baseBranch: base) }.value
+        let result = await Task.detached(priority: .userInitiated) { GitDiff.ensureWorktree(in: repoRoot, path: path, branch: branch, baseBranch: base) }.value
         guard result.ok else {
             throw JSONRPCError(code: -32013, message: result.message.isEmpty ? "Failed to create agent worktree." : result.message)
         }
@@ -8357,7 +8370,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         }
         thread.worktreePath = path
         thread.updatedAt = now
-        return path
+        return try Self.requireAgentRunDir(
+            await Task.detached(priority: .userInitiated) { GitDiff.agentExecutionDir(worktreeRoot: path, workspaceCwd: workspaceCwd) }.value
+        )
     }
 
     public func implementAgentPlan(thread: AgentThreadID, planId: String, planMarkdown: String?, newThread: Bool, provider: AgentProvider?, model: String?, permissionMode: AgentPermissionMode?, reasoningEffort: AgentReasoningEffort?, serviceTier: AgentServiceTier? = nil, modelSelection: AgentModelSelection? = nil) async throws -> (runId: AgentRunID, implementationThreadId: AgentThreadID) {
