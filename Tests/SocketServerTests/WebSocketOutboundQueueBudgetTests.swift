@@ -116,7 +116,68 @@ final class WebSocketOutboundQueueBudgetTests: XCTestCase {
         queue.finish()
     }
 
+    /// A lone reply is one frame in memory, not backlog. Above the 64 KiB floor
+    /// it must still reach the client whole; refusing it leaves the
+    /// one-request-per-socket client waiting until its timeout.
+    func testReplyLargerThanBudgetIsAdmittedOnEmptyQueue() {
+        let written = WrittenSizes()
+        let queue = makeFloorBudgetQueue(onWrite: { written.append($0.count) })
+        let reply = Data(repeating: UInt8(ascii: "r"), count: Self.largePayloadBytes)
+        XCTAssertGreaterThan(reply.count, WebSocketOutboundQueue.minimumQueuedBytes)
+
+        XCTAssertEqual(queue.enqueueReply(reply), .accepted)
+        queue.finish()
+        XCTAssertEqual(written.all, [reply.count], "the reply must reach the client whole")
+    }
+
+    /// Only a lone reply is exempt from the byte budget. An application frame
+    /// over the floor on an empty queue is still refused, so the WebSocket
+    /// backpressure contract is unchanged.
+    func testOversizeApplicationFrameStillRefusedOnEmptyQueue() {
+        let queue = makeFloorBudgetQueue(onWrite: { _ in })
+        XCTAssertEqual(
+            queue.enqueueApplication(Data(repeating: UInt8(ascii: "c"), count: Self.largePayloadBytes)),
+            .queueFull
+        )
+        queue.finish()
+    }
+
+    /// A reply queued behind an application frame keeps the byte budget. The
+    /// exemption covers only a lone reply; otherwise a client that pipelines
+    /// replies without reading could grow the queued backlog past the budget.
+    func testReplyOverBudgetOnNonEmptyQueueKeepsRefusal() {
+        let gate = WriterGate()
+        let queue = makeFloorBudgetQueue(onWrite: { gate.passIfBlocking($0) })
+
+        gate.blockNextWrite()
+        XCTAssertEqual(queue.enqueueApplication(Data("block".utf8)), .accepted)
+        gate.waitUntilBlocked()
+        XCTAssertEqual(
+            queue.enqueueReply(Data(repeating: UInt8(ascii: "r"), count: Self.largePayloadBytes)),
+            .queueFull
+        )
+        gate.release()
+        queue.finish()
+    }
+
     // MARK: - Helpers
+
+    /// Budget held at the floor with no drain samples, so the configured budget applies as written.
+    private func makeFloorBudgetQueue(onWrite: @escaping @Sendable (Data) -> Void) -> WebSocketOutboundQueue {
+        let clock = FakeClock()
+        return WebSocketOutboundQueue(
+            maxQueuedBytes: WebSocketOutboundQueue.minimumQueuedBytes,
+            applicationWriter: { data in
+                onWrite(data)
+                return true
+            },
+            controlWriter: { _, _ in true },
+            writeFailureClosingData: Data(),
+            onTerminal: { _ in },
+            didSendTerminal: {},
+            now: { clock.now }
+        )
+    }
 
     /// Blocks exactly one write (the next one) until released.
     private final class WriterGate: @unchecked Sendable {
