@@ -385,6 +385,41 @@ final class ManualActionCardTests: XCTestCase {
         XCTAssertEqual(f.vm.resolvedManualActions.first?.state, .continued)
     }
 
+    /// WHY: the composer stays editable while the follow-up's provider start is pending. A file the
+    /// user attaches in that window is for their next message; restoring the draft after the
+    /// follow-up must keep it, not overwrite it with the attachments saved before the follow-up.
+    func test_manualActionFollowUp_keepsDraftAndFileAddedWhileStarting() async throws {
+        let f = try makeFixture()
+        let gate = ManualFollowUpGateRunner()
+        f.ctx.coordinator.replaceProviderAdapter(.codex, adapter: TerminalRetiringOneShotAdapter(runner: gate))
+        let control = BotComputerControl()
+        f.vm.botComputerControl = control
+        _ = post(f, control: control)
+        _ = await waitUntil { f.vm.openManualAction != nil }
+        let draftURL = URL(fileURLWithPath: f.workspaceCwd).appendingPathComponent("draft.png")
+        let nextURL = URL(fileURLWithPath: f.workspaceCwd).appendingPathComponent("next.png")
+        try Data("draft".utf8).write(to: draftURL)
+        try Data("next".utf8).write(to: nextURL)
+        let draft = AgentAttachment(path: draftURL.path, kind: .image, mimeType: "image/png")
+        let next = AgentAttachment(path: nextURL.path, kind: .image, mimeType: "image/png")
+        f.vm.prompt = "mine"
+        f.vm.attachments = [draft]
+
+        let followUp = Task { await f.vm.continueManualAction(note: "ok") }
+        let entered = await waitUntil { gate.enteredStart }
+        XCTAssertTrue(entered, "the follow-up must reach the provider start")
+        f.vm.attachments.append(next)
+        gate.releaseStart()
+        await followUp.value
+
+        XCTAssertEqual(f.vm.prompt, "mine", "the user's draft text must return to the composer, not the follow-up")
+        XCTAssertEqual(f.vm.attachments, [draft, next],
+                       "the file attached during the follow-up start must stay with the restored draft file")
+        let durable = try f.vm.draftRepo?.get(threadId: f.thread.id, providerInstanceId: f.vm.providerInstanceId)
+        XCTAssertEqual(durable?.text, "mine", "the restored draft must be saved so it survives a relaunch")
+        XCTAssertEqual(durable?.attachments, [draft, next], "the saved draft must match the composer")
+    }
+
     func test_manualActionStore_unwritableStoreDoesNotContinueOrFollowUp() async throws {
         // WHY: continuing without a durable resolve would resend the follow-up after restart.
         let f = try makeFixture()
@@ -429,5 +464,42 @@ final class ManualActionCardTests: XCTestCase {
         XCTAssertEqual(f.runner.requests.count, 1)
         let refreshed = await waitUntil { other.openManualAction == nil }
         XCTAssertTrue(refreshed, "stale card refreshes via state-change notification or take refresh")
+    }
+}
+
+/// Holds the provider start open until the test releases it, so the composer can change mid-send.
+private final class ManualFollowUpGateRunner: AgentProviderRunner, @unchecked Sendable {
+    let provider: AgentProvider = .codex
+    private let lock = NSLock()
+    private var startContinuation: CheckedContinuation<Void, Never>?
+    private var _enteredStart = false
+
+    var enteredStart: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return _enteredStart
+    }
+
+    func listModels() async -> [AgentModelDescriptor] { [] }
+
+    func startRun(
+        _ request: AgentRunRequest,
+        onEvent: @escaping @Sendable (AgentRunEvent) -> Void
+    ) async throws -> AgentRunHandle {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            _enteredStart = true
+            startContinuation = continuation
+            lock.unlock()
+        }
+        onEvent(.status(.running))
+        return AgentRunHandle(runId: request.runId, process: nil) {}
+    }
+
+    func releaseStart() {
+        lock.lock()
+        let continuation = startContinuation
+        startContinuation = nil
+        lock.unlock()
+        continuation?.resume()
     }
 }
