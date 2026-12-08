@@ -95,15 +95,14 @@ final class SSHRemoteManagementMkdirTests: XCTestCase {
                       "path with spaces must be single-quoted in remote command")
     }
 
-    // WHY: SSH is invoked via "sh -c" for the management commands so the shell
-    // interprets the quoted path. The argv must end with ["sh", "-c", <cmd>].
-    func testMkdirArgvEndsWithShDashC() {
+    // WHY: ssh joins every element after the destination with spaces and the
+    // remote shell re-parses the result. The remote command must be exactly one
+    // quoted element; split elements make mkdir run without its path operand.
+    func testMkdirArgvEndsWithOneQuotedShellCommand() {
         let args = SSHRemoteManagementCommand.mkdirArguments(
             profile: profile(), path: "/tmp/x")
-        XCTAssertGreaterThanOrEqual(args.count, 3)
-        let n = args.count
-        XCTAssertEqual(args[n - 3], "sh")
-        XCTAssertEqual(args[n - 2], "-c")
+        XCTAssertEqual(args.last, "sh -c 'mkdir -p '\\''/tmp/x'\\'''")
+        XCTAssertEqual(args[args.count - 2], "user@host.example")
     }
 
     // WHY: port and identity options must be forwarded so management commands
@@ -133,9 +132,9 @@ final class SSHRemoteManagementRenameTests: XCTestCase {
     func testRenameUsesMoveDashDash() {
         let args = SSHRemoteManagementCommand.renameArguments(
             profile: profile(), from: "/a/old.txt", to: "/a/new.txt")
-        let cmd = args.last ?? ""
-        XCTAssertTrue(cmd.hasPrefix("mv -- "),
-                      "rename must start with 'mv -- ' to guard against flag-like names")
+        XCTAssertEqual(args.last,
+                       "sh -c 'mv -- '\\''/a/old.txt'\\'' '\\''/a/new.txt'\\'''",
+                       "rename script must be 'mv -- ' inside one quoted remote command")
     }
 
     // WHY: source must come before destination in the mv command; swapping them
@@ -163,14 +162,13 @@ final class SSHRemoteManagementRenameTests: XCTestCase {
         XCTAssertTrue(cmd.contains("'/b/new file'"))
     }
 
-    // WHY: argv must close with ["sh", "-c", <cmd>] -- same contract as mkdir.
-    func testRenameArgvEndsWithShDashC() {
+    // WHY: argv must end with exactly one quoted remote command after the
+    // destination, same contract as mkdir; extra elements are re-split by ssh.
+    func testRenameArgvEndsWithOneQuotedShellCommand() {
         let args = SSHRemoteManagementCommand.renameArguments(
             profile: profile(), from: "/a", to: "/b")
-        let n = args.count
-        XCTAssertGreaterThanOrEqual(n, 3)
-        XCTAssertEqual(args[n - 3], "sh")
-        XCTAssertEqual(args[n - 2], "-c")
+        XCTAssertEqual(args.last, "sh -c 'mv -- '\\''/a'\\'' '\\''/b'\\'''")
+        XCTAssertEqual(args[args.count - 2], "u@host")
     }
 }
 
@@ -188,8 +186,8 @@ final class SSHRemoteManagementDeleteTests: XCTestCase {
         let args = SSHRemoteManagementCommand.deleteArguments(
             profile: profile(), path: "/tmp/file.log", isDirectory: false)
         let cmd = args.last ?? ""
-        XCTAssertTrue(cmd.hasPrefix("rm -f -- "),
-                      "file delete must use 'rm -f -- ' (force, end-of-flags sentinel)")
+        XCTAssertEqual(cmd, "sh -c 'rm -f -- '\\''/tmp/file.log'\\'''",
+                       "file delete must use 'rm -f -- ' (force, end-of-flags sentinel)")
         XCTAssertFalse(cmd.contains("-rf"), "file delete must NOT use -r")
     }
 
@@ -201,8 +199,8 @@ final class SSHRemoteManagementDeleteTests: XCTestCase {
         let args = SSHRemoteManagementCommand.deleteArguments(
             profile: profile(), path: "/srv/old_deploy", isDirectory: true)
         let cmd = args.last ?? ""
-        XCTAssertTrue(cmd.hasPrefix("rm -rf -- "),
-                      "directory delete must use 'rm -rf -- '")
+        XCTAssertEqual(cmd, "sh -c 'rm -rf -- '\\''/srv/old_deploy'\\'''",
+                       "directory delete must use 'rm -rf -- '")
     }
 
     // WHY: the path must be quoted to survive spaces and special chars.
@@ -214,14 +212,13 @@ final class SSHRemoteManagementDeleteTests: XCTestCase {
                       "path with space must be single-quoted in delete command")
     }
 
-    // WHY: argv must close with ["sh", "-c", <cmd>] -- same contract as mkdir/rename.
-    func testDeleteArgvEndsWithShDashC() {
+    // WHY: argv must end with exactly one quoted remote command after the
+    // destination, same contract as mkdir/rename; extra elements are re-split by ssh.
+    func testDeleteArgvEndsWithOneQuotedShellCommand() {
         let args = SSHRemoteManagementCommand.deleteArguments(
             profile: profile(), path: "/x", isDirectory: false)
-        let n = args.count
-        XCTAssertGreaterThanOrEqual(n, 3)
-        XCTAssertEqual(args[n - 3], "sh")
-        XCTAssertEqual(args[n - 2], "-c")
+        XCTAssertEqual(args.last, "sh -c 'rm -f -- '\\''/x'\\'''")
+        XCTAssertEqual(args[args.count - 2], "u@host")
     }
 
     // WHY: destination must be present in the command to ensure the right target
@@ -233,5 +230,128 @@ final class SSHRemoteManagementDeleteTests: XCTestCase {
             isDirectory: false)
         XCTAssertTrue(args.contains("deploy@prod.example.com"),
                       "remote destination must appear in ssh argv")
+    }
+}
+
+// Runs the builders' argv the way ssh does: elements after the destination are
+// joined with single spaces and the remote shell re-parses them. /bin/sh stands in
+// for the remote shell, so these tests execute what the remote host would run.
+final class SSHRemoteCommandExecutionTests: XCTestCase {
+    private let destination = "u@host"
+
+    private func profile() -> SSHHostProfile {
+        SSHHostProfile(label: "h", destination: destination)
+    }
+
+    // WHY: resolvingSymlinksInPath makes `pwd` print the same path the test uses
+    // (/var is a symlink to /private/var). The space in the name mirrors real
+    // remote folder names and exercises quoting.
+    private func makeTempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("ssh argv \(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func runAsSshWould(_ argv: [String], destination: String, cwd: URL) throws -> (status: Int32, output: String) {
+        let index = try XCTUnwrap(argv.firstIndex(of: destination))
+        let remote = argv[(index + 1)...].joined(separator: " ")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", remote]
+        process.currentDirectoryURL = cwd
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    // WHY: New Folder must create the folder. Before the fix the remote ran
+    // `sh -c mkdir -p '...'`, so mkdir got no operand and created nothing. The
+    // name has a space and an apostrophe to prove quoting survives the join.
+    func testMkdirCreatesFolderWhoseNameHasSpaceAndApostrophe() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let target = root.appendingPathComponent("it's a folder").path
+        let argv = SSHRemoteManagementCommand.mkdirArguments(profile: profile(), path: target)
+        let result = try runAsSshWould(argv, destination: destination, cwd: root)
+        XCTAssertEqual(result.status, 0, result.output)
+        var isDirectory: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: target, isDirectory: &isDirectory))
+        XCTAssertTrue(isDirectory.boolValue)
+    }
+
+    // WHY: Rename must move the file. Before the fix `mv` got no operands, failed,
+    // and the file kept its old name, so the user's rename did not happen.
+    func testRenameMovesFileToNewName() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let old = root.appendingPathComponent("old name.txt").path
+        let new = root.appendingPathComponent("new's name.txt").path
+        try "data".write(toFile: old, atomically: true, encoding: .utf8)
+        let argv = SSHRemoteManagementCommand.renameArguments(profile: profile(), from: old, to: new)
+        let result = try runAsSshWould(argv, destination: destination, cwd: root)
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old))
+        XCTAssertEqual(try String(contentsOfFile: new, encoding: .utf8), "data")
+    }
+
+    // WHY: Delete must remove the target. Before the fix `rm` got no path operand,
+    // failed, and the entry stayed on the host. Covers both rm branches.
+    func testDeleteRemovesDirectoryAndFile() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dir = root.appendingPathComponent("old folder", isDirectory: true).path
+        let file = root.appendingPathComponent("old file.log").path
+        try FileManager.default.createDirectory(atPath: dir + "/nested", withIntermediateDirectories: true)
+        try "x".write(toFile: file, atomically: true, encoding: .utf8)
+
+        let dirArgv = SSHRemoteManagementCommand.deleteArguments(profile: profile(), path: dir, isDirectory: true)
+        let dirResult = try runAsSshWould(dirArgv, destination: destination, cwd: root)
+        XCTAssertEqual(dirResult.status, 0, dirResult.output)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir))
+
+        let fileArgv = SSHRemoteManagementCommand.deleteArguments(profile: profile(), path: file, isDirectory: false)
+        let fileResult = try runAsSshWould(fileArgv, destination: destination, cwd: root)
+        XCTAssertEqual(fileResult.status, 0, fileResult.output)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file))
+    }
+
+    // WHY: Remote browsing must list the requested folder. Before the fix the
+    // script's first line became the `-lc` argument and the rest ran with `p`
+    // unset, so every listing fell back to the home directory.
+    func testListingShowsRequestedFolderNotHome() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("listed folder", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "x".write(to: folder.appendingPathComponent("fixture file.txt"), atomically: true, encoding: .utf8)
+        let argv = SSHRemoteManagementCommand.listingArguments(profile: profile(), path: folder.path)
+        let result = try runAsSshWould(argv, destination: destination, cwd: root)
+        XCTAssertEqual(result.status, 0, result.output)
+        // A login shell may print profile output first; the parser skips lines not starting with "/".
+        XCTAssertTrue(result.output.components(separatedBy: "\n").contains(folder.path), result.output)
+        XCTAssertTrue(result.output.contains("fixture file.txt"))
+        XCTAssertFalse(result.output.contains(NSHomeDirectory()))
+    }
+
+    // WHY: ssh re-splits everything after the destination. Every builder must emit
+    // exactly one remote element, or the remote command is cut at the first space.
+    func testEveryBuilderSendsExactlyOneRemoteElement() throws {
+        let p = profile()
+        let argvs = [
+            SSHRemoteManagementCommand.mkdirArguments(profile: p, path: "/a b"),
+            SSHRemoteManagementCommand.renameArguments(profile: p, from: "/a b", to: "/c d"),
+            SSHRemoteManagementCommand.deleteArguments(profile: p, path: "/a b", isDirectory: false),
+            SSHRemoteManagementCommand.deleteArguments(profile: p, path: "/a b", isDirectory: true),
+            SSHRemoteManagementCommand.listingArguments(profile: p, path: "/a b"),
+        ]
+        for argv in argvs {
+            let index = try XCTUnwrap(argv.firstIndex(of: destination))
+            XCTAssertEqual(argv.count - index - 1, 1, "\(argv)")
+        }
     }
 }

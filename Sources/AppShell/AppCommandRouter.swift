@@ -3597,29 +3597,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     public func sshFilesRemoteList(surface: SurfaceID, path: String?) throws -> JSONValue {
         let profile = try sshTransferProfile(for: surface)
         let requested = (path?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? path! : "."
-        let script = """
-        p=\(shellQuote(requested))
-        [ -z "$p" ] && p=.
-        cd "$p" 2>/dev/null || exit 2
-        pwd
-        for f in .. .* *; do
-          [ "$f" = "." ] && continue
-          [ -e "$f" ] || continue
-          if [ -d "$f" ]; then
-            kind=directory
-            type="File folder"
-            size=""
-          else
-            kind=file
-            ext="${f##*.}"
-            [ "$ext" = "$f" ] && type="File" || type="$ext file"
-            size=$(wc -c < "$f" 2>/dev/null | tr -d ' ')
-          fi
-          mod=$(date -r "$f" "+%Y-%m-%d %H:%M" 2>/dev/null || stat -c %y "$f" 2>/dev/null | cut -c1-16)
-          printf '%s\t%s\t%s\t%s\n' "$f" "$kind" "$size" "$mod"
-        done
-        """
-        let args = SSHCommandBuilder.sshArguments(for: profile) + ["sh", "-lc", script]
+        let args = SSHRemoteManagementCommand.listingArguments(profile: profile, path: requested)
         let result = try runCommand(executable: "/usr/bin/ssh", arguments: args, password: profile.password)
         guard result.exitCode == 0 else {
             throw JSONRPCError(code: -32020, message: "remote list failed", data: .string(result.output))
@@ -12310,29 +12288,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     public func sshFilesRemoteListAsync(surface: SurfaceID, path: String?) async throws -> JSONValue {
         let profile = try sshTransferProfile(for: surface)
         let requested = (path?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? path! : "."
-        let script = """
-        p=\(shellQuote(requested))
-        [ -z "$p" ] && p=.
-        cd "$p" 2>/dev/null || exit 2
-        pwd
-        for f in .. .* *; do
-          [ "$f" = "." ] && continue
-          [ -e "$f" ] || continue
-          if [ -d "$f" ]; then
-            kind=directory
-            type="File folder"
-            size=""
-          else
-            kind=file
-            ext="${f##*.}"
-            [ "$ext" = "$f" ] && type="File" || type="$ext file"
-            size=$(wc -c < "$f" 2>/dev/null | tr -d ' ')
-          fi
-          mod=$(date -r "$f" "+%Y-%m-%d %H:%M" 2>/dev/null || stat -c %y "$f" 2>/dev/null | cut -c1-16)
-          printf '%s\t%s\t%s\t%s\n' "$f" "$kind" "$size" "$mod"
-        done
-        """
-        let args = SSHCommandBuilder.sshArguments(for: profile) + ["sh", "-lc", script]
+        let args = SSHRemoteManagementCommand.listingArguments(profile: profile, path: requested)
         let password = profile.password
         let result = try await ProviderCLIProbe.runOffCooperativePool {
             Result { try Self.runCommandBlocking(executable: "/usr/bin/ssh", arguments: args, password: password) }
@@ -12588,10 +12544,6 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
         return formatter
     }()
-
-    private func shellQuote(_ value: String) -> String {
-        "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
-    }
 
     private func sshProfile(from desc: SurfaceDescriptor) -> SSHHostProfile? {
         guard let destination = desc.metadata["ssh_destination"] else { return nil }
