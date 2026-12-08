@@ -125,8 +125,8 @@ extension AppCommandRouter {
             let name = root.lastPathComponent.isEmpty ? "workspace" : root.lastPathComponent
             let path = parent.appendingPathComponent("\(name)-agent-worktrees").appendingPathComponent(key).path
             try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-            let result = GitDiff.createWorktree(in: identity.repoRoot, path: path, branch: "rc-agent/\(key)", baseBranch: identity.branch ?? "HEAD")
-            guard result.ok || FileManager.default.fileExists(atPath: path) else {
+            let result = GitDiff.ensureWorktree(in: identity.repoRoot, path: path, branch: "rc-agent/\(key)", baseBranch: identity.branch ?? "HEAD")
+            guard result.ok else {
                 NSLog("RemoteCode: peer worktree for run \(key) failed, sharing the caller's checkout: \(result.message)")
                 return nil
             }
