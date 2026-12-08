@@ -707,9 +707,9 @@ struct ProcessTerminationStep: Equatable {
     let signal: Int32
 }
 
-enum ProcessTerminator {
+public enum ProcessTerminator {
     // Grace window between SIGTERM and SIGKILL escalation.
-    static let graceInterval: TimeInterval = 2.0
+    public static let graceInterval: TimeInterval = 2.0
 
     /// When `foreignUserUID` is set, `root` may be the helper-launched
     /// target-uid provider itself. This non-root app cannot `SIGKILL` a
@@ -717,7 +717,7 @@ enum ProcessTerminator {
     /// still-alive PID, including `root`, through the installed helper. NOTE:
     /// graceful SIGTERM for an exec-in-place root and PID-reuse-proof identity
     /// gating remain follow-ups.
-    static func terminateTree(_ process: Process, grace: TimeInterval = graceInterval, foreignUserUID: uid_t? = nil) {
+    public static func terminateTree(_ process: Process, grace: TimeInterval = graceInterval, foreignUserUID: uid_t? = nil) {
         let root = process.processIdentifier
         // Enumerate the tree once (children first so leaves die before parents),
         // including the root, then signal each node.
