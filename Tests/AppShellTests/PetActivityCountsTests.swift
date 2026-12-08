@@ -72,6 +72,42 @@ final class PetActivityCountsTests: XCTestCase {
         XCTAssertEqual(observed.needsYou, 0)
     }
 
+    func testDismissingFinishedResultClearsNewResultsAndActivityViewed() async throws {
+        // WHY: the Pet badge and Activity "Just finished" must agree. Dismissing a finished result
+        // from the Pet or a paired device must stop it counting as new, as opening it in Activity
+        // does; otherwise the badge keeps counting a result the user already dismissed.
+        let directory = (NSTemporaryDirectory() as NSString).appendingPathComponent("PetActivityCounts-\(UUID().uuidString)")
+        let context = try AppContext(channel: .debug, appSupportOverride: directory)
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let workspace = try router.createWorkspace(name: "Pet", cwd: NSTemporaryDirectory())
+        let id = try router.notificationCreate(
+            workspaceId: workspace.id,
+            title: "Git push finished",
+            body: "Pushed main",
+            category: PetNotificationCategory.gitCompleted.rawValue
+        )
+        let projection = PetActivityCountsProjection.shared
+        var observed = PetActivityCounts.zero
+        let token = projection.observe { counts, _ in observed = counts }
+        defer { projection.removeObserver(token) }
+
+        projection.refresh(router: router, workspaceIDs: [workspace.id])
+        await waitForCount(1, observed: { observed.newResults })
+        XCTAssertEqual(observed.newResults, 1)
+
+        try router.notificationMarkRead(id: id)
+        await waitForCount(0, observed: { observed.newResults })
+        XCTAssertEqual(observed.newResults, 0)
+
+        let page = try ActivityPage.makeJSONDecoder().decode(
+            ActivityPage.self,
+            from: JSONEncoder().encode(ActivityService(context: context).list([:]))
+        )
+        let item = try XCTUnwrap(page.items.first { $0.id == "notification:\(id)" })
+        XCTAssertNotNil(item.viewedAt, "Dismissed result must be viewed in Activity, not just read_at.")
+    }
+
     func testUnchangedRefreshesDoNotReachObservers() async throws {
         // WHY: the sidebar and the Pet rebuild their whole view on every observer call, and
         // refreshes run on every workspace click, title change and agent lifecycle event.

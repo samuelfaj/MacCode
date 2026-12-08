@@ -11407,7 +11407,13 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
 
     public func notificationMarkRead(id: String) throws {
         guard let ctx = context else { return }
-        try NotificationRepository(db: ctx.db).markRead(id: id)
+        let repository = NotificationRepository(db: ctx.db)
+        try repository.markRead(id: id)
+        // Activity counts "viewed" from activity_notification_state, not read_at; mark the row viewed too.
+        if let note = try repository.get(id: id), note.dismissedAt == nil {
+            _ = try ActivityService(context: ctx).setViewed(["item_ids": .array([.string("notification:\(id)")]), "viewed": .bool(true)])
+            observeActivityChangesOffMain(ctx)
+        }
         EventBus.shared.publish(kind: .notificationRead, payload: .object(["id": .string(id)]))
     }
 
