@@ -548,7 +548,7 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                         }
                         let recipients = delivery.event == .update ? startedLanes : lanes
                         let selected = candidates.filter { recipients?.contains($0.recipientLane) ?? true }
-                        if selected.isEmpty, delivery.reconcilesPriorSessions == true || (delivery.event == .start && lanes != nil) { return [] }
+                        if selected.isEmpty, delivery.reconcilesPriorSessions == true || ((delivery.event == .start || delivery.event == .end) && lanes != nil) { return [] }
                         guard !selected.isEmpty else { throw PrivateAccountAPIError.invalidResponse }
                         do {
                             try await deliver(delivery, selected)
@@ -594,12 +594,13 @@ public final class LiveActivitySyncCoordinator: @unchecked Sendable {
                             pendingTerminal = terminal
                         }
                         if let accepted = await send(terminal, only: terminal.reconcilesPriorSessions == true ? nil : startedLanes) {
-                            guard !accepted.isEmpty else {
+                            if accepted.isEmpty, terminal.reconcilesPriorSessions == true {
                                 // Keep the correction until a recipient appears, without polling an idle host.
                                 needsRetry = true
                                 heartbeatScheduler.setActive(presentNow())
                                 return
                             }
+                            // An end whose lanes all left the targets has no card left to close.
                             pendingTerminal = nil
                             wasPresent = false
                             startedAt = nil
