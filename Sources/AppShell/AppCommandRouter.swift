@@ -12261,9 +12261,30 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         var isDirectory: ObjCBool = false
         if FileManager.default.fileExists(atPath: localPath, isDirectory: &isDirectory), isDirectory.boolValue {
             return SSHRecursiveTransferCommand.scpRecursiveArguments(
-                profile: profile, upload: true, localPath: localPath, remotePath: remotePath)
+                profile: profile, upload: true, localPath: localPath,
+                remotePath: recursiveUploadDestination(localPath: localPath, remotePath: remotePath))
         }
         return SSHCommandBuilder.scpUploadArguments(profile: profile, localPath: localPath, remotePath: remotePath)
+    }
+
+    /// `scp -r local/project host:/srv/app/project` nests the copy as `/srv/app/project/project`
+    /// when the target exists. A remote path ending in the folder's name therefore uploads
+    /// into its parent, so scp creates or updates `<parent>/<name>`. Other names stay as given.
+    private static func recursiveUploadDestination(localPath: String, remotePath: String) -> String {
+        let localName = (localPath as NSString).lastPathComponent
+        var path = remotePath
+        while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
+        let name: Substring
+        let parent: String
+        if let slash = path.lastIndex(of: "/") {
+            name = path[path.index(after: slash)...]
+            parent = slash == path.startIndex ? "/" : String(path[..<slash])
+        } else {
+            name = path[...]
+            parent = "."
+        }
+        guard !name.isEmpty, name == localName else { return remotePath }
+        return parent
     }
 
     /// Reserves the terminal's system-output stream before scp runs. Nil means the

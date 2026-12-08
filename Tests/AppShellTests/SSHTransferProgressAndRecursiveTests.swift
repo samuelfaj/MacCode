@@ -207,15 +207,15 @@ final class SSHFolderUploadArgvTests: XCTestCase {
         let folder = try makeFolder()
         let file = folder + "/a.txt"
 
-        _ = try await router.sshTransferUploadAsync(surface: surfaceID, localPath: folder, remotePath: "/srv/project")
+        _ = try await router.sshTransferUploadAsync(surface: surfaceID, localPath: folder, remotePath: "/srv/app/project")
         _ = try await router.sshTransferUploadAsync(surface: surfaceID, localPath: file, remotePath: "/srv/a.txt")
 
         XCTAssertEqual(capture.calls.count, 2)
         let folderArgs = capture.calls[0]
         XCTAssertTrue(folderArgs.contains("-r"), "folder upload without -r fails in scp")
-        XCTAssertEqual(folderArgs.suffix(2), [folder, "user@example.com:/srv/project"])
+        XCTAssertEqual(folderArgs.suffix(2), [folder, "user@example.com:/srv/app"])
         XCTAssertEqual(folderArgs.filter { $0 != "-r" },
-                       SSHCommandBuilder.scpUploadArguments(profile: Self.profile, localPath: folder, remotePath: "/srv/project"))
+                       SSHCommandBuilder.scpUploadArguments(profile: Self.profile, localPath: folder, remotePath: "/srv/app"))
 
         // WHY: a file upload must stay byte-for-byte the plain scp argv; "-r" on a file is a needless recursive walk.
         let fileArgs = capture.calls[1]
@@ -231,11 +231,55 @@ final class SSHFolderUploadArgvTests: XCTestCase {
         let (router, surfaceID) = try makeRouter(capture: capture)
         let folder = try makeFolder()
 
-        _ = try router.sshTransferUpload(surface: surfaceID, localPath: folder, remotePath: "/srv/project")
+        _ = try router.sshTransferUpload(surface: surfaceID, localPath: folder, remotePath: "/srv/app/project")
 
         XCTAssertEqual(capture.calls.first.map { $0.filter { $0 != "-r" } },
-                       SSHCommandBuilder.scpUploadArguments(profile: Self.profile, localPath: folder, remotePath: "/srv/project"))
+                       SSHCommandBuilder.scpUploadArguments(profile: Self.profile, localPath: folder, remotePath: "/srv/app"))
         XCTAssertTrue(capture.calls.first?.contains("-r") == true, "folder upload without -r fails in scp")
+    }
+
+    // WHY: scp -r nests the folder when the target already exists: "host:/srv/app/project"
+    // with an existing /srv/app/project writes /srv/app/project/project and still exits 0,
+    // so the row says completed while the user's folder is not updated. The destination
+    // must be the parent so scp creates or updates /srv/app/project.
+    func testFolderUploadToSameNamedRemoteFolderTargetsParent() async throws {
+        let capture = ArgvCapture()
+        let (router, surfaceID) = try makeRouter(capture: capture)
+        let folder = try makeFolder()
+
+        _ = try await router.sshTransferUploadAsync(surface: surfaceID, localPath: folder, remotePath: "/srv/app/project")
+
+        XCTAssertEqual(capture.calls.first?.last, "user@example.com:/srv/app")
+    }
+
+    // WHY: a remote name that differs from the folder name is a rename chosen by the
+    // user. Re-parenting it would upload under the old name, so the path must stay as given.
+    func testFolderUploadToDifferentlyNamedRemoteKeepsRemotePath() async throws {
+        let capture = ArgvCapture()
+        let (router, surfaceID) = try makeRouter(capture: capture)
+        let folder = try makeFolder()
+
+        _ = try await router.sshTransferUploadAsync(surface: surfaceID, localPath: folder, remotePath: "/srv/app/renamed")
+
+        XCTAssertEqual(capture.calls.first?.last, "user@example.com:/srv/app/renamed")
+    }
+
+    // WHY: relative and root-level targets and a trailing slash must map to a real parent.
+    // A wrong parent (empty or doubled slash) would send the folder to a different path.
+    func testFolderUploadParentEdgeCases() async throws {
+        let capture = ArgvCapture()
+        let (router, surfaceID) = try makeRouter(capture: capture)
+        let folder = try makeFolder()
+        let cases: [(remote: String, expected: String)] = [
+            ("project", "user@example.com:."),
+            ("/project", "user@example.com:/"),
+            ("/srv/app/project/", "user@example.com:/srv/app")
+        ]
+
+        for (remote, expected) in cases {
+            _ = try await router.sshTransferUploadAsync(surface: surfaceID, localPath: folder, remotePath: remote)
+            XCTAssertEqual(capture.calls.last?.last, expected, "remote path \(remote)")
+        }
     }
 }
 
