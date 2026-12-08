@@ -6554,7 +6554,11 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             t.providerThreadId = nil
         } else if let providerInstanceId {
             let normalized = normalizedProviderInstanceId(provider: t.provider, requested: providerInstanceId)
-            if normalized != t.providerInstanceId {
+            // A stored snapshot id outside the configured list ("distill-acp") and
+            // the provider default are the same instance: a phone changing model or
+            // effort mid-conversation must not hit the started lock.
+            let stored = normalizedProviderInstanceId(provider: t.provider, requested: t.providerInstanceId)
+            if normalized != stored {
                 guard !threadHasStarted() else {
                     throw JSONRPCError(code: -32013,
                         message: "Provider instance is locked once the thread has started.")

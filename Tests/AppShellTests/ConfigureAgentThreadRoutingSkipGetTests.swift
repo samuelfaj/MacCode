@@ -296,6 +296,81 @@ final class ConfigureAgentThreadRoutingSkipGetTests: XCTestCase {
         XCTAssertTrue(try ctx.messageRepo.hasAny(threadId: thread.id))
     }
 
+    /// WHY: the phone could not change model mid-conversation. The stored
+    /// instance id is the mac snapshot id "distill-acp", which is not in the
+    /// configured instance list, so it normalized to "distill" and looked like
+    /// another instance; the started lock then refused a pure model/effort edit.
+    func test_startedThreadWithSnapshotInstanceIdCanChangeModelAndEffort() async throws {
+        let (ctx, router) = try makeRouter()
+        let opus = "anthropic/claude-opus-5-5"
+        let sol = "chatgpt/gpt-6.2-sol"
+        var thread = AgentThread(title: "Existing conversation", provider: .distill, model: opus)
+        thread.providerInstanceId = "distill-acp"
+        thread.routingConfiguration = AgentRoutingConfiguration(
+            mode: .manual, manualSelection: AgentModelSelection(provider: .distill, modelId: opus),
+            manualProviderInstanceId: "distill-acp", policyDigest: "", revision: 1, updatedAt: Date()
+        )
+        try ctx.threadRepo.upsert(thread)
+        try ctx.messageRepo.append(AgentMessage(threadId: thread.id, role: .user, content: "Keep this history"))
+        let dispatcher = JSONRPCDispatcher(router: router)
+
+        let selection: JSONValue = .object([
+            "provider": .string("distill"),
+            "model_id": .string(sol),
+            "reasoning_effort": .string("high"),
+        ])
+        let response = await dispatcher.dispatch(JSONRPCRequest(jsonrpc: "2.0", id: .number(1), method: "agent.thread.configure", params: [
+            "thread_id": .string(thread.id.value.uuidString),
+            "model_selection": selection,
+            "routing_mode": .string("manual"),
+            "routing_revision": .number(1),
+            "manual_selection": selection,
+        ]))
+
+        XCTAssertNil(response.error, "a model/effort change must not hit the instance lock")
+        XCTAssertEqual(response.result?.objectValue?["model"], .string(sol))
+        XCTAssertEqual(response.result?.objectValue?["routing_revision"], .number(2))
+        let stored = try XCTUnwrap(try ctx.threadRepo.get(id: thread.id))
+        XCTAssertEqual(stored.model, sol)
+        XCTAssertEqual(stored.reasoningEffort, .high)
+        XCTAssertEqual(stored.providerInstanceId, "distill-acp", "the stored snapshot id must stay as it was")
+    }
+
+    /// WHY: only the comparison became canonical. A started thread moved to a
+    /// second configured instance must still be refused, or its session would
+    /// silently hop to another login/home.
+    func test_startedThreadStillRefusesMoveBetweenConfiguredInstances() async throws {
+        let (ctx, router) = try makeRouter()
+        try ctx.settingsRepo.set("agent.provider.instances", """
+        [
+          {"id":"codex-a","provider":"codex","displayName":"Codex A","enabled":true},
+          {"id":"codex-b","provider":"codex","displayName":"Codex B","enabled":true}
+        ]
+        """)
+        var thread = AgentThread(title: "t", provider: .codex, model: "fake-model", permissionMode: .supervised)
+        thread.providerInstanceId = "codex-a"
+        thread.routingConfiguration = AgentRoutingConfiguration(
+            mode: .manual, manualSelection: AgentModelSelection(provider: .codex, modelId: "fake-model"),
+            manualProviderInstanceId: "codex-a", policyDigest: "", revision: 1, updatedAt: Date()
+        )
+        try ctx.threadRepo.upsert(thread)
+        try ctx.messageRepo.append(AgentMessage(threadId: thread.id, role: .user, content: "started"))
+        let selection = AgentModelSelection(provider: .codex, modelId: "fake-model")
+
+        do {
+            _ = try await router.configureAgentThreadRouting(
+                thread: thread.id, provider: .codex, model: "fake-model", permissionMode: nil,
+                reasoningEffort: nil, serviceTier: nil, modelSelection: selection,
+                providerInstanceId: "codex-b", runAsUser: nil,
+                routing: AgentRoutingRequest(mode: .manual, expectedRevision: 1, manualSelection: selection)
+            )
+            XCTFail("a started thread must not move to another configured instance")
+        } catch let rejection as DefiniteMutationRejection {
+            XCTAssertEqual((rejection.underlying as? JSONRPCError)?.code, -32013)
+        }
+        XCTAssertEqual(try XCTUnwrap(try ctx.threadRepo.get(id: thread.id)).providerInstanceId, "codex-a")
+    }
+
     private func makeRouter() throws -> (AppContext, AppCommandRouter) {
         let tmp = NSTemporaryDirectory() + "rc2-cfg-routing-" + UUID().uuidString
         let ctx = try AppContext(channel: .debug, appSupportOverride: tmp)
