@@ -503,6 +503,29 @@ public enum GitDiff {
         return GitActionResult(ok: r.exit == 0, message: actionMessage(r))
     }
 
+    /// Makes `path` a worktree of `cwd`'s repository on `branch`, reusing it when Git still registers it.
+    /// A directory Git does not register is refused, never deleted: it may hold uncommitted work.
+    /// An existing `branch` is checked out as-is so its commits survive a removed directory.
+    public static func ensureWorktree(in cwd: String, path: String, branch: String, baseBranch: String) -> GitActionResult {
+        guard isGit(cwd) else { return GitActionResult(ok: false, message: "Not a git repository.") }
+        _ = run(["worktree", "prune"], cwd: cwd)
+        let target = URL(fileURLWithPath: path).standardizedFileURL.path
+        let registered = registeredWorktrees(in: cwd)
+        guard registered.listing.exit == 0 else {
+            return GitActionResult(ok: false, message: actionMessage(registered.listing))
+        }
+        if registered.paths.contains(target) {
+            return GitActionResult(ok: true, message: "")
+        }
+        guard !FileManager.default.fileExists(atPath: target) else {
+            return GitActionResult(ok: false, message: L("Agent worktree path exists and is not a worktree of this repository."))
+        }
+        let add = branches(in: cwd).locals.contains(branch)
+            ? run(["worktree", "add", target, branch], cwd: cwd)
+            : run(["worktree", "add", "-b", branch, target, baseBranch], cwd: cwd)
+        return GitActionResult(ok: add.exit == 0, message: actionMessage(add))
+    }
+
     public static func pullRequestRef(from urlString: String) -> GitPullRequestRef? {
         guard let url = URL(string: urlString), let host = url.host?.lowercased() else { return nil }
         let parts = url.pathComponents.filter { $0 != "/" }
@@ -581,16 +604,11 @@ public enum GitDiff {
         guard !target.isEmpty, target != root else {
             return GitActionResult(ok: false, message: "Refusing to remove the primary worktree.")
         }
-        let registered = run(["worktree", "list", "--porcelain"], cwd: cwd)
-        guard registered.exit == 0 else {
-            return GitActionResult(ok: false, message: actionMessage(registered))
+        let registered = registeredWorktrees(in: cwd)
+        guard registered.listing.exit == 0 else {
+            return GitActionResult(ok: false, message: actionMessage(registered.listing))
         }
-        let registeredPaths = Set(registered.stdout.split(separator: "\n").compactMap { line -> String? in
-            guard line.hasPrefix("worktree ") else { return nil }
-            return URL(fileURLWithPath: String(line.dropFirst("worktree ".count)))
-                .standardizedFileURL.path
-        })
-        guard registeredPaths.contains(target) else {
+        guard registered.paths.contains(target) else {
             return GitActionResult(ok: false, message: "Worktree is not registered for this repository.")
         }
         let removal = run(["worktree", "remove", "--force", "--", target], cwd: cwd)
@@ -999,6 +1017,25 @@ public enum GitDiff {
         let e = r.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         if !e.isEmpty { return e }
         return r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// `git worktree list --porcelain` for `cwd`. `paths` are the standardized registered worktree paths.
+    private static func registeredWorktrees(in cwd: String) -> (listing: ProcessResult, paths: Set<String>) {
+        let listing = run(["worktree", "list", "--porcelain"], cwd: cwd)
+        let paths = Set(listing.stdout.split(separator: "\n").compactMap { line -> String? in
+            guard line.hasPrefix("worktree ") else { return nil }
+            return URL(fileURLWithPath: String(line.dropFirst("worktree ".count)))
+                .standardizedFileURL.path
+        })
+        return (listing, paths)
+    }
+
+    /// True when Git registers `path` as a worktree of `cwd`'s repository.
+    public static func isRegisteredWorktree(in cwd: String, path: String) -> Bool {
+        guard isGit(cwd) else { return false }
+        let target = URL(fileURLWithPath: path).standardizedFileURL.path
+        let registered = registeredWorktrees(in: cwd)
+        return registered.listing.exit == 0 && registered.paths.contains(target)
     }
 
     // PERF: safeRefComponent edge-trims dashes for PR/delivery branch segments;

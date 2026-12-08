@@ -8283,7 +8283,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         let workspaceCwd = ctx.state.workspaces.first { $0.value.id == thread.workspaceId }?.value.cwd ?? FileManager.default.currentDirectoryPath
         let cwd = GrokACPClient.resolvedSessionCwd(workspaceCwd)
         guard thread.executionMode == .worktree else { return cwd }
-        if let path = thread.worktreePath, FileManager.default.fileExists(atPath: path) {
+        if let path = thread.worktreePath, FileManager.default.fileExists(atPath: path),
+           await Task.detached(priority: .userInitiated) { GitDiff.isRegisteredWorktree(in: workspaceCwd, path: path) }.value {
             return path
         }
         let base = thread.baseBranch?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -8297,8 +8298,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         let path = parent.appendingPathComponent("\(name)-agent-worktrees").appendingPathComponent(shortId).path
         let branch = "rc-agent/\(shortId)"
         try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        let result = await Task.detached(priority: .userInitiated) { GitDiff.createWorktree(in: workspaceCwd, path: path, branch: branch, baseBranch: base) }.value
-        guard result.ok || FileManager.default.fileExists(atPath: path) else {
+        let result = await Task.detached(priority: .userInitiated) { GitDiff.ensureWorktree(in: workspaceCwd, path: path, branch: branch, baseBranch: base) }.value
+        guard result.ok else {
             throw JSONRPCError(code: -32013, message: result.message.isEmpty ? "Failed to create agent worktree." : result.message)
         }
         // Path chrome only. A leftover 26-column upsert hitchs the first
