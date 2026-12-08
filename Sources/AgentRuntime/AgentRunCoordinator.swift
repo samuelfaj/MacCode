@@ -689,7 +689,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     private var lastPersistedAssistantContent: [AgentThreadID: String] = [:]
     // UX-MAC-CHECKPOINT-REVERT-UNDO: transient snapshot of the most recent
     // checkpoint revert, captured pre-destruction. Non-nil only inside the undo
-    // window; cleared on a successful undo. Lock-guarded like other coord state.
+    // window; released when it lapses or on a successful undo. Lock-guarded like
+    // other coord state.
     private var lastCheckpointRevertUndo: CheckpointRevertUndo?
     /// Seconds a checkpoint revert stays reversible after it runs.
     public static let checkpointRevertUndoWindow: TimeInterval = 10
@@ -8093,6 +8094,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         newer: [AgentTurnCheckpointSummary],
         cwd: String
     ) {
+        let id = UUID()
         let paths = CheckpointRevertUndo.affectedPaths(target: target, newer: newer)
         let forwardFiles: [CheckpointRevertUndo.CapturedFile] = paths.sorted().map { path in
             guard let url = safeWorkspaceURL(cwd: cwd, relativePath: path),
@@ -8106,6 +8108,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             .compactMap(\.assistantMessageId)
             .compactMap { try? messageRepo.get(id: $0) }
         let undo = CheckpointRevertUndo(
+            id: id,
             threadId: threadId,
             checkpointTurnCount: target.checkpointTurnCount,
             capturedAt: Date(),
@@ -8114,6 +8117,11 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             deletedMessages: deletedMessages
         )
         lock.lock(); lastCheckpointRevertUndo = undo; lock.unlock()
+        // Release the snapshot when the window lapses, even if no undo is attempted.
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64((Self.checkpointRevertUndoWindow * 1_000_000_000).rounded()))
+            self?.dropCheckpointRevertUndo(ifID: id)
+        }
     }
 
     /// UX-MAC-CHECKPOINT-REVERT-UNDO: reverse the most recent checkpoint revert,
@@ -8121,9 +8129,10 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     /// captured bytes, or removing files that were absent pre-revert) and
     /// re-inserts the deleted checkpoint + message rows FK-safe (checkpoints
     /// before messages; both reference the still-existing thread). Throws if no
-    /// matching undo exists or the window lapsed; on those paths nothing is
-    /// mutated. Provider state is intentionally left as rolled-back — the DB and
-    /// files move forward while the provider conversation stays at the target
+    /// matching undo exists or the window lapsed; on those paths no file or row is
+    /// touched, and a lapsed snapshot is released. Provider state is
+    /// intentionally left as rolled-back — the DB and files move forward while
+    /// the provider conversation stays at the target
     /// turn; this desync is the same best-effort stance as the thread-delete
     /// undo and is NOT reconciled here.
     public func undoLastCheckpointRevert(threadId: AgentThreadID, cwd: String, now: Date = Date()) throws {
@@ -8138,6 +8147,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             now: now,
             window: Self.checkpointRevertUndoWindow
         ) else {
+            dropCheckpointRevertUndo(ifID: undo.id)
             throw AgentProviderAdapterError.unsupported("checkpoint revert undo window has lapsed")
         }
         // (a) FILES: write back pre-revert bytes, or remove files that were absent.
@@ -8165,6 +8175,20 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             try messageRepo.append(message)
         }
         lock.lock(); lastCheckpointRevertUndo = nil; lock.unlock()
+    }
+
+    /// Releases the undo snapshot only while it is still capture `id`. A newer
+    /// revert replaces the snapshot, so a superseded capture's expiry must not clear it.
+    func dropCheckpointRevertUndo(ifID id: UUID) {
+        lock.lock()
+        if lastCheckpointRevertUndo?.id == id { lastCheckpointRevertUndo = nil }
+        lock.unlock()
+    }
+
+    /// Test seam: the live undo snapshot, if any.
+    var checkpointRevertUndoForTesting: CheckpointRevertUndo? {
+        lock.lock(); defer { lock.unlock() }
+        return lastCheckpointRevertUndo
     }
 
     private func validateRestorableSnapshots(in checkpoint: AgentTurnCheckpointSummary, newerCheckpoints: [AgentTurnCheckpointSummary], cwd: String) throws {
