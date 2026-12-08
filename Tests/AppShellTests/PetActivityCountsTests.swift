@@ -72,10 +72,10 @@ final class PetActivityCountsTests: XCTestCase {
         XCTAssertEqual(observed.needsYou, 0)
     }
 
-    func testDismissingFinishedResultClearsNewResultsAndActivityViewed() async throws {
-        // WHY: the Pet badge and Activity "Just finished" must agree. Dismissing a finished result
+    func testMarkingReadClearsNewResultsAndActivityViewed() async throws {
+        // WHY: the Pet badge and Activity "Just finished" must agree. Marking a finished result read
         // from the Pet or a paired device must stop it counting as new, as opening it in Activity
-        // does; otherwise the badge keeps counting a result the user already dismissed.
+        // does; otherwise the badge keeps counting a result the user already read.
         let directory = (NSTemporaryDirectory() as NSString).appendingPathComponent("PetActivityCounts-\(UUID().uuidString)")
         let context = try AppContext(channel: .debug, appSupportOverride: directory)
         let router = AppCommandRouter(context: context)

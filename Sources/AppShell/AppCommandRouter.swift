@@ -11407,12 +11407,13 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
 
     public func notificationMarkRead(id: String) throws {
         guard let ctx = context else { return }
-        let repository = NotificationRepository(db: ctx.db)
-        try repository.markRead(id: id)
-        // Activity counts "viewed" from activity_notification_state, not read_at; mark the row viewed too.
-        if let note = try repository.get(id: id), note.dismissedAt == nil {
+        try NotificationRepository(db: ctx.db).markRead(id: id)
+        // Router reads are explicit user reads, so they also mark the Activity item viewed;
+        // canonical resolution writes read_at only.
+        do {
             _ = try ActivityService(context: ctx).setViewed(["item_ids": .array([.string("notification:\(id)")]), "viewed": .bool(true)])
-            observeActivityChangesOffMain(ctx)
+        } catch {
+            appRouterLog.error("notification.mark_read viewed_failed id=\(id, privacy: .public) error=\(String(describing: error), privacy: .public)")
         }
         EventBus.shared.publish(kind: .notificationRead, payload: .object(["id": .string(id)]))
     }
