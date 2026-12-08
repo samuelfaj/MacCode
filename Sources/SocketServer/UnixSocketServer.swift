@@ -1250,7 +1250,7 @@ private final class UnixConnectionReplyPipeline: @unchecked Sendable {
             nextToEmit &+= 1
             switch frame {
             case .response(let data):
-                if let data { _ = outbound.enqueue(data) }
+                if let data { _ = outbound.enqueueReply(data) }
             case .stream(let ack, let detach, let install):
                 // Detach before the ack reaches the wire: no event from the
                 // previous subscription can be written after it, and its
