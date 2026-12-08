@@ -289,6 +289,46 @@ final class SSHSurfaceForTestingHooksTests: XCTestCase {
                        "the local listing must run off the main thread")
     }
 
+    // MARK: - Picked local destination vs. in-flight listing
+
+    // WHY: the user picks an upload destination while a listing of the folder
+    // they left is still running. That older listing must not reset the
+    // destination the user just chose, or files upload from a folder they did
+    // not pick.
+    func test_pickedLocalDestinationSurvivesAnInFlightListing() async throws {
+        let surface = try makeSurface()
+        let listings = HeldLocalListings()
+        surface.localListingForTesting = { path in try await listings.hold(path) }
+        surface.localPathPickerForTesting = { (path: "/picked/file.txt", isDirectory: false) }
+
+        surface.openLocalDirectoryForTesting(path: "/var/log")
+        await waitUntil { listings.isHeld("/var/log") }
+        surface.chooseLocalTransferPathForTesting()
+        listings.finish("/var/log", entries: ["system.log"])
+        for _ in 0..<200 { await Task.yield() }
+
+        XCTAssertEqual(surface.localSitePathForTesting, "/picked",
+                       "the picked file's folder stays the upload destination")
+    }
+
+    // WHY: the path field changes the local folder on every keystroke and only
+    // refreshes on Enter. A listing that lands while the user is still typing
+    // must not overwrite the path they are entering.
+    func test_typedLocalPathSurvivesAnInFlightListing() async throws {
+        let surface = try makeSurface()
+        let listings = HeldLocalListings()
+        surface.localListingForTesting = { path in try await listings.hold(path) }
+
+        surface.openLocalDirectoryForTesting(path: "/var/log")
+        await waitUntil { listings.isHeld("/var/log") }
+        surface.setLocalPathFromFieldForTesting("/Volumes/Backup")
+        listings.finish("/var/log", entries: ["system.log"])
+        for _ in 0..<200 { await Task.yield() }
+
+        XCTAssertEqual(surface.localSitePathForTesting, "/Volumes/Backup",
+                       "the path the user is typing must not be reset by an older listing")
+    }
+
     // MARK: - Local listings finish out of order
 
     // WHY: an older, slower local listing can finish after a newer one. The local
