@@ -217,6 +217,53 @@ final class CheckpointRevertUndoTests: XCTestCase {
             threadId: thread.id, cwd: repoDir, now: Date().addingTimeInterval(11)))
         XCTAssertEqual(try String(contentsOfFile: repoDir + "/README.md", encoding: .utf8), targetBody,
                        "a late undo must not touch the workspace")
+        // WHY: the snapshot holds the bytes of every file the revert touched. Once the
+        // window has lapsed it can never be used, so a refused undo must release it
+        // rather than keep that memory for the life of the coordinator.
+        XCTAssertNil(coordinator.checkpointRevertUndoForTesting,
+                     "a lapsed undo must release the snapshot")
+    }
+
+    func test_expiryReleasesOnlyTheCaptureItWasScheduledFor() async throws {
+        // WHY: every revert schedules its own expiry. An expiry from a superseded
+        // capture that fires late must not release a newer revert's snapshot, or the
+        // user loses the undo before that newer revert's window ends.
+        let appSupport = NSTemporaryDirectory() + "rc2-cru-expiry-db-" + UUID().uuidString
+        let repoDir = try mkTmpRepo(prefix: "rc2-cru-expiry-repo-")
+        defer {
+            try? FileManager.default.removeItem(atPath: appSupport)
+            try? FileManager.default.removeItem(atPath: repoDir)
+        }
+
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: appSupport).run()
+        let threadRepo = AgentThreadRepository(db: db)
+        let messageRepo = AgentMessageRepository(db: db)
+        let runRepo = AgentRunRepository(db: db)
+        let checkpointRepo = AgentTurnCheckpointRepository(db: db)
+        let thread = AgentThread(title: "expiry", provider: .codex, model: "fake-model")
+        let runOne = AgentRunID()
+        try threadRepo.upsert(thread)
+        try runRepo.upsert(AgentRun(id: runOne, threadId: thread.id, provider: .codex, model: "fake-model", status: .completed))
+        try checkpointRepo.upsert(AgentTurnCheckpointSummary(
+            threadId: thread.id, runId: runOne, turnId: "turn-1", checkpointTurnCount: 1,
+            checkpointRef: "local-diff:\(runOne.value.uuidString):turn-1", status: .ready,
+            files: [AgentTurnCheckpointFile(path: "README.md", kind: "modified", additions: 1, deletions: 0)],
+            fileSnapshots: [AgentTurnCheckpointFileSnapshot(path: "README.md", kind: "modified", contentsBase64: Data("hello\ntarget\n".utf8).base64EncodedString())]
+        ))
+        let coordinator = AgentRunCoordinator(runRepo: runRepo, messageRepo: messageRepo,
+                                              threadRepo: threadRepo, checkpointRepo: checkpointRepo,
+                                              providerAdapters: [.codex: StubRollbackAdapter(provider: .codex)])
+
+        _ = try await coordinator.revertThreadToCheckpoint(threadId: thread.id, checkpointTurnCount: 1, cwd: repoDir)
+        let live = try XCTUnwrap(coordinator.checkpointRevertUndoForTesting)
+
+        coordinator.dropCheckpointRevertUndo(ifID: UUID())
+        XCTAssertNotNil(coordinator.checkpointRevertUndoForTesting,
+                        "an expiry for a superseded capture must not release the live snapshot")
+
+        coordinator.dropCheckpointRevertUndo(ifID: live.id)
+        XCTAssertNil(coordinator.checkpointRevertUndoForTesting,
+                     "the live capture's own expiry must release its snapshot")
     }
 
     // MARK: - Helpers

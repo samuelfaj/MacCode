@@ -1399,11 +1399,13 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
     func observePeerActivity(_ activityID: UUID, callerThread: AgentThreadID, wait: Bool, cancel: Bool) async throws -> JSONValue {
         _ = try peerActivity(activityID, callerThread: callerThread)
         if cancel, let row = handoffs[activityID], row.phase != .completed {
-            if let runID = row.peerRunID { coordinator.stopRun(runID) }
-            if let threadID = row.peerThreadID { coordinator.stopRun(threadId: threadID) }
+            // Continuations reuse the peer thread: await it only while this activity's run still owns it.
+            let runID = row.peerRunID
+            let ownsThread = runID != nil && row.peerThreadID.flatMap { coordinator.activeRunId(threadId: $0) } == runID
+            if let runID { coordinator.stopRun(runID) }
             tasksByActivityID[activityID]?.cancel()
             setPhase(activityID, .needsAttention)
-            if let threadID = row.peerThreadID {
+            if ownsThread, let threadID = row.peerThreadID {
                 do { try await coordinator.stopAndAwaitTermination(threadId: threadID) }
                 catch {
                     throw JSONRPCError(code: -32055, message: "Cancellation was requested but provider termination is unconfirmed.",

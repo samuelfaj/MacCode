@@ -12,6 +12,9 @@ import CoreModel
 /// state so undo can restore them exactly. The capture is pure read + store;
 /// the revert's own behavior is unchanged.
 public struct CheckpointRevertUndo: Sendable {
+    /// Identity of this capture. Expiry releases the snapshot only while it is still this capture.
+    public let id: UUID
+
     /// One workspace file as it existed on disk just before the revert
     /// overwrote it. `contentsBase64 == nil` means the file was ABSENT pre-revert
     /// (the revert created it, or it never existed), so undo must remove it.
@@ -36,6 +39,7 @@ public struct CheckpointRevertUndo: Sendable {
     public let deletedMessages: [AgentMessage]
 
     public init(
+        id: UUID,
         threadId: AgentThreadID,
         checkpointTurnCount: Int,
         capturedAt: Date,
@@ -43,6 +47,7 @@ public struct CheckpointRevertUndo: Sendable {
         deletedCheckpoints: [AgentTurnCheckpointSummary],
         deletedMessages: [AgentMessage]
     ) {
+        self.id = id
         self.threadId = threadId
         self.checkpointTurnCount = checkpointTurnCount
         self.capturedAt = capturedAt
