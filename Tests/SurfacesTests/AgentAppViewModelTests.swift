@@ -4427,6 +4427,89 @@ final class AgentAppViewModelTests: XCTestCase {
         await sendTask.value
     }
 
+    // WHY: the composer stays editable while the provider starts (only Send is
+    // disabled). Text typed in that window is the user's next message; the
+    // success cleanup must not erase it from the composer or the saved draft.
+    func test_textTypedWhileProviderStarts_survivesSuccessfulSend() async throws {
+        let runner = PendingStartRunner()
+        let (vm, _) = try makeVM(provider: runner)
+        vm.createThread(title: "typed during start")
+        let tid = try XCTUnwrap(vm.selectedThreadId)
+        vm.prompt = "first"
+
+        let sendTask = Task { await vm.send() }
+        await waitAsync("provider start reached") { runner.enteredStart }
+        vm.prompt = "follow-up"
+        runner.releaseStart()
+        await sendTask.value
+
+        XCTAssertEqual(vm.prompt, "follow-up",
+                       "text typed after Send is the next message and must stay in the composer")
+        let durable = try vm.draftRepo?.get(threadId: tid, providerInstanceId: vm.providerInstanceId)
+        XCTAssertEqual(durable?.text, "follow-up",
+                       "the kept text must be saved as the thread draft so it survives a relaunch")
+    }
+
+    // WHY: a file attached while the turn starts is for the next message. Only the
+    // files this send carried may leave the composer; the new file must stay attached.
+    func test_fileAttachedWhileProviderStarts_survivesSuccessfulSend() async throws {
+        let runner = PendingStartRunner()
+        let (vm, _) = try makeVM(provider: runner)
+        vm.createThread(title: "attached during start")
+        let tid = try XCTUnwrap(vm.selectedThreadId)
+        // Codex accepts image attachments only (AgentProviderRunPreflight), as in the
+        // attachment fixtures elsewhere in this file.
+        let sentURL = URL(fileURLWithPath: vm.cwd).appendingPathComponent("sent.png")
+        let nextURL = URL(fileURLWithPath: vm.cwd).appendingPathComponent("next.png")
+        try Data("sent".utf8).write(to: sentURL)
+        try Data("next".utf8).write(to: nextURL)
+        let sent = AgentAttachment(path: sentURL.path, kind: .image, mimeType: "image/png")
+        let next = AgentAttachment(path: nextURL.path, kind: .image, mimeType: "image/png")
+        vm.attachments = [sent]
+        vm.prompt = "with file"
+
+        let sendTask = Task { await vm.send() }
+        await waitAsync("provider start reached") { runner.enteredStart }
+        vm.attachments.append(next)
+        runner.releaseStart()
+        await sendTask.value
+
+        XCTAssertEqual(vm.attachments, [next],
+                       "the sent file leaves the composer; the file attached after Send must stay for the next message")
+        let durable = try vm.draftRepo?.get(threadId: tid, providerInstanceId: vm.providerInstanceId)
+        XCTAssertEqual(durable?.attachments, [next],
+                       "the kept file must be saved as the thread draft so it survives a relaunch")
+    }
+
+    // WHY: when nothing is typed or attached during the start, a successful send must
+    // still empty the composer and delete the saved draft, or the sent message returns
+    // as a draft on relaunch.
+    func test_nothingTypedWhileProviderStarts_clearsComposerAndDraftAfterSend() async throws {
+        let runner = PendingStartRunner()
+        let (vm, _) = try makeVM(provider: runner)
+        vm.createThread(title: "control")
+        let tid = try XCTUnwrap(vm.selectedThreadId)
+        let fileURL = URL(fileURLWithPath: vm.cwd).appendingPathComponent("control.png")
+        try Data("control".utf8).write(to: fileURL)
+        let attachment = AgentAttachment(path: fileURL.path, kind: .image, mimeType: "image/png")
+        try vm.draftRepo?.upsert(AgentThreadDraft(
+            threadId: tid, providerInstanceId: vm.providerInstanceId, text: "first",
+            attachments: [attachment]
+        ))
+        vm.prompt = "first"
+        vm.attachments = [attachment]
+
+        let sendTask = Task { await vm.send() }
+        await waitAsync("provider start reached") { runner.enteredStart }
+        runner.releaseStart()
+        await sendTask.value
+
+        XCTAssertEqual(vm.prompt, "", "the sent text must leave the composer")
+        XCTAssertTrue(vm.attachments.isEmpty, "the sent file must leave the composer")
+        let durable = try vm.draftRepo?.get(threadId: tid, providerInstanceId: vm.providerInstanceId)
+        XCTAssertNil(durable, "a send with nothing added after it must delete the saved draft")
+    }
+
     /// WHY: between the user's bubble appearing and a run id existing, the surface
     /// does real work — transcript load, git subprocesses,
     /// prompt compression, provider spawn. That window rendered NOTHING, so a slow
