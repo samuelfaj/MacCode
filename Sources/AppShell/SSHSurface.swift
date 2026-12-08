@@ -159,6 +159,7 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     // In-flight transfer Tasks keyed per transfer, so requestCancel and close() can cancel them.
     private var transferTasks: [UUID: (cancelKey: String, task: Task<Void, Never>)] = [:]
     private var remoteListingGeneration = 0
+    private var localListingGeneration = 0
     // Injectable file pickers so tests can supply a path without a blocking
     // NSOpenPanel modal (QA-MAC_SSH-003). Default nil → real panel.
     var localPathPickerForTesting: (() -> (path: String, isDirectory: Bool)?)?
@@ -166,6 +167,8 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     var remoteListingForTesting: ((String) async throws -> JSONValue)?
     // Replaces the router transfer call so tests can observe each scp run.
     var transferExecutorForTesting: ((_ upload: Bool, _ localPath: String, _ remotePath: String) async throws -> JSONValue)?
+    // @Sendable so the closure runs off the main actor, as the router's off-main listing does.
+    var localListingForTesting: (@Sendable (String) async throws -> JSONValue)?
     var identityFilePickerForTesting: (() -> String?)? {
         didSet { viewModel.identityFilePicker = identityFilePickerForTesting }
     }
@@ -312,6 +315,7 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
         viewModel.onRefreshLocalFiles = { [weak self] in self?.refreshLocalFiles() }
         viewModel.onRefreshRemoteFiles = { [weak self] in self?.refreshRemoteFiles() }
         viewModel.onChooseLocalPath = { [weak self] in self?.chooseLocalTransferPath() }
+        viewModel.onLocalPathEdited = { [weak self] in self?.localListingGeneration &+= 1 }
         viewModel.onRemoteMkdir = { [weak self] path in self?.runRemoteMkdir(path: path) }
         viewModel.onRemoteRename = { [weak self] from, to in self?.runRemoteRename(from: from, to: to) }
         viewModel.onRemoteDelete = { [weak self] path, isDirectory in self?.runRemoteDelete(path: path, isDirectory: isDirectory) }
@@ -1278,14 +1282,37 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     }
 
     private func refreshLocalFiles() {
+        // Taken before the Task runs, so a listing that finishes in between is
+        // already stale.
+        localListingGeneration &+= 1
+        let generation = localListingGeneration
+        Task { [weak self] in
+            await self?.refreshLocalFilesAsync(generation: generation)
+        }
+    }
+
+    /// Off-main local listing so a large or slow folder never freezes the main
+    /// run loop. The router lists on a background thread; UI updates resume on
+    /// the main actor.
+    private func refreshLocalFilesAsync(generation: Int) async {
+        // Listings can finish out of order; only the latest one may set the pane
+        // and localSitePath.
         do {
-            let listing = try router?.sshFilesLocalList(path: viewModel.localSitePath)
+            let path = viewModel.localSitePath
+            let listing: JSONValue?
+            if let localListingForTesting {
+                listing = try await localListingForTesting(path)
+            } else {
+                listing = try await router?.sshFilesLocalListOffMain(path: path)
+            }
+            guard generation == localListingGeneration else { return }
             viewModel.applyLocalListing(listing?.objectValue ?? [:])
         } catch {
+            sshLog.error("ssh local list failed: \(error.localizedDescription, privacy: .public)")
+            guard generation == localListingGeneration else { return }
             viewModel.transferStatus = L("Local list failed")
             viewModel.localListError = error.localizedDescription
             viewModel.addTransferLog(L("Local: %1$@", error.localizedDescription))
-            sshLog.error("ssh local list failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -1343,6 +1370,9 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
             picked = panel.runModal() == .OK ? panel.url.map { ($0.path, $0.hasDirectoryPath) } : nil
         }
         if let picked {
+            // selectLocalPath sets localSitePath without a listing; invalidate any
+            // listing still in flight so it cannot revert the picked destination.
+            localListingGeneration &+= 1
             viewModel.selectLocalPath(picked.path, isDirectory: picked.isDirectory)
             if picked.isDirectory { refreshLocalFiles() }
         }
@@ -1713,6 +1743,26 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     var remoteSitePathForTesting: String { viewModel.remoteSitePath }
     var remoteEntryNamesForTesting: [String] { viewModel.remoteEntries.map(\.name) }
     var remoteListErrorForTesting: String? { viewModel.remoteListError }
+    var localSitePathForTesting: String { viewModel.localSitePath }
+    var localEntryNamesForTesting: [String] { viewModel.localEntries.map(\.name) }
+    var localListErrorForTesting: String? { viewModel.localListError }
+
+    func openLocalDirectoryForTesting(path: String) {
+        viewModel.openLocal(SSHFileEntry(id: path, name: (path as NSString).lastPathComponent, path: path,
+                                         kind: "directory", size: "", fileType: "", modified: ""))
+    }
+
+    func goUpLocalForTesting() {
+        viewModel.goUpLocal()
+    }
+
+    func chooseLocalTransferPathForTesting() {
+        chooseLocalTransferPath()
+    }
+
+    func setLocalPathFromFieldForTesting(_ path: String) {
+        viewModel.setLocalPathFromField(path)
+    }
 
     func selectHostForTesting(_ host: SSHHostProfile) {
         viewModel.selectedHost = host
@@ -2415,6 +2465,7 @@ fileprivate final class SSHSurfaceViewModel: ObservableObject {
     var onRefreshLocalFiles: (() -> Void)?
     var onRefreshRemoteFiles: (() -> Void)?
     var onChooseLocalPath: (() -> Void)?
+    var onLocalPathEdited: (() -> Void)?
     // Remote file-management callbacks wired to the surface's exec channel.
     var onRemoteMkdir: ((String) -> Void)?
     var onRemoteRename: ((String, String) -> Void)?
@@ -2661,6 +2712,12 @@ fileprivate final class SSHSurfaceViewModel: ObservableObject {
             let localPath = (localSitePath as NSString).appendingPathComponent(entry.name)
             onTransfer?(false, localPath, entry.path)
         }
+    }
+
+    // The path field writes localSitePath on every keystroke; Enter refreshes later.
+    func setLocalPathFromField(_ path: String) {
+        localSitePath = path
+        onLocalPathEdited?()
     }
 
     func selectLocalPath(_ path: String, isDirectory: Bool) {
@@ -3153,7 +3210,7 @@ private struct SSHTransferSidebarView: View {
             let leftWidth = min(max(localPaneWidth, minPane), maxLeft)
             HStack(spacing: 0) {
                 transferPane(title: L("Local site"),
-                             path: $vm.localSitePath,
+                             path: Binding(get: { vm.localSitePath }, set: { vm.setLocalPathFromField($0) }),
                              entries: vm.localEntries,
                              derived: vm.localDerived,
                              selectedIDs: vm.selectedLocalIDs,
