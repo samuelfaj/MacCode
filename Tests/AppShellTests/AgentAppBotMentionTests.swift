@@ -3289,6 +3289,10 @@ final class AgentAppBotMentionTests: XCTestCase {
                        "a sibling consultation must survive another peer thread's deletion")
         XCTAssertThrowsError(try host.ctx.botPeerHandoffAuthority.peerActivity(deleted.activityID, callerThread: host.threadID),
                              "the consultation whose peer thread was deleted is retired")
+        // The defers only request the stops. Await them so no background
+        // settlement from this test runs into the next one.
+        try await host.ctx.coordinator.stopAndAwaitTermination(threadId: siblingPeerThread)
+        try await host.ctx.coordinator.stopAndAwaitTermination(threadId: host.threadID)
     }
 
     /// Deleting the caller thread removes the whole conversation, so its live
