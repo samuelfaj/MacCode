@@ -4440,6 +4440,7 @@ final class AgentAppViewModelTests: XCTestCase {
         let sendTask = Task { await vm.send() }
         await waitAsync("provider start reached") { runner.enteredStart }
         vm.prompt = "follow-up"
+        vm.promptWasEdited()
         runner.releaseStart()
         await sendTask.value
 
@@ -4479,6 +4480,58 @@ final class AgentAppViewModelTests: XCTestCase {
         let durable = try vm.draftRepo?.get(threadId: tid, providerInstanceId: vm.providerInstanceId)
         XCTAssertEqual(durable?.attachments, [next],
                        "the kept file must be saved as the thread draft so it survives a relaunch")
+    }
+
+    // WHY: a send settles against the provider instance it was sent on, not the one the
+    // composer shows after the user moved to another thread. Reading the other instance
+    // leaves the sent file in A's saved draft, so it reappears when the user returns to A.
+    func test_offSelectionSettleUsesSendInstance_keepsFileAddedDuringStart() async throws {
+        let runner = PendingStartRunner()
+        let (vm, repo) = try makeVM(provider: runner)
+        vm.providerSnapshots.append(AgentProviderSnapshotFactory.snapshot(
+            provider: .codex,
+            models: [AgentModelDescriptor(id: "gpt-5.5", label: "GPT-5.5", provider: .codex)],
+            binaryPath: "/usr/bin/true",
+            authenticated: true,
+            id: "codex-work"
+        ))
+        vm.createThread(title: "A")
+        let a = try XCTUnwrap(vm.selectedThreadId)
+        let instanceA = vm.providerInstanceId
+        let b = AgentThread(workspaceId: vm.workspaceID, title: "B", provider: .codex,
+                            providerInstanceId: "codex-work", model: "gpt-5.5")
+        try repo.upsert(b)
+        try vm.draftRepo?.upsert(AgentThreadDraft(threadId: a, providerInstanceId: "codex-work",
+                                                  text: "older work-instance draft"))
+        let sentURL = URL(fileURLWithPath: vm.cwd).appendingPathComponent("sent.png")
+        let nextURL = URL(fileURLWithPath: vm.cwd).appendingPathComponent("next.png")
+        try Data("sent".utf8).write(to: sentURL)
+        try Data("next".utf8).write(to: nextURL)
+        let sent = AgentAttachment(path: sentURL.path, kind: .image, mimeType: "image/png")
+        let next = AgentAttachment(path: nextURL.path, kind: .image, mimeType: "image/png")
+        vm.attachments = [sent]
+        vm.prompt = "first"
+
+        let sendTask = Task { await vm.send() }
+        await waitAsync("provider start reached") { runner.enteredStart }
+        vm.attachments.append(next)
+        vm.selectThread(b.id)
+        XCTAssertEqual(vm.providerInstanceId, "codex-work",
+                       "precondition: the live instance now belongs to the other thread")
+        // Leaving A stashes its composer off the main actor; let that write land before the send settles.
+        await waitAsync("A's composer reaches its own draft row") {
+            (try? vm.draftRepo?.get(threadId: a, providerInstanceId: instanceA))?.attachments == [sent, next]
+        }
+        runner.releaseStart()
+        await sendTask.value
+
+        let durableA = try vm.draftRepo?.get(threadId: a, providerInstanceId: instanceA)
+        XCTAssertEqual(durableA?.attachments, [next],
+                       "the file sent with this message must leave A's saved draft; the file attached after Send must stay")
+        XCTAssertEqual(durableA?.text ?? "", "", "the sent text must not return as A's draft")
+        let durableOther = try vm.draftRepo?.get(threadId: a, providerInstanceId: "codex-work")
+        XCTAssertEqual(durableOther?.text, "older work-instance draft",
+                       "settling A must not edit a draft A holds under a different provider instance")
     }
 
     // WHY: when nothing is typed or attached during the start, a successful send must

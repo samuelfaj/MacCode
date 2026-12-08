@@ -10203,6 +10203,10 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                     if remainingPrompt.isEmpty, remainingAttachments.isEmpty {
                         try clearComposerDraft(threadId: tid, providerInstanceId: providerInstanceId)
                     }
+                    // A source change during the start moves the live key; the send's row is stale either way.
+                    if runProviderInstanceId != providerInstanceId {
+                        try clearComposerDraft(threadId: tid, providerInstanceId: runProviderInstanceId)
+                    }
                     prompt = remainingPrompt
                     attachments = remainingAttachments
                     if !remainingPrompt.isEmpty || !remainingAttachments.isEmpty {
@@ -10217,7 +10221,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             } else {
                 settleStoredDraftAfterSend(
                     threadId: tid,
-                    providerInstanceId: providerInstanceId,
+                    providerInstanceId: runProviderInstanceId,
                     sentText: recoveryDisplayText ?? text,
                     sentAttachments: attached
                 )
