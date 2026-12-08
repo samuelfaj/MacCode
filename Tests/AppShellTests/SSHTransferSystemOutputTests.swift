@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import XCTest
 @testable import AppShell
 import CoreModel
@@ -43,7 +44,10 @@ final class SSHTransferSystemOutputTests: XCTestCase {
 
     private static let eightMiB = String(repeating: "x", count: 8 * 1024 * 1024 - 1) + "\n"
 
-    private func makeFixture(counter: RunCounter) throws -> (AppCommandRouter, TerminalBackedTransferSurface) {
+    private func makeFixture(
+        counter: RunCounter,
+        commandRunner: AppCommandRouter.SSHCommandRunner? = nil
+    ) throws -> (AppCommandRouter, TerminalBackedTransferSurface) {
         let context = try AppContext(
             channel: .debug,
             appSupportOverride: NSTemporaryDirectory() + "RC2SCPStream-" + UUID().uuidString
@@ -51,7 +55,7 @@ final class SSHTransferSystemOutputTests: XCTestCase {
         let router = AppCommandRouter(
             context: context,
             sshPasswordStore: NoopSSHPasswordStore(),
-            sshCommandRunner: { _, _, _ in
+            sshCommandRunner: commandRunner ?? { _, _, _ in
                 counter.bump()
                 return (exitCode: 0, output: Self.eightMiB)
             }
@@ -145,6 +149,111 @@ final class SSHTransferSystemOutputTests: XCTestCase {
         XCTAssertEqual(counter.count, 1)
         await waitForStreamEnd(surface.terminal)
         XCTAssertTrue(surface.terminal.readText().contains("[ssh download completed]"))
+    }
+
+    // WHY: Cancel Transfer must stop the scp process. Before the fix scp ran to the
+    // end, the file still landed, and the app announced "completed" for a transfer
+    // the user had cancelled.
+    func testCancelledAsyncTransferTerminatesScpAndPublishesNoCompletion() async throws {
+        let launched = PIDRecorder()
+        let runner: AppCommandRouter.SSHCommandRunner = { _, _, _ in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", "exec sleep 30"]
+            try process.run()
+            launched.set(process.processIdentifier)
+            SSHTransferProcessHandle.current?.attach(process)
+            process.waitUntilExit()
+            SSHTransferProcessHandle.current?.detach()
+            return (exitCode: process.terminationStatus, output: "")
+        }
+        let events = EventRecorder()
+        let token = EventBus.shared.subscribe(since: EventBus.shared.currentSeq) { events.append($0) }
+        defer { EventBus.shared.unsubscribe(token) }
+        let (router, surface) = try makeFixture(counter: RunCounter(), commandRunner: runner)
+        defer {
+            if let pid = launched.value, kill(pid, 0) == 0 { kill(pid, SIGKILL) }
+        }
+        let id = surface.descriptor.id
+        let transfer = Task { @MainActor in
+            try await router.sshTransferDownloadAsync(surface: id, remotePath: "/tmp/b", localPath: "/tmp/a")
+        }
+        let launchDeadline = Date().addingTimeInterval(10)
+        while launched.value == nil, Date() < launchDeadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let scpPID = try XCTUnwrap(launched.value, "the fake scp must launch before the cancel")
+
+        transfer.cancel()
+        let killDeadline = Date().addingTimeInterval(2)
+        while kill(scpPID, 0) == 0, Date() < killDeadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertNotEqual(kill(scpPID, 0), 0, "cancel must terminate scp within 2 s")
+
+        do {
+            _ = try await transfer.value
+            XCTFail("a cancelled transfer must not resolve as a successful result")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "got \(error)")
+        }
+        XCTAssertFalse(events.kinds.contains("ssh.transfer.completed"), "a cancelled transfer must not announce completion")
+        let finished = events.payloads(kind: "ssh.transfer.finished")
+        XCTAssertEqual(finished.count, 1)
+        XCTAssertEqual(finished.first?.objectValue?["result"], .string("cancelled"))
+    }
+
+    // WHY: the cancel path must not change a normal transfer: an scp that exits 0
+    // still lands the file and must keep announcing completion.
+    func testUncancelledTransferStillPublishesCompletion() async throws {
+        let events = EventRecorder()
+        let token = EventBus.shared.subscribe(since: EventBus.shared.currentSeq) { events.append($0) }
+        defer { EventBus.shared.unsubscribe(token) }
+        let (router, surface) = try makeFixture(counter: RunCounter(), commandRunner: { _, _, _ in (exitCode: 0, output: "") })
+        let result = try await router.sshTransferDownloadAsync(surface: surface.descriptor.id, remotePath: "/tmp/b", localPath: "/tmp/a")
+        XCTAssertEqual(result.objectValue?["ok"], .bool(true))
+        XCTAssertEqual(events.kinds.filter { $0 == "ssh.transfer.completed" }.count, 1)
+        XCTAssertEqual(events.kinds.filter { $0 == "ssh.transfer.finished" }.count, 0)
+    }
+}
+
+private final class PIDRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: pid_t?
+
+    var value: pid_t? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+
+    func set(_ pid: pid_t) {
+        lock.lock()
+        stored = pid
+        lock.unlock()
+    }
+}
+
+private final class EventRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [EventBus.Event] = []
+
+    func append(_ event: EventBus.Event) {
+        lock.lock()
+        storage.append(event)
+        lock.unlock()
+    }
+
+    var kinds: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage.map { $0.kind }
+    }
+
+    func payloads(kind: String) -> [JSONValue] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage.filter { $0.kind == kind }.map { $0.payload }
     }
 }
 

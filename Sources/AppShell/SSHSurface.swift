@@ -149,10 +149,12 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
 #endif
     private var sessionAliveTimer: DispatchSourceTimer?
     private var activeTransferCount = 0
-    // Path-pairs the user cancelled while in flight. The router runs scp
-    // opaquely, so cancel is cooperative: the surface honors the request when the
-    // async transfer resumes and records the row as .cancelled (P1).
+    // Path-pairs the user cancelled while in flight. Cancel also cancels the
+    // transfer Task, which terminates scp; the completion path then records the
+    // row as .cancelled (P1).
     private var cancelledTransferKeys: Set<String> = []
+    // In-flight transfer Tasks keyed per transfer, so requestCancel and close() can cancel them.
+    private var transferTasks: [UUID: (cancelKey: String, task: Task<Void, Never>)] = [:]
     private var remoteListingGeneration = 0
     // Injectable file pickers so tests can supply a path without a blocking
     // NSOpenPanel modal (QA-MAC_SSH-003). Default nil → real panel.
@@ -1085,7 +1087,8 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
         viewModel.transferStatus = L("%1$@ running", kind)
         activeTransferCount += 1
         sshLog.info("ssh transfer start: \(kind, privacy: .public)")
-        Task { [weak self] in
+        let transferID = UUID()
+        let task = Task { [weak self] in
             guard let self else { return }
             // Process execution runs off the main run loop inside the router's
             // async transfer; UI updates resume here on the main actor.
@@ -1097,16 +1100,18 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
                 ok = result?.objectValue?["ok"]?.boolValue == true
                 // Honor a cancel requested while the opaque scp was running:
                 // record .cancelled instead of success/failure (P1).
-                if self.consumeCancel(localPath: localPath, remotePath: remotePath) {
-                    self.viewModel.transferStatus = L("%1$@ cancelled", kind)
-                    self.viewModel.markCancelled(localPath: localPath, remotePath: remotePath)
-                } else {
-                    self.viewModel.transferStatus = ok ? L("%1$@ completed", kind) : L("%1$@ failed", kind)
-                    self.viewModel.recordTransfer(direction: direction, localPath: localPath, remotePath: remotePath, status: ok ? .successful : .failed)
+                // scp exited on its own: a cancel that arrived too late does not stop the
+                // file from landing, so drop the row requestCancel flipped and record the real result.
+                if self.consumeCancel(localPath: localPath, remotePath: remotePath),
+                   let index = self.viewModel.queueItems.firstIndex(where: { $0.localPath == localPath && $0.remotePath == remotePath && $0.status == .cancelled }) {
+                    self.viewModel.queueItems.remove(at: index)
                 }
+                self.viewModel.transferStatus = ok ? L("%1$@ completed", kind) : L("%1$@ failed", kind)
+                self.viewModel.recordTransfer(direction: direction, localPath: localPath, remotePath: remotePath, status: ok ? .successful : .failed)
                 sshLog.info("ssh transfer end: \(kind, privacy: .public) ok=\(ok, privacy: .public)")
             } catch {
-                if self.consumeCancel(localPath: localPath, remotePath: remotePath) {
+                _ = self.consumeCancel(localPath: localPath, remotePath: remotePath)
+                if error is CancellationError {
                     self.viewModel.transferStatus = L("%1$@ cancelled", kind)
                     self.viewModel.markCancelled(localPath: localPath, remotePath: remotePath)
                 } else {
@@ -1117,6 +1122,7 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
                 sshLog.error("ssh transfer error: \(kind, privacy: .public) \(error.localizedDescription, privacy: .public)")
             }
             self.activeTransferCount -= 1
+            self.transferTasks[transferID] = nil
             // Coalesce listing refreshes: only refresh once the whole batch
             // (e.g. a multi-file uploadLocalSelection loop) has drained.
             if self.activeTransferCount == 0 {
@@ -1124,6 +1130,7 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
                 await self.refreshRemoteFilesAsync()
             }
         }
+        transferTasks[transferID] = (Self.cancelKey(localPath: localPath, remotePath: remotePath), task)
     }
 
     private static func cancelKey(localPath: String, remotePath: String) -> String {
@@ -1133,8 +1140,12 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     // Records a cancel request for an in-flight transfer and marks the row
     // immediately so the UI reflects intent even before the opaque scp returns.
     private func requestCancel(localPath: String, remotePath: String) {
-        cancelledTransferKeys.insert(Self.cancelKey(localPath: localPath, remotePath: remotePath))
+        let key = Self.cancelKey(localPath: localPath, remotePath: remotePath)
+        cancelledTransferKeys.insert(key)
         viewModel.markCancelled(localPath: localPath, remotePath: remotePath)
+        for transfer in transferTasks.values where transfer.cancelKey == key {
+            transfer.task.cancel()
+        }
     }
 
     // Returns (and clears) whether this transfer was cancelled, so the async
@@ -1387,6 +1398,7 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
         invalidateConnectionRequests()
         cancelInFlightPreparedRuntimeAndTrack()
         stopSessionAliveTimer()
+        for transfer in transferTasks.values { transfer.task.cancel() }
         terminal?.close()
         publishDisconnected(reason: "user_requested")
     }
