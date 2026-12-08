@@ -162,7 +162,7 @@ extension AgentAppViewModel {
         attachments = []
         prompt = text
         await send()
-        // The composer now belongs to another conversation; the draft and file stay with the origin.
+        // The composer now belongs to another conversation; never restore or persist the origin's draft into it.
         guard selectedThreadId == origin else { return }
         if prompt.isEmpty || prompt == text { prompt = draft }
         attachments = draftAttachments + attachments.filter { !draftAttachments.contains($0) }
