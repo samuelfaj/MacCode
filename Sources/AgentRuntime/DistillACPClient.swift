@@ -307,7 +307,9 @@ public enum DistillACPRequestID: Hashable, Sendable {
 public enum DistillPromptImageStaging {
     public static let root = URL(fileURLWithPath: "/tmp/maccode-attachments", isDirectory: true)
 
-    public static func stage(path: String, fileManager: FileManager = .default) throws -> String {
+    /// Returns the staged file path and its own directory, which the caller removes
+    /// when the turn that uses it ends.
+    public static func stage(path: String, fileManager: FileManager = .default) throws -> (path: String, directory: URL) {
         let source = URL(fileURLWithPath: path)
         guard fileManager.isReadableFile(atPath: source.path) else {
             throw DistillACPError.unsupported("Attached image is missing: \(source.lastPathComponent)")
@@ -317,9 +319,14 @@ public enum DistillPromptImageStaging {
                                         attributes: [.posixPermissions: 0o755])
         try? fileManager.setAttributes([.posixPermissions: 0o1777], ofItemAtPath: root.path)
         let target = directory.appendingPathComponent(source.lastPathComponent)
-        try fileManager.copyItem(at: source, to: target)
-        try fileManager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: target.path)
-        return target.path
+        do {
+            try fileManager.copyItem(at: source, to: target)
+            try fileManager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: target.path)
+        } catch {
+            try? fileManager.removeItem(at: directory)
+            throw error
+        }
+        return (target.path, directory)
     }
 }
 
@@ -621,6 +628,8 @@ public final class DistillACPClient: @unchecked Sendable {
     var guestCatalogRecovery: (@Sendable () async throws -> Bool)?
     var guestCatalogRecoveryFinished: (@Sendable (Bool) -> Void)?
     private var stopped = false
+    /// Guarded by `lock`. Staged prompt image directories of turns still in flight.
+    private var stagedPromptDirectories: Set<URL> = []
     /// Set on `writeQueue` once stdin is closed; later writes fail instead of
     /// reaching a descriptor number the system may have reused.
     private var inputClosed = false
@@ -1635,20 +1644,33 @@ public final class DistillACPClient: @unchecked Sendable {
         beforeWrite: @escaping @Sendable () throws -> Void,
         onAccepted: @escaping @Sendable () throws -> Void
     ) async throws -> JSONObject {
-        try await requestJSONObject(
+        var staged: [URL] = []
+        defer { releaseStagedPromptDirectories(staged) }
+        let blocks = try Self.promptBlocks(
+            for: request,
+            capabilities: capabilities,
+            contextHandoff: contextHandoff,
+            guest: guest != nil,
+            onStagedDirectory: { directory in
+                staged.append(directory)
+                lock.withLock { _ = stagedPromptDirectories.insert(directory) }
+            }
+        )
+        return try await requestJSONObject(
             method: "session/prompt",
-            params: ["sessionId": sessionId, "prompt": try Self.promptBlocks(
-                for: request,
-                capabilities: capabilities,
-                contextHandoff: contextHandoff,
-                guest: guest != nil
-            )],
+            params: ["sessionId": sessionId, "prompt": blocks],
             timeout: nil,
             acceptancePermit: request.acceptancePermit,
             writePermit: writePermit,
             beforeWrite: beforeWrite,
             onAccepted: onAccepted
         )
+    }
+
+    /// Image copies staged for a prompt are only needed until its turn ends.
+    private func releaseStagedPromptDirectories(_ directories: [URL]) {
+        lock.withLock { stagedPromptDirectories.subtract(directories) }
+        for directory in directories { try? FileManager.default.removeItem(at: directory) }
     }
 
     public func cancel(sessionId: String) throws {
@@ -1690,6 +1712,7 @@ public final class DistillACPClient: @unchecked Sendable {
                 foreignUserUID: foreignUserUID
             )
         }
+        releaseStagedPromptDirectories(lock.withLock { Array(stagedPromptDirectories) })
         // The guest process outlives its docker exec client.
         if let guest {
             Task.detached { await guest.killGuest() }
@@ -1729,6 +1752,7 @@ public final class DistillACPClient: @unchecked Sendable {
                 foreignUserUID: foreignUserUID
             )
         }
+        releaseStagedPromptDirectories(lock.withLock { Array(stagedPromptDirectories) })
         guest?.killGuestDetached()
     }
 
@@ -1741,7 +1765,8 @@ public final class DistillACPClient: @unchecked Sendable {
         for request: AgentRunRequest,
         capabilities: DistillACPInitializeResult,
         contextHandoff: String? = nil,
-        guest: Bool = false
+        guest: Bool = false,
+        onStagedDirectory: (URL) -> Void = { _ in }
     ) throws -> [JSONObject] {
         var blocks: [JSONObject] = []
         let handoff = contextHandoff?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1774,7 +1799,9 @@ public final class DistillACPClient: @unchecked Sendable {
             switch attachment.kind {
             case .image where !guest:
                 // Distill reads the file itself, so the prompt carries only a path.
-                imagePaths.append(try DistillPromptImageStaging.stage(path: attachment.path))
+                let staged = try DistillPromptImageStaging.stage(path: attachment.path)
+                onStagedDirectory(staged.directory)
+                imagePaths.append(staged.path)
             case .image:
                 // A guest VM cannot see host paths, so it still gets the bytes.
                 guard DistillACPImageCompatibility.effectiveImageEnabled(
