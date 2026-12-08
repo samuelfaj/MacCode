@@ -1464,7 +1464,7 @@ private final class FakeGrokACPPeer {
               printf '%s' "$session_id" > "SESSION_ID_PATH"
               if [ "$mode" = heldFirstLoad ] && [ "$(cat "COUNT_PATH")" = x ]; then
                 printf held > "LOAD_HELD_PATH"
-                while [ ! -f "LOAD_GATE_PATH" ]; do sleep 0.01; done
+                while [ ! -f "LOAD_GATE_PATH" ] && kill -0 "$PPID" 2>/dev/null; do sleep 0.01; done
               fi
               if [ "$mode" = invalidResume ]; then
                 printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"session not found: invalid resume"}}\n' "$id"
