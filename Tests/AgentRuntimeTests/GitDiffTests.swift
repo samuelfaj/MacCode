@@ -1,5 +1,6 @@
 import XCTest
 @testable import AgentRuntime
+@testable import CoreModel
 
 final class GitDiffTests: XCTestCase {
     func test_diffAll_withMorePathsThanTheProcessArgumentLimit_preservesRequestedDiffs() throws {
@@ -576,6 +577,78 @@ final class GitDiffTests: XCTestCase {
         XCTAssertFalse(GitDiff.removeRegisteredWorktree(in: dir, worktreePath: dir).ok,
                        "the cleanup API must never accept the primary checkout")
         XCTAssertTrue(FileManager.default.fileExists(atPath: dir))
+    }
+
+    // MARK: ensureWorktree -- agent worktree create/reattach
+
+    /// WHY: when the agent worktree folder is gone but its `rc-agent/*` branch
+    /// survives, a plain `worktree add -b` fails on every send. The branch holds
+    /// the agent's commits, so the retry must reattach to it, not start over.
+    func test_ensureWorktree_reattachesSurvivingBranchAfterDirectoryRemoval() throws {
+        let dir = try mkTmpRepo()
+        let worktreeRoot = dir + "-agent-worktrees"
+        let path = worktreeRoot + "/abcd1234"
+        defer {
+            try? FileManager.default.removeItem(atPath: worktreeRoot)
+            try? FileManager.default.removeItem(atPath: dir)
+        }
+        try seedCommit(dir)
+        try FileManager.default.createDirectory(atPath: worktreeRoot, withIntermediateDirectories: true)
+        XCTAssertTrue(GitDiff.ensureWorktree(in: dir, path: path, branch: "rc-agent/abcd1234", baseBranch: "main").ok)
+        try "agent work\n".write(toFile: path + "/work.txt", atomically: true, encoding: .utf8)
+        run(["git", "-C", path, "add", "work.txt"])
+        run(["git", "-C", path, "commit", "-q", "-m", "agent commit"])
+        try FileManager.default.removeItem(atPath: path)
+
+        let retry = GitDiff.ensureWorktree(in: dir, path: path, branch: "rc-agent/abcd1234", baseBranch: "main")
+
+        XCTAssertTrue(retry.ok, retry.message)
+        XCTAssertEqual(GitDiff.branches(in: path).current, "rc-agent/abcd1234")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path + "/work.txt"),
+                      "the branch's committed agent work must be checked out again, not replaced by a fresh base")
+    }
+
+    /// WHY: a live worktree holds the agent's uncommitted edits. Reuse must keep
+    /// it as-is; recreating it would silently drop those edits.
+    func test_ensureWorktree_reusesRegisteredWorktreeWithoutTouchingUncommittedEdits() throws {
+        let dir = try mkTmpRepo()
+        let worktreeRoot = dir + "-agent-worktrees"
+        let path = worktreeRoot + "/abcd1234"
+        defer {
+            try? FileManager.default.removeItem(atPath: worktreeRoot)
+            try? FileManager.default.removeItem(atPath: dir)
+        }
+        try seedCommit(dir)
+        try FileManager.default.createDirectory(atPath: worktreeRoot, withIntermediateDirectories: true)
+        XCTAssertTrue(GitDiff.ensureWorktree(in: dir, path: path, branch: "rc-agent/abcd1234", baseBranch: "main").ok)
+        try "unsaved\n".write(toFile: path + "/draft.txt", atomically: true, encoding: .utf8)
+
+        let reuse = GitDiff.ensureWorktree(in: dir, path: path, branch: "rc-agent/abcd1234", baseBranch: "main")
+
+        XCTAssertTrue(reuse.ok, reuse.message)
+        XCTAssertEqual(try String(contentsOfFile: path + "/draft.txt", encoding: .utf8), "unsaved\n")
+    }
+
+    /// WHY: a plain folder at the agent path is not this repository's checkout and
+    /// may hold the user's files. It must be reported, never run as the worktree
+    /// and never deleted to make room.
+    func test_ensureWorktree_refusesForeignDirectoryAndKeepsItsFiles() throws {
+        let dir = try mkTmpRepo()
+        let worktreeRoot = dir + "-agent-worktrees"
+        let path = worktreeRoot + "/abcd1234"
+        defer {
+            try? FileManager.default.removeItem(atPath: worktreeRoot)
+            try? FileManager.default.removeItem(atPath: dir)
+        }
+        try seedCommit(dir)
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        try "user notes\n".write(toFile: path + "/notes.txt", atomically: true, encoding: .utf8)
+
+        let result = GitDiff.ensureWorktree(in: dir, path: path, branch: "rc-agent/abcd1234", baseBranch: "main")
+
+        XCTAssertFalse(result.ok)
+        XCTAssertEqual(result.message, L("Agent worktree path exists and is not a worktree of this repository."))
+        XCTAssertEqual(try String(contentsOfFile: path + "/notes.txt", encoding: .utf8), "user notes\n")
     }
 
     // MARK: splitCombinedDiff -- per-file splitting of a combined git diff output

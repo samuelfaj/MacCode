@@ -1759,6 +1759,103 @@ final class AppIdentityNotificationTests: XCTestCase {
                       "the first provider prompt must run in a real isolated git worktree, not the original workspace")
     }
 
+    func testWorktreeExecutionReattachesWorktreeRemovedFromDiskOnNextSend() async throws {
+        // WHY: the user can delete an agent worktree folder while its thread still
+        // points at it. The surviving rc-agent branch must be reattached on the next
+        // send; failing with -32013 would leave the thread unable to send ever again.
+        let appSupport = NSTemporaryDirectory() + "RC2WorktreeReattach-" + UUID().uuidString
+        let repo = NSTemporaryDirectory() + "RC2WorktreeReattachRepo-" + UUID().uuidString
+        let worktreeRoot = repo + "-agent-worktrees"
+        defer {
+            closeAndUnregisterAllSurfaces()
+            try? FileManager.default.removeItem(atPath: appSupport)
+            try? FileManager.default.removeItem(atPath: repo)
+            try? FileManager.default.removeItem(atPath: worktreeRoot)
+        }
+        try FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
+        runShell(["git", "init", "-q", "-b", "main", repo])
+        runShell(["git", "-C", repo, "config", "user.email", "t@t.t"])
+        runShell(["git", "-C", repo, "config", "user.name", "test"])
+        try "base\n".write(toFile: repo + "/README.md", atomically: true, encoding: .utf8)
+        runShell(["git", "-C", repo, "add", "README.md"])
+        runShell(["git", "-C", repo, "commit", "-q", "-m", "init"])
+
+        let ctx = try AppContext(channel: .debug, appSupportOverride: appSupport)
+        let router = AppCommandRouter(context: ctx)
+        ctx.router = router
+        let runner = CwdCaptureRunner()
+        ctx.coordinator.replaceProvider(.codex, runner: runner)
+        router.providerSnapshotsOverrideForTesting = [AgentProviderSnapshotFactory.snapshot(
+            provider: .codex, models: [AgentModelDescriptor(id: "fake-model", label: "Fixture", provider: .codex)],
+            binaryPath: "/usr/bin/true", authenticated: true
+        )]
+        let workspace = try router.createWorkspace(name: "repo", cwd: repo)
+        let thread = try router.createAgentThread(workspace: workspace.id, title: "worktree", provider: .codex, model: "fake-model", permissionMode: .supervised, reasoningEffort: .medium)
+        _ = try router.configureAgentThreadExecution(thread: thread.id, executionMode: .worktree, baseBranch: "main")
+
+        _ = try await router.sendAgentMessage(thread: thread.id, text: "first", provider: nil, model: nil, permissionMode: nil, reasoningEffort: nil)
+        await waitAsync("first run finishes") { runner.runCount == 1 && ctx.coordinator.activeRunId(threadId: thread.id) == nil }
+        let worktree = try XCTUnwrap(try ctx.threadRepo.get(id: thread.id)?.worktreePath)
+        try FileManager.default.removeItem(atPath: worktree)
+
+        _ = try await router.sendAgentMessage(thread: thread.id, text: "second", provider: nil, model: nil, permissionMode: nil, reasoningEffort: nil)
+        await waitAsync("second run starts") { runner.runCount == 2 }
+
+        XCTAssertEqual(runner.lastCwd, worktree, "the reattached worktree must be the thread's stored checkout")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: worktree + "/README.md"),
+                      "the second prompt must run in a recreated git worktree, not fail on the surviving branch")
+    }
+
+    func testWorktreeExecutionRefusesForeignDirectoryAtWorktreePath() async throws {
+        // WHY: a plain folder at the agent worktree path is not an isolated checkout and
+        // may hold the user's files. The send must fail loudly instead of running the agent
+        // there, and the folder must stay untouched.
+        let appSupport = NSTemporaryDirectory() + "RC2WorktreeForeign-" + UUID().uuidString
+        let repo = NSTemporaryDirectory() + "RC2WorktreeForeignRepo-" + UUID().uuidString
+        let worktreeRoot = repo + "-agent-worktrees"
+        defer {
+            closeAndUnregisterAllSurfaces()
+            try? FileManager.default.removeItem(atPath: appSupport)
+            try? FileManager.default.removeItem(atPath: repo)
+            try? FileManager.default.removeItem(atPath: worktreeRoot)
+        }
+        try FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
+        runShell(["git", "init", "-q", "-b", "main", repo])
+        runShell(["git", "-C", repo, "config", "user.email", "t@t.t"])
+        runShell(["git", "-C", repo, "config", "user.name", "test"])
+        try "base\n".write(toFile: repo + "/README.md", atomically: true, encoding: .utf8)
+        runShell(["git", "-C", repo, "add", "README.md"])
+        runShell(["git", "-C", repo, "commit", "-q", "-m", "init"])
+
+        let ctx = try AppContext(channel: .debug, appSupportOverride: appSupport)
+        let router = AppCommandRouter(context: ctx)
+        ctx.router = router
+        let runner = CwdCaptureRunner()
+        ctx.coordinator.replaceProvider(.codex, runner: runner)
+        router.providerSnapshotsOverrideForTesting = [AgentProviderSnapshotFactory.snapshot(
+            provider: .codex, models: [AgentModelDescriptor(id: "fake-model", label: "Fixture", provider: .codex)],
+            binaryPath: "/usr/bin/true", authenticated: true
+        )]
+        let workspace = try router.createWorkspace(name: "repo", cwd: repo)
+        let thread = try router.createAgentThread(workspace: workspace.id, title: "worktree", provider: .codex, model: "fake-model", permissionMode: .supervised, reasoningEffort: .medium)
+        _ = try router.configureAgentThreadExecution(thread: thread.id, executionMode: .worktree, baseBranch: "main")
+        let shortId = String(thread.id.value.uuidString.prefix(8)).lowercased()
+        let foreign = worktreeRoot + "/" + shortId
+        try FileManager.default.createDirectory(atPath: foreign, withIntermediateDirectories: true)
+        try "user files\n".write(toFile: foreign + "/notes.txt", atomically: true, encoding: .utf8)
+
+        do {
+            _ = try await router.sendAgentMessage(thread: thread.id, text: "run here", provider: nil, model: nil, permissionMode: nil, reasoningEffort: nil)
+            XCTFail("a send must not run the agent in a foreign directory at the worktree path")
+        } catch let error as JSONRPCError {
+            XCTAssertEqual(error.code, -32013)
+            XCTAssertEqual(error.message, L("Agent worktree path exists and is not a worktree of this repository."))
+        }
+        XCTAssertEqual(runner.runCount, 0)
+        XCTAssertNil(try ctx.threadRepo.get(id: thread.id)?.worktreePath)
+        XCTAssertEqual(try String(contentsOfFile: foreign + "/notes.txt", encoding: .utf8), "user files\n")
+    }
+
     func testCodexWarningsAreNotUserVisibleErrors() {
         let warning = "[codex stderr] 2026-05-18T19:27:58Z WARN codex_core_plugins::manifest: ignoring interface.defaultPrompt"
 
@@ -1816,9 +1913,14 @@ private final class CwdCaptureRunner: AgentProviderRunner, @unchecked Sendable {
     let provider: AgentProvider = .codex
     private let queue = DispatchQueue(label: "CwdCaptureRunner")
     private var _lastCwd: String?
+    private var _runCount = 0
 
     var lastCwd: String? {
         queue.sync { _lastCwd }
+    }
+
+    var runCount: Int {
+        queue.sync { _runCount }
     }
 
     func listModels() async -> [AgentModelDescriptor] { [] }
@@ -1826,6 +1928,7 @@ private final class CwdCaptureRunner: AgentProviderRunner, @unchecked Sendable {
     func startRun(_ request: AgentRunRequest, onEvent: @escaping @Sendable (AgentRunEvent) -> Void) async throws -> AgentRunHandle {
         queue.sync {
             _lastCwd = request.cwd
+            _runCount += 1
         }
         Task.detached {
             let providerThreadId = request.providerThreadId ?? UUID().uuidString
