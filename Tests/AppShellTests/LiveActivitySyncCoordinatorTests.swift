@@ -18,6 +18,12 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         var deliveries: [LiveActivitySyncDelivery] { lock.withLock { values } }
     }
 
+    private static func lanePushTarget(_ deviceId: String) -> PrivatePushTargetRecord {
+        PrivatePushTargetRecord(deviceId: deviceId, serverId: "host", purpose: .pushToStart,
+                                environment: .sandbox, token: deviceId, contractVersion: 2,
+                                capabilities: ["live_activity_v2"])
+    }
+
     private func active(_ pairs: [(String, String)]) -> ActiveRunProjection {
         ActiveRunProjection(runs: pairs.map {
             ActiveRunProjection.Run(
@@ -549,6 +555,96 @@ final class LiveActivitySyncCoordinatorTests: XCTestCase {
         await worker.flush()
         await outbox.flush()
         XCTAssertEqual(Set(sent.events.suffix(2)), ["1:end:a", "1:end:b"])
+    }
+
+    func testOwedEndForVanishedLaneResolvesAndNextRunStartsOnRemainingLane() async throws {
+        // A device unpaired mid-run must not keep its owed end retrying forever:
+        // that blocks the Live Activity of every other paired device until relaunch.
+        let path = NSTemporaryDirectory() + "rc2-activity-vanished-lane-" + UUID().uuidString
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: path).run()
+        let sent = OrderedSyncRecorder()
+        let outbox = LiveActivityAcceptanceOutbox(store: .init(settings: SettingsRepository(db: db)),
+            maximumConcurrentLanes: 1, canSend: { _ in true }, send: { record in
+                guard case .v2(let target) = record.target else { throw OutboxTestError.persistence }
+                sent.append("\(record.delivery.activityGeneration):\(record.delivery.event.rawValue):\(target.deviceId)")
+                return .init(id: record.recordID, status: "queued", attempts: 0, nextAttemptAt: nil)
+            })
+        let targets = TargetRegistrationRecorder()
+        let errors = DeliveryErrorRecorder()
+        let ticks = DeliveryAttemptCounter()
+        let worker = LiveActivitySyncCoordinator(serverId: "host", bootEpoch: 1,
+            onDeliveryError: { errors.append($0, delivery: $1) },
+            targets: { _ in targets.targets.map(LiveActivityAcceptanceTarget.v2) },
+            deliver: { try outbox.accept($0, targets: $1) },
+            heartbeatIntervalNanoseconds: 2_000_000, onHeartbeatTick: { ticks.increment() },
+            deliveryRetryDelayNanoseconds: { _ in 0 })
+        targets.append(Self.lanePushTarget("a"))
+        worker.submit(active([(UUID().uuidString, UUID().uuidString)]), cause: .started)
+        await worker.flush()
+        await outbox.flush()
+        XCTAssertEqual(sent.events, ["1:start:a"])
+
+        targets.remove(deviceId: "a")
+        targets.append(Self.lanePushTarget("b"))
+        worker.submit(active([]), cause: .finished(.completed))
+        await worker.flush()
+        await outbox.flush()
+        let settledErrors = errors.count
+        _ = await Self.waitUntil(timeout: 1) { ticks.count >= 2 }
+        await worker.flush()
+        await outbox.flush()
+        XCTAssertEqual(errors.count, settledErrors,
+                       "heartbeats must not re-send an end that no remaining lane owes")
+        XCTAssertFalse(sent.events.contains { $0.hasSuffix(":end:a") || $0.hasSuffix(":end:b") })
+
+        worker.submit(active([(UUID().uuidString, UUID().uuidString)]), cause: .started)
+        await worker.flush()
+        await outbox.flush()
+        XCTAssertTrue(sent.events.contains("2:start:b"),
+                      "a new run must start on the lane that remains paired")
+    }
+
+    func testOwedEndSurvivesTargetReadFailureUntilTargetsReadAgain() async throws {
+        // A failed target read says nothing about the device: the end must stay
+        // owed so the card closes once the read succeeds.
+        let path = NSTemporaryDirectory() + "rc2-activity-target-read-" + UUID().uuidString
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: path).run()
+        let sent = OrderedSyncRecorder()
+        let outbox = LiveActivityAcceptanceOutbox(store: .init(settings: SettingsRepository(db: db)),
+            maximumConcurrentLanes: 1, canSend: { _ in true }, send: { record in
+                guard case .v2(let target) = record.target else { throw OutboxTestError.persistence }
+                sent.append("\(record.delivery.activityGeneration):\(record.delivery.event.rawValue):\(target.deviceId)")
+                return .init(id: record.recordID, status: "queued", attempts: 0, nextAttemptAt: nil)
+            })
+        let targets = TargetRegistrationRecorder()
+        let outage = TargetReadOutage()
+        let errors = DeliveryErrorRecorder()
+        let worker = LiveActivitySyncCoordinator(serverId: "host", bootEpoch: 1,
+            onDeliveryError: { errors.append($0, delivery: $1) },
+            targets: { _ in
+                if outage.isFailing { throw OutboxTestError.persistence }
+                return targets.targets.map(LiveActivityAcceptanceTarget.v2)
+            },
+            deliver: { try outbox.accept($0, targets: $1) },
+            heartbeatIntervalNanoseconds: 2_000_000, onHeartbeatTick: {},
+            deliveryRetryDelayNanoseconds: { _ in 0 })
+        targets.append(Self.lanePushTarget("a"))
+        worker.submit(active([(UUID().uuidString, UUID().uuidString)]), cause: .started)
+        await worker.flush()
+        await outbox.flush()
+        XCTAssertEqual(sent.events, ["1:start:a"])
+
+        outage.set(true)
+        worker.submit(active([]), cause: .finished(.completed))
+        await worker.flush()
+        XCTAssertFalse(errors.errors.isEmpty, "the failed read must be surfaced, not swallowed")
+
+        outage.set(false)
+        let closed = await Self.waitUntil(timeout: 2) { sent.events.contains("1:end:a") }
+        await outbox.flush()
+        XCTAssertTrue(closed, "the end stays owed and is delivered once targets read again")
     }
 
     func testAcceptanceOutboxReplaysPersistedDeliveryAfterRelaunch() async throws {
@@ -3213,7 +3309,15 @@ private final class TargetRegistrationRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var values: [PrivatePushTargetRecord] = []
     func append(_ target: PrivatePushTargetRecord) { lock.withLock { values.append(target) } }
+    func remove(deviceId: String) { lock.withLock { values.removeAll { $0.deviceId == deviceId } } }
     var targets: [PrivatePushTargetRecord] { lock.withLock { values } }
+}
+
+private final class TargetReadOutage: @unchecked Sendable {
+    private let lock = NSLock()
+    private var failing = false
+    func set(_ value: Bool) { lock.withLock { failing = value } }
+    var isFailing: Bool { lock.withLock { failing } }
 }
 
 private final class DeviceOutboxSender: @unchecked Sendable {

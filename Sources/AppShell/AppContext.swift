@@ -816,6 +816,10 @@ public final class AppContext {
                     }
                     return []
                 }
+                catch PrivateAccountAPIError.invalidResponse where delivery.event == .end {
+                    // Every lane left the targets (unpaired, revoked, re-owned): nothing to close.
+                    return []
+                }
             }
         ) { delivery, targets in
             try LiveActivityIdentityStore.persistActivityGeneration(
