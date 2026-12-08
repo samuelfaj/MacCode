@@ -156,17 +156,7 @@ final class SSHTransferSystemOutputTests: XCTestCase {
     // the user had cancelled.
     func testCancelledAsyncTransferTerminatesScpAndPublishesNoCompletion() async throws {
         let launched = PIDRecorder()
-        let runner: AppCommandRouter.SSHCommandRunner = { _, _, _ in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/bin/sh")
-            process.arguments = ["-c", "exec sleep 30"]
-            try process.run()
-            launched.set(process.processIdentifier)
-            SSHTransferProcessHandle.current?.attach(process)
-            process.waitUntilExit()
-            SSHTransferProcessHandle.current?.detach()
-            return (exitCode: process.terminationStatus, output: "")
-        }
+        let runner = makeSleepingScpRunner(launched: launched)
         let events = EventRecorder()
         let token = EventBus.shared.subscribe(since: EventBus.shared.currentSeq) { events.append($0) }
         defer { EventBus.shared.unsubscribe(token) }
@@ -214,6 +204,61 @@ final class SSHTransferSystemOutputTests: XCTestCase {
         XCTAssertEqual(result.objectValue?["ok"], .bool(true))
         XCTAssertEqual(events.kinds.filter { $0 == "ssh.transfer.completed" }.count, 1)
         XCTAssertEqual(events.kinds.filter { $0 == "ssh.transfer.finished" }.count, 0)
+    }
+
+    /// Fake scp: a real child that sleeps until terminated, reporting its pid through `launched`.
+    private func makeSleepingScpRunner(launched: PIDRecorder) -> AppCommandRouter.SSHCommandRunner {
+        { _, _, _ in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", "exec sleep 30"]
+            try process.run()
+            launched.set(process.processIdentifier)
+            SSHTransferProcessHandle.current?.attach(process)
+            process.waitUntilExit()
+            SSHTransferProcessHandle.current?.detach()
+            return (exitCode: process.terminationStatus, output: "")
+        }
+    }
+
+    // WHY: closing an SSH tab must stop its running scp. Before the fix the close
+    // path left the transfer running, so the file still landed and the app then
+    // announced "completed" for a tab the user had closed.
+    func testClosingSSHTabTerminatesRunningScpAndPublishesNoCompletion() async throws {
+        let launched = PIDRecorder()
+        let events = EventRecorder()
+        let token = EventBus.shared.subscribe(since: EventBus.shared.currentSeq) { events.append($0) }
+        defer { EventBus.shared.unsubscribe(token) }
+        let (router, _) = try makeFixture(counter: RunCounter(), commandRunner: makeSleepingScpRunner(launched: launched))
+        let ssh = try SSHSurface(workspaceID: WorkspaceID(), cwd: NSTemporaryDirectory(), title: "ssh", router: router)
+        ssh.selectHostForTesting(SSHHostProfile(label: "T", destination: "example.invalid"))
+        SurfaceRegistry.shared.register(ssh)
+        defer {
+            SurfaceRegistry.shared.unregister(ssh.descriptor.id)
+            if let pid = launched.value, kill(pid, 0) == 0 { kill(pid, SIGKILL) }
+        }
+
+        ssh.runTransferForTesting(upload: false, localPath: "/tmp/a", remotePath: "/tmp/b")
+        let launchDeadline = Date().addingTimeInterval(10)
+        while launched.value == nil, Date() < launchDeadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let scpPID = try XCTUnwrap(launched.value, "the fake scp must launch before the tab closes")
+
+        ssh.closeAndDeletePersistedHistory()
+        let killDeadline = Date().addingTimeInterval(2)
+        while kill(scpPID, 0) == 0, Date() < killDeadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertNotEqual(kill(scpPID, 0), 0, "closing the tab must terminate scp within 2 s")
+
+        let rowDeadline = Date().addingTimeInterval(5)
+        while ssh.cancelledCountForTesting == 0, Date() < rowDeadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(ssh.cancelledCountForTesting, 1, "the transfer row must end Cancelled, not completed")
+        XCTAssertFalse(events.kinds.contains("ssh.transfer.completed"), "a closed tab must not announce completion")
+        XCTAssertEqual(events.payloads(kind: "ssh.transfer.finished").first?.objectValue?["result"], .string("cancelled"))
     }
 }
 

@@ -12314,6 +12314,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             // runner then returns and the transfer is recorded as cancelled.
             let result = try await withTaskCancellationHandler {
                 try await ProviderCLIProbe.runOffCooperativePool {
+                    // Bind and read must stay on this detached thread: the TaskLocal is not visible to other threads.
                     SSHTransferProcessHandle.$current.withValue(handle) {
                         Result { try commandRunner(createOnly ? "/usr/bin/python3" : "/usr/bin/scp", args, password) }
                     }

@@ -1098,10 +1098,8 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
                     ? try await self.router?.sshTransferUploadAsync(surface: self.descriptor.id, localPath: localPath, remotePath: remotePath)
                     : try await self.router?.sshTransferDownloadAsync(surface: self.descriptor.id, remotePath: remotePath, localPath: localPath)
                 ok = result?.objectValue?["ok"]?.boolValue == true
-                // Honor a cancel requested while the opaque scp was running:
-                // record .cancelled instead of success/failure (P1).
-                // scp exited on its own: a cancel that arrived too late does not stop the
-                // file from landing, so drop the row requestCancel flipped and record the real result.
+                // A cancel that arrived after scp exited 0 does not stop the file from
+                // landing: drop the row requestCancel flipped and record the real result.
                 if self.consumeCancel(localPath: localPath, remotePath: remotePath),
                    let index = self.viewModel.queueItems.firstIndex(where: { $0.localPath == localPath && $0.remotePath == remotePath && $0.status == .cancelled }) {
                     self.viewModel.queueItems.remove(at: index)
@@ -1394,11 +1392,17 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
         terminal?.didBecomeHidden()
     }
 
+    /// Cancels every in-flight transfer Task. Every close path calls this so a
+    /// closed tab never leaves its scp running.
+    private func cancelTransfers() {
+        for transfer in transferTasks.values { transfer.task.cancel() }
+    }
+
     func close() {
         invalidateConnectionRequests()
         cancelInFlightPreparedRuntimeAndTrack()
         stopSessionAliveTimer()
-        for transfer in transferTasks.values { transfer.task.cancel() }
+        cancelTransfers()
         terminal?.close()
         publishDisconnected(reason: "user_requested")
     }
@@ -1406,6 +1410,7 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     func closeForApplicationTermination() -> SurfaceTerminationBarrier? {
         invalidateConnectionRequests()
         stopSessionAliveTimer()
+        cancelTransfers()
         if let preparedCleanup = discardInFlightPreparedRuntime() {
             trackRetirementCleanup(preparedCleanup)
         }
@@ -1432,6 +1437,7 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
         invalidateConnectionRequests()
         cancelInFlightPreparedRuntimeAndTrack()
         stopSessionAliveTimer()
+        cancelTransfers()
         let historyOwners = terminalHistoryOwners()
         for owner in historyOwners {
             owner.closeAndDeletePersistedHistory()
@@ -1664,6 +1670,10 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     var remoteSitePathForTesting: String { viewModel.remoteSitePath }
     var remoteEntryNamesForTesting: [String] { viewModel.remoteEntries.map(\.name) }
     var remoteListErrorForTesting: String? { viewModel.remoteListError }
+
+    func selectHostForTesting(_ host: SSHHostProfile) {
+        viewModel.selectedHost = host
+    }
 
     func markConnectedForTesting() {
         descriptor.metadata["ssh_status"] = "connected"
