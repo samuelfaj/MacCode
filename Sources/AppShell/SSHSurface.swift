@@ -159,6 +159,7 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     // In-flight transfer Tasks keyed per transfer, so requestCancel and close() can cancel them.
     private var transferTasks: [UUID: (cancelKey: String, task: Task<Void, Never>)] = [:]
     private var remoteListingGeneration = 0
+    private var localListingGeneration = 0
     // Injectable file pickers so tests can supply a path without a blocking
     // NSOpenPanel modal (QA-MAC_SSH-003). Default nil → real panel.
     var localPathPickerForTesting: (() -> (path: String, isDirectory: Bool)?)?
@@ -166,6 +167,8 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     var remoteListingForTesting: ((String) async throws -> JSONValue)?
     // Replaces the router transfer call so tests can observe each scp run.
     var transferExecutorForTesting: ((_ upload: Bool, _ localPath: String, _ remotePath: String) async throws -> JSONValue)?
+    // @Sendable so the closure runs off the main actor, as the router's off-main listing does.
+    var localListingForTesting: (@Sendable (String) async throws -> JSONValue)?
     var identityFilePickerForTesting: (() -> String?)? {
         didSet { viewModel.identityFilePicker = identityFilePickerForTesting }
     }
@@ -1278,14 +1281,37 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     }
 
     private func refreshLocalFiles() {
+        // Taken before the Task runs, so a listing that finishes in between is
+        // already stale.
+        localListingGeneration &+= 1
+        let generation = localListingGeneration
+        Task { [weak self] in
+            await self?.refreshLocalFilesAsync(generation: generation)
+        }
+    }
+
+    /// Off-main local listing so a large or slow folder never freezes the main
+    /// run loop. The router lists on a background thread; UI updates resume on
+    /// the main actor.
+    private func refreshLocalFilesAsync(generation: Int) async {
+        // Listings can finish out of order; only the latest one may set the pane
+        // and localSitePath.
         do {
-            let listing = try router?.sshFilesLocalList(path: viewModel.localSitePath)
+            let path = viewModel.localSitePath
+            let listing: JSONValue?
+            if let localListingForTesting {
+                listing = try await localListingForTesting(path)
+            } else {
+                listing = try await router?.sshFilesLocalListOffMain(path: path)
+            }
+            guard generation == localListingGeneration else { return }
             viewModel.applyLocalListing(listing?.objectValue ?? [:])
         } catch {
+            sshLog.error("ssh local list failed: \(error.localizedDescription, privacy: .public)")
+            guard generation == localListingGeneration else { return }
             viewModel.transferStatus = L("Local list failed")
             viewModel.localListError = error.localizedDescription
             viewModel.addTransferLog(L("Local: %1$@", error.localizedDescription))
-            sshLog.error("ssh local list failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -1713,6 +1739,18 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     var remoteSitePathForTesting: String { viewModel.remoteSitePath }
     var remoteEntryNamesForTesting: [String] { viewModel.remoteEntries.map(\.name) }
     var remoteListErrorForTesting: String? { viewModel.remoteListError }
+    var localSitePathForTesting: String { viewModel.localSitePath }
+    var localEntryNamesForTesting: [String] { viewModel.localEntries.map(\.name) }
+    var localListErrorForTesting: String? { viewModel.localListError }
+
+    func openLocalDirectoryForTesting(path: String) {
+        viewModel.openLocal(SSHFileEntry(id: path, name: (path as NSString).lastPathComponent, path: path,
+                                         kind: "directory", size: "", fileType: "", modified: ""))
+    }
+
+    func goUpLocalForTesting() {
+        viewModel.goUpLocal()
+    }
 
     func selectHostForTesting(_ host: SSHHostProfile) {
         viewModel.selectedHost = host
