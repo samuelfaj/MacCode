@@ -1186,12 +1186,13 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
         XCTAssertEqual(try modeSets(requestsURL), [], "Auto on a fresh session sends nothing")
 
         var last = firstFinished.providerThreadId
-        for mode in [DistillExecutionMode.ultrafast, .ultrafast, .ultrasave, .ultracode, .ultracode, .normal] {
+        for mode in [DistillExecutionMode.ultrafast, .ultrafast, .ultrasave, .ultracode, .ultracode, .normal, .x100] {
             let box = DistillACPAdapterEventBox()
             _ = try await adapter.sendTurn(request(mode, providerThreadId: last)) { box.append($0) }
             last = try await box.waitForFinish().providerThreadId
         }
-        XCTAssertEqual(try modeSets(requestsURL), ["ultrafast", "ultrasave", "ultracode", "normal"])
+        // WHY: 100x must reach Distill as its wire value "100x", never as the legacy Ultracode flag.
+        XCTAssertEqual(try modeSets(requestsURL), ["ultrafast", "ultrasave", "ultracode", "normal", "100x"])
         XCTAssertEqual(try legacyUltracodeSets(requestsURL), [], "the legacy endpoint is only a fallback")
     }
 

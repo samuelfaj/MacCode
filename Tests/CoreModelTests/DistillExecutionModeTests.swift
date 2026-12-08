@@ -3,7 +3,23 @@ import XCTest
 
 final class DistillExecutionModeTests: XCTestCase {
     func test_wireValuesMatchTheDistillProtocol() {
-        XCTAssertEqual(DistillExecutionMode.allCases.map(\.rawValue), ["auto", "normal", "ultrafast", "ultracode", "ultrasave"])
+        XCTAssertEqual(DistillExecutionMode.allCases.map(\.rawValue), ["auto", "normal", "ultrafast", "ultracode", "ultrasave", "100x"])
+    }
+
+    func test_100xSurvivesARoundTripAsItsWireString_becauseOlderBuildsMustNotTurnItIntoAuto() throws {
+        // WHY: 100x is a fixed mode like Ultrafast/Ultrasave, so it must persist as "100x" and come back as itself.
+        XCTAssertEqual(DistillExecutionMode(rawValue: "100x"), .x100)
+        let selection = AgentModelSelection(provider: .distill, modelId: "m", distillExecutionMode: .x100)
+        let encoded = try JSONEncoder().encode(selection)
+        let object = try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        XCTAssertEqual(object?["distillUltracode"] as? String, "100x")
+        XCTAssertEqual(try JSONDecoder().decode(AgentModelSelection.self, from: encoded).distillExecutionMode, .x100)
+    }
+
+    func test_100xStorageValueIsSix_becauseScheduledTasksKeepTheModeAsAnInteger() {
+        // WHY: a saved schedule must fire in the mode the user picked, so 6 must map only to 100x.
+        XCTAssertEqual(DistillExecutionMode.x100.storageValue, 6)
+        XCTAssertEqual(DistillExecutionMode(storageValue: 6), .x100)
     }
 
     func test_storedLegacyBoolDecodesToTheModeItMeant_becauseOldDataMustKeepItsBehavior() throws {

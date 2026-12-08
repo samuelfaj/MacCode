@@ -138,7 +138,7 @@ public struct DistillLiveStatus: Equatable, Sendable {
     public var mainCompactingSince: Date?
     public var model: String?
     public var effort: String?
-    /// The mode the session runs in (Distill's raw value: normal, ultrafast, ultracode, ultrasave).
+    /// The mode the session runs in (Distill's raw value: normal, ultrafast, ultracode, ultrasave, 100x).
     public var executionMode: String?
     /// `auto` when Distill picks the mode per request, else the fixed choice.
     public var executionModeChoice: String?

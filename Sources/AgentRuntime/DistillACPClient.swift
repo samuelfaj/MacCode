@@ -1410,7 +1410,7 @@ public final class DistillACPClient: @unchecked Sendable {
 
     /// Distill extension method that selects the session's one exclusive execution mode.
     static let executionModeSetMethod = "_x.ai/session/execution_mode/set"
-    /// Selects `mode`; returns the choice Distill confirmed (Auto, Normal, UltraFast, UltraCode or UltraSave).
+    /// Selects `mode`; returns the choice Distill confirmed (Auto, Normal, UltraFast, UltraCode, UltraSave or 100x).
     /// Auto replies with the effective fixed `mode` plus `choice: "auto"`; older peers send only `mode`.
     @discardableResult
     func setExecutionMode(sessionId: String, mode: DistillExecutionMode) async throws -> DistillExecutionMode {

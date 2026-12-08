@@ -498,6 +498,7 @@ public extension DistillExecutionMode {
         case .ultrafast: return DS.Palette.warning
         case .ultracode: return DS.Palette.ultracode
         case .ultrasave: return DS.Palette.success
+        case .x100: return DS.Palette.accent
         }
     }
 
@@ -508,6 +509,7 @@ public extension DistillExecutionMode {
         case .ultrafast: return "bolt.fill"
         case .ultracode: return "wand.and.stars"
         case .ultrasave: return "leaf.fill"
+        case .x100: return "trophy.fill"
         }
     }
 }

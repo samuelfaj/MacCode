@@ -411,6 +411,7 @@ public enum DistillExecutionMode: String, Sendable, CaseIterable, Equatable, Has
     case ultrafast
     case ultracode
     case ultrasave
+    case x100 = "100x"
 
     public var displayName: String {
         switch self {
@@ -419,6 +420,7 @@ public enum DistillExecutionMode: String, Sendable, CaseIterable, Equatable, Has
         case .ultrafast: return "Ultrafast"
         case .ultracode: return "Ultracode"
         case .ultrasave: return "Ultrasave"
+        case .x100: return "100x"
         }
     }
 
@@ -429,6 +431,7 @@ public enum DistillExecutionMode: String, Sendable, CaseIterable, Equatable, Has
         case .ultrafast: return L("Direct execution and parallel independent work")
         case .ultracode: return L("Plan, fan out to parallel subagents, then integrate and verify")
         case .ultrasave: return L("Prioritize token economy with direct-work tools only")
+        case .x100: return L("Runs the 100x pipeline: build, polish, judge rounds on another model, then finish")
         }
     }
 
@@ -441,6 +444,7 @@ public enum DistillExecutionMode: String, Sendable, CaseIterable, Equatable, Has
         case .ultrasave: return 3
         case .auto: return 4
         case .normal: return 5
+        case .x100: return 6
         }
     }
 
@@ -450,6 +454,7 @@ public enum DistillExecutionMode: String, Sendable, CaseIterable, Equatable, Has
         case 2: self = .ultrafast
         case 3: self = .ultrasave
         case 5: self = .normal
+        case 6: self = .x100
         default: self = .auto
         }
     }
@@ -475,7 +480,7 @@ extension DistillExecutionMode: Codable {
         var container = encoder.singleValueContainer()
         switch self {
         case .ultracode: try container.encode(true)
-        case .auto, .normal, .ultrafast, .ultrasave: try container.encode(rawValue)
+        case .auto, .normal, .ultrafast, .ultrasave, .x100: try container.encode(rawValue)
         }
     }
 }

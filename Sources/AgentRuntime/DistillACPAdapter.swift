@@ -1909,7 +1909,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                     }
                     synchronized { session.executionMode = wantedMode }
                 } catch DistillACPError.rpcError(let code, let message, _, _) where code == -32601 {
-                    // Older Distill only knows the Ultracode flag; Ultrafast and Ultrasave cannot be applied there.
+                    // Older Distill only knows the Ultracode flag; Ultrafast, Ultrasave and 100x cannot be applied there.
                     distillAcpLog.info("Distill peer lacks execution_mode/set: \(message, privacy: .public)")
                     guard wantedMode == .auto || wantedMode == .normal || wantedMode == .ultracode else {
                         throw DistillACPError.unsupported("Update Distill to use \(wantedMode.displayName) mode; prompt was not sent.")
