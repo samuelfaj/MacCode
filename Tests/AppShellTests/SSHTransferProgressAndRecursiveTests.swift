@@ -1,6 +1,7 @@
 import XCTest
 @testable import AppShell
 @testable import CoreModel
+@testable import SocketServer
 
 // P1: SSH transfer progress parsing, recursive (folder) scp argv building, the
 // large-tree confirm policy, and the cooperative per-row cancel flow.
@@ -189,5 +190,167 @@ final class SSHTransferCancelFlowTests: XCTestCase {
         XCTAssertTrue(surface.markCancelledForTesting(localPath: "/a/big", remotePath: "/b/big"))
         XCTAssertEqual(surface.cancelledCountForTesting, 1)
         XCTAssertEqual(surface.transferringCountForTesting, 0)
+    }
+}
+
+@MainActor
+final class SSHTransferQueueFIFOTests: XCTestCase {
+    // Stands in for scp: each call is held until the test releases it, so the
+    // test controls which transfer is in flight.
+    // Like the router: cancelling the Task aborts the held transfer with CancellationError.
+    @MainActor
+    private final class FakeScp: @unchecked Sendable {
+        private(set) var started: [String] = []
+        private(set) var finished = 0
+        private(set) var aborted: [String] = []
+        private(set) var maxInFlight = 0
+        private var inFlight = 0
+        private var held: [String: CheckedContinuation<Void, Error>] = [:]
+
+        func run(localPath: String) async throws -> JSONValue {
+            started.append(localPath)
+            inFlight += 1
+            maxInFlight = max(maxInFlight, inFlight)
+            defer { inFlight -= 1 }
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { held[localPath] = $0 }
+            } onCancel: {
+                Task { @MainActor in self.abort(localPath: localPath) }
+            }
+            finished += 1
+            return .object(["ok": .bool(true)])
+        }
+
+        func release(_ localPath: String) { held.removeValue(forKey: localPath)?.resume() }
+
+        private func abort(localPath: String) {
+            guard let continuation = held.removeValue(forKey: localPath) else { return }
+            aborted.append(localPath)
+            continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    private func makeSurface(_ scp: FakeScp) throws -> SSHSurface {
+        let surface = try SSHSurface(workspaceID: WorkspaceID(), cwd: "/tmp", title: "t", router: nil)
+        surface.transferExecutorForTesting = { _, localPath, _ in try await scp.run(localPath: localPath) }
+        return surface
+    }
+
+    private func enqueueThree(_ surface: SSHSurface) {
+        for name in ["/a/1", "/a/2", "/a/3"] {
+            surface.runTransferForTesting(upload: true, localPath: name, remotePath: "/r" + name)
+        }
+    }
+
+    // Yields to main-actor work until the condition holds (bounded, so a missing
+    // transfer fails instead of hanging).
+    private func waitUntil(_ condition: () -> Bool) async -> Bool {
+        var spins = 0
+        while !condition() && spins < 10_000 {
+            spins += 1
+            await Task.yield()
+        }
+        return condition()
+    }
+
+    // Lets every already-spawned transfer reach its first suspension point.
+    private func settle() async {
+        for _ in 0..<50 { await Task.yield() }
+    }
+
+    // WHY: scp holds the terminal's single output lease, so two transfers on one tab
+    // overlapping can only fail with "terminal output busy" after the admission wait.
+    // Queued files must run one at a time, in selection order, or the later ones fail.
+    func testQueuedTransfersRunOneAtATimeInOrder() async throws {
+        let scp = FakeScp()
+        let surface = try makeSurface(scp)
+        enqueueThree(surface)
+
+        let firstStarted = await waitUntil { scp.started.count >= 1 }
+        XCTAssertTrue(firstStarted)
+        await settle()
+        XCTAssertEqual(scp.started, ["/a/1"])
+        XCTAssertEqual(scp.maxInFlight, 1)
+
+        scp.release("/a/1")
+        let secondStarted = await waitUntil { scp.started.count >= 2 }
+        XCTAssertTrue(secondStarted)
+        scp.release("/a/2")
+        let thirdStarted = await waitUntil { scp.started.count >= 3 }
+        XCTAssertTrue(thirdStarted)
+        scp.release("/a/3")
+        let drained = await waitUntil { surface.queuedCountForTesting == 0 }
+        XCTAssertTrue(drained)
+
+        XCTAssertEqual(scp.started, ["/a/1", "/a/2", "/a/3"])
+        XCTAssertEqual(scp.finished, 3)
+        XCTAssertEqual(scp.maxInFlight, 1)
+    }
+
+    // WHY: a user who cancels a queued file expects it never to be copied. If the
+    // cancelled row still ran, the file would land after the user said no while the
+    // row showed Cancelled.
+    func testCancelledQueuedTransferNeverStarts() async throws {
+        let scp = FakeScp()
+        let surface = try makeSurface(scp)
+        enqueueThree(surface)
+        let firstStarted = await waitUntil { scp.started.count >= 1 }
+        XCTAssertTrue(firstStarted)
+
+        surface.requestCancelForTesting(localPath: "/a/2", remotePath: "/r/a/2")
+        scp.release("/a/1")
+        let thirdStarted = await waitUntil { scp.started.count >= 2 }
+        XCTAssertTrue(thirdStarted)
+        scp.release("/a/3")
+        let drained = await waitUntil { surface.queuedCountForTesting == 0 }
+        XCTAssertTrue(drained)
+
+        XCTAssertEqual(scp.started, ["/a/1", "/a/3"])
+        XCTAssertEqual(surface.cancelledCountForTesting, 1)
+        XCTAssertEqual(scp.maxInFlight, 1)
+    }
+
+    // WHY: cancelling a file that is already copying must stop it and must not stall
+    // the files queued behind it. The user expects the next file to start, and the
+    // cancelled file's scp must not be left running.
+    func testCancelRunningTransferStopsItAndStartsNextQueued() async throws {
+        let scp = FakeScp()
+        let surface = try makeSurface(scp)
+        enqueueThree(surface)
+        let firstStarted = await waitUntil { scp.started.count >= 1 }
+        XCTAssertTrue(firstStarted)
+
+        surface.requestCancelForTesting(localPath: "/a/1", remotePath: "/r/a/1")
+        let secondStarted = await waitUntil { scp.started.count >= 2 }
+        XCTAssertTrue(secondStarted)
+        XCTAssertEqual(scp.aborted, ["/a/1"])
+        scp.release("/a/2")
+        let thirdStarted = await waitUntil { scp.started.count >= 3 }
+        XCTAssertTrue(thirdStarted)
+        scp.release("/a/3")
+        let drained = await waitUntil { surface.queuedCountForTesting == 0 && scp.finished == 2 }
+        XCTAssertTrue(drained)
+
+        XCTAssertEqual(scp.started, ["/a/1", "/a/2", "/a/3"])
+        XCTAssertEqual(surface.cancelledCountForTesting, 1)
+        XCTAssertEqual(scp.maxInFlight, 1)
+    }
+
+    // WHY: closing a tab must not keep copying its files in the background after the
+    // user closed it: the running scp is aborted and the queued files never start.
+    func testCloseAbortsRunningAndDropsQueuedTransfers() async throws {
+        let scp = FakeScp()
+        let surface = try makeSurface(scp)
+        enqueueThree(surface)
+        let firstStarted = await waitUntil { scp.started.count >= 1 }
+        XCTAssertTrue(firstStarted)
+
+        surface.close()
+        let aborted = await waitUntil { scp.aborted == ["/a/1"] && surface.cancelledCountForTesting == 3 }
+        XCTAssertTrue(aborted)
+        await settle()
+
+        XCTAssertEqual(scp.started, ["/a/1"])
+        XCTAssertEqual(scp.finished, 0)
     }
 }
