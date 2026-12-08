@@ -496,7 +496,8 @@ final class WebSocketOutboundQueue: @unchecked Sendable {
         // up to the cold-start budget so a large non-sheddable event (e.g. a
         // whole tool_result) is not dropped when the drain-sized budget is small.
         let hardBudget = applicationQueued == 0 ? max(budget, configuredMaxQueuedBytes) : budget
-        // Hard bound: never exceed the total byte/frame budget.
+        // Hard bound: never exceed the total byte/frame budget, except the byte
+        // budget for a lone reply (one-request-per-socket clients).
         guard queuedFrames < maxQueuedFrames,
               loneReply || byteCount <= hardBudget - queuedBytes else {
             lock.unlock()
