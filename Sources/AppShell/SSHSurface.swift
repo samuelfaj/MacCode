@@ -1086,12 +1086,9 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     }
 
     private func runTransfer(upload: Bool, localPath: String, remotePath: String) {
-        let kind = upload ? L("Upload") : L("Download")
         let direction: SSHTransferDirection = upload ? .upload : .download
         viewModel.recordTransfer(direction: direction, localPath: localPath, remotePath: remotePath, status: .queued)
-        viewModel.transferStatus = L("%1$@ running", kind)
         activeTransferCount += 1
-        sshLog.info("ssh transfer start: \(kind, privacy: .public)")
         pendingTransfers.append((upload: upload, localPath: localPath, remotePath: remotePath))
         startNextPendingTransfer()
     }
@@ -1107,9 +1104,24 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
         let remotePath = next.remotePath
         let kind = upload ? L("Upload") : L("Download")
         let direction: SSHTransferDirection = upload ? .upload : .download
+        viewModel.transferStatus = L("%1$@ running", kind)
+        sshLog.info("ssh transfer start: \(kind, privacy: .public)")
         let transferID = UUID()
         let task = Task { [weak self] in
             guard let self else { return }
+            // Runs on every exit path: frees the tab's slot, starts the next queued
+            // transfer, then refreshes listings once the whole batch has drained.
+            defer {
+                self.activeTransferCount -= 1
+                self.transferTasks[transferID] = nil
+                self.startNextPendingTransfer()
+                // Coalesce listing refreshes: only refresh once the whole batch
+                // (e.g. a multi-file uploadLocalSelection loop) has drained.
+                if self.activeTransferCount == 0 {
+                    self.refreshLocalFiles()
+                    Task { await self.refreshRemoteFilesAsync() }
+                }
+            }
             // Process execution runs off the main run loop inside the router's
             // async transfer; UI updates resume here on the main actor.
             var ok = false
@@ -1136,15 +1148,6 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
                     self.viewModel.error = error.localizedDescription
                 }
                 sshLog.error("ssh transfer error: \(kind, privacy: .public) \(error.localizedDescription, privacy: .public)")
-            }
-            self.activeTransferCount -= 1
-            self.transferTasks[transferID] = nil
-            self.startNextPendingTransfer()
-            // Coalesce listing refreshes: only refresh once the whole batch
-            // (e.g. a multi-file uploadLocalSelection loop) has drained.
-            if self.activeTransferCount == 0 {
-                self.refreshLocalFiles()
-                await self.refreshRemoteFilesAsync()
             }
         }
         transferTasks[transferID] = (Self.cancelKey(localPath: localPath, remotePath: remotePath), task)
