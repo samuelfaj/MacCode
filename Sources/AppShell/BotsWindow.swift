@@ -831,6 +831,10 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
                 handoff.hostThreadID,
             ].compactMap { $0 }.contains { threadIDs.contains($0) }
         }
+
+        func coversHostThread(_ handoff: PersistedBotPeerHandoff) -> Bool {
+            originBotID != nil || handoff.hostThreadID.map(threadIDs.contains) == true
+        }
     }
 
     private let botStore: BotStore
@@ -1921,7 +1925,8 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
             }
             if let hostRunID = handoff.hostRunID {
                 cancelExactRunWait(hostRunID)
-                runIDs.insert(hostRunID)
+                // Deleting a peer thread must not cancel the turn that asked for it.
+                if fence.coversHostThread(handoff) { runIDs.insert(hostRunID) }
             }
         }
         runIDs.forEach(coordinator.stopRun)

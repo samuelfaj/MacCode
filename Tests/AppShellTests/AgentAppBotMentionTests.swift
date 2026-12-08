@@ -3267,6 +3267,46 @@ final class AgentAppBotMentionTests: XCTestCase {
                        "cancelling the activity that owns the live run must stop it")
     }
 
+    /// Deleting one consultation's peer thread retires only that consultation.
+    /// The host turn that asked for it and its sibling consultations keep running:
+    /// the user removed one thread, not the work that depends on the other peers.
+    func test_deletingOnePeerThreadKeepsCallerAndSiblingConsultations() async throws {
+        let host = try await makeDelegatingHost(title: "Peer delete")
+        defer { host.ctx.coordinator.stopRun(threadId: host.threadID) }
+        let secondPeer = try host.botsVM.create(name: "Second", title: "Independent evidence", provider: .codex)
+        let deleted = try await ask(host, prompt: "B1")
+        let sibling = try await ask(host, prompt: "B2", handle: secondPeer.handle)
+        let deletedPeerThread = try XCTUnwrap(host.runner.requests.first(where: { $0.runId == deleted.runID })).threadId
+
+        try await host.router.deleteAgentThread(thread: deletedPeerThread)
+
+        XCTAssertEqual(try host.ctx.runRepo.status(of: host.hostRun), .running,
+                       "deleting a peer thread must not stop the turn that asked for it")
+        XCTAssertEqual(host.ctx.coordinator.activeRunId(threadId: host.threadID), host.hostRun)
+        XCTAssertEqual(try host.ctx.runRepo.status(of: sibling.runID), .running,
+                       "a sibling consultation must survive another peer thread's deletion")
+        XCTAssertThrowsError(try host.ctx.botPeerHandoffAuthority.peerActivity(deleted.activityID, callerThread: host.threadID),
+                             "the consultation whose peer thread was deleted is retired")
+    }
+
+    /// Deleting the caller thread removes the whole conversation, so its live
+    /// turn and every consultation it started must stop with it.
+    func test_deletingCallerThreadStopsItsTurnAndEveryConsultation() async throws {
+        let host = try await makeDelegatingHost(title: "Caller delete")
+        let secondPeer = try host.botsVM.create(name: "Second", title: "Independent evidence", provider: .codex)
+        let first = try await ask(host, prompt: "C1")
+        let second = try await ask(host, prompt: "C2", handle: secondPeer.handle)
+
+        try await host.router.deleteAgentThread(thread: host.threadID)
+
+        // The caller's run row is removed with its thread (ON DELETE CASCADE), so only "not running" is observable.
+        let hostStopped = await waitUntil(timeout: 5) { (try? host.ctx.runRepo.status(of: host.hostRun)) != .running }
+        XCTAssertTrue(hostStopped, "deleting the caller thread stops its live turn")
+        let firstStopped = await waitUntil(timeout: 5) { (try? host.ctx.runRepo.status(of: first.runID)) == .cancelled }
+        let secondStopped = await waitUntil(timeout: 5) { (try? host.ctx.runRepo.status(of: second.runID)) == .cancelled }
+        XCTAssertTrue(firstStopped && secondStopped, "its consultations stop with it")
+    }
+
     // MARK: - Delegation loop guards (owner decision 2026-11-18)
     //
     // A 15-minute task clock killed a Bot that was still creating Trello cards
