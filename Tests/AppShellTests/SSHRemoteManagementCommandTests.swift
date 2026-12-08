@@ -332,7 +332,8 @@ final class SSHRemoteCommandExecutionTests: XCTestCase {
         let argv = SSHRemoteManagementCommand.listingArguments(profile: profile(), path: folder.path)
         let result = try runAsSshWould(argv, destination: destination, cwd: root)
         XCTAssertEqual(result.status, 0, result.output)
-        XCTAssertEqual(result.output.components(separatedBy: "\n").first, folder.path)
+        // A login shell may print profile output first; the parser skips lines not starting with "/".
+        XCTAssertTrue(result.output.components(separatedBy: "\n").contains(folder.path), result.output)
         XCTAssertTrue(result.output.contains("fixture file.txt"))
         XCTAssertFalse(result.output.contains(NSHomeDirectory()))
     }
