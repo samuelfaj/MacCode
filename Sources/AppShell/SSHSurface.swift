@@ -149,6 +149,9 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
 #endif
     private var sessionAliveTimer: DispatchSourceTimer?
     private var activeTransferCount = 0
+    // Queued transfers waiting for the running one on this tab (FIFO). Only the
+    // running transfer has an entry in transferTasks.
+    private var pendingTransfers: [(upload: Bool, localPath: String, remotePath: String)] = []
     // Path-pairs the user cancelled while in flight. Cancel also cancels the
     // transfer Task, which terminates scp; the completion path then records the
     // row as .cancelled (P1).
@@ -161,6 +164,8 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     var localPathPickerForTesting: (() -> (path: String, isDirectory: Bool)?)?
     // Replaces the router's remote listing so tests control when each one finishes.
     var remoteListingForTesting: ((String) async throws -> JSONValue)?
+    // Replaces the router transfer call so tests can observe each scp run.
+    var transferExecutorForTesting: ((_ upload: Bool, _ localPath: String, _ remotePath: String) async throws -> JSONValue)?
     var identityFilePickerForTesting: (() -> String?)? {
         didSet { viewModel.identityFilePicker = identityFilePickerForTesting }
     }
@@ -1087,6 +1092,21 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
         viewModel.transferStatus = L("%1$@ running", kind)
         activeTransferCount += 1
         sshLog.info("ssh transfer start: \(kind, privacy: .public)")
+        pendingTransfers.append((upload: upload, localPath: localPath, remotePath: remotePath))
+        startNextPendingTransfer()
+    }
+
+    // One transfer per tab at a time, in FIFO order. The router holds the terminal's
+    // single system-output lease for each scp, so an overlapping transfer could only
+    // wait out the admission window and fail with "terminal output busy".
+    private func startNextPendingTransfer() {
+        guard transferTasks.isEmpty, !pendingTransfers.isEmpty else { return }
+        let next = pendingTransfers.removeFirst()
+        let upload = next.upload
+        let localPath = next.localPath
+        let remotePath = next.remotePath
+        let kind = upload ? L("Upload") : L("Download")
+        let direction: SSHTransferDirection = upload ? .upload : .download
         let transferID = UUID()
         let task = Task { [weak self] in
             guard let self else { return }
@@ -1094,9 +1114,7 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
             // async transfer; UI updates resume here on the main actor.
             var ok = false
             do {
-                let result = upload
-                    ? try await self.router?.sshTransferUploadAsync(surface: self.descriptor.id, localPath: localPath, remotePath: remotePath)
-                    : try await self.router?.sshTransferDownloadAsync(surface: self.descriptor.id, remotePath: remotePath, localPath: localPath)
+                let result = try await self.executeTransfer(upload: upload, localPath: localPath, remotePath: remotePath)
                 ok = result?.objectValue?["ok"]?.boolValue == true
                 // A cancel that arrived after scp exited 0 does not stop the file from
                 // landing: drop the row requestCancel flipped and record the real result.
@@ -1121,6 +1139,7 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
             }
             self.activeTransferCount -= 1
             self.transferTasks[transferID] = nil
+            self.startNextPendingTransfer()
             // Coalesce listing refreshes: only refresh once the whole batch
             // (e.g. a multi-file uploadLocalSelection loop) has drained.
             if self.activeTransferCount == 0 {
@@ -1131,6 +1150,15 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
         transferTasks[transferID] = (Self.cancelKey(localPath: localPath, remotePath: remotePath), task)
     }
 
+    private func executeTransfer(upload: Bool, localPath: String, remotePath: String) async throws -> JSONValue? {
+        if let transferExecutorForTesting {
+            return try await transferExecutorForTesting(upload, localPath, remotePath)
+        }
+        return upload
+            ? try await router?.sshTransferUploadAsync(surface: descriptor.id, localPath: localPath, remotePath: remotePath)
+            : try await router?.sshTransferDownloadAsync(surface: descriptor.id, remotePath: remotePath, localPath: localPath)
+    }
+
     private static func cancelKey(localPath: String, remotePath: String) -> String {
         "\(localPath)\u{1F}\(remotePath)"
     }
@@ -1139,6 +1167,13 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     // immediately so the UI reflects intent even before the opaque scp returns.
     private func requestCancel(localPath: String, remotePath: String) {
         let key = Self.cancelKey(localPath: localPath, remotePath: remotePath)
+        // A queued transfer never started scp: drop it from the FIFO instead of flagging it.
+        if let index = pendingTransfers.firstIndex(where: { Self.cancelKey(localPath: $0.localPath, remotePath: $0.remotePath) == key }) {
+            pendingTransfers.remove(at: index)
+            activeTransferCount -= 1
+            viewModel.markCancelled(localPath: localPath, remotePath: remotePath)
+            return
+        }
         cancelledTransferKeys.insert(key)
         viewModel.markCancelled(localPath: localPath, remotePath: remotePath)
         for transfer in transferTasks.values where transfer.cancelKey == key {
@@ -1395,6 +1430,11 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     /// Cancels every in-flight transfer Task. Every close path calls this so a
     /// closed tab never leaves its scp running.
     private func cancelTransfers() {
+        for pending in pendingTransfers {
+            viewModel.markCancelled(localPath: pending.localPath, remotePath: pending.remotePath)
+        }
+        activeTransferCount -= pendingTransfers.count
+        pendingTransfers.removeAll()
         for transfer in transferTasks.values { transfer.task.cancel() }
     }
 
