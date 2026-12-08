@@ -268,6 +268,129 @@ final class SSHSurfaceForTestingHooksTests: XCTestCase {
         XCTAssertEqual(surface.remoteSitePathForTesting, "/var")
     }
 
+    // MARK: - Local listings run off the main actor
+
+    // WHY: a local listing of a large or slow folder (network volume, iCloud)
+    // must not run on the main thread, or the whole app freezes while it reads.
+    func test_localListingRunsOffTheMainThread() async throws {
+        let surface = try makeSurface()
+        let threads = LocalListingThreads()
+        surface.localListingForTesting = { path in
+            // pthread_main_np: Thread.isMainThread is unavailable in async contexts.
+            let onMain = pthread_main_np() != 0
+            await threads.record(onMain)
+            return .object(["path": .string(path), "entries": .array([])])
+        }
+
+        surface.openLocalDirectoryForTesting(path: "/tmp")
+        await waitUntil { threads.recorded.count == 1 }
+
+        XCTAssertEqual(threads.recorded, [false],
+                       "the local listing must run off the main thread")
+    }
+
+    // MARK: - Picked local destination vs. in-flight listing
+
+    // WHY: the user picks an upload destination while a listing of the folder
+    // they left is still running. That older listing must not reset the
+    // destination the user just chose, or files upload from a folder they did
+    // not pick.
+    func test_pickedLocalDestinationSurvivesAnInFlightListing() async throws {
+        let surface = try makeSurface()
+        let listings = HeldLocalListings()
+        surface.localListingForTesting = { path in try await listings.hold(path) }
+        surface.localPathPickerForTesting = { (path: "/picked/file.txt", isDirectory: false) }
+
+        surface.openLocalDirectoryForTesting(path: "/var/log")
+        await waitUntil { listings.isHeld("/var/log") }
+        surface.chooseLocalTransferPathForTesting()
+        listings.finish("/var/log", entries: ["system.log"])
+        for _ in 0..<200 { await Task.yield() }
+
+        XCTAssertEqual(surface.localSitePathForTesting, "/picked",
+                       "the picked file's folder stays the upload destination")
+    }
+
+    // WHY: the path field changes the local folder on every keystroke and only
+    // refreshes on Enter. A listing that lands while the user is still typing
+    // must not overwrite the path they are entering.
+    func test_typedLocalPathSurvivesAnInFlightListing() async throws {
+        let surface = try makeSurface()
+        let listings = HeldLocalListings()
+        surface.localListingForTesting = { path in try await listings.hold(path) }
+
+        surface.openLocalDirectoryForTesting(path: "/var/log")
+        await waitUntil { listings.isHeld("/var/log") }
+        surface.setLocalPathFromFieldForTesting("/Volumes/Backup")
+        listings.finish("/var/log", entries: ["system.log"])
+        for _ in 0..<200 { await Task.yield() }
+
+        XCTAssertEqual(surface.localSitePathForTesting, "/Volumes/Backup",
+                       "the path the user is typing must not be reset by an older listing")
+    }
+
+    // MARK: - Local listings finish out of order
+
+    // WHY: an older, slower local listing can finish after a newer one. The local
+    // pane and localSitePath (the upload source) must follow the folder the user
+    // opened last, or files are uploaded from a folder the user already left.
+    func test_slowerOlderLocalListingDoesNotReplaceTheNewerFolder() async throws {
+        let surface = try makeSurface()
+        let listings = HeldLocalListings()
+        surface.localListingForTesting = { path in try await listings.hold(path) }
+
+        surface.openLocalDirectoryForTesting(path: "/var/log")
+        await waitUntil { listings.isHeld("/var/log") }
+        surface.goUpLocalForTesting()
+        await waitUntil { listings.isHeld("/var") }
+
+        listings.finish("/var", entries: ["log", "tmp"])
+        await waitUntil { surface.localEntryNamesForTesting == ["log", "tmp"] }
+        listings.finish("/var/log", entries: ["system.log"])
+        for _ in 0..<200 { await Task.yield() }
+
+        XCTAssertEqual(surface.localSitePathForTesting, "/var",
+                       "the upload source stays the folder the user opened last")
+        XCTAssertEqual(surface.localEntryNamesForTesting, ["log", "tmp"],
+                       "the pane keeps the newer folder's entries")
+    }
+
+    // WHY: a local listing error the user is waiting on must be shown, otherwise
+    // the pane looks empty with no reason why.
+    func test_failureOfTheCurrentLocalListingIsShown() async throws {
+        let surface = try makeSurface()
+        let listings = HeldLocalListings()
+        surface.localListingForTesting = { path in try await listings.hold(path) }
+
+        surface.openLocalDirectoryForTesting(path: "/var/log")
+        await waitUntil { listings.isHeld("/var/log") }
+        listings.fail("/var/log")
+        await waitUntil { surface.localListErrorForTesting != nil }
+
+        XCTAssertNotNil(surface.localListErrorForTesting)
+    }
+
+    // WHY: a failure of a local listing the user already navigated away from must
+    // not put an error over the folder that did list.
+    func test_failureOfASupersededLocalListingDoesNotShowAnError() async throws {
+        let surface = try makeSurface()
+        let listings = HeldLocalListings()
+        surface.localListingForTesting = { path in try await listings.hold(path) }
+
+        surface.openLocalDirectoryForTesting(path: "/var/log")
+        await waitUntil { listings.isHeld("/var/log") }
+        surface.goUpLocalForTesting()
+        await waitUntil { listings.isHeld("/var") }
+
+        listings.finish("/var", entries: ["log"])
+        await waitUntil { surface.localEntryNamesForTesting == ["log"] }
+        listings.fail("/var/log")
+        for _ in 0..<200 { await Task.yield() }
+
+        XCTAssertNil(surface.localListErrorForTesting)
+        XCTAssertEqual(surface.localSitePathForTesting, "/var")
+    }
+
     private func waitUntil(_ condition: () -> Bool) async {
         for _ in 0..<10_000 where !condition() { await Task.yield() }
         XCTAssertTrue(condition(), "timed out waiting for the remote listing state")
@@ -297,4 +420,37 @@ private final class HeldRemoteListings {
             })
         ]))
     }
+}
+
+/// Local listings held until the test finishes them, keyed by path.
+@MainActor
+private final class HeldLocalListings {
+    private var held: [String: CheckedContinuation<JSONValue, Error>] = [:]
+
+    func hold(_ path: String) async throws -> JSONValue {
+        try await withCheckedThrowingContinuation { held[path] = $0 }
+    }
+
+    func isHeld(_ path: String) -> Bool { held[path] != nil }
+
+    func fail(_ path: String) {
+        held.removeValue(forKey: path)?.resume(throwing: NSError(domain: "LocalListFailed", code: 1))
+    }
+
+    func finish(_ path: String, entries: [String]) {
+        held.removeValue(forKey: path)?.resume(returning: .object([
+            "path": .string(path),
+            "entries": .array(entries.map { name in
+                .object(["name": .string(name), "path": .string(path + "/" + name), "kind": .string("directory")])
+            })
+        ]))
+    }
+}
+
+/// Records whether each local listing ran on the main thread.
+@MainActor
+private final class LocalListingThreads {
+    private(set) var recorded: [Bool] = []
+
+    func record(_ onMain: Bool) { recorded.append(onMain) }
 }
