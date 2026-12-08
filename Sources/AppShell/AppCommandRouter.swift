@@ -1031,6 +1031,53 @@ public enum AgentThreadOpenDestination: Equatable, Sendable {
     case unavailable
 }
 
+/// Links a blocking scp/expect run to Task cancellation. The runner attaches the
+/// launched Process; cancel terminates its process tree (expect parents scp).
+final class SSHTransferProcessHandle: @unchecked Sendable {
+    /// Bound around the blocking runner call so the runner can attach its Process.
+    @TaskLocal static var current: SSHTransferProcessHandle?
+
+    private let lock = NSLock()
+    private var process: Process?
+    private var cancelled = false
+    private var terminated = false
+
+    /// True only when cancel signalled a live scp/expect tree.
+    var wasTerminated: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return terminated
+    }
+
+    func attach(_ process: Process) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.process = process
+        if cancelled {
+            terminated = true
+            ProcessTerminator.terminateTree(process)
+        }
+    }
+
+    /// Call after the process exited so a late cancel never signals a reaped pid.
+    func detach() {
+        lock.lock()
+        defer { lock.unlock() }
+        process = nil
+    }
+
+    func cancel() {
+        lock.lock()
+        defer { lock.unlock() }
+        cancelled = true
+        // A process that already exited (isRunning false) is not a cancelled transfer.
+        if let process, process.isRunning {
+            terminated = true
+            ProcessTerminator.terminateTree(process)
+        }
+    }
+}
+
 /// Bridges the JSON-RPC dispatcher to the in-process domain state plus the
 /// concrete Surface views. Lives on the main actor because it mutates UI.
 @MainActor
@@ -12142,17 +12189,18 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         return lifecycle
     }
 
-    private func finishSSHTransfer(_ lifecycle: SSHTransferLifecycle, exitCode: Int32?, unconfirmed: Bool = false) {
+    private func finishSSHTransfer(_ lifecycle: SSHTransferLifecycle, exitCode: Int32?, unconfirmed: Bool = false, cancelled: Bool = false) {
         let succeeded = exitCode == 0
         let durationMilliseconds = max(0, Int64(Date().timeIntervalSince(lifecycle.startedAt) * 1_000))
-        EventBus.shared.publish(kind: unconfirmed ? .sshTransferFinished : succeeded ? .sshTransferCompleted : .sshTransferFailed, payload: .object([
+        // A cancelled transfer is neither completed nor failed, so no pet notification fires.
+        EventBus.shared.publish(kind: cancelled || unconfirmed ? .sshTransferFinished : succeeded ? .sshTransferCompleted : .sshTransferFailed, payload: .object([
             "workspace_id": .string(lifecycle.workspaceID.value.uuidString),
             "surface_id": .string(lifecycle.surfaceID.value.uuidString),
             "transfer_id": .string(lifecycle.transferID),
             "direction": .string(lifecycle.direction),
             "exit_code": exitCode.map { .number(Double($0)) } ?? .null,
             "duration_ms": .number(Double(durationMilliseconds)),
-            "result": .string(unconfirmed ? "unconfirmed" : succeeded ? "success" : "failure")
+            "result": .string(cancelled ? "cancelled" : unconfirmed ? "unconfirmed" : succeeded ? "success" : "failure")
         ]))
     }
 
@@ -12242,6 +12290,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         let kind = upload ? "upload" : "download"
         let lifecycle = try beginSSHTransfer(surface: surface, direction: kind)
         var lease: SystemOutputLease?
+        let handle = SSHTransferProcessHandle()
         do {
             let (profile, appendOutput) = try sshTransferProfileAndOutput(for: surface)
             let target = SurfaceRegistry.shared.surface(surface)
@@ -12261,9 +12310,20 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             appendOutput(L("\n[ssh %1$@ started]\n", kind))
             let password = profile.password
             let commandRunner = sshCommandRunner
-            let result = try await ProviderCLIProbe.runOffCooperativePool {
-                Result { try commandRunner(createOnly ? "/usr/bin/python3" : "/usr/bin/scp", args, password) }
-            }.get()
+            // Cancelling the Task terminates the scp process tree; the blocking
+            // runner then returns and the transfer is recorded as cancelled.
+            let result = try await withTaskCancellationHandler {
+                try await ProviderCLIProbe.runOffCooperativePool {
+                    // Bind and read must stay on this detached thread: the TaskLocal is not visible to other threads.
+                    SSHTransferProcessHandle.$current.withValue(handle) {
+                        Result { try commandRunner(createOnly ? "/usr/bin/python3" : "/usr/bin/scp", args, password) }
+                    }
+                }.get()
+            } onCancel: {
+                handle.cancel()
+            }
+            // Exit 0 means the file landed before any terminate; report it as completed.
+            if handle.wasTerminated && result.exitCode != 0 { throw CancellationError() }
             let ok = result.exitCode == 0
             let output = createOnly ? "" : result.output
             let unconfirmed = createOnly && result.exitCode == 75
@@ -12279,7 +12339,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             return .object(response)
         } catch {
             lease?.cancel()
-            finishSSHTransfer(lifecycle, exitCode: nil)
+            finishSSHTransfer(lifecycle, exitCode: nil, cancelled: error is CancellationError)
             throw error
         }
     }
@@ -12349,6 +12409,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     /// the main run loop. The synchronous RPC path keeps calling `runCommand`.
     nonisolated static func runCommandBlocking(executable: String, arguments: [String], password: String?) throws -> (exitCode: Int32, output: String) {
         let process = Process()
+        let handle = SSHTransferProcessHandle.current
         var expectScriptURL: URL?
         if let password, !password.isEmpty, FileManager.default.fileExists(atPath: "/usr/bin/expect") {
             let scriptURL = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -12378,8 +12439,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         process.standardOutput = pipe
         process.standardError = pipe
         try process.run()
+        handle?.attach(process)
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
+        handle?.detach()
         if let expectScriptURL { try? FileManager.default.removeItem(at: expectScriptURL) }
         let output = String(data: data, encoding: .utf8) ?? ""
         return (process.terminationStatus, output)
