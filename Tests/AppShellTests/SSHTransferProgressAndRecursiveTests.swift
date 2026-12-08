@@ -1,7 +1,9 @@
+import AppKit
 import XCTest
 @testable import AppShell
 @testable import CoreModel
 @testable import SocketServer
+@testable import Surfaces
 
 // P1: SSH transfer progress parsing, recursive (folder) scp argv building, the
 // large-tree confirm policy, and the cooperative per-row cancel flow.
@@ -121,6 +123,119 @@ final class SSHRecursiveTransferCommandTests: XCTestCase {
     private func adjacent(_ args: [String], flag: String) -> String? {
         guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }
         return args[i + 1]
+    }
+}
+
+@MainActor
+final class SSHFolderUploadArgvTests: XCTestCase {
+    private struct NoopSSHPasswordStore: SSHPasswordStoring {
+        func save(account: String, password: String) {}
+        func load(account: String) -> String? { nil }
+        func delete(account: String) {}
+    }
+
+    private final class ArgvCapture: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [[String]] = []
+        func record(_ args: [String]) { lock.lock(); stored.append(args); lock.unlock() }
+        var calls: [[String]] { lock.lock(); defer { lock.unlock() }; return stored }
+    }
+
+    private final class TransferSurface: NSObject, SSHTransferSurface {
+        let descriptor = SurfaceDescriptor(
+            type: .ssh, title: "folder upload", metadata: ["workspace": WorkspaceID().value.uuidString])
+        let view = NSView()
+        let sshTransferProfile: SSHHostProfile? = SSHFolderUploadArgvTests.profile
+        var isBusy: Bool { false }
+        func focus() {}
+        func unfocus() {}
+        func close() {}
+        func sendText(_ text: String) {}
+        func readText() -> String { "" }
+        func snapshot() -> [String: String] { [:] }
+        func appendSystemText(_ raw: String) {}
+    }
+
+    private static let profile = SSHHostProfile(
+        label: "F", destination: "user@example.com", port: 2222,
+        identityFile: "/home/k/id_ed25519", options: ["Compression=yes"])
+
+    private var roots: [URL] = []
+
+    override func tearDown() {
+        SurfaceRegistry.shared.all().forEach { $0.close() }
+        SurfaceRegistry.shared.all().forEach { SurfaceRegistry.shared.unregister($0.descriptor.id) }
+        roots.forEach { try? FileManager.default.removeItem(at: $0) }
+        roots = []
+        super.tearDown()
+    }
+
+    private func makeRouter(capture: ArgvCapture) throws -> (AppCommandRouter, SurfaceID) {
+        let context = try AppContext(
+            channel: .debug,
+            appSupportOverride: NSTemporaryDirectory() + "RC2FolderUpload-" + UUID().uuidString)
+        let router = AppCommandRouter(
+            context: context,
+            sshPasswordStore: NoopSSHPasswordStore(),
+            sshCommandRunner: { _, arguments, _ in
+                capture.record(arguments)
+                return (exitCode: 0, output: "")
+            })
+        context.router = router
+        let surface = TransferSurface()
+        SurfaceRegistry.shared.register(surface)
+        return (router, surface.descriptor.id)
+    }
+
+    /// Returns "<root>/project" holding one file, so the same tree serves as folder and file source.
+    private func makeFolder() throws -> String {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("RC2FolderUpload-" + UUID().uuidString, isDirectory: true)
+        let folder = root.appendingPathComponent("project", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "x".write(to: folder.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        roots.append(root)
+        return folder.path
+    }
+
+    // WHY: a folder dropped on the remote pane reaches the router as a plain upload.
+    // Without "-r", scp refuses it ("not a regular file") and the folder never lands
+    // on the remote host. The folder must use the same host, port, identity and
+    // options as a file upload, or it reaches a different host than the file did.
+    func testAsyncFolderUploadUsesRecursiveScpWithFileUploadBaseFlags() async throws {
+        let capture = ArgvCapture()
+        let (router, surfaceID) = try makeRouter(capture: capture)
+        let folder = try makeFolder()
+        let file = folder + "/a.txt"
+
+        _ = try await router.sshTransferUploadAsync(surface: surfaceID, localPath: folder, remotePath: "/srv/project")
+        _ = try await router.sshTransferUploadAsync(surface: surfaceID, localPath: file, remotePath: "/srv/a.txt")
+
+        XCTAssertEqual(capture.calls.count, 2)
+        let folderArgs = capture.calls[0]
+        XCTAssertTrue(folderArgs.contains("-r"), "folder upload without -r fails in scp")
+        XCTAssertEqual(folderArgs.suffix(2), [folder, "user@example.com:/srv/project"])
+        XCTAssertEqual(folderArgs.filter { $0 != "-r" },
+                       SSHCommandBuilder.scpUploadArguments(profile: Self.profile, localPath: folder, remotePath: "/srv/project"))
+
+        // WHY: a file upload must stay byte-for-byte the plain scp argv; "-r" on a file is a needless recursive walk.
+        let fileArgs = capture.calls[1]
+        XCTAssertFalse(fileArgs.contains("-r"))
+        XCTAssertEqual(fileArgs,
+                       SSHCommandBuilder.scpUploadArguments(profile: Self.profile, localPath: file, remotePath: "/srv/a.txt"))
+    }
+
+    // WHY: the synchronous upload path (RPC) must select the same recursive argv for a
+    // folder, or a folder sent through it fails in scp while the async path succeeds.
+    func testSyncFolderUploadUsesRecursiveScp() throws {
+        let capture = ArgvCapture()
+        let (router, surfaceID) = try makeRouter(capture: capture)
+        let folder = try makeFolder()
+
+        _ = try router.sshTransferUpload(surface: surfaceID, localPath: folder, remotePath: "/srv/project")
+
+        XCTAssertEqual(capture.calls.first.map { $0.filter { $0 != "-r" } },
+                       SSHCommandBuilder.scpUploadArguments(profile: Self.profile, localPath: folder, remotePath: "/srv/project"))
+        XCTAssertTrue(capture.calls.first?.contains("-r") == true, "folder upload without -r fails in scp")
     }
 }
 

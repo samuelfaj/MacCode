@@ -12234,7 +12234,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         do {
             let (profile, appendOutput) = try sshTransferProfileAndOutput(for: surface)
             let args = upload
-                ? SSHCommandBuilder.scpUploadArguments(profile: profile, localPath: localPath, remotePath: remotePath)
+                ? Self.sshUploadArguments(profile: profile, localPath: localPath, remotePath: remotePath)
                 : SSHCommandBuilder.scpDownloadArguments(profile: profile, remotePath: remotePath, localPath: localPath)
             lease = try reserveTransferOutput(for: surface)
             appendOutput(L("\n[ssh %1$@ started]\n", kind))
@@ -12255,6 +12255,16 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     }
 
     private static let transferOutputBusyCode = -32021
+
+    /// scp copies a folder source only with `-r`; the plain argv fails with "not a regular file".
+    private static func sshUploadArguments(profile: SSHHostProfile, localPath: String, remotePath: String) -> [String] {
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: localPath, isDirectory: &isDirectory), isDirectory.boolValue {
+            return SSHRecursiveTransferCommand.scpRecursiveArguments(
+                profile: profile, upload: true, localPath: localPath, remotePath: remotePath)
+        }
+        return SSHCommandBuilder.scpUploadArguments(profile: profile, localPath: localPath, remotePath: remotePath)
+    }
 
     /// Reserves the terminal's system-output stream before scp runs. Nil means the
     /// surface has no terminal (legacy direct append); busy throws before any work.
@@ -12319,7 +12329,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             let target = SurfaceRegistry.shared.surface(surface)
             let profileID = target?.descriptor.metadata["ssh_profile_id"]
             let args = createOnly ? SSHGuardedTransfer.arguments(upload: upload, local: localPath, remote: remotePath, profile: profile) : upload
-                ? SSHCommandBuilder.scpUploadArguments(profile: profile, localPath: localPath, remotePath: remotePath)
+                ? Self.sshUploadArguments(profile: profile, localPath: localPath, remotePath: remotePath)
                 : SSHCommandBuilder.scpDownloadArguments(profile: profile, remotePath: remotePath, localPath: localPath)
             lease = try await reserveTransferOutputAwaiting(for: surface)
             try Task.checkCancellation()
