@@ -285,6 +285,14 @@ public enum GitDiff {
         return decoratedStdout(run(args, cwd: cwd))
     }
 
+    /// Directory a worktree-mode run starts in: the workspace's subfolder inside the worktree checkout at
+    /// `worktreeRoot`. Equals `worktreeRoot` when the workspace is the repository root or not in a repository.
+    public static func agentExecutionDir(worktreeRoot: String, workspaceCwd: String) -> String {
+        let root = repoIdentity(in: workspaceCwd)?.repoRoot ?? workspaceCwd
+        let subpath = String(RunFileTouchPaths.cwdPrefix(cwd: workspaceCwd, repoRoot: root).dropLast())
+        return subpath.isEmpty ? worktreeRoot : worktreeRoot + "/" + subpath
+    }
+
     /// Checkout root, shared git common dir and branch of `cwd`. Every worktree of one repository
     /// reports the same `gitCommonDir`. Nil outside a git checkout or when a probe times out.
     public static func repoIdentity(in cwd: String) -> RunRepoIdentity? {
