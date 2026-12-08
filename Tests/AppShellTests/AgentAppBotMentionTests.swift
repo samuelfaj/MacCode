@@ -3277,6 +3277,8 @@ final class AgentAppBotMentionTests: XCTestCase {
         let deleted = try await ask(host, prompt: "B1")
         let sibling = try await ask(host, prompt: "B2", handle: secondPeer.handle)
         let deletedPeerThread = try XCTUnwrap(host.runner.requests.first(where: { $0.runId == deleted.runID })).threadId
+        let siblingPeerThread = try XCTUnwrap(host.runner.requests.first(where: { $0.runId == sibling.runID })).threadId
+        defer { host.ctx.coordinator.stopRun(threadId: siblingPeerThread) }
 
         try await host.router.deleteAgentThread(thread: deletedPeerThread)
 
