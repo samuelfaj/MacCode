@@ -3203,6 +3203,70 @@ final class AgentAppBotMentionTests: XCTestCase {
         XCTAssertEqual(runner.requests.count, 4)
     }
 
+    /// Continuations share one peer thread, so the run that is live on it can
+    /// belong to a newer continuation. Cancelling a stale activity must leave that
+    /// run running: the user stopped one consultation, not the work after it.
+    func test_cancellingStaleContinuationDoesNotStopNewerRunOnPeerThread() async throws {
+        let host = try await makeDelegatingHost(title: "Stale continuation")
+        defer { host.ctx.coordinator.stopRun(threadId: host.threadID) }
+        let first = try await host.router.askBotPeer(callerThread: host.threadID, callerRun: host.hostRun,
+            handle: host.peer.handle, prompt: "A0", replyMode: .consult,
+            consultationID: nil, wait: false, delegationCapability: host.capability)
+        let activityA0 = try XCTUnwrap(first.objectValue?["activity_id"]?.stringValue.flatMap(UUID.init))
+        let consultationID = try XCTUnwrap(first.objectValue?[BotPeerDelegation.consultationIDParameterKey]?
+            .stringValue.flatMap(UUID.init))
+        let run0 = try XCTUnwrap(first.objectValue?["run_id"]?.stringValue.flatMap(UUID.init).map(AgentRunID.init))
+        let started0 = await waitUntil(timeout: 5) { host.runner.requests.contains { $0.runId == run0 } }
+        XCTAssertTrue(started0)
+        let peerThread = try XCTUnwrap(host.runner.requests.first(where: { $0.runId == run0 })).threadId
+        defer { host.ctx.coordinator.stopRun(threadId: peerThread) }
+        let isTerminal: (UUID) -> Bool = { id in
+            (try? host.ctx.botPeerHandoffAuthority.peerActivity(id, callerThread: host.threadID))?
+                .objectValue?["terminal"] == .bool(true)
+        }
+
+        XCTAssertTrue(host.runner.finish(runID: run0, status: .completed, reply: "DONE A0"))
+        let a0Settled = await waitUntil(timeout: 5) { isTerminal(activityA0) }
+        XCTAssertTrue(a0Settled)
+
+        let continuationA1 = try await host.router.askBotPeer(callerThread: host.threadID, callerRun: host.hostRun,
+            handle: host.peer.handle, prompt: "A1", replyMode: .consult,
+            consultationID: consultationID, wait: false, delegationCapability: host.capability)
+        let activityA1 = try XCTUnwrap(continuationA1.objectValue?["activity_id"]?.stringValue.flatMap(UUID.init))
+        let run1 = try XCTUnwrap(continuationA1.objectValue?["run_id"]?.stringValue.flatMap(UUID.init).map(AgentRunID.init))
+        let started1 = await waitUntil(timeout: 5) { host.runner.requests.contains { $0.runId == run1 } }
+        XCTAssertTrue(started1)
+        XCTAssertEqual(host.runner.requests.first(where: { $0.runId == run1 })?.threadId, peerThread)
+
+        XCTAssertTrue(host.runner.finish(runID: run1, status: .failed, reply: nil))
+        let a1Settled = await waitUntil(timeout: 5) { isTerminal(activityA1) }
+        let peerFree = await waitUntil(timeout: 5) { !host.ctx.botPeerHandoffAuthority.peerIsBusy(host.peer.id) }
+        XCTAssertTrue(a1Settled && peerFree)
+        XCTAssertEqual(try host.ctx.runRepo.status(of: run1), .failed, "A1 is the stale run that ended needing attention")
+
+        let continuationA2 = try await host.router.askBotPeer(callerThread: host.threadID, callerRun: host.hostRun,
+            handle: host.peer.handle, prompt: "A2", replyMode: .consult,
+            consultationID: consultationID, wait: false, delegationCapability: host.capability)
+        let activityA2 = try XCTUnwrap(continuationA2.objectValue?["activity_id"]?.stringValue.flatMap(UUID.init))
+        let run2 = try XCTUnwrap(continuationA2.objectValue?["run_id"]?.stringValue.flatMap(UUID.init).map(AgentRunID.init))
+        let started2 = await waitUntil(timeout: 5) { host.runner.requests.contains { $0.runId == run2 } }
+        XCTAssertTrue(started2)
+        XCTAssertEqual(host.runner.requests.first(where: { $0.runId == run2 })?.threadId, peerThread)
+
+        let cancelledA1 = try await host.router.observeBotPeer(callerThread: host.threadID, callerRun: host.hostRun,
+            activityID: activityA1, wait: true, cancel: true, delegationCapability: host.capability)
+        XCTAssertEqual(cancelledA1.objectValue?["terminal"], .bool(true), "the stale activity still settles")
+        XCTAssertNotEqual(try host.ctx.runRepo.status(of: run2), .cancelled,
+                          "cancelling an old consultation must not stop the newer run on its peer thread")
+        XCTAssertEqual(host.ctx.coordinator.activeRunId(threadId: peerThread), run2)
+
+        // Boundary: the activity that owns the live run still stops it.
+        _ = try await host.router.observeBotPeer(callerThread: host.threadID, callerRun: host.hostRun,
+            activityID: activityA2, wait: true, cancel: true, delegationCapability: host.capability)
+        XCTAssertEqual(try host.ctx.runRepo.status(of: run2), .cancelled,
+                       "cancelling the activity that owns the live run must stop it")
+    }
+
     // MARK: - Delegation loop guards (owner decision 2026-11-18)
     //
     // A 15-minute task clock killed a Bot that was still creating Trello cards
