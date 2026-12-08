@@ -1874,18 +1874,23 @@ enum SSHRemoteManagementCommand {
     static func shellQuote(_ value: String) -> String {
         "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
     }
+    // ssh joins trailing argv with single spaces and the remote shell re-parses
+    // them, so the remote command must be one already-quoted element.
+    static func remoteShellCommand(_ script: String, login: Bool = false) -> String {
+        "sh \(login ? "-lc" : "-c") \(shellQuote(script))"
+    }
 
     // Returns the full ssh argv to create a remote directory and all parents.
     // The remote script is: mkdir -p 'QUOTED_PATH'
     static func mkdirArguments(profile: SSHHostProfile, path: String) -> [String] {
-        sshBaseArguments(profile: profile) + ["sh", "-c", "mkdir -p \(shellQuote(path))"]
+        sshBaseArguments(profile: profile) + [remoteShellCommand("mkdir -p \(shellQuote(path))")]
     }
 
     // Returns the full ssh argv to rename (move) a remote path.
     // The remote script is: mv -- 'SRC' 'DST'
     // The -- sentinel prevents paths starting with '-' from being parsed as flags.
     static func renameArguments(profile: SSHHostProfile, from: String, to: String) -> [String] {
-        sshBaseArguments(profile: profile) + ["sh", "-c", "mv -- \(shellQuote(from)) \(shellQuote(to))"]
+        sshBaseArguments(profile: profile) + [remoteShellCommand("mv -- \(shellQuote(from)) \(shellQuote(to))")]
     }
 
     // Returns the full ssh argv to delete a remote path.
@@ -1894,7 +1899,34 @@ enum SSHRemoteManagementCommand {
     // flag-like path names (e.g. a file named "-rf").
     static func deleteArguments(profile: SSHHostProfile, path: String, isDirectory: Bool) -> [String] {
         let rmCmd = isDirectory ? "rm -rf -- \(shellQuote(path))" : "rm -f -- \(shellQuote(path))"
-        return sshBaseArguments(profile: profile) + ["sh", "-c", rmCmd]
+        return sshBaseArguments(profile: profile) + [remoteShellCommand(rmCmd)]
+    }
+    // Returns the full ssh argv that lists `path` on the remote host. The remote
+    // script prints the resolved path first, then one tab-separated row per entry.
+    static func listingArguments(profile: SSHHostProfile, path: String) -> [String] {
+        let script = """
+        p=\(shellQuote(path))
+        [ -z "$p" ] && p=.
+        cd "$p" 2>/dev/null || exit 2
+        pwd
+        for f in .. .* *; do
+          [ "$f" = "." ] && continue
+          [ -e "$f" ] || continue
+          if [ -d "$f" ]; then
+            kind=directory
+            type="File folder"
+            size=""
+          else
+            kind=file
+            ext="${f##*.}"
+            [ "$ext" = "$f" ] && type="File" || type="$ext file"
+            size=$(wc -c < "$f" 2>/dev/null | tr -d ' ')
+          fi
+          mod=$(date -r "$f" "+%Y-%m-%d %H:%M" 2>/dev/null || stat -c %y "$f" 2>/dev/null | cut -c1-16)
+          printf '%s\t%s\t%s\t%s\n' "$f" "$kind" "$size" "$mod"
+        done
+        """
+        return SSHCommandBuilder.sshArguments(for: profile) + [remoteShellCommand(script, login: true)]
     }
 
     // Mirrors SSHCommandBuilder.sshArguments(for:) base flags without the
