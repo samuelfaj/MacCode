@@ -154,14 +154,16 @@ extension AgentAppViewModel {
     }
 
     /// Goes through the normal composer send path; the user's draft is put back afterwards.
+    /// Text and files added while the start runs belong to the next message and are kept.
     private func sendManualActionFollowUp(_ text: String) async {
         let draft = prompt
         let draftAttachments = attachments
         attachments = []
         prompt = text
         await send()
-        if prompt.isEmpty { prompt = draft }
-        attachments = draftAttachments
+        if prompt.isEmpty || prompt == text { prompt = draft }
+        attachments = draftAttachments + attachments.filter { !draftAttachments.contains($0) }
+        if let selectedThreadId { persistComposerDraft(for: selectedThreadId) }
     }
 }
 

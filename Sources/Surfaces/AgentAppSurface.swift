@@ -2399,7 +2399,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         cancelPendingComposerDraftPersistence()
     }
 
-    private func persistComposerDraft(for threadId: AgentThreadID) {
+    func persistComposerDraft(for threadId: AgentThreadID) {
         guard embedding?.ownsComposerDraft != false else { return }
         cancelPendingComposerDraftPersistence()
         let draft = makeComposerDraft(for: threadId)

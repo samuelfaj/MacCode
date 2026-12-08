@@ -72,6 +72,7 @@ final class ManualActionCardTests: XCTestCase {
             coordinator: ctx.coordinator,
             threadRepo: ctx.threadRepo,
             messageRepo: ctx.messageRepo,
+            draftRepo: AgentThreadDraftRepository(db: ctx.db),
             queuedMessageRepo: ctx.queuedMessageRepo,
             providerSessionRepo: ctx.providerSessionRuntimeRepo,
             checkpointRepo: ctx.turnCheckpointRepo,
