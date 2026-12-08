@@ -2968,6 +2968,32 @@ final class AgentAppViewModelTests: XCTestCase {
                        "reopening an existing thread must restore its saved reasoning effort")
     }
 
+    func test_setDistillExecutionModePersistsToThreadAndRouting() async throws {
+        // WHY: the mac composer execution-mode picker must reach the host thread
+        // row so iOS mirrors the choice and the next Distill run uses it.
+        let (vm, repo) = try makeVM()
+        defer { vm.dispose(); try? FileManager.default.removeItem(atPath: vm.cwd) }
+        let thread = AgentThread(workspaceId: vm.workspaceID, title: "Distill",
+                                 provider: .distill, providerInstanceId: "distill", model: "muse")
+        try repo.upsert(thread)
+        vm.selectThread(thread.id)
+        await vm.waitForSelectThreadHydrationForTesting()
+        XCTAssertEqual(vm.provider, .distill)
+
+        vm.setDistillExecutionMode(.ultrasave)
+        XCTAssertEqual(vm.distillExecutionMode, .ultrasave)
+        var stored = try repo.get(id: thread.id)
+        XCTAssertEqual(stored?.modelSelection.distillExecutionMode, .ultrasave)
+        XCTAssertEqual(stored?.effectiveRoutingConfiguration.manualSelection.distillExecutionMode, .ultrasave)
+        XCTAssertEqual(stored?.effectiveRoutingConfiguration.mode, .manual)
+
+        vm.setDistillExecutionMode(.x100)
+        XCTAssertEqual(vm.distillExecutionMode, .x100)
+        stored = try repo.get(id: thread.id)
+        XCTAssertEqual(stored?.modelSelection.distillExecutionMode, .x100)
+        XCTAssertEqual(stored?.effectiveRoutingConfiguration.manualSelection.distillExecutionMode, .x100)
+    }
+
     func test_distillEffortsRestorePerThreadAcrossSoftReselectionAndReachRunRequest() async throws {
         // WHY: switching conversations must restore both Distill effort choices before constructing the next provider request.
         let runner = CapturingProviderRunner(provider: .distill)
