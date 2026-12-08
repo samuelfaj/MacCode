@@ -2495,6 +2495,42 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         }
     }
 
+    /// Off-selection send finished: the stored draft is the composer. Drop only the
+    /// text and files this send carried; keep what the user wrote for the thread after Send.
+    private func settleStoredDraftAfterSend(
+        threadId: AgentThreadID,
+        providerInstanceId: String,
+        sentText: String,
+        sentAttachments: [AgentAttachment]
+    ) {
+        guard embedding?.ownsComposerDraft != false else {
+            try? clearComposerDraft(threadId: threadId, providerInstanceId: providerInstanceId)
+            return
+        }
+        let stored: AgentThreadDraft?
+        do {
+            stored = try composerDraftsByThread[threadId]?[providerInstanceId]
+                ?? draftRepo?.get(threadId: threadId, providerInstanceId: providerInstanceId)
+        } catch {
+            // Unreadable row: leave it untouched rather than delete text we cannot see.
+            agentSurfaceLog.error("draft.settle.read_failed error=\(String(describing: error), privacy: .public)")
+            return
+        }
+        guard var draft = stored else {
+            try? clearComposerDraft(threadId: threadId, providerInstanceId: providerInstanceId)
+            return
+        }
+        if draft.text == sentText { draft.text = "" }
+        draft.attachments.removeAll { sentAttachments.contains($0) }
+        guard !draft.text.isEmpty || !draft.attachments.isEmpty else {
+            try? clearComposerDraft(threadId: threadId, providerInstanceId: providerInstanceId)
+            return
+        }
+        cancelPendingComposerDraftPersistence(for: threadId, providerInstanceId: providerInstanceId)
+        cacheComposerDraft(draft)
+        persistComposerDraftToRepository(draft)
+    }
+
     /// Bumped on every full thread open so deferred provider-snapshot tasks for
     /// a prior open never wipe a newer selection (or the same thread re-selected soft).
     private var selectThreadOpenGeneration: UInt64 = 0
@@ -10158,10 +10194,24 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             }
             // Never wipe another tab's composer when this prep finishes off-selection.
             if selectedThreadId == tid {
+                // The composer stays editable while the provider starts: keep what was
+                // typed or attached after Send, and remove only the parts this send carried.
+                let sentText = recoveryDisplayText ?? text
+                let remainingPrompt = prompt == sentText ? "" : prompt
+                let remainingAttachments = attachments.filter { !attached.contains($0) }
                 do {
-                    try clearComposerDraft(threadId: tid, providerInstanceId: providerInstanceId)
-                    attachments = []
-                    prompt = ""
+                    if remainingPrompt.isEmpty, remainingAttachments.isEmpty {
+                        try clearComposerDraft(threadId: tid, providerInstanceId: providerInstanceId)
+                    }
+                    // A source change during the start moves the live key; the send's row is stale either way.
+                    if runProviderInstanceId != providerInstanceId {
+                        try clearComposerDraft(threadId: tid, providerInstanceId: runProviderInstanceId)
+                    }
+                    prompt = remainingPrompt
+                    attachments = remainingAttachments
+                    if !remainingPrompt.isEmpty || !remainingAttachments.isEmpty {
+                        persistComposerDraft(for: tid)
+                    }
                 } catch {
                     if prompt.isEmpty {
                         prompt = recoveryDisplayText ?? text
@@ -10169,7 +10219,12 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                     statusMessage = L("Provider started, but draft cleanup failed: %1$@", error)
                 }
             } else {
-                try? clearComposerDraft(threadId: tid, providerInstanceId: providerInstanceId)
+                settleStoredDraftAfterSend(
+                    threadId: tid,
+                    providerInstanceId: runProviderInstanceId,
+                    sentText: recoveryDisplayText ?? text,
+                    sentAttachments: attached
+                )
             }
             let runStatus = (try? coordinator.runStatus(runId)) ?? .running
             await MainActor.run {
