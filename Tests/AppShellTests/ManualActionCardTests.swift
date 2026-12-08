@@ -421,6 +421,45 @@ final class ManualActionCardTests: XCTestCase {
         XCTAssertEqual(durable?.attachments, [draft, next], "the saved draft must match the composer")
     }
 
+    /// WHY: the user may open another conversation while a follow-up for this one is starting.
+    /// The follow-up's draft and file belong to the first conversation; they must not land in
+    /// the composer or saved draft of the conversation the user moved to.
+    func test_manualActionFollowUp_threadSwitchDuringStartLeavesOtherThreadUntouched() async throws {
+        let f = try makeFixture()
+        let gate = ManualFollowUpGateRunner()
+        f.ctx.coordinator.replaceProviderAdapter(.codex, adapter: TerminalRetiringOneShotAdapter(runner: gate))
+        let control = BotComputerControl()
+        f.vm.botComputerControl = control
+        _ = post(f, control: control)
+        _ = await waitUntil { f.vm.openManualAction != nil }
+        let mineURL = URL(fileURLWithPath: f.workspaceCwd).appendingPathComponent("mine.png")
+        try Data("mine".utf8).write(to: mineURL)
+        let mine = AgentAttachment(path: mineURL.path, kind: .image, mimeType: "image/png")
+        f.vm.prompt = "mine"
+        f.vm.attachments = [mine]
+
+        let followUp = Task { await f.vm.continueManualAction(note: "ok") }
+        let entered = await waitUntil { gate.enteredStart }
+        XCTAssertTrue(entered, "the follow-up must reach the provider start")
+        let other = AgentThread(workspaceId: f.vm.workspaceID, title: "Other", provider: .codex,
+                                providerInstanceId: f.vm.providerInstanceId, model: "fake-model")
+        try f.ctx.threadRepo.upsert(other)
+        try f.vm.draftRepo?.upsert(AgentThreadDraft(threadId: other.id, providerInstanceId: f.vm.providerInstanceId,
+                                                    text: "theirs"))
+        f.vm.selectThread(other.id)
+        XCTAssertEqual(f.vm.selectedThreadId, other.id, "precondition: the user moved to the other conversation")
+        XCTAssertEqual(f.vm.prompt, "theirs", "precondition: the other conversation shows its own draft")
+        gate.releaseStart()
+        await followUp.value
+
+        XCTAssertEqual(f.vm.selectedThreadId, other.id)
+        XCTAssertEqual(f.vm.prompt, "theirs", "the first conversation's draft must not replace the other composer")
+        XCTAssertTrue(f.vm.attachments.isEmpty, "the first conversation's file must not appear in the other composer")
+        let durableOther = try f.vm.draftRepo?.get(threadId: other.id, providerInstanceId: f.vm.providerInstanceId)
+        XCTAssertEqual(durableOther?.text, "theirs", "the other conversation's saved draft must keep its text")
+        XCTAssertEqual(durableOther?.attachments ?? [], [], "the other conversation's saved draft must keep no file")
+    }
+
     func test_manualActionStore_unwritableStoreDoesNotContinueOrFollowUp() async throws {
         // WHY: continuing without a durable resolve would resend the follow-up after restart.
         let f = try makeFixture()
