@@ -8321,7 +8321,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                     message: L("Agent worktree is unavailable.")
                 )
             }
-            let workspace = try thread.workspaceId.map { try workspaceCwd($0) } ?? path
+            let workspace = thread.workspaceId.flatMap { try? workspaceCwd($0) } ?? path
             return try Self.requireAgentRunDir(GitDiff.agentExecutionDir(worktreeRoot: path, workspaceCwd: workspace))
         }
     }

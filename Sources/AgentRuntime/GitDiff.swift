@@ -287,10 +287,23 @@ public enum GitDiff {
 
     /// Directory a worktree-mode run starts in: the workspace's subfolder inside the worktree checkout at
     /// `worktreeRoot`. Equals `worktreeRoot` when the workspace is the repository root or not in a repository.
+    /// Filesystem only: callers run on the main actor, so no git process is spawned here.
     public static func agentExecutionDir(worktreeRoot: String, workspaceCwd: String) -> String {
-        let root = repoIdentity(in: workspaceCwd)?.repoRoot ?? workspaceCwd
+        guard let root = enclosingCheckoutRoot(of: workspaceCwd) else { return worktreeRoot }
         let subpath = String(RunFileTouchPaths.cwdPrefix(cwd: workspaceCwd, repoRoot: root).dropLast())
         return subpath.isEmpty ? worktreeRoot : worktreeRoot + "/" + subpath
+    }
+
+    /// Nearest ancestor of `cwd` (itself included) that holds a `.git` entry: a directory in a main
+    /// checkout, or a file in a linked worktree or submodule.
+    private static func enclosingCheckoutRoot(of cwd: String) -> String? {
+        var dir = URL(fileURLWithPath: cwd).standardizedFileURL.resolvingSymlinksInPath()
+        while true {
+            if FileManager.default.fileExists(atPath: dir.appendingPathComponent(".git").path) { return dir.path }
+            let parent = dir.deletingLastPathComponent()
+            if parent.path == dir.path { return nil }
+            dir = parent
+        }
     }
 
     /// Checkout root, shared git common dir and branch of `cwd`. Every worktree of one repository
