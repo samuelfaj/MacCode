@@ -56,22 +56,4 @@ final class ANSIRendererCSIParamsTests: XCTestCase {
             XCTAssertEqual(ANSIRenderer.parseParams(input), referenceParseParams(input), "input=\(input)")
         }
     }
-
-    /// WHY: the renderer parses every terminal byte on the main thread; a CSI-heavy
-    /// TUI redraw must not cost seconds of main-thread time per replay.
-    func test_csiHeavyFeed_timing() {
-        let unit = "\u{1B}[?25l\u{1B}[12;40H\u{1B}[38;2;100;150;200mab\u{1B}[0m\u{1B}[?25h"
-        let payload = Data(String(repeating: unit, count: 20_000).utf8)
-
-        var samples: [Double] = []
-        for _ in 0..<7 {
-            let renderer = ANSIRenderer(rows: 40, cols: 120)
-            let elapsed = ContinuousClock().measure { renderer.feed(payload) }
-            let parts = elapsed.components
-            samples.append(Double(parts.seconds) + Double(parts.attoseconds) / 1e18)
-        }
-        let kept = samples.dropFirst(2).sorted()
-        let median = kept[kept.count / 2]
-        print("ANSI_CSI_BENCH samples=\(samples.map { String(format: "%.4f", $0) }) median=\(String(format: "%.4f", median))")
-    }
 }
