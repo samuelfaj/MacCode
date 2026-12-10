@@ -37,6 +37,12 @@ final class ANSIRendererCSIParamsTests: XCTestCase {
     }
 
     func test_parseParams_matchesOriginalImplementation() {
+        // Literal values keep the contract even if the oracle below is edited.
+        XCTAssertEqual(ANSIRenderer.parseParams("?25"), [25])
+        XCTAssertEqual(ANSIRenderer.parseParams("38:2::10:20:30"), [38, 2, 10, 20, 30])
+        XCTAssertEqual(ANSIRenderer.parseParams("1;;3"), [1, 0, 3])
+        XCTAssertEqual(ANSIRenderer.parseParams(""), [])
+
         let fixed = [
             "", "?", "?25", ">0", "1;2", ";;", "38;2;10;20;30", "38:2::10:20:30",
             "4:3", "1;", ";1", "<5", "=1", "99999999999999999999", "?1049;1006",
