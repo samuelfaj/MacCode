@@ -32,8 +32,10 @@ public enum AgentResourceReaper {
         }
 
         public var threadId: String? {
+            // The env carries `UUID.uuidString` (uppercase); every thread set the
+            // sweeps build is lowercased, so normalize here.
             guard let value = env[threadMarkerKey], !value.isEmpty else { return nil }
-            return value
+            return value.lowercased()
         }
 
         public var isUserTerminal: Bool { env[userTerminalKey] == "1" }

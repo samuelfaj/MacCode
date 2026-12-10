@@ -9,3 +9,5 @@ ts	id	event	commit	hash	note	result
 2026-12-10T23:38:55Z	reaper-deadlines	run	5103908ed	17bd8f2818fa533b	exit 0, 12.5 s	holds
 2026-12-10T23:39:10Z	reaper-selection	run	5103908ed	17bd8f2818fa533b	exit 0, 4.7 s	holds
 2026-12-10T23:39:16Z	reaper-selection	sync	5103908ed	17bd8f2818fa533b	read the rewritten select(): owner scope and known-thread rules added; the invariant still describes it (marker, user terminal, kept, protected, in-use exclusions) and the filtered test run passes	holds
+2026-12-10T23:41:02Z	reaper-selection	run	cc853d8a9	1703958a70c0ac3a	exit 0, 12.5 s	holds
+2026-12-10T23:41:18Z	reaper-deadlines	run	cc853d8a9	1703958a70c0ac3a	exit 0, 4.1 s	holds

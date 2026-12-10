@@ -8,6 +8,7 @@ import XCTest
 final class AgentResourceReaperTests: XCTestCase {
     private let threadA = "11111111-1111-1111-1111-111111111111"
     private let threadB = "22222222-2222-2222-2222-222222222222"
+    private let threadC = "abcdef00-1111-2222-3333-444455556666"
     private let scope = "/tmp/reaper-test-app-support"
 
     private func row(
@@ -62,6 +63,9 @@ final class AgentResourceReaperTests: XCTestCase {
 
     func test_threadInUseIsNeverReaped() {
         let targets = select([row(501, thread: threadA)], inUse: [threadA], ended: [threadA: .distantPast])
+        // Real markers are `UUID.uuidString` (uppercase); sweep sets are lowercased.
+        XCTAssertTrue(select([row(511, thread: threadC.uppercased())], inUse: [threadC], ended: [threadC: .distantPast]).isEmpty)
+        XCTAssertEqual(select([row(512, thread: threadC.uppercased())], ended: [threadC: .distantPast]).flatMap(\.pids), [512])
         XCTAssertTrue(targets.isEmpty)
     }
 
@@ -242,7 +246,7 @@ final class AgentResourceReaperTests: XCTestCase {
 
     func test_orphanedMarkedProcessIsReapedAndUnmarkedSurvives() throws {
         let sleepCopy = try signedSleepCopy()
-        let marker = UUID().uuidString
+        let marker = UUID().uuidString // uppercase, like the real env marker
         let scope = "/tmp/reaper-test-\(UUID().uuidString)"
         let markedPID = try launchSleep(sleepCopy, marker: marker, scope: scope)
         let unmarkedPID = try launchSleep(sleepCopy, marker: nil, scope: scope)
@@ -252,7 +256,7 @@ final class AgentResourceReaperTests: XCTestCase {
         }
 
         XCTAssertTrue(waitUntil {
-            AgentResourceReaper.snapshot().first { $0.pid == markedPID }?.threadId == marker
+            AgentResourceReaper.snapshot().first { $0.pid == markedPID }?.threadId == marker.lowercased()
         }, "snapshot must read the marker from a non-platform binary")
 
         let rows = AgentResourceReaper.snapshot()
@@ -285,7 +289,7 @@ final class AgentResourceReaperTests: XCTestCase {
     }
 
     func test_hiddenEnvironmentInheritsThreadFromMarkedAncestorAndGroup() {
-        let thread = UUID().uuidString
+        let thread = UUID().uuidString.lowercased()
         let rows = [
             row(700, ppid: 1, pgid: 700, thread: thread),
             row(701, ppid: 700, pgid: 700, scope: nil),
