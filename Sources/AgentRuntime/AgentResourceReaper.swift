@@ -1,0 +1,404 @@
+import Darwin
+import Foundation
+import IOKit.ps
+import os
+
+/// Reaps processes an Agent run started after its thread no longer uses them.
+/// Ownership comes from the environment markers every provider child inherits;
+/// processes nothing can attribute are never touched.
+public enum AgentResourceReaper {
+    static let log = Logger(subsystem: "io.remotecode.agent", category: "resource-reaper")
+
+    static let threadMarkerKey = "RC_REMOTE_CODE_SUBAGENT_THREAD_ID"
+    static let userTerminalKey = "RC_REMOTE_CODE_USER_TERMINAL"
+    static let envKeyPrefix = "RC_REMOTE_CODE_"
+    static let extraEnvKeys: Set<String> = ["GROK_SESSION_ID", "GROK_AGENT"]
+
+    public struct AgentProcessRow: Sendable, Equatable {
+        public let pid: Int32
+        public let ppid: Int32
+        public let pgid: Int32
+        public let startTimeSec: Int64
+        public let command: String
+        public let env: [String: String]
+
+        public init(pid: Int32, ppid: Int32, pgid: Int32, startTimeSec: Int64, command: String, env: [String: String]) {
+            self.pid = pid
+            self.ppid = ppid
+            self.pgid = pgid
+            self.startTimeSec = startTimeSec
+            self.command = command
+            self.env = env
+        }
+
+        public var threadId: String? {
+            guard let value = env[threadMarkerKey], !value.isEmpty else { return nil }
+            return value
+        }
+
+        public var isUserTerminal: Bool { env[userTerminalKey] == "1" }
+    }
+
+    public struct ReapTarget: Sendable, Equatable {
+        public let pids: [Int32]
+        public let pgid: Int32?
+        public let threadId: String
+        public let reason: String
+        public let command: String
+
+        public init(pids: [Int32], pgid: Int32?, threadId: String, reason: String, command: String = "") {
+            self.pids = pids
+            self.pgid = pgid
+            self.threadId = threadId
+            self.reason = reason
+            self.command = command
+        }
+    }
+
+    public enum Reason {
+        public static let pastGrace = "thread-ended-past-grace"
+        public static let unknownThread = "unknown-thread-orphan"
+    }
+
+    // MARK: - Snapshot
+
+    /// Rows for every live process of the current uid. Pids that cannot be
+    /// inspected (EPERM/EINVAL, races) are skipped.
+    public static func snapshot() -> [AgentProcessRow] {
+        let uid = getuid()
+        guard let pids = allPIDs() else { return [] }
+        var rows: [AgentProcessRow] = []
+        rows.reserveCapacity(pids.count)
+        for pid in pids where pid > 0 {
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+            let read = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
+            guard read == size, info.pbi_uid == uid else { continue }
+            guard let args = processArguments(pid: pid) else { continue }
+            rows.append(
+                AgentProcessRow(
+                    pid: pid,
+                    ppid: Int32(bitPattern: info.pbi_ppid),
+                    pgid: Int32(bitPattern: info.pbi_pgid),
+                    startTimeSec: Int64(bitPattern: UInt64(info.pbi_start_tvsec)),
+                    command: args.command,
+                    env: args.env
+                )
+            )
+        }
+        return rows
+    }
+
+    static func allPIDs() -> [Int32]? {
+        let byteCount = proc_listallpids(nil, 0)
+        guard byteCount > 0 else { return nil }
+        // Leave headroom for processes spawned between the two calls.
+        let capacity = Int(byteCount) / MemoryLayout<pid_t>.size + 128
+        var pids = [pid_t](repeating: 0, count: capacity)
+        let read = pids.withUnsafeMutableBytes { buffer in
+            proc_listallpids(buffer.baseAddress, Int32(buffer.count))
+        }
+        guard read > 0 else { return nil }
+        let count = min(Int(read), capacity)
+        return pids.prefix(count).map { Int32($0) }
+    }
+
+    static func processArguments(pid: Int32) -> (command: String, env: [String: String])? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, UInt32(mib.count), nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else {
+            return nil
+        }
+        var bytes = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, UInt32(mib.count), &bytes, &size, nil, 0) == 0 else { return nil }
+        if size < bytes.count { bytes.removeLast(bytes.count - size) }
+        return parseProcArgs(bytes)
+    }
+
+    /// KERN_PROCARGS2 layout: argc (Int32), NUL-terminated exec path, NUL
+    /// padding, argc NUL-terminated argv strings, then NUL-terminated env
+    /// strings through the end of the buffer.
+    public static func parseProcArgs(_ bytes: [UInt8]) -> (command: String, env: [String: String])? {
+        guard bytes.count > MemoryLayout<Int32>.size else { return nil }
+        let argc = bytes.withUnsafeBytes { raw -> Int32 in
+            raw.loadUnaligned(as: Int32.self)
+        }
+        guard argc >= 0, argc < 4096 else { return nil }
+
+        var cursor = MemoryLayout<Int32>.size
+        // Exec path: skip it, then skip the padding NULs before argv[0].
+        guard skipCString(bytes, &cursor) else { return nil }
+        while cursor < bytes.count, bytes[cursor] == 0 { cursor += 1 }
+
+        var argv: [String] = []
+        argv.reserveCapacity(Int(argc))
+        for _ in 0..<Int(argc) {
+            guard let argument = readCString(bytes, &cursor) else { return nil }
+            argv.append(argument)
+        }
+
+        var env: [String: String] = [:]
+        while cursor < bytes.count {
+            guard let entry = readCString(bytes, &cursor) else { break }
+            guard !entry.isEmpty, let equals = entry.firstIndex(of: "=") else { continue }
+            let key = String(entry[entry.startIndex..<equals])
+            guard key.hasPrefix(envKeyPrefix) || extraEnvKeys.contains(key) else { continue }
+            env[key] = String(entry[entry.index(after: equals)...])
+        }
+
+        let command = argv.isEmpty
+            ? String(decoding: bytes[MemoryLayout<Int32>.size..<max(MemoryLayout<Int32>.size, cursor)], as: UTF8.self)
+            : argv.joined(separator: " ")
+        return (command, env)
+    }
+
+    private static func skipCString(_ bytes: [UInt8], _ cursor: inout Int) -> Bool {
+        while cursor < bytes.count, bytes[cursor] != 0 { cursor += 1 }
+        guard cursor < bytes.count else { return false }
+        cursor += 1
+        return true
+    }
+
+    private static func readCString(_ bytes: [UInt8], _ cursor: inout Int) -> String? {
+        let start = cursor
+        while cursor < bytes.count, bytes[cursor] != 0 { cursor += 1 }
+        guard cursor < bytes.count else { return nil }
+        let value = String(decoding: bytes[start..<cursor], as: UTF8.self)
+        cursor += 1
+        return value
+    }
+
+    // MARK: - Kept registry
+
+    /// `~/.remote-code/kept-resources.json`; a missing or corrupt file reads as
+    /// empty so one bad write can never reap-guard nothing nor crash a sweep.
+    public struct KeptResources: Sendable, Equatable {
+        public let processes: [(pid: Int32, startTimeSec: Int64)]
+
+        public init(processes: [(pid: Int32, startTimeSec: Int64)]) {
+            self.processes = processes
+        }
+
+        public static func == (lhs: KeptResources, rhs: KeptResources) -> Bool {
+            lhs.processes.count == rhs.processes.count
+                && zip(lhs.processes, rhs.processes).allSatisfy { $0.pid == $1.pid && $0.startTimeSec == $1.startTimeSec }
+        }
+
+        public static var defaultPath: String {
+            if let override = ProcessInfo.processInfo.environment["RC_KEPT_RESOURCES_PATH"], !override.isEmpty {
+                return override
+            }
+            return FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".remote-code/kept-resources.json").path
+        }
+
+        public static func load(path: String = defaultPath) -> KeptResources {
+            guard let data = FileManager.default.contents(atPath: path) else {
+                return KeptResources(processes: [])
+            }
+            struct File: Decodable { let items: [Item]? }
+            struct Item: Decodable {
+                let kind: String?
+                let pid: Int32?
+                let startTimeSec: Int64?
+            }
+            guard let file = try? JSONDecoder().decode(File.self, from: data) else {
+                log.error("kept-resources unreadable path=\(path, privacy: .public)")
+                return KeptResources(processes: [])
+            }
+            let processes = (file.items ?? []).compactMap { item -> (pid: Int32, startTimeSec: Int64)? in
+                guard item.kind == nil || item.kind == "process",
+                      let pid = item.pid, let start = item.startTimeSec else { return nil }
+                return (pid, start)
+            }
+            return KeptResources(processes: processes)
+        }
+    }
+
+    // MARK: - Selection
+
+    /// Pure decision: which pieces of the snapshot may be stopped now.
+    /// A process is only ever a candidate when it carries the agent thread
+    /// marker, is not a user terminal, belongs to a thread that is not in use
+    /// and whose grace expired (or has no thread in this app session), and is
+    /// neither protected nor kept.
+    public static func select(
+        rows: [AgentProcessRow],
+        threadsInUse: Set<String>,
+        endedThreads: [String: Date],
+        now: Date,
+        graceFor: (String) -> TimeInterval,
+        kept: [(pid: Int32, start: Int64)],
+        protectedPIDs: Set<Int32>
+    ) -> [ReapTarget] {
+        let rowByPID = Dictionary(rows.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
+        let keptKeys = Set(kept.map { "\($0.pid):\($0.start)" })
+        let keptPIDs = Set(kept.map(\.pid))
+        let keptPGIDs = Set(kept.compactMap { rowByPID[$0.pid]?.pgid })
+
+        func hasAncestor(in set: Set<Int32>, from row: AgentProcessRow) -> Bool {
+            var seen: Set<Int32> = []
+            var ppid = row.ppid
+            while ppid > 0, seen.insert(ppid).inserted {
+                if set.contains(ppid) { return true }
+                guard let parent = rowByPID[ppid] else { return false }
+                ppid = parent.ppid
+            }
+            return false
+        }
+
+        func isKept(_ row: AgentProcessRow) -> Bool {
+            if keptKeys.contains("\(row.pid):\(row.startTimeSec)") { return true }
+            if keptPGIDs.contains(row.pgid) { return true }
+            return hasAncestor(in: keptPIDs, from: row)
+        }
+
+        func isProtected(_ row: AgentProcessRow) -> Bool {
+            protectedPIDs.contains(row.pid) || hasAncestor(in: protectedPIDs, from: row)
+        }
+
+        func isCandidate(_ row: AgentProcessRow) -> Bool {
+            guard let threadId = row.threadId, !row.isUserTerminal else { return false }
+            guard !threadsInUse.contains(threadId) else { return false }
+            if let endedAt = endedThreads[threadId] {
+                guard now >= endedAt.addingTimeInterval(graceFor(threadId)) else { return false }
+            }
+            guard !isProtected(row), !isKept(row) else { return false }
+            return true
+        }
+
+        let candidates = rows.filter(isCandidate)
+        guard !candidates.isEmpty else { return [] }
+
+        func reason(for threadId: String) -> String {
+            endedThreads[threadId] == nil ? Reason.unknownThread : Reason.pastGrace
+        }
+
+        var targets: [ReapTarget] = []
+        var groupedPIDs: Set<Int32> = []
+        let groupIDs = Set(candidates.map(\.pgid)).filter { $0 > 0 }.sorted()
+        for pgid in groupIDs {
+            let groupRows = rows.filter { $0.pgid == pgid }
+            let groupThreads = Set(groupRows.compactMap(\.threadId))
+            guard groupRows.count > 1,
+                  groupRows.allSatisfy(isCandidate),
+                  groupThreads.count == 1,
+                  let threadId = groupThreads.first else { continue }
+            let members = groupRows.sorted { $0.pid < $1.pid }
+            targets.append(
+                ReapTarget(
+                    pids: members.map(\.pid),
+                    pgid: pgid,
+                    threadId: threadId,
+                    reason: reason(for: threadId),
+                    command: members.first?.command ?? ""
+                )
+            )
+            groupedPIDs.formUnion(members.map(\.pid))
+        }
+        for row in candidates where !groupedPIDs.contains(row.pid) {
+            let threadId = row.threadId ?? ""
+            targets.append(
+                ReapTarget(
+                    pids: [row.pid],
+                    pgid: nil,
+                    threadId: threadId,
+                    reason: reason(for: threadId),
+                    command: row.command
+                )
+            )
+        }
+        return targets
+    }
+
+    // MARK: - Execution
+
+    /// SIGTERM, wait `termWait`, SIGKILL survivors. Blocks the calling thread
+    /// (poll + sleep) — never call on the main actor; callers dispatch to a
+    /// background queue. Each signal re-checks the kernel start time so a
+    /// recycled pid is never hit.
+    public static func execute(
+        _ targets: [ReapTarget],
+        identity: [Int32: Int64],
+        termWait: TimeInterval = 10
+    ) {
+        for target in targets {
+            let livePIDs = target.pids.filter { pid in
+                guard let expected = identity[pid] else { return false }
+                return startTimeSec(pid) == expected && isAlive(pid)
+            }
+            guard !livePIDs.isEmpty else { continue }
+
+            // Group signal only when every member is still the same process in
+            // the same group; otherwise signal each verified pid.
+            let useGroup = target.pgid.map { group in
+                livePIDs.count == target.pids.count
+                    && livePIDs.allSatisfy { rowPGID($0) == group }
+            } ?? false
+            if useGroup, let group = target.pgid {
+                _ = kill(-group, SIGTERM)
+            } else {
+                for pid in livePIDs where identityStillMatches(pid, identity) {
+                    _ = kill(pid, SIGTERM)
+                }
+            }
+
+            let deadline = Date().addingTimeInterval(termWait)
+            while Date() < deadline {
+                let survivors = livePIDs.filter { identityStillMatches($0, identity) && isAlive($0) }
+                if survivors.isEmpty { break }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+
+            let survivors = livePIDs.filter { identityStillMatches($0, identity) && isAlive($0) }
+            if !survivors.isEmpty {
+                if useGroup, let group = target.pgid {
+                    _ = kill(-group, SIGKILL)
+                }
+                for pid in survivors where identityStillMatches(pid, identity) {
+                    _ = kill(pid, SIGKILL)
+                }
+            }
+
+            log.info(
+                "reaped pids=\(livePIDs.map(String.init).joined(separator: ","), privacy: .public) pgid=\(target.pgid.map(String.init) ?? "-", privacy: .public) thread=\(target.threadId, privacy: .public) reason=\(target.reason, privacy: .public) command=\(String(target.command.prefix(200)), privacy: .public) survivors=\(survivors.count, privacy: .public)"
+            )
+        }
+    }
+
+    static func identityStillMatches(_ pid: Int32, _ identity: [Int32: Int64]) -> Bool {
+        guard let expected = identity[pid] else { return false }
+        return startTimeSec(pid) == expected
+    }
+
+    static func startTimeSec(_ pid: Int32) -> Int64? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return Int64(bitPattern: UInt64(info.pbi_start_tvsec))
+    }
+
+    static func rowPGID(_ pid: Int32) -> Int32? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return Int32(bitPattern: info.pbi_pgid)
+    }
+
+    static func isAlive(_ pid: Int32) -> Bool {
+        kill(pid, 0) == 0 || errno == EPERM
+    }
+
+    // MARK: - Grace
+
+    public static func grace(onBattery: Bool, awaiting: Bool, immediate: Bool) -> TimeInterval {
+        if immediate { return 0 }
+        if awaiting { return 7200 }
+        return onBattery ? 120 : 300
+    }
+
+    public static func isOnBattery() -> Bool {
+        guard let source = IOPSGetProvidingPowerSourceType(nil)?.takeUnretainedValue() else { return false }
+        return (source as String) == (kIOPSBatteryPowerValue as String)
+    }
+}

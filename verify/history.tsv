@@ -1,0 +1,6 @@
+ts	id	event	commit	hash	note	result
+2026-12-10T23:21:24Z	reaper-selection	add	190fe83e9	d1f0e99f375a611c	The reaper never selects a process without the agent thread marker, a user-terminal process, a kept process or its group/descendants, a protected tree, or a process of a thread in use	unchecked
+2026-12-10T23:21:24Z	reaper-selection	run	190fe83e9	d1f0e99f375a611c	exit 0, 6.6 s	holds
+2026-12-10T23:22:21Z	reaper-selection	run	190fe83e9	d1f0e99f375a611c	exit 0, 14.3 s	holds
+2026-12-10T23:22:38Z	reaper-selection	run	190fe83e9	d1f0e99f375a611c	exit 0, 4.7 s	holds
+2026-12-10T23:22:46Z	waived-sources-surfaces-terminalruntime-swift	waive	190fe83e9		One environment assignment in the terminal startup env: no rule, state or branching logic to state as a property; behavior is covered by the reaper selection tests.	waived
