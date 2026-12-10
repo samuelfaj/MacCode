@@ -316,8 +316,8 @@ public final class ANSIRenderer {
     }
 
     private func dispatchCSI(final: UInt8) {
-        let isPrivateMode = csiParams.contains("?")
-        let params = parseParams()
+        let isPrivateMode = csiParams.utf8.contains(UInt8(ascii: "?"))
+        let params = Self.parseParams(csiParams)
         let f = Character(UnicodeScalar(final))
         switch f {
         case "m":
@@ -439,12 +439,13 @@ public final class ANSIRenderer {
         cursorCol = min(cols - 1, max(0, savedCursor.col))
     }
 
-    private func parseParams() -> [Int] {
-        let trimmed = csiParams.replacingOccurrences(of: "?", with: "").replacingOccurrences(of: ">", with: "")
+    static func parseParams(_ csiParams: String) -> [Int] {
+        var trimmed = csiParams
+        trimmed.removeAll { $0 == "?" || $0 == ">" }
         if trimmed.isEmpty { return [] }
         var values: [Int] = []
         for segment in trimmed.split(separator: ";", omittingEmptySubsequences: false) {
-            if segment.contains(":") {
+            if segment.utf8.contains(UInt8(ascii: ":")) {
                 for part in segment.split(separator: ":", omittingEmptySubsequences: false) where !part.isEmpty {
                     values.append(Int(part) ?? 0)
                 }
