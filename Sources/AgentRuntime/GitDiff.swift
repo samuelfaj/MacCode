@@ -645,7 +645,8 @@ public enum GitDiff {
         return GitActionResult(ok: r.exit == 0, message: actionMessage(r))
     }
 
-    /// Stages only the specified `paths` (`git add <paths…>`) then commits.
+    /// Stages the specified `paths` (`git add <paths…>`) then commits only those
+    /// paths (`git commit -- <paths>`); other staged changes stay staged.
     /// Use this for per-file commit: the caller is responsible for passing a
     /// non-empty, validated list (see `StagingHelper.pathArgs`).
     public static func commitPaths(in cwd: String, message: String, paths: [String]) -> GitActionResult {
@@ -653,7 +654,7 @@ public enum GitDiff {
         guard !paths.isEmpty else { return GitActionResult(ok: false, message: "No paths specified.") }
         let add = runRetryingIndexLock(["add", "--"] + paths, cwd: cwd)
         guard add.exit == 0 else { return GitActionResult(ok: false, message: actionMessage(add)) }
-        let r = runRetryingIndexLock(["commit", "-m", message], cwd: cwd)
+        let r = runRetryingIndexLock(["commit", "-m", message, "--"] + paths, cwd: cwd)
         return GitActionResult(ok: r.exit == 0, message: actionMessage(r))
     }
 

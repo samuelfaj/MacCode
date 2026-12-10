@@ -206,6 +206,49 @@ final class GitDiffTests: XCTestCase {
         XCTAssertFalse(commits[0].hash.isEmpty)
     }
 
+    /// WHY: a per-file commit must contain only the files the user checked. A file already staged
+    /// (external `git add` or a failed earlier commit) must stay staged, not ride along.
+    func test_commitPaths_commitsOnlySelectedPaths_andKeepsOtherStagedChangesStaged() throws {
+        let dir = try mkTmpRepo()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        try seedCommit(dir)                                   // commits a.txt
+        try "b\n".write(toFile: dir + "/b.txt", atomically: true, encoding: .utf8)
+        run(["git", "-C", dir, "add", "b.txt"])
+        run(["git", "-C", dir, "commit", "-q", "-m", "add b"])
+        try "a2\n".write(toFile: dir + "/a.txt", atomically: true, encoding: .utf8)
+        try "b2\n".write(toFile: dir + "/b.txt", atomically: true, encoding: .utf8)
+        run(["git", "-C", dir, "add", "b.txt"])               // staged outside the app
+
+        let r = GitDiff.commitPaths(in: dir, message: "only a", paths: ["a.txt"])
+
+        XCTAssertTrue(r.ok, "commitPaths failed: \(r.message)")
+        XCTAssertEqual(shell(["git", "-C", dir, "show", "--name-only", "--format=", "HEAD"])
+                        .trimmingCharacters(in: .whitespacesAndNewlines), "a.txt",
+                       "HEAD must touch only the selected path")
+        XCTAssertEqual(shell(["git", "-C", dir, "diff", "--cached", "--name-only"])
+                        .trimmingCharacters(in: .whitespacesAndNewlines), "b.txt",
+                       "the unselected staged change must stay staged")
+    }
+
+    /// WHY: the scoped commit must still record a selected new file and a selected deletion;
+    /// narrowing the commit must not drop the staging those changes need.
+    func test_commitPaths_selectedUntrackedAndDeletedPaths_areCommitted() throws {
+        let dir = try mkTmpRepo()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        try seedCommit(dir)                                   // commits a.txt
+        try "fresh\n".write(toFile: dir + "/e.txt", atomically: true, encoding: .utf8)
+        try FileManager.default.removeItem(atPath: dir + "/a.txt")
+
+        let r = GitDiff.commitPaths(in: dir, message: "add e, remove a", paths: ["e.txt", "a.txt"])
+
+        XCTAssertTrue(r.ok, "commitPaths failed: \(r.message)")
+        XCTAssertEqual(shell(["git", "-C", dir, "show", "--name-only", "--format=", "HEAD"])
+                        .trimmingCharacters(in: .whitespacesAndNewlines), "a.txt\ne.txt")
+        XCTAssertEqual(shell(["git", "-C", dir, "status", "--porcelain"])
+                        .trimmingCharacters(in: .whitespacesAndNewlines), "",
+                       "selected changes must leave a clean tree")
+    }
+
     // MARK: edge cases / fail-loud contract
 
     func test_branches_inNonGitDir_isEmptyAndNoCurrent() {
