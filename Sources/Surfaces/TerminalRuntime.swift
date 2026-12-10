@@ -148,7 +148,9 @@ struct TerminalStartupEnvironment: Equatable {
             "CLICOLOR": "1",
             "TERM_PROGRAM": Self.managedTerminalProgram,
             "RC2_WORKSPACE_ID": workspaceID.value.uuidString,
-            "RC2_SURFACE_ID": surfaceID.value.uuidString
+            "RC2_SURFACE_ID": surfaceID.value.uuidString,
+            // User shells are never agent-owned: the resource reaper must not stop them.
+            "RC_REMOTE_CODE_USER_TERMINAL": "1"
         ]
 
         if parent["LANG"] == nil {
