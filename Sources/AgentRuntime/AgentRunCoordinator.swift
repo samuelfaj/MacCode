@@ -736,6 +736,9 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     public var onRunStarted: ((AgentThreadID, AgentRunID) -> Void)?
     public var onAssistantEvent: ((AssistantEvent, AgentThreadID, AgentRunID) -> Void)?
     public var onRunFinished: ((AgentThreadID, AgentRunID, AgentRunStatus) -> Void)?
+    /// Terminal resource hint: final assistant message and whether this was a
+    /// delegated peer run (consulted Bot), which reaps with no grace.
+    public var onRunTerminalResources: ((AgentThreadID, AgentRunID, String?, Bool) -> Void)?
     /// D12: claims the bot VM an auto-continuation runs on; false (a rebuild
     /// or stop holds it) skips the continuation. The release frees a claim
     /// whose continuation did not start.
@@ -6854,6 +6857,10 @@ public final class AgentRunCoordinator: @unchecked Sendable {
                 )
             }
             onRunFinished?(threadId, runId, status)
+            lock.lock()
+            let delegatedTerminal = delegatedRuns[runId] != nil
+            lock.unlock()
+            onRunTerminalResources?(threadId, runId, callbackFinalMessage, delegatedTerminal)
             fileLeaseService?.end(runId: runId)
             let touchResult = fileTouchTracker.map { tracker in
                 Task { await tracker.complete(runId: runId) }
@@ -7225,6 +7232,10 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         if !pending.otherRunActive {
             maybeScheduleStartFailureRetry(pending)
             onRunFinished?(pending.request.threadId, runId, .failed)
+            lock.lock()
+            let delegatedFailure = delegatedRuns[runId] != nil
+            lock.unlock()
+            onRunTerminalResources?(pending.request.threadId, runId, nil, delegatedFailure)
         }
     }
 

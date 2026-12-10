@@ -8968,6 +8968,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         defer { ctx.releaseQueueDrainSuppression(threadId: thread, lease: suppressionLease) }
         await stopDistillLoops(threads: [thread], ctx: ctx)
         try await ctx.coordinator.stopAndAwaitTermination(threadId: thread)
+        ctx.requestImmediateAgentResourceReap(threadIds: [thread])
         try ctx.threadRepo.delete(id: thread)
         didDeleteSource = true
         _ = ctx.botPeerHandoffAuthority.commitDeletion(handoffDeletion)
@@ -8996,6 +8997,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         }
         await stopDistillLoops(threads: threads, ctx: ctx)
         try await ctx.coordinator.stopAndAwaitTermination(threadIds: threads)
+        ctx.requestImmediateAgentResourceReap(threadIds: threads)
         try ctx.threadRepo.delete(ids: threads)
         didDeleteSource = true
         _ = ctx.botPeerHandoffAuthority.commitDeletion(handoffDeletion)

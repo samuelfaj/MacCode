@@ -227,6 +227,12 @@ public final class AppContext {
     public var state = LayoutState()
 
     public let coordinator: AgentRunCoordinator
+    /// Thread run-end deadlines that let the process reaper decide when an
+    /// agent's processes are no longer in use.
+    public let resourceReaperState = AgentResourceReaperState()
+    /// Fired when a thread is removed so the delegate reaps it without waiting
+    /// for the 30 s timer.
+    public var onAgentResourceReapRequested: (() -> Void)?
     /// Turn-start concurrent-work context and similar-work lookup shared with Bot delegation.
     public private(set) var concurrentWork: ConcurrentWorkContext?
     /// File leases that keep concurrent runs off each other's files. Set once in `init`.
@@ -1047,7 +1053,8 @@ public final class AppContext {
         let runStartedDeduplicator = AgentRunStartedDeduplicator()
         // agent.run.error's action wins for its run (see AgentRunErrorWire).
         let runErrorActions = AgentRunErrorActionLedger()
-        coordinator.onRunStarted = { tid, runId in
+        coordinator.onRunStarted = { [weak self] tid, runId in
+            Task { @MainActor [weak self] in self?.resourceReaperState.noteRunStarted(threadId: tid) }
             guard runStartedDeduplicator.insert(threadID: tid, runID: runId) else { return }
             EventBus.shared.publish(kind: .agentRunStarted,
                                     payload: agentRunPayload(threadId: tid, runId: runId))
@@ -1478,6 +1485,17 @@ public final class AppContext {
                         }
                     }
                 }
+            }
+        }
+        coordinator.onRunTerminalResources = { [weak self] tid, _, finalMessage, delegated in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let scheduled = (try? ScheduledTaskStore(db: self.readDB).hasRun(forThreadID: tid)) ?? false
+                self.resourceReaperState.noteRunEnded(
+                    threadId: tid,
+                    finalMessage: finalMessage,
+                    immediate: delegated || scheduled
+                )
             }
         }
         coordinator.onProviderIdle = { [weak self] threadId in
@@ -3451,6 +3469,23 @@ public final class AppContext {
         qos: .utility
     )
     private var providerSessionReapInFlight = false
+
+    /// Thread ids whose reap deadline passed, plus the inputs a sweep needs.
+    public func dueAgentResourceThreadIDs(now: Date) -> [AgentThreadID] {
+        resourceReaperState.dueThreadIDs(now: now, onBattery: AgentResourceReaper.isOnBattery())
+    }
+
+    public func agentResourceSweepInputs() -> (endedAt: [String: Date], grace: [String: TimeInterval]) {
+        let onBattery = AgentResourceReaper.isOnBattery()
+        return (resourceReaperState.endedAtByThread(), resourceReaperState.graceByThread(onBattery: onBattery))
+    }
+
+    /// Archive/delete: the thread's processes stop now instead of after a grace.
+    public func requestImmediateAgentResourceReap(threadIds: [AgentThreadID]) {
+        guard !threadIds.isEmpty else { return }
+        for threadId in threadIds { resourceReaperState.noteThreadRemoved(threadId: threadId) }
+        onAgentResourceReapRequested?()
+    }
 
     /// Runs the reap on `providerSessionReaperQueue` and hops back to the main
     /// actor only to hand over the result. A tick that lands while the previous
