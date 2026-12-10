@@ -39,6 +39,11 @@ public enum AgentResourceReaper {
         public var isUserTerminal: Bool { env[userTerminalKey] == "1" }
     }
 
+    /// Kernel start seconds keyed by pid, for execute() identity checks.
+    public static func identityMap(_ rows: [AgentProcessRow]) -> [Int32: Int64] {
+        Dictionary(rows.map { ($0.pid, $0.startTimeSec) }, uniquingKeysWith: { first, _ in first })
+    }
+
     public struct ReapTarget: Sendable, Equatable {
         public let pids: [Int32]
         public let pgid: Int32?
@@ -57,7 +62,7 @@ public enum AgentResourceReaper {
 
     public enum Reason {
         public static let pastGrace = "thread-ended-past-grace"
-        public static let unknownThread = "unknown-thread-orphan"
+        public static let knownIdle = "known-thread-idle"
     }
 
     // MARK: - Snapshot
@@ -217,21 +222,73 @@ public enum AgentResourceReaper {
 
     // MARK: - Selection
 
+    /// Env key naming the app instance that owns a process. MacCode sets it to
+    /// its Application Support directory in every provider environment.
+    public static let ownerScopeKey = "RC_REMOTE_CODE_APP_SUPPORT_DIRECTORY"
+
     /// Pure decision: which pieces of the snapshot may be stopped now.
     /// A process is only ever a candidate when it carries the agent thread
-    /// marker, is not a user terminal, belongs to a thread that is not in use
-    /// and whose grace expired (or has no thread in this app session), and is
-    /// neither protected nor kept.
+    /// marker, belongs to this app instance's scope, is not a user terminal,
+    /// belongs to a thread that is not in use and whose grace expired (or a
+    /// known idle thread), and is neither protected nor kept.
     public static func select(
         rows: [AgentProcessRow],
+        ownerScope: String,
         threadsInUse: Set<String>,
         endedThreads: [String: Date],
+        isKnownThread: (String) -> Bool = { _ in false },
         now: Date,
         graceFor: (String) -> TimeInterval,
         kept: [(pid: Int32, start: Int64)],
         protectedPIDs: Set<Int32>
     ) -> [ReapTarget] {
         let rowByPID = Dictionary(rows.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
+        let rowsByPGID = Dictionary(grouping: rows, by: \.pgid)
+        // Platform binaries hide their environment, so a child of a marked
+        // process still belongs to that thread: inherit from the nearest marked
+        // ancestor, or from a marked process sharing the process group.
+        func inheritedThread(_ row: AgentProcessRow) -> String? {
+            if let own = row.threadId { return own }
+            if row.pgid > 1,
+               let group = rowsByPGID[row.pgid] {
+                let threads = Set(group.compactMap(\.threadId))
+                if threads.count == 1 { return threads.first }
+            }
+            var seen: Set<Int32> = []
+            var ppid = row.ppid
+            while ppid > 1, seen.insert(ppid).inserted {
+                guard let parent = rowByPID[ppid] else { return nil }
+                if let thread = parent.threadId { return thread }
+                ppid = parent.ppid
+            }
+            return nil
+        }
+        let threadByPID = Dictionary(
+            rows.compactMap { row in inheritedThread(row).map { (row.pid, $0) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        // The owning app instance travels with the same inheritance rules: a
+        // binary that hides its environment is still in its parent's scope.
+        func inheritedScope(_ row: AgentProcessRow) -> String? {
+            if let own = row.env[ownerScopeKey], !own.isEmpty { return own }
+            if row.pgid > 1, let group = rowsByPGID[row.pgid] {
+                let scopes = Set(group.compactMap { $0.env[ownerScopeKey] }.filter { !$0.isEmpty })
+                if scopes.count == 1 { return scopes.first }
+            }
+            var seen: Set<Int32> = []
+            var ppid = row.ppid
+            while ppid > 1, seen.insert(ppid).inserted {
+                guard let parent = rowByPID[ppid] else { return nil }
+                if let scope = parent.env[ownerScopeKey], !scope.isEmpty { return scope }
+                ppid = parent.ppid
+            }
+            return nil
+        }
+        let scopeByPID = Dictionary(
+            rows.compactMap { row in inheritedScope(row).map { (row.pid, $0) } },
+            uniquingKeysWith: { first, _ in first }
+        )
         let keptKeys = Set(kept.map { "\($0.pid):\($0.start)" })
         let keptPIDs = Set(kept.map(\.pid))
         let keptPGIDs = Set(kept.compactMap { rowByPID[$0.pid]?.pgid })
@@ -258,10 +315,15 @@ public enum AgentResourceReaper {
         }
 
         func isCandidate(_ row: AgentProcessRow) -> Bool {
-            guard let threadId = row.threadId, !row.isUserTerminal else { return false }
+            guard let threadId = threadByPID[row.pid], !row.isUserTerminal else { return false }
+            guard scopeByPID[row.pid] == ownerScope else { return false }
             guard !threadsInUse.contains(threadId) else { return false }
             if let endedAt = endedThreads[threadId] {
                 guard now >= endedAt.addingTimeInterval(graceFor(threadId)) else { return false }
+            } else {
+                // No active run and no recorded end: only a thread this app
+                // still knows can be idle. Anything else is not ours.
+                guard isKnownThread(threadId) else { return false }
             }
             guard !isProtected(row), !isKept(row) else { return false }
             return true
@@ -271,7 +333,7 @@ public enum AgentResourceReaper {
         guard !candidates.isEmpty else { return [] }
 
         func reason(for threadId: String) -> String {
-            endedThreads[threadId] == nil ? Reason.unknownThread : Reason.pastGrace
+            endedThreads[threadId] == nil ? Reason.knownIdle : Reason.pastGrace
         }
 
         var targets: [ReapTarget] = []
@@ -279,7 +341,7 @@ public enum AgentResourceReaper {
         let groupIDs = Set(candidates.map(\.pgid)).filter { $0 > 0 }.sorted()
         for pgid in groupIDs {
             let groupRows = rows.filter { $0.pgid == pgid }
-            let groupThreads = Set(groupRows.compactMap(\.threadId))
+            let groupThreads = Set(groupRows.compactMap { threadByPID[$0.pid] })
             guard groupRows.count > 1,
                   groupRows.allSatisfy(isCandidate),
                   groupThreads.count == 1,
@@ -297,7 +359,7 @@ public enum AgentResourceReaper {
             groupedPIDs.formUnion(members.map(\.pid))
         }
         for row in candidates where !groupedPIDs.contains(row.pid) {
-            let threadId = row.threadId ?? ""
+            let threadId = threadByPID[row.pid] ?? ""
             targets.append(
                 ReapTarget(
                     pids: [row.pid],
@@ -311,6 +373,26 @@ public enum AgentResourceReaper {
         return targets
     }
 
+    /// MacCode itself plus every provider root still recorded in the
+    /// process-ownership ledger with a matching kernel start time. select()
+    /// protects those trees and everything below them.
+    public static func protectedPIDs(
+        ownPID: Int32 = ProcessInfo.processInfo.processIdentifier
+    ) -> Set<Int32> {
+        var pids: Set<Int32> = [ownPID]
+        guard let store = ProviderProcessOwnership.shared.store(),
+              let tags = try? store.load() else { return pids }
+        for tag in tags {
+            let pid = tag.isolatedProcessGroup ?? tag.pgid
+            guard pid > 1 else { continue }
+            if let identity = tag.startIdentity,
+               ProviderProcessStartIdentity.read(pid: pid) == identity {
+                pids.insert(pid)
+            }
+        }
+        return pids
+    }
+
     // MARK: - Execution
 
     /// SIGTERM, wait `termWait`, SIGKILL survivors. Blocks the calling thread
@@ -320,8 +402,10 @@ public enum AgentResourceReaper {
     public static func execute(
         _ targets: [ReapTarget],
         identity: [Int32: Int64],
-        termWait: TimeInterval = 10
+        termWait: TimeInterval = 10,
+        totalWait: TimeInterval? = nil
     ) {
+        let overallDeadline = totalWait.map { Date().addingTimeInterval($0) }
         for target in targets {
             let livePIDs = target.pids.filter { pid in
                 guard let expected = identity[pid] else { return false }
@@ -343,7 +427,8 @@ public enum AgentResourceReaper {
                 }
             }
 
-            let deadline = Date().addingTimeInterval(termWait)
+            var deadline = Date().addingTimeInterval(termWait)
+            if let overallDeadline, overallDeadline < deadline { deadline = overallDeadline }
             while Date() < deadline {
                 let survivors = livePIDs.filter { identityStillMatches($0, identity) && isAlive($0) }
                 if survivors.isEmpty { break }

@@ -1,3 +1,4 @@
+import CoreModel
 import XCTest
 @testable import AgentRuntime
 
@@ -7,6 +8,7 @@ import XCTest
 final class AgentResourceReaperTests: XCTestCase {
     private let threadA = "11111111-1111-1111-1111-111111111111"
     private let threadB = "22222222-2222-2222-2222-222222222222"
+    private let scope = "/tmp/reaper-test-app-support"
 
     private func row(
         _ pid: Int32,
@@ -15,10 +17,12 @@ final class AgentResourceReaperTests: XCTestCase {
         start: Int64 = 100,
         thread: String? = nil,
         userTerminal: Bool = false,
-        command: String = "sleep 600"
+        command: String = "sleep 600",
+        scope: String? = "/tmp/reaper-test-app-support"
     ) -> AgentResourceReaper.AgentProcessRow {
         var env: [String: String] = [:]
         if let thread { env[AgentResourceReaper.threadMarkerKey] = thread }
+        if let scope { env[AgentResourceReaper.ownerScopeKey] = scope }
         if userTerminal { env[AgentResourceReaper.userTerminalKey] = "1" }
         return .init(
             pid: pid,
@@ -36,13 +40,17 @@ final class AgentResourceReaperTests: XCTestCase {
         ended: [String: Date] = [:],
         now: Date = Date(timeIntervalSince1970: 10_000),
         grace: TimeInterval = 300,
+        known: Set<String> = [],
         kept: [(pid: Int32, start: Int64)] = [],
-        protected: Set<Int32> = []
+        protected: Set<Int32> = [],
+        ownerScope: String = "/tmp/reaper-test-app-support"
     ) -> [AgentResourceReaper.ReapTarget] {
         AgentResourceReaper.select(
             rows: rows,
+            ownerScope: ownerScope,
             threadsInUse: inUse,
             endedThreads: ended,
+            isKnownThread: { known.contains($0) },
             now: now,
             graceFor: { _ in grace },
             kept: kept,
@@ -75,10 +83,20 @@ final class AgentResourceReaperTests: XCTestCase {
         XCTAssertTrue(targets.isEmpty)
     }
 
-    func test_unknownThreadOrphanIsReaped() {
-        let targets = select([row(504, thread: threadB)])
+    func test_unknownThreadIsNeverReapedAndKnownIdleThreadIs() {
+        XCTAssertTrue(select([row(504, thread: threadB)]).isEmpty)
+        let targets = select([row(504, thread: threadB)], known: [threadB])
         XCTAssertEqual(targets.first?.threadId, threadB)
-        XCTAssertEqual(targets.first?.reason, AgentResourceReaper.Reason.unknownThread)
+        XCTAssertEqual(targets.first?.reason, AgentResourceReaper.Reason.knownIdle)
+    }
+
+    func test_otherAppScopeIsNeverReaped() {
+        XCTAssertTrue(select([row(507, thread: threadA, scope: "/tmp/other-app")], known: [threadA]).isEmpty)
+    }
+
+    func test_missingScopeIsNeverReaped() {
+        XCTAssertTrue(select([row(508, thread: threadA, scope: nil)], known: [threadA]).isEmpty)
+        XCTAssertTrue(select([row(509, thread: threadA, scope: "")], known: [threadA]).isEmpty)
     }
 
     func test_unmarkedProcessIsNeverReaped() {
@@ -96,7 +114,7 @@ final class AgentResourceReaperTests: XCTestCase {
         let sameGroup = row(601, pgid: 600, thread: threadA)
         let descendant = row(602, ppid: 600, pgid: 602, thread: threadA)
         let unrelated = row(603, ppid: 1, pgid: 603, thread: threadA)
-        let targets = select([keptRow, sameGroup, descendant, unrelated], kept: [(600, 7)])
+        let targets = select([keptRow, sameGroup, descendant, unrelated], known: [threadA], kept: [(600, 7)])
         XCTAssertEqual(targets.flatMap(\.pids), [603])
     }
 
@@ -104,7 +122,7 @@ final class AgentResourceReaperTests: XCTestCase {
         let app = row(700, ppid: 1, pgid: 700, start: 9)
         let sidecar = row(701, ppid: 700, pgid: 701, thread: threadA)
         let other = row(702, ppid: 1, pgid: 702, thread: threadA)
-        let targets = select([app, sidecar, other], protected: [700])
+        let targets = select([app, sidecar, other], known: [threadA], protected: [700])
         XCTAssertEqual(targets.flatMap(\.pids), [702])
     }
 
@@ -113,7 +131,7 @@ final class AgentResourceReaperTests: XCTestCase {
     func test_fullyOwnedProcessGroupBecomesOneGroupTarget() {
         let leader = row(800, pgid: 800, thread: threadA)
         let child = row(801, ppid: 800, pgid: 800, thread: threadA)
-        let targets = select([leader, child])
+        let targets = select([leader, child], known: [threadA])
         XCTAssertEqual(targets.count, 1)
         XCTAssertEqual(targets.first?.pgid, 800)
         XCTAssertEqual(targets.first?.pids, [800, 801])
@@ -122,7 +140,7 @@ final class AgentResourceReaperTests: XCTestCase {
     func testMixedGroupFallsBackToPerPIDTargets() {
         let candidate = row(900, pgid: 900, thread: threadA)
         let protectedMember = row(901, pgid: 900, thread: threadB)
-        let targets = select([candidate, protectedMember], inUse: [threadB])
+        let targets = select([candidate, protectedMember], inUse: [threadB], known: [threadA])
         XCTAssertEqual(targets.count, 1)
         XCTAssertEqual(targets.first?.pids, [900])
         XCTAssertNil(targets.first?.pgid)
@@ -169,11 +187,33 @@ final class AgentResourceReaperTests: XCTestCase {
 
     // MARK: - Real processes
 
-    private func launchSleep(marker: String?) throws -> (process: Process, pid: Int32) {
+    /// Apple platform binaries hide their environment; an ad-hoc re-signed
+    /// copy behaves like any non-platform binary and exposes its markers.
+    private func signedSleepCopy() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("resource-reaper-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let copy = dir.appendingPathComponent("sleep")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: copy)
+        for arguments in [["--remove-signature", copy.path], ["-s", "-", copy.path]] {
+            let codesign = Process()
+            codesign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+            codesign.arguments = arguments
+            codesign.standardOutput = FileHandle.nullDevice
+            codesign.standardError = FileHandle.nullDevice
+            try codesign.run()
+            codesign.waitUntilExit()
+        }
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return copy
+    }
+
+    private func launchSleep(_ executable: URL, marker: String?, scope: String) throws -> Int32 {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", "nohup /bin/sleep 600 >/dev/null 2>&1 & echo $!"]
+        process.arguments = ["-c", "nohup '\(executable.path)' 600 >/dev/null 2>&1 & echo $!"]
         var environment = ProcessInfo.processInfo.environment
+        environment[AgentResourceReaper.ownerScopeKey] = scope
         if let marker {
             environment[AgentResourceReaper.threadMarkerKey] = marker
         } else {
@@ -188,7 +228,7 @@ final class AgentResourceReaperTests: XCTestCase {
         process.waitUntilExit()
         let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard let pid = Int32(text) else { throw XCTSkip("shell did not report a pid: \(text)") }
-        return (process, pid)
+        return pid
     }
 
     private func waitUntil(timeout: TimeInterval = 5, _ condition: () -> Bool) -> Bool {
@@ -200,64 +240,131 @@ final class AgentResourceReaperTests: XCTestCase {
         return condition()
     }
 
-    /// macOS 27 hides KERN_PROCARGS2 environments of other processes, so the
-    /// env-marker half only runs when the OS still exposes them; the executor
-    /// half always runs against real spawned processes.
     func test_orphanedMarkedProcessIsReapedAndUnmarkedSurvives() throws {
+        let sleepCopy = try signedSleepCopy()
         let marker = UUID().uuidString
-        let marked = try launchSleep(marker: marker)
-        let unmarked = try launchSleep(marker: nil)
+        let scope = "/tmp/reaper-test-\(UUID().uuidString)"
+        let markedPID = try launchSleep(sleepCopy, marker: marker, scope: scope)
+        let unmarkedPID = try launchSleep(sleepCopy, marker: nil, scope: scope)
         addTeardownBlock {
-            _ = kill(marked.pid, SIGKILL)
-            _ = kill(unmarked.pid, SIGKILL)
+            _ = kill(markedPID, SIGKILL)
+            _ = kill(unmarkedPID, SIGKILL)
         }
 
-        XCTAssertTrue(waitUntil { AgentResourceReaper.snapshot().contains { $0.pid == marked.pid } })
-        XCTAssertTrue(waitUntil { AgentResourceReaper.snapshot().contains { $0.pid == unmarked.pid } })
+        XCTAssertTrue(waitUntil {
+            AgentResourceReaper.snapshot().first { $0.pid == markedPID }?.threadId == marker
+        }, "snapshot must read the marker from a non-platform binary")
 
         let rows = AgentResourceReaper.snapshot()
-        guard let markedRow = rows.first(where: { $0.pid == marked.pid }) else {
-            return XCTFail("marked process missing from snapshot")
-        }
-        guard rows.contains(where: { $0.pid == unmarked.pid }) else {
+        guard rows.contains(where: { $0.pid == unmarkedPID }) else {
             return XCTFail("unmarked process missing from snapshot")
         }
-
         let targets = AgentResourceReaper.select(
             rows: rows,
+            ownerScope: scope,
             threadsInUse: [],
             endedThreads: [:],
+            isKnownThread: { _ in true },
             now: Date(),
             graceFor: { _ in 0 },
             kept: [],
-            protectedPIDs: [getpid()]
+            protectedPIDs: []
         )
-        XCTAssertFalse(targets.contains { $0.pids.contains(unmarked.pid) }, "unmarked process must never be selected")
+        XCTAssertTrue(targets.contains { $0.pids.contains(markedPID) }, "marked orphan must be selected")
+        XCTAssertFalse(targets.contains { $0.pids.contains(unmarkedPID) }, "unmarked process must never be selected")
 
-        if markedRow.threadId == marker {
-            XCTAssertFalse(targets.contains { $0.pids.contains(unmarked.pid) })
-            XCTAssertTrue(targets.contains { $0.pids.contains(marked.pid) }, "marked orphan must be selected")
-        } else {
-            // Platform hides the environment; still prove select rejects the
-            // unmarked rows and that execute kills exactly the verified pid.
-            XCTAssertFalse(targets.contains { $0.pids.contains(marked.pid) }, "unreadable marker must not be selected")
-        }
+        // Never signal anything the test did not spawn, even if select is wrong.
+        let spawned: Set<Int32> = [markedPID, unmarkedPID]
+        let safeTargets = targets.filter { $0.pids.allSatisfy(spawned.contains) }
+        XCTAssertEqual(safeTargets.count, targets.count, "select returned a pid this test did not spawn")
+        guard safeTargets.count == targets.count else { return }
 
-        AgentResourceReaper.execute(targets, identity: [marked.pid: markedRow.startTimeSec], termWait: 2)
-        if markedRow.threadId == marker {
-            XCTAssertTrue(waitUntil { !AgentResourceReaper.isAlive(marked.pid) }, "marked orphan must die")
-        } else {
-            let synthetic = AgentResourceReaper.ReapTarget(
-                pids: [marked.pid],
-                pgid: nil,
-                threadId: marker,
-                reason: "test",
-                command: markedRow.command
-            )
-            AgentResourceReaper.execute([synthetic], identity: [marked.pid: markedRow.startTimeSec], termWait: 2)
-            XCTAssertTrue(waitUntil { !AgentResourceReaper.isAlive(marked.pid) }, "verified pid must die")
-        }
-        XCTAssertTrue(AgentResourceReaper.isAlive(unmarked.pid), "unmarked process must survive")
+        AgentResourceReaper.execute(safeTargets, identity: AgentResourceReaper.identityMap(rows), termWait: 2)
+        XCTAssertTrue(waitUntil { !AgentResourceReaper.isAlive(markedPID) }, "marked orphan must die")
+        XCTAssertTrue(AgentResourceReaper.isAlive(unmarkedPID), "unmarked process must survive")
+    }
+
+    func test_hiddenEnvironmentInheritsThreadFromMarkedAncestorAndGroup() {
+        let thread = UUID().uuidString
+        let rows = [
+            row(700, ppid: 1, pgid: 700, thread: thread),
+            row(701, ppid: 700, pgid: 700, scope: nil),
+            row(702, ppid: 1, pgid: 700, scope: nil),
+            row(703, ppid: 1, pgid: 800),
+            row(704, ppid: 1, pgid: 704, thread: UUID().uuidString)
+        ]
+        let targets = AgentResourceReaper.select(
+            rows: rows,
+            ownerScope: scope,
+            threadsInUse: [rows[4].threadId!],
+            endedThreads: [:],
+            isKnownThread: { $0 == thread },
+            now: Date(),
+            graceFor: { _ in 0 },
+            kept: [],
+            protectedPIDs: []
+        )
+        let reaped = Set(targets.flatMap(\.pids))
+        XCTAssertEqual(reaped, [700, 701, 702])
+        XCTAssertFalse(targets.contains { $0.pids.contains(703) }, "unmarked tree without a marked relative stays")
+        XCTAssertFalse(targets.contains { $0.pids.contains(704) }, "in-use thread stays")
+        XCTAssertTrue(targets.allSatisfy { $0.threadId == thread })
+    }
+
+    // MARK: - Deadlines
+
+    func test_awaitingOnlyWhenFinalMessageStartsWithTheMarker() {
+        XCTAssertTrue(AgentResourceThreadEnd.isAwaiting(finalMessage: "[[RC_AWAITING]]\nwaiting on CI"))
+        XCTAssertTrue(AgentResourceThreadEnd.isAwaiting(finalMessage: "  \n[[RC_AWAITING]] done later"))
+        XCTAssertFalse(AgentResourceThreadEnd.isAwaiting(finalMessage: "prefix [[RC_AWAITING]]"))
+        XCTAssertFalse(AgentResourceThreadEnd.isAwaiting(finalMessage: nil))
+        XCTAssertFalse(AgentResourceThreadEnd.isAwaiting(finalMessage: ""))
+    }
+
+    func test_deadlineHonorsImmediateAwaitingAndPowerSource() {
+        let now = Date()
+        let ended = now.addingTimeInterval(-130)
+        XCTAssertTrue(AgentResourceDeadline.isDue(.init(endedAt: ended, awaiting: false, immediate: true), now: now, onBattery: false))
+        XCTAssertTrue(AgentResourceDeadline.isDue(.init(endedAt: ended, awaiting: false, immediate: false), now: now, onBattery: true))
+        XCTAssertFalse(AgentResourceDeadline.isDue(.init(endedAt: now, awaiting: true, immediate: false), now: now, onBattery: false))
+        XCTAssertEqual(AgentResourceDeadline.grace(.init(endedAt: now, awaiting: true, immediate: false), onBattery: true), 7200)
+        XCTAssertEqual(AgentResourceDeadline.grace(.init(endedAt: now, awaiting: false, immediate: false), onBattery: false), 300)
+    }
+
+    @MainActor
+    func test_stateClearsOnNewRunAndConsumesReapedThreads() {
+        let state = AgentResourceReaperState()
+        let thread = AgentThreadID(UUID())
+        state.noteRunStarted(threadId: thread)
+        XCTAssertEqual(state.dueThreadIDs(now: Date(), onBattery: false).count, 0)
+
+        state.noteRunEnded(threadId: thread, finalMessage: "done", immediate: true)
+        XCTAssertEqual(state.dueThreadIDs(now: Date(), onBattery: false), [thread])
+        XCTAssertEqual(state.endedAtByThread().count, 1)
+
+        state.noteRunStarted(threadId: thread)
+        XCTAssertEqual(state.dueThreadIDs(now: Date(), onBattery: false).count, 0)
+        XCTAssertEqual(state.endedAtByThread().count, 0)
+    }
+
+    @MainActor
+    func test_stateKeepsAwaitingThreadUntilTheTwoHourCap() {
+        let state = AgentResourceReaperState()
+        let thread = AgentThreadID(UUID())
+        state.noteRunEnded(threadId: thread, finalMessage: "[[RC_AWAITING]]\nwaiting", immediate: false)
+        XCTAssertEqual(state.dueThreadIDs(now: Date(), onBattery: true).count, 0)
+        XCTAssertEqual(state.graceByThread(onBattery: true).values.first, 7200)
+    }
+
+    @MainActor
+    func test_consumeReapedDropsOnlyMatchingThreads() {
+        let state = AgentResourceReaperState()
+        let a = AgentThreadID(UUID())
+        let b = AgentThreadID(UUID())
+        state.noteRunEnded(threadId: a, finalMessage: nil, immediate: true)
+        state.noteRunEnded(threadId: b, finalMessage: nil, immediate: true)
+        state.consumeReaped([a.value.uuidString.lowercased()])
+        XCTAssertEqual(state.endedAtByThread().keys.sorted(), [b.value.uuidString.lowercased()])
     }
 
 }

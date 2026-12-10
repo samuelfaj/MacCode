@@ -4,3 +4,8 @@ ts	id	event	commit	hash	note	result
 2026-12-10T23:22:21Z	reaper-selection	run	190fe83e9	d1f0e99f375a611c	exit 0, 14.3 s	holds
 2026-12-10T23:22:38Z	reaper-selection	run	190fe83e9	d1f0e99f375a611c	exit 0, 4.7 s	holds
 2026-12-10T23:22:46Z	waived-sources-surfaces-terminalruntime-swift	waive	190fe83e9		One environment assignment in the terminal startup env: no rule, state or branching logic to state as a property; behavior is covered by the reaper selection tests.	waived
+2026-12-10T23:38:30Z	reaper-deadlines	add	5103908ed	17bd8f2818fa533b	A thread's processes become due only after endedAt + grace(immediate 0, awaiting 7200, battery 120, AC 300); a new run clears the thread's deadline, and only due threads trigger a snapshot and reap	unchecked
+2026-12-10T23:38:30Z	reaper-deadlines	run	5103908ed	17bd8f2818fa533b	exit 0, 5.8 s	holds
+2026-12-10T23:38:55Z	reaper-deadlines	run	5103908ed	17bd8f2818fa533b	exit 0, 12.5 s	holds
+2026-12-10T23:39:10Z	reaper-selection	run	5103908ed	17bd8f2818fa533b	exit 0, 4.7 s	holds
+2026-12-10T23:39:16Z	reaper-selection	sync	5103908ed	17bd8f2818fa533b	read the rewritten select(): owner scope and known-thread rules added; the invariant still describes it (marker, user terminal, kept, protected, in-use exclusions) and the filtered test run passes	holds
