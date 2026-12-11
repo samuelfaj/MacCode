@@ -191,13 +191,16 @@ public enum AgentResourceReaper {
         /// Container ids from `kind: "container"` items; the container reaper
         /// never stops one of these.
         public let containers: Set<String>
+        public let simulators: Set<String>
 
         public init(
             processes: [(pid: Int32, startTimeSec: Int64)],
-            containers: Set<String> = []
+            containers: Set<String> = [],
+            simulators: Set<String> = []
         ) {
             self.processes = processes
             self.containers = containers
+            self.simulators = simulators
         }
 
         public static func == (lhs: KeptResources, rhs: KeptResources) -> Bool {
@@ -242,6 +245,7 @@ public enum AgentResourceReaper {
                 let pid: Int32?
                 let startTimeSec: Int64?
                 let containerId: String?
+                let udid: String?
             }
             guard let file = try? JSONDecoder().decode(File.self, from: data) else {
                 log.error("kept-resources unreadable path=\(path, privacy: .public)")
@@ -257,7 +261,11 @@ public enum AgentResourceReaper {
                 guard item.kind == "container", let id = item.containerId, !id.isEmpty else { return nil }
                 return id
             })
-            return .loaded(KeptResources(processes: processes, containers: containers))
+            let simulators = Set(items.compactMap { item -> String? in
+                guard item.kind == "simulator", let udid = item.udid, !udid.isEmpty else { return nil }
+                return udid.lowercased()
+            })
+            return .loaded(KeptResources(processes: processes, containers: containers, simulators: simulators))
         }
     }
 
@@ -275,6 +283,9 @@ public enum AgentResourceReaper {
         public let ownerThreadId: String?
         public let ownerSessionId: String?
         public let keptAt: String
+        public let containerId: String?
+        public let udid: String?
+        public let name: String?
 
         public init(
             id: String,
@@ -286,7 +297,10 @@ public enum AgentResourceReaper {
             reason: String,
             ownerThreadId: String?,
             ownerSessionId: String?,
-            keptAt: String
+            keptAt: String,
+            containerId: String? = nil,
+            udid: String? = nil,
+            name: String? = nil
         ) {
             self.id = id
             self.kind = kind
@@ -298,6 +312,9 @@ public enum AgentResourceReaper {
             self.ownerThreadId = ownerThreadId
             self.ownerSessionId = ownerSessionId
             self.keptAt = keptAt
+            self.containerId = containerId
+            self.udid = udid
+            self.name = name
         }
     }
 
@@ -420,6 +437,62 @@ public enum AgentResourceReaper {
             return item!
         }
 
+        @discardableResult
+        public func keepContainer(
+            containerID: String, name: String?, reason: String, ownerThreadId: String?
+        ) throws -> KeptResourceItem {
+            try keepNonProcess(
+                kind: "container", key: "containerId", value: containerID.lowercased(),
+                extra: ["name": name ?? NSNull()], reason: reason, ownerThreadId: ownerThreadId
+            )
+        }
+
+        @discardableResult
+        public func keepSimulator(
+            udid: String, reason: String, ownerThreadId: String?
+        ) throws -> KeptResourceItem {
+            try keepNonProcess(
+                kind: "simulator", key: "udid", value: udid.lowercased(),
+                extra: [:], reason: reason, ownerThreadId: ownerThreadId
+            )
+        }
+
+        private func keepNonProcess(
+            kind: String, key: String, value: String,
+            extra: [String: Any], reason: String, ownerThreadId: String?
+        ) throws -> KeptResourceItem {
+            try withRegistryLock {
+                var root = try loadRoot()
+                var items = root["items"] as? [[String: Any]] ?? []
+                let index = items.firstIndex {
+                    ($0["kind"] as? String) == kind && ($0[key] as? String)?.lowercased() == value
+                }
+                var item: [String: Any]
+                if let index {
+                    item = items[index]
+                    item["reason"] = reason
+                    item["keptAt"] = Self.timestamp(now())
+                    if let ownerThreadId { item["ownerThreadId"] = ownerThreadId }
+                    for (field, raw) in extra { item[field] = raw }
+                    items[index] = item
+                } else {
+                    item = [
+                        "id": UUID().uuidString.lowercased(),
+                        "kind": kind,
+                        key: value,
+                        "reason": reason,
+                        "ownerThreadId": ownerThreadId ?? NSNull(),
+                        "keptAt": Self.timestamp(now()),
+                    ]
+                    for (field, raw) in extra { item[field] = raw }
+                    items.append(item)
+                }
+                root["items"] = items
+                try writeRoot(root)
+                return Self.item(item)
+            }
+        }
+
         /// Removes items whose id matches `idOrPid`, or every process item with
         /// that pid. Returns what was removed; an absent target removes nothing.
         @discardableResult
@@ -437,6 +510,9 @@ public enum AgentResourceReaper {
             let pid = Int32(target)
             let removed = items.filter { item in
                 if let id = item["id"] as? String, id.caseInsensitiveCompare(target) == .orderedSame { return true }
+                let lowered = target.lowercased()
+                if (item["containerId"] as? String)?.lowercased() == lowered
+                    || (item["udid"] as? String)?.lowercased() == lowered { return true }
                 guard let raw = item["pid"] else { return false }
                 let itemPID = (raw as? Int32) ?? (raw as? Int).map(Int32.init)
                 return pid != nil && itemPID == pid
@@ -460,10 +536,7 @@ public enum AgentResourceReaper {
         public func list() -> [KeptResourceItem] {
             guard let root = withSharedRegistryLock({ try? readRoot() }).flatMap({ $0 }),
                   let items = root["items"] as? [[String: Any]] else { return [] }
-            return items.compactMap { raw in
-                guard (raw["kind"] as? String ?? "process") == "process" else { return nil }
-                return Self.item(raw)
-            }
+            return items.map(Self.item)
         }
 
         // MARK: Raw JSON
@@ -552,7 +625,10 @@ public enum AgentResourceReaper {
                 reason: raw["reason"] as? String ?? "",
                 ownerThreadId: raw["ownerThreadId"] as? String,
                 ownerSessionId: raw["ownerSessionId"] as? String,
-                keptAt: raw["keptAt"] as? String ?? ""
+                keptAt: raw["keptAt"] as? String ?? "",
+                containerId: raw["containerId"] as? String,
+                udid: raw["udid"] as? String,
+                name: raw["name"] as? String
             )
         }
 

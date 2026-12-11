@@ -291,6 +291,28 @@ public enum AgentContainerReaper {
         }
     }
 
+    /// True only when the container carries this app scope and the caller's
+    /// thread label (both compared lowercased).
+    public static func containerOwned(
+        byThread thread: String,
+        appScope: String,
+        containerID: String,
+        dockerPath: String?,
+        runner: Runner = liveRunner
+    ) -> Bool {
+        guard let dockerPath, !appScope.isEmpty else { return false }
+        let result = runner(
+            dockerPath,
+            ["inspect", "--format", "{{json .Config.Labels}}", containerID],
+            commandTimeout
+        )
+        guard result.succeeded,
+              let data = result.stdout.data(using: .utf8),
+              let labels = try? JSONSerialization.jsonObject(with: data) as? [String: String],
+              labels[scopeLabel] == appScope else { return false }
+        return labels[threadLabel]?.lowercased() == thread.lowercased()
+    }
+
     /// A kept id may be a full 64-char id or Docker's 12-char form.
     static func isKept(_ containerID: String, keptContainerIDs: Set<String>) -> Bool {
         let id = containerID.lowercased()

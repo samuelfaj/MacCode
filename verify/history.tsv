@@ -167,3 +167,43 @@ ts	id	event	commit	hash	note	result
 2026-12-11T04:57:18Z	kept-registry-unknown	sync	aa2b84fa6	6f781ea7a5c54360	loadResult contract tightened to ENOENT-only; green	holds
 2026-12-11T04:57:18Z	container-activity-recheck	sync	aa2b84fa6	9f6834ae551f60bb	per-stop activity check unchanged; green	holds
 2026-12-11T04:57:18Z	cleanup-retry-deadline	sync	aa2b84fa6	38c7ba82d7abe2f3	generation-aware completeReap, backoff never drop; green	holds
+2026-12-11T05:07:03Z	compose-reap	add	d7b2afdb9	3b6b179cdaaa5eb5	Recorded compose projects of a reaped thread have their containers listed by com.docker.compose.project and stopped individually with the activity and kept-id rechecks; compose down/rm is never used.	unchecked
+2026-12-11T05:07:03Z	simulator-reap	add	d7b2afdb9	3b6b179cdaaa5eb5	The xcrun shim records simctl boot per thread and the reaper shuts down only recorded, still-Booted simulators of inactive threads that are not kept.	unchecked
+2026-12-11T05:07:03Z	keep-kinds	add	d7b2afdb9	598c0995a5cc67ef	rc_resource_keep records process, container and simulator entries with kind fields; container keep requires the thread+scope labels, simulator keep requires the thread's boot record, and release matches id, pid, container id or udid.	unchecked
+2026-12-11T05:07:07Z	compose-reap	run	d7b2afdb9	3b6b179cdaaa5eb5	exit 0, 17.4 s	holds
+2026-12-11T05:07:25Z	simulator-reap	run	d7b2afdb9	3b6b179cdaaa5eb5	exit 0, 4.2 s	holds
+2026-12-11T05:07:29Z	keep-kinds	run	d7b2afdb9	598c0995a5cc67ef	exit 0, 4 s	holds
+2026-12-11T05:09:15Z	reaper-selection	run	d7b2afdb9	74a9b1908d1553d4	exit 0, 5.3 s	holds
+2026-12-11T05:09:20Z	reaper-selection	sync	d7b2afdb9	74a9b1908d1553d4	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:09:20Z	reaper-deadlines	run	d7b2afdb9	74a9b1908d1553d4	exit 0, 5.1 s	holds
+2026-12-11T05:09:25Z	reaper-deadlines	sync	d7b2afdb9	74a9b1908d1553d4	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:09:25Z	resource-keep-registry	run	d7b2afdb9	74a9b1908d1553d4	exit 0, 3.9 s	holds
+2026-12-11T05:09:29Z	resource-keep-registry	sync	d7b2afdb9	74a9b1908d1553d4	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:09:29Z	resource-keep-tool	run	d7b2afdb9	74a9b1908d1553d4	exit 0, 3.9 s	holds
+2026-12-11T05:09:33Z	resource-keep-tool	sync	d7b2afdb9	74a9b1908d1553d4	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:09:33Z	container-reap	run	d7b2afdb9	f943cb2516860f31	exit 0, 3.9 s	holds
+2026-12-11T05:09:37Z	container-reap	sync	d7b2afdb9	f943cb2516860f31	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:09:37Z	container-shim	run	d7b2afdb9	3b6b179cdaaa5eb5	exit 0, 7.6 s	holds
+2026-12-11T05:09:45Z	container-shim	sync	d7b2afdb9	3b6b179cdaaa5eb5	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:09:45Z	container-label-case	run	d7b2afdb9	f943cb2516860f31	exit 0, 7.9 s	holds
+2026-12-11T05:09:53Z	container-label-case	sync	d7b2afdb9	f943cb2516860f31	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:09:53Z	kept-container-prefix	run	d7b2afdb9	f943cb2516860f31	exit 0, 4.2 s	holds
+2026-12-11T05:09:57Z	kept-container-prefix	sync	d7b2afdb9	f943cb2516860f31	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:09:57Z	kept-registry-unknown	run	d7b2afdb9	36d8744f3f81f7bd	exit 0, 6.7 s	holds
+2026-12-11T05:10:04Z	kept-registry-unknown	sync	d7b2afdb9	36d8744f3f81f7bd	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:10:04Z	container-activity-recheck	run	d7b2afdb9	f943cb2516860f31	exit 0, 4.3 s	holds
+2026-12-11T05:10:08Z	container-activity-recheck	sync	d7b2afdb9	f943cb2516860f31	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:10:08Z	cleanup-retry-deadline	run	d7b2afdb9	74a9b1908d1553d4	exit 0, 5.5 s	holds
+2026-12-11T05:10:14Z	cleanup-retry-deadline	sync	d7b2afdb9	74a9b1908d1553d4	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:10:14Z	signal-recheck-per-target	run	d7b2afdb9	74a9b1908d1553d4	exit 0, 6.6 s	holds
+2026-12-11T05:10:20Z	signal-recheck-per-target	sync	d7b2afdb9	74a9b1908d1553d4	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:10:20Z	quit-no-escalation	run	d7b2afdb9	36d8744f3f81f7bd	exit 0, 9.5 s	holds
+2026-12-11T05:10:30Z	quit-no-escalation	sync	d7b2afdb9	36d8744f3f81f7bd	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:10:30Z	kept-registry-fail-closed	run	d7b2afdb9	74a9b1908d1553d4	exit 0, 4.3 s	holds
+2026-12-11T05:10:34Z	kept-registry-fail-closed	sync	d7b2afdb9	74a9b1908d1553d4	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:10:34Z	pid-enumeration-complete	run	d7b2afdb9	74a9b1908d1553d4	exit 0, 5.3 s	holds
+2026-12-11T05:10:39Z	pid-enumeration-complete	sync	d7b2afdb9	74a9b1908d1553d4	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:10:39Z	kept-start-identity	run	d7b2afdb9	74a9b1908d1553d4	exit 0, 5.3 s	holds
+2026-12-11T05:10:45Z	kept-start-identity	sync	d7b2afdb9	74a9b1908d1553d4	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:10:45Z	docker-pipe-drain	run	d7b2afdb9	f943cb2516860f31	exit 0, 4 s	holds
+2026-12-11T05:10:49Z	docker-pipe-drain	sync	d7b2afdb9	f943cb2516860f31	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds

@@ -2309,6 +2309,7 @@ public final class AppContext {
         }
         do {
             _ = try installer.installDockerShim()
+            _ = try installer.installXcrunShim()
         } catch {
             NSLog("RemoteCode docker shim install failed: \(error)")
         }

@@ -1,0 +1,10 @@
+# keep-kinds — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter AgentExternalResourcesTests
+# hand-seeded defect; output is the failing run, source restored afterwards.
+
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentExternalResourcesTests.swift:77: error: -[AgentRuntimeTests.AgentExternalResourcesTests test_containerKeepWritesKindFieldsAndMerge] : XCTAssertEqual failed: ("process") is not equal to ("container")
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentExternalResourcesTests.swift:80: error: -[AgentRuntimeTests.AgentExternalResourcesTests test_containerKeepWritesKindFieldsAndMerge] : XCTAssertEqual failed: ("e7cfdd53-c6ee-47d8-b69e-b50d93ec3814") is not equal to ("80000236-0d43-43d9-ab82-4acdbf22f2b6")
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentExternalResourcesTests.swift:81: error: -[AgentRuntimeTests.AgentExternalResourcesTests test_containerKeepWritesKindFieldsAndMerge] : XCTAssertEqual failed: ("2") is not equal to ("1")
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentExternalResourcesTests.swift:82: error: -[AgentRuntimeTests.AgentExternalResourcesTests test_containerKeepWritesKindFieldsAndMerge] : XCTAssertEqual failed: ("[]") is not equal to ("["abcdef123456"]")
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentExternalResourcesTests.swift:86: error: -[AgentRuntimeTests.AgentExternalResourcesTests test_containerKeepWritesKindFieldsAndMerge] : XCTAssertTrue failed
+FAIL AgentRuntimeTests exit 1 (seeded defect above)

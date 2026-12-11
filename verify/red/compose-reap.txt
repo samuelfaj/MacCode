@@ -1,0 +1,6 @@
+# compose-reap — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter AgentExternalResourcesTests
+# hand-seeded defect; output is the failing run, source restored afterwards.
+
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentExternalResourcesTests.swift:51: error: -[AgentRuntimeTests.AgentExternalResourcesTests test_reapComposeProjectsStopsOnlyRecordedThreadsAndSkipsActive] : XCTAssertEqual failed: ("[["stop", "abcdef123456"], ["stop", "abcdef123456"]]") is not equal to ("[["stop", "abcdef123456"]]")
+FAIL AgentRuntimeTests exit 1 (seeded defect above)

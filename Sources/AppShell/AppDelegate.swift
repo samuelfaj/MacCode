@@ -1380,8 +1380,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             ownerScope: ownerScope,
             isThreadActive: isThreadActive
         )
-        appLifecycleLog.info("resource.reap reason=\(reason, privacy: .public) rows=\(rows.count, privacy: .public) targets=\(reapable.count, privacy: .public) processes=\(processes, privacy: .public) threads=\(Set(reapable.map(\.threadId)).count, privacy: .public) containers=\(containers.stopped.count, privacy: .public) complete=\(processesComplete && containers.complete, privacy: .public)")
-        return processesComplete && containers.complete
+        let externalThreads = containerScopeReapExcluding == nil && !scopeReapExcludingActive
+            ? containerThreadIDs : Set<String>()
+        let composeComplete = AgentExternalResources.reapComposeProjects(
+            appScope: ownerScope,
+            threadIds: externalThreads,
+            keptContainerIDs: keptResources.containers,
+            isThreadActive: isThreadActive,
+            dockerPath: AgentContainerReaper.dockerPath()
+        )
+        let simulatorsComplete = AgentExternalResources.reapSimulators(
+            appScope: ownerScope,
+            threadIds: externalThreads,
+            kept: keptResources.simulators,
+            isThreadActive: isThreadActive
+        )
+        appLifecycleLog.info("resource.reap reason=\(reason, privacy: .public) rows=\(rows.count, privacy: .public) targets=\(reapable.count, privacy: .public) processes=\(processes, privacy: .public) threads=\(Set(reapable.map(\.threadId)).count, privacy: .public) containers=\(containers.stopped.count, privacy: .public) compose_complete=\(composeComplete, privacy: .public) simulators_complete=\(simulatorsComplete, privacy: .public) complete=\(processesComplete && containers.complete && composeComplete && simulatorsComplete, privacy: .public)")
+        return processesComplete && containers.complete && composeComplete && simulatorsComplete
     }
 
     /// Deadline reaps named threads; launch and quit list the whole app scope

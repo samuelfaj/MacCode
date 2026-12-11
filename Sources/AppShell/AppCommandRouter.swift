@@ -11149,7 +11149,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     }
 
     public func keepHostResource(
-        callerThread: AgentThreadID, callerRun: AgentRunID, pid: Int32, reason: String
+        callerThread: AgentThreadID, callerRun: AgentRunID, kind: String = "process",
+        pid: Int32? = nil, containerID: String? = nil, udid: String? = nil, reason: String
     ) throws -> JSONValue {
         guard let ctx = context else {
             throw DefiniteMutationRejection(JSONRPCError(code: -32044, message: "MacCode is unavailable."))
@@ -11157,6 +11158,43 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         let scheduled = (try? ScheduledTaskStore(db: ctx.readDB).hasRun(forThreadID: callerThread)) ?? false
         let delegated = ctx.coordinator.isDelegatedRun(callerRun, threadId: callerThread)
         let callerThreadID = callerThread.value.uuidString.lowercased()
+        if kind == "container" {
+            guard let containerID,
+                  AgentContainerReaper.containerOwned(
+                    byThread: callerThreadID, appScope: ctx.appSupportDirectory.path, containerID: containerID,
+                    dockerPath: AgentContainerReaper.dockerPath()
+                  ) else {
+                throw DefiniteMutationRejection(JSONRPCError(
+                    code: -32602, message: "That container does not belong to this run's thread."
+                ))
+            }
+            let item = try AgentResourceReaper.KeptResourcesStore().keepContainer(
+                containerID: containerID, name: nil, reason: reason, ownerThreadId: callerThreadID
+            )
+            return Self.keptResourceJSON(item)
+        }
+        if kind == "simulator" {
+            guard let udid,
+                  AgentExternalResources.simulators(
+                    appScope: ctx.appSupportDirectory.path,
+                    threadIds: [callerThreadID]
+                  ).contains(where: {
+                      $0.udid == udid.lowercased()
+                          || $0.udid.hasPrefix(udid.lowercased())
+                          || udid.lowercased().hasPrefix($0.udid)
+                  }) else {
+                throw DefiniteMutationRejection(JSONRPCError(
+                    code: -32602, message: "That simulator was not booted by this run's thread."
+                ))
+            }
+            let item = try AgentResourceReaper.KeptResourcesStore().keepSimulator(
+                udid: udid, reason: reason, ownerThreadId: callerThreadID
+            )
+            return Self.keptResourceJSON(item)
+        }
+        guard let pid else {
+            throw DefiniteMutationRejection(JSONRPCError.invalidParams)
+        }
         let check = AgentResourceReaper.KeepAuthorization.check(
             rows: AgentResourceReaper.snapshot(),
             pid: pid,
@@ -11210,7 +11248,20 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     }
 
     public func listHostResources() throws -> JSONValue {
-        .object(["items": .array(AgentResourceReaper.KeptResourcesStore().list().map(Self.keptResourceJSON))])
+        let kept = AgentResourceReaper.KeptResourcesStore().list().map(Self.keptResourceJSON)
+        let unknown = AgentExternalResources.unknownOwners(
+            rows: AgentResourceReaper.snapshot(),
+            ownPID: ProcessInfo.processInfo.processIdentifier
+        ).map { entry in
+            JSONValue.object([
+                "kind": .string("process"),
+                "pid": .number(Double(entry.pid)),
+                "command": .string(entry.command),
+                "owner": .string("unknown owner"),
+                "reason": .string(entry.reason),
+            ])
+        }
+        return .object(["items": .array(kept + unknown)])
     }
 
     private static func keptResourceJSON(_ item: AgentResourceReaper.KeptResourceItem) -> JSONValue {
@@ -11225,6 +11276,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             "ownerThreadId": item.ownerThreadId.map(JSONValue.string) ?? .null,
             "ownerSessionId": item.ownerSessionId.map(JSONValue.string) ?? .null,
             "keptAt": .string(item.keptAt),
+            "containerId": item.containerId.map(JSONValue.string) ?? .null,
+            "udid": item.udid.map(JSONValue.string) ?? .null,
+            "name": item.name.map(JSONValue.string) ?? .null,
         ])
     }
 

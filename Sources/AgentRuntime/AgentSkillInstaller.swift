@@ -1282,6 +1282,30 @@ public final class AgentSkillInstaller: @unchecked Sendable {
         sub=$( (shift "$skip"; printf '%s' "${1:-}") )
         second=$( (shift "$skip"; printf '%s' "${2:-}") )
 
+        if [ "$sub" = "compose" ] || [ "${0##*/}" = "docker-compose" ]; then
+          action=$second
+          [ "${0##*/}" = "docker-compose" ] && action=$sub
+          if [ "$action" = "up" ]; then
+            project=""; file_dir=""; prev=""
+            for arg in "$@"; do
+              case "$prev" in
+                -p|--project-name) project=$arg ;;
+                -f|--file) file_dir=$(dirname "$arg") ;;
+              esac
+              case "$arg" in
+                --project-name=*) project=${arg#*=} ;;
+                --file=*) file_dir=$(dirname "${arg#*=}") ;;
+              esac
+              prev=$arg
+            done
+            [ -z "$project" ] && project=${COMPOSE_PROJECT_NAME:-}
+            if [ -z "$project" ] && [ -n "$file_dir" ]; then project=$(basename "$file_dir"); fi
+            [ -z "$project" ] && project=$(basename "$(pwd)")
+            project=$(printf '%s' "$project" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-' '-' | sed 's/^-*//;s/-*$//')
+            printf '{"thread":"%s","scope":"%s","project":"%s","cwd":"%s","at":"%s"}\n' "$marker" "$scope" "$project" "$(pwd)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$scope/agent-compose-projects.jsonl"
+          fi
+        fi
+
         case "$sub" in
           run|create) head_count=1 ;;
           container)
@@ -1321,6 +1345,36 @@ public final class AgentSkillInstaller: @unchecked Sendable {
             guard text.contains(Self.dockerShimMarker) else { return nil }
         }
         try Data(Self.dockerShimScript().utf8).write(to: link, options: .atomic)
+        try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: link.path)
+        return link
+    }
+
+    public static let xcrunShimCommand = "xcrun"
+
+    static func xcrunShimScript() -> String {
+        """
+        #!/bin/sh
+        # RemoteCode managed xcrun shim: record simulators a thread boots.
+        real_xcrun=/usr/bin/xcrun
+        marker=$(printf '%s' "${RC_REMOTE_CODE_SUBAGENT_THREAD_ID:-}" | tr '[:upper:]' '[:lower:]')
+        scope=${RC_REMOTE_CODE_APP_SUPPORT_DIRECTORY:-}
+        if [ -n "$marker" ] && [ -n "$scope" ] && [ "$1" = "simctl" ] && [ "$2" = "boot" ] && [ -n "$3" ]; then
+          printf '{"thread":"%s","scope":"%s","udid":"%s","at":"%s"}\n' "$marker" "$scope" "$3" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$scope/agent-simulators.jsonl"
+        fi
+        exec "$real_xcrun" "$@"
+        """
+    }
+
+    /// Same never-clobber contract as the docker shim.
+    @discardableResult
+    public func installXcrunShim() throws -> URL? {
+        try fileManager.createDirectory(at: cliBinDirectory, withIntermediateDirectories: true)
+        let link = cliBinDirectory.appendingPathComponent(Self.xcrunShimCommand)
+        if fileManager.fileExists(atPath: link.path) {
+            let text = (try? String(contentsOf: link, encoding: .utf8)) ?? ""
+            guard text.contains("RemoteCode managed xcrun shim") || text.contains("RemoteCode shim") else { return nil }
+        }
+        try Data(Self.xcrunShimScript().utf8).write(to: link, options: .atomic)
         try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: link.path)
         return link
     }
