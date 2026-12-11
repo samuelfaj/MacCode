@@ -65,7 +65,7 @@ final class NotificationPetProjectionEventTests: XCTestCase {
         }
         defer { EventBus.shared.unsubscribe(token) }
 
-        let id = try router.notificationCreate(
+        let id = try await router.notificationCreate(
             workspaceId: workspace.id,
             title: "private prompt",
             body: "token=hunter2",
@@ -100,7 +100,7 @@ final class NotificationPetProjectionEventTests: XCTestCase {
         }
         defer { EventBus.shared.unsubscribe(token) }
 
-        let id = try router.notificationCreate(
+        let id = try await router.notificationCreate(
             workspaceId: workspace.id,
             surfaceId: surfaceID,
             title: "Agent input requested",
@@ -197,7 +197,7 @@ final class NotificationPetProjectionEventTests: XCTestCase {
         XCTAssertFalse(encoded.contains("socket error"))
     }
 
-    func test_petBulkClearUsesCanonicalMutationEventsForEveryChangedRow() throws {
+    func test_petBulkClearUsesCanonicalMutationEventsForEveryChangedRow() async throws {
         let directory = NSTemporaryDirectory() + "RC2PetReadSync-\(UUID().uuidString)"
         let context = try AppContext(channel: .debug, appSupportOverride: directory)
         let router = AppCommandRouter(context: context)
@@ -214,7 +214,7 @@ final class NotificationPetProjectionEventTests: XCTestCase {
         thread.status = .completed
         thread.hasUnread = true
         try context.threadRepo.upsert(thread)
-        let notificationID = try router.notificationCreate(
+        let notificationID = try await router.notificationCreate(
             workspaceId: workspace.id,
             title: "safe stored title",
             body: nil,
@@ -249,7 +249,7 @@ final class NotificationPetProjectionEventTests: XCTestCase {
 /// notification only for notices that Titio's push really delivers.
 @MainActor
 final class TitioNoticeKeyEventTests: XCTestCase {
-    func test_withoutAPushTargetTheEventCarriesNoTitioKeySoThePhoneStillAlerts() throws {
+    func test_withoutAPushTargetTheEventCarriesNoTitioKeySoThePhoneStillAlerts() async throws {
         // WHY: iOS drops its local notification when notification.created has
         // titio_notice_key. Without a signed-in, subscribed account and a
         // registered push target no Titio push goes out, so the key would
@@ -267,7 +267,7 @@ final class TitioNoticeKeyEventTests: XCTestCase {
         }
         defer { EventBus.shared.unsubscribe(token) }
 
-        _ = try router.notificationCreate(workspaceId: nil, title: "Deploy", body: "done", category: nil)
+        _ = try await router.notificationCreate(workspaceId: nil, title: "Deploy", body: "done", category: nil)
 
         XCTAssertEqual(events.count, 1)
         XCTAssertNil(events.first?.payload.objectValue?["titio_notice_key"])

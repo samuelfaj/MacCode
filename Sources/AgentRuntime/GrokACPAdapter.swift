@@ -258,6 +258,9 @@ public final class GrokACPAdapter: AgentProviderAdapter, @unchecked Sendable {
     private static let discoveryCacheLock = NSLock()
     private static var sharedDiscoveryCache: [String: (result: GrokACPDiscoveryResult, fetchedAt: Date)] = [:]
     private var sessions: [AgentThreadID: Session] = [:]
+    // Clients already stopped and unmapped from `sessions`. Quit reaches a
+    // TERM-ignoring tree only through this list; its SIGKILL escalation never runs.
+    private var stoppedClients: [GrokACPClient] = []
     private var promptWriteAcceptanceCountForTestingStorage = 0
     var beforePromptWriteForTesting: (() -> Void)?
     var beforePhysicalPromptWriteForTesting: (() -> Void)?
@@ -334,7 +337,7 @@ public final class GrokACPAdapter: AgentProviderAdapter, @unchecked Sendable {
                 runAsUser: discoveryRunAsUser,
                 tagProcess: Self.discoveryProcessOwnershipTaggingEnabled
             )
-            defer { client.stop() }
+            defer { client.stop(); synchronized { retainStoppedClientLocked(client) } }
             let initialized = try await client.initialize()
             let opened = try await client.newSession(cwd: discoveryCwd)
             let discovered = Self.mergeModelCatalogs(initialized.models, opened.models)
@@ -677,6 +680,7 @@ public final class GrokACPAdapter: AgentProviderAdapter, @unchecked Sendable {
         session.promptWritePermit.invalidate()
         let pending = Array(session.pendingPermissions.values)
         session.pendingPermissions.removeAll()
+        retainStoppedClientLocked(session.client)
         lock.unlock()
         for request in pending {
             request.continuation.resume(throwing: AgentProviderAdapterError.sessionNotFound(threadId))
@@ -738,6 +742,7 @@ public final class GrokACPAdapter: AgentProviderAdapter, @unchecked Sendable {
         all.forEach {
             $0.isLive = false
             $0.promptWritePermit.invalidate()
+            retainStoppedClientLocked($0.client)
         }
         sessions.removeAll()
         lock.unlock()
@@ -752,8 +757,16 @@ public final class GrokACPAdapter: AgentProviderAdapter, @unchecked Sendable {
             $0.promptWritePermit.invalidate()
         }
         sessions.removeAll()
+        let stopped = stoppedClients
+        stoppedClients.removeAll()
         lock.unlock()
-        all.forEach { $0.client.stopImmediatelyForAppTermination() }
+        (all.map { $0.client } + stopped).forEach { $0.stopImmediatelyForAppTermination() }
+    }
+
+    /// Caller holds `lock`. Prunes exited clients so the list stays bounded.
+    private func retainStoppedClientLocked(_ client: GrokACPClient) {
+        stoppedClients.removeAll { !$0.runningProcess.isRunning }
+        stoppedClients.append(client)
     }
 
     public func streamEvents(
@@ -882,6 +895,7 @@ public final class GrokACPAdapter: AgentProviderAdapter, @unchecked Sendable {
                 if let replaced {
                     replaced.isLive = false
                     replaced.promptWritePermit.invalidate()
+                    retainStoppedClientLocked(replaced.client)
                 }
                 return replaced
             }
@@ -930,6 +944,7 @@ public final class GrokACPAdapter: AgentProviderAdapter, @unchecked Sendable {
                 if sessions[request.threadId]?.client === client {
                     sessions.removeValue(forKey: request.threadId)
                 }
+                retainStoppedClientLocked(client)
             }
             client.stop()
             if error is AgentProviderAdapterError || error is DistillRecoverySuperseded { throw error }
@@ -1335,6 +1350,7 @@ public final class GrokACPAdapter: AgentProviderAdapter, @unchecked Sendable {
             }
             session.isLive = false
             session.promptWritePermit.invalidate()
+            retainStoppedClientLocked(session.client)
         }
         session.forceKillWorkItem?.cancel()
         session.forceKillWorkItem = nil

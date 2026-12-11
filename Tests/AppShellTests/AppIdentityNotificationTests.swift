@@ -1187,7 +1187,7 @@ final class AppIdentityNotificationTests: XCTestCase {
         XCTAssertEqual(ack.status, "queued")
     }
 
-    func testTitioCreatedAudienceRequiresDurableIntakeAndExactPairedRoute() throws {
+    func testTitioCreatedAudienceRequiresDurableIntakeAndExactPairedRoute() async throws {
         XCTAssertEqual(AppCommandRouter.titioNoticeRecipientProof(host: "mac", boot: 17, notification: "notice-1", device: "phone"),
                        "5dbfbf06000939b6e4b5aaa26f854b80c6d7d592122cebd357e85c72a437bdb1")
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("TitioAudience-\(UUID())")
@@ -1217,9 +1217,9 @@ final class AppIdentityNotificationTests: XCTestCase {
             if event.kind == "notification.created" { events.append(event) }
         }
         defer { EventBus.shared.unsubscribe(subscription) }
-        func create(covered: [String]) throws {
+        func create(covered: [String]) async throws {
             events.removeAll()
-            let id = try router.notificationCreate(workspaceId: nil, title: "Fixture", body: nil, category: nil)
+            let id = try await router.notificationCreate(workspaceId: nil, title: "Fixture", body: nil, category: nil)
             XCTAssertEqual(events.count, 1)
             let payload = try XCTUnwrap(events.first?.payload.objectValue)
             let proofs = covered.map { SnapshotChunkCodec.sha256Hex(Data("\(host.serverId)\0\(host.bootEpoch)\0\(id)\0\($0)".utf8)) }.sorted()
@@ -1229,22 +1229,22 @@ final class AppIdentityNotificationTests: XCTestCase {
                 XCTAssertFalse(String(describing: payload).contains(secret))
             }
         }
-        try create(covered: [])
+        try await create(covered: [])
         try register(phone.id, token: "fixture-token", pairingOwner: nil)
-        try create(covered: []) // Unbound legacy routes remain delivery candidates, not proof.
+        try await create(covered: []) // Unbound legacy routes remain delivery candidates, not proof.
         try register(phone.id, token: "fixture-token", pairingOwner: owner)
-        try create(covered: [phone.id]) // The paired but unregistered peer is not covered.
+        try await create(covered: [phone.id]) // The paired but unregistered peer is not covered.
         try register(peer.id, token: "peer-token", pairingOwner: owner) // A valid owner, but not this device's owner.
-        try create(covered: [phone.id])
+        try await create(covered: [phone.id])
         try ctx.db.execute("CREATE TRIGGER refuse_intake BEFORE INSERT ON titio_notices BEGIN SELECT RAISE(ABORT, 'fixture'); END;")
-        try create(covered: [])
+        try await create(covered: [])
         try ctx.db.execute("DROP TRIGGER refuse_intake")
         try register(peer.id, token: "peer-token", pairingOwner: peerOwner)
-        try create(covered: [phone.id, peer.id])
+        try await create(covered: [phone.id, peer.id])
         try trust.revoke(id: phone.id)
-        try create(covered: [peer.id])
+        try await create(covered: [peer.id])
         try trust.revoke(id: peer.id)
-        try create(covered: [])
+        try await create(covered: [])
     }
 
     func testMacAlertRefreshCannotReplayARevokedLiveActivity() async throws {

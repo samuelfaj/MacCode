@@ -290,6 +290,101 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
         XCTAssertTrue(prompts[0] < setMode && setMode < prompts[1], "the mode is restored before the next prompt")
     }
 
+    func test_stopSessionThenAppTerminationKillsTermIgnoringRootWithinBound() async throws {
+        // WHY: stopSession unmaps the session before client.stop(), so the quit
+        // sweep cannot see it. The stopped client must stay reachable, or a
+        // TERM-ignoring root survives quit (its 2 s SIGKILL escalation never runs).
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("distill-quit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let harness = root.appendingPathComponent("distill-agent")
+        try #"""
+        #!/usr/bin/env python3
+        import json, signal, sys
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        for line in sys.stdin:
+            message = json.loads(line)
+            method = message.get("method")
+            if method == "session/prompt":
+                continue
+            if method == "initialize":
+                result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "promptCapabilities": {}}}
+            elif method == "session/new":
+                result = {"sessionId": "distill-ignore-term", "models": {"availableModels": [{"modelId": "grok-4.6", "name": "grok-4.6"}], "currentModelId": "grok-4.6"}}
+            else:
+                result = {}
+            if "id" in message:
+                print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+        """#.write(to: harness, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: harness.path)
+
+        let adapter = DistillACPAdapter(binaryNameOverride: harness.path)
+        let threadID = AgentThreadID()
+        let handle = try await adapter.startSession(AgentRunRequest(
+            threadId: threadID, provider: .distill, model: "grok-4.6", cwd: root.path, prompt: "Go"
+        )) { _ in }
+        let process = try XCTUnwrap(handle.process)
+        defer { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
+
+        try adapter.stopSession(threadId: threadID)
+        adapter.stopAllForAppTermination()
+
+        let deadline = Date().addingTimeInterval(1)
+        while process.isRunning, Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertFalse(process.isRunning,
+                       "quit after stopSession must SIGKILL a TERM-ignoring Distill root before the 2 s escalation")
+    }
+
+    func test_discoveryClientStoppedByDeferIsStillKilledAtAppTermination() async throws {
+        // WHY: discovery stops its own short-lived client in a defer, never
+        // mapping it in `sessions`. If quit cannot reach it, a TERM-ignoring
+        // root survives: its 2 s SIGKILL escalation never runs.
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("distill-discovery-quit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pidURL = root.appendingPathComponent("pid")
+        let harness = root.appendingPathComponent("distill-agent")
+        try #"""
+        #!/usr/bin/env python3
+        import json, os, pathlib, signal, sys
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        pathlib.Path("PID_PATH").write_text(str(os.getpid()))
+        for line in sys.stdin:
+            message = json.loads(line)
+            if message.get("method") == "initialize":
+                result = {"protocolVersion": 1, "agentCapabilities": {}}
+            elif "id" in message:
+                result = None
+            else:
+                continue
+            if result is None:
+                print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000, "message": "no session"}}), flush=True)
+            else:
+                print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+        """#.replacingOccurrences(of: "PID_PATH", with: pidURL.path)
+            .write(to: harness, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: harness.path)
+
+        let adapter = DistillACPAdapter(binaryNameOverride: harness.path, discoveryCwd: root.path)
+        _ = await adapter.discoveryResult()
+        // Immediate: the escalation fires 2 s after the defer's stop().
+        let pid = try XCTUnwrap(Int32(String(contentsOf: pidURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)))
+        defer { if kill(pid, 0) == 0 { kill(pid, SIGKILL) } }
+        adapter.stopAllForAppTermination()
+
+        let deadline = Date().addingTimeInterval(1)
+        while kill(pid, 0) == 0, Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertNotEqual(kill(pid, 0), 0,
+                          "discovery's defer-stopped Distill root must be SIGKILLed at quit, not left to the 2 s escalation")
+    }
+
     // MARK: - Agent plan approval (`x.ai/exit_plan_mode`)
 
     /// Fake Distill that, on every prompt, asks MacCode to approve leaving plan mode
@@ -407,6 +502,105 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
         let reply = try planApprovalReply(replies)
         XCTAssertEqual(reply["outcome"] as? String, "cancelled")
         XCTAssertEqual(reply["feedback"] as? String, DistillACPAdapter.planReviewTurnFeedback)
+    }
+
+    /// Fake Distill that asks MacCode for a tool approval on every prompt and waits for the
+    /// answer. `session/cancel` ends the prompt as `cancelled`, as Distill does on a cooperative stop.
+    private func writePermissionRequestHarness(root: URL) throws -> URL {
+        let harnessURL = root.appendingPathComponent("distill-agent")
+        let modes = #"{"currentModeId":"bypassPermissions","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan"},{"id":"bypassPermissions","name":"Full access"}]}"#
+        let harness = """
+        #!/usr/bin/env python3
+        import json, sys
+        modes = json.loads(\(String(reflecting: modes)))
+        prompt_id = None
+        def send(value): print(json.dumps(value), flush=True)
+        for line in sys.stdin:
+            message = json.loads(line)
+            method = message.get("method")
+            params = message.get("params", {})
+            if method is None:
+                continue
+            if method == "initialize":
+                send({"jsonrpc":"2.0", "id":message["id"], "result":{"protocolVersion":1,"agentCapabilities":{}}})
+            elif method in ("session/new", "session/load"):
+                send({"jsonrpc":"2.0", "id":message["id"], "result":{"sessionId":"permission-session","models":{"currentModelId":"main"},"modes":modes}})
+            elif method == "session/set_model":
+                send({"jsonrpc":"2.0", "id":message["id"], "result":{"_meta":{"model":params.get("modelId"),"contextWindow":1000}}})
+            elif method == "_x.ai/session/ultracode/set":
+                send({"jsonrpc":"2.0", "id":message["id"], "result":{"enabled":params.get("enabled")}})
+            elif method == "_x.ai/session/execution_mode/set":
+                send({"jsonrpc":"2.0", "id":message["id"], "result":{"mode":params.get("mode")}})
+            elif method == "session/prompt":
+                prompt_id = message["id"]
+                send({"jsonrpc":"2.0", "id":900, "method":"session/request_permission", "params":{"sessionId":"permission-session","toolCall":{"toolCallId":"call-1","title":"Run command","rawInput":{"command":"echo hi"}},"options":[{"optionId":"allow-once","name":"Yes","kind":"allow_once"},{"optionId":"reject-once","name":"No","kind":"reject_once"}]}})
+            elif method == "session/cancel":
+                send({"jsonrpc":"2.0", "id":prompt_id, "result":{"stopReason":"cancelled"}})
+            elif "id" in message:
+                send({"jsonrpc":"2.0", "id":message["id"], "result":{}})
+        """
+        try harness.write(to: harnessURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: harnessURL.path)
+        return harnessURL
+    }
+
+    func test_stopSettlesAnOpenApprovalSoItIsNotLeftClickable() async throws {
+        // WHY: Stop ends the run while its tool approval is still open. Without a
+        // requestResolved the approval row stays Approve/Decline-able after the run
+        // ended, and answering it fails with sessionNotFound.
+        let root = try makeTempRoot("distill-acp-stop-open-approval")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let harness = try writePermissionRequestHarness(root: root)
+        let adapter = DistillACPAdapter(binaryNameOverride: harness.path)
+        defer { adapter.stopAll() }
+        let threadID = AgentThreadID()
+        let box = DistillACPAdapterEventBox()
+        _ = try await adapter.startSession(AgentRunRequest(
+            threadId: threadID, provider: .distill, model: "grok-4.6", cwd: root.path, prompt: "Run it",
+            permissionMode: .supervised
+        )) { box.append($0) }
+
+        let request = try await box.waitForOpenedRequest()
+        try adapter.stopSession(threadId: threadID)
+
+        XCTAssertEqual(box.resolvedRequestsBeforeFinish.map { $0.requestId }, [request.id],
+                       "Stop settles the open approval exactly once")
+        XCTAssertEqual(box.resolvedRequestsBeforeFinish.map { $0.state }, [.cancelled])
+        var timeline = AssistantTimelineState()
+        for event in box.assistantEvents { timeline.apply(event) }
+        XCTAssertFalse(timeline.pendingRequests.contains { $0.state == .pending },
+                       "no approval row stays actionable after its run ended")
+    }
+
+    func test_interruptSettlesAnOpenApprovalBeforeTheTurnFinishes() async throws {
+        // WHY: a cooperative interrupt ends the turn through its prompt response. The
+        // approval must be settled before the run's terminal event, or the row outlives the run.
+        let root = try makeTempRoot("distill-acp-interrupt-open-approval")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let harness = try writePermissionRequestHarness(root: root)
+        let adapter = DistillACPAdapter(binaryNameOverride: harness.path)
+        defer { adapter.stopAll() }
+        let threadID = AgentThreadID()
+        let box = DistillACPAdapterEventBox()
+        _ = try await adapter.startSession(AgentRunRequest(
+            threadId: threadID, provider: .distill, model: "grok-4.6", cwd: root.path, prompt: "Run it",
+            permissionMode: .supervised
+        )) { box.append($0) }
+
+        let request = try await box.waitForOpenedRequest()
+        try adapter.interruptTurn(threadId: threadID)
+
+        let finished = try await box.waitForFinish()
+        XCTAssertEqual(finished.status, .cancelled)
+        XCTAssertEqual(box.resolvedRequestsBeforeFinish.map { $0.requestId }, [request.id],
+                       "the open approval is settled exactly once, before finished")
+        XCTAssertEqual(box.resolvedRequestsBeforeFinish.map { $0.state }, [.cancelled])
+        // WHY: a second resolution after finished would be a duplicate row update the coordinator never expects.
+        let allResolved = box.assistantEvents.compactMap { event -> String? in
+            if case .requestResolved(let id, _) = event { return id }
+            return nil
+        }
+        XCTAssertEqual(allResolved, [request.id], "no duplicate resolution anywhere in the run")
     }
 
     func test_exitPlanModeAnswer_coversEveryTurnShape() {
@@ -2361,6 +2555,27 @@ private final class DistillACPAdapterEventBox: @unchecked Sendable {
             guard case .event(.requestOpened(let request)) = event else { return nil }
             return request
         }
+    }
+
+    var assistantEvents: [AssistantEvent] {
+        lock.lock(); defer { lock.unlock() }
+        return values.compactMap { event in
+            guard case .event(let assistant) = event else { return nil }
+            return assistant
+        }
+    }
+
+    /// `requestResolved` events delivered before `finished`, in arrival order.
+    var resolvedRequestsBeforeFinish: [(requestId: String, state: AssistantRequestState)] {
+        lock.lock(); defer { lock.unlock() }
+        var resolved: [(requestId: String, state: AssistantRequestState)] = []
+        for value in values {
+            if case .finished = value { break }
+            if case .event(.requestResolved(let requestId, let state)) = value {
+                resolved.append((requestId, state))
+            }
+        }
+        return resolved
     }
 
     func waitForOpenedRequest(timeout: TimeInterval = 5) async throws -> AssistantPendingRequest {

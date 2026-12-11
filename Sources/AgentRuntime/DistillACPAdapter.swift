@@ -355,6 +355,9 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
     private static var sharedDiscoveryCache: [String: (result: DistillACPDiscoveryResult, fetchedAt: Date, scope: String)] = [:]
     private static var discoveryCacheGenerations: [String: UInt64] = [:]
     private var sessions: [AgentThreadID: Session] = [:]
+    // Clients already stopped and unmapped from `sessions`. Quit reaches a
+    // TERM-ignoring tree only through this list; its SIGKILL escalation never runs.
+    private var stoppedClients: [DistillACPClient] = []
     /// Loops seeded before the thread's session exists.
     private var pendingSeedLoops: [AgentThreadID: [DistillLoopState]] = [:]
     private var onLoopsChangedStorage: (@Sendable (AgentThreadID, [DistillLoopState]) -> Void)?
@@ -485,7 +488,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                 runAsUser: discoveryRunAsUser,
                 tagProcess: Self.discoveryProcessOwnershipTaggingEnabled
             )
-            defer { client.stop() }
+            defer { client.stop(); synchronized { retainStoppedClientLocked(client) } }
             let initialized = try await client.initialize()
             // The model-less session only adds its catalog and mode ids. Distill
             // can refuse it (auth_required when no account is routable); that
@@ -1080,12 +1083,12 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         }
         session.isLive = false
         session.promptWritePermit.invalidate()
-        let pending = Array(session.pendingPermissions.values)
+        let pending = session.pendingPermissions
         session.pendingPermissions.removeAll()
+        retainStoppedClientLocked(session.client)
         lock.unlock()
-        for request in pending {
-            request.continuation.resume(throwing: AgentProviderAdapterError.sessionNotFound(threadId))
-        }
+        // Stop does not claim the terminal, so a finisher may claim it before this emit.
+        settleDrainedPermissions(pending, session: session, error: AgentProviderAdapterError.sessionNotFound(threadId))
         // Before the client stops: its exit would otherwise finish the run first.
         session.guestPlan?.finish(.cancelled)
         // Hard teardown must never queue behind the cooperative cancel write.
@@ -1247,7 +1250,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
             binary: binaryNameOverride ?? DistillProvisioner.binaryName,
             cwd: sourceCwd
         )
-        defer { client.stop() }
+        defer { client.stop(); synchronized { retainStoppedClientLocked(client) } }
         _ = try await client.initialize()
         return try await Self.rejectingFork {
             try await client.forkSession(
@@ -1286,7 +1289,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
             binary: binaryNameOverride ?? DistillProvisioner.binaryName,
             cwd: cwd
         )
-        defer { client.stop() }
+        defer { client.stop(); synchronized { retainStoppedClientLocked(client) } }
         _ = try await client.initialize()
         try await client.deleteSession(sessionId: providerChildThreadId, cwd: cwd)
     }
@@ -1305,6 +1308,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         all.forEach {
             $0.isLive = false
             $0.promptWritePermit.invalidate()
+            retainStoppedClientLocked($0.client)
         }
         sessions.removeAll()
         lock.unlock()
@@ -1322,8 +1326,16 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
             $0.promptWritePermit.invalidate()
         }
         sessions.removeAll()
+        let stopped = stoppedClients
+        stoppedClients.removeAll()
         lock.unlock()
-        all.forEach { $0.client.stopImmediatelyForAppTermination() }
+        (all.map { $0.client } + stopped).forEach { $0.stopImmediatelyForAppTermination() }
+    }
+
+    /// Caller holds `lock`. Prunes exited clients so the list stays bounded.
+    private func retainStoppedClientLocked(_ client: DistillACPClient) {
+        stoppedClients.removeAll { !$0.runningProcess.isRunning }
+        stoppedClients.append(client)
     }
 
     public func streamEvents(
@@ -1471,7 +1483,11 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         }
         // Stop before the prompt is accepted ends the open now instead of after
         // initialize/session/new/set_model; the coordinator records the Stop.
-        request.acceptancePermit?.onInvalidate { [weak client] in client?.stop() }
+        request.acceptancePermit?.onInvalidate { [weak self, weak client] in
+            guard let client else { return }
+            self?.lock.withLock { self?.retainStoppedClientLocked(client) }
+            client.stop()
+        }
         // Both fresh and resumed turns validate the guest catalog before any
         // prompt is sent; the resolver verifies the live run's ownership.
         if guestPlan != nil, let resolver {
@@ -1622,6 +1638,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                 if let replaced {
                     replaced.isLive = false
                     replaced.promptWritePermit.invalidate()
+                    retainStoppedClientLocked(replaced.client)
                 }
                 return replaced
             }
@@ -1670,6 +1687,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                 if sessions[request.threadId]?.client === client {
                     sessions.removeValue(forKey: request.threadId)
                 }
+                retainStoppedClientLocked(client)
             }
             guestPlan?.finish(.failed)
             client.stop()
@@ -2785,6 +2803,16 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         ))
     }
 
+    /// Ends drained permission requests as cancelled so their approval rows are not left
+    /// actionable. Caller drains under `lock`; emit bypasses the terminal drop because the
+    /// drain is owned by one caller (the finisher that claimed the terminal, or Stop).
+    private func settleDrainedPermissions(_ pending: [String: PendingPermission], session: Session, error: Error) {
+        for (requestId, request) in pending {
+            emit(.requestResolved(requestId: requestId, state: .cancelled), session: session, afterTerminalClaim: true)
+            request.continuation.resume(throwing: error)
+        }
+    }
+
     private func finishTurn(session: Session, status: AgentRunStatus) {
         lock.lock()
         guard sessions[session.threadId] === session || !session.isLive else {
@@ -2792,6 +2820,10 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
             return
         }
         guard !session.turnTerminalEmitted else { lock.unlock(); return }
+        // Drain and claim in one critical section: a second finisher must not see an
+        // empty drain and claim the terminal before these requests are settled.
+        let pending = session.pendingPermissions
+        session.pendingPermissions.removeAll()
         session.turnTerminalEmitted = true
         session.turnWatchdogSynthesisInProgress = false
         session.inFlight = false
@@ -2815,6 +2847,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
             }
             session.isLive = false
             session.promptWritePermit.invalidate()
+            retainStoppedClientLocked(session.client)
         }
         session.forceKillWorkItem?.cancel()
         session.forceKillWorkItem = nil
@@ -2822,12 +2855,8 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         let callback = session.onEvent
         let final = session.mapper.finalAssistantMessage
         let providerThreadId = session.providerThreadId
-        let pending = Array(session.pendingPermissions.values)
-        session.pendingPermissions.removeAll()
         lock.unlock()
-        for request in pending {
-            request.continuation.resume(throwing: AgentProviderAdapterError.unsupported("Distill ACP turn ended before permission response"))
-        }
+        settleDrainedPermissions(pending, session: session, error: AgentProviderAdapterError.unsupported("Distill ACP turn ended before permission response"))
         // Started before the client stops, so this status (not the docker
         // client's exit) is the run's; teardown runs in the background under
         // the bot's lease, and the callbacks below are not delayed by it.
@@ -2980,12 +3009,13 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
     /// Distill's notice that Auto picked a mode (`{sessionId, mode, choice, reason}`).
     static let executionModeChangedMethod = "x.ai/session/execution_mode/changed"
 
-    private func emit(_ event: AssistantEvent, session: Session) {
+    private func emit(_ event: AssistantEvent, session: Session, afterTerminalClaim: Bool = false) {
         lock.lock()
         // Drop late ACP noise after the turn terminal was published. Post-finish
         // events were re-entering the coordinator with a cleared seq counter and
         // colliding on durable seq 1 (servers_updated vs turnStarted).
-        if session.turnTerminalEmitted {
+        // `afterTerminalClaim` is only for drained approval settles, owned by one caller.
+        if session.turnTerminalEmitted && !afterTerminalClaim {
             lock.unlock()
             return
         }

@@ -9063,6 +9063,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         }
         let originalPrompt = prompt
         let sendThreadId = selectedThreadId
+        let sendProviderInstanceId = providerInstanceId
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !attachments.isEmpty else { return }
         if let interceptor = embedding?.sendInterceptor {
@@ -9143,6 +9144,15 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         if selectedProviderSnapshot == nil {
             await loadProviderSnapshots()
             didLoadProviderSnapshotsThisSend = true
+            if let sendThreadId, selectedThreadId != sendThreadId {
+                abandonSendAfterThreadSwitch(
+                    sendThreadId,
+                    providerInstanceId: sendProviderInstanceId,
+                    text: originalPrompt,
+                    attachments: attachedForSend
+                )
+                return
+            }
         }
         // Canonical first-token triggers for every provider:
         // commands (`$goal`/`/goal`) → `/…`; skills (`/sam-work`/`$sam-work`) → `$…`.
@@ -9167,6 +9177,15 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                !providerSnapshotsAreFresh {
                 await loadProviderSnapshots()
                 didLoadProviderSnapshotsThisSend = true
+                if let sendThreadId, selectedThreadId != sendThreadId {
+                    abandonSendAfterThreadSwitch(
+                        sendThreadId,
+                        providerInstanceId: sendProviderInstanceId,
+                        text: originalPrompt,
+                        attachments: attachedForSend
+                    )
+                    return
+                }
             }
             if !selectedProviderCanRun {
                 statusMessage = providerExecutionUnavailableReason ?? L("The selected provider is unavailable.")
@@ -9557,6 +9576,26 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         }
         ensureBotPeerReconciliation()
         return messageID
+    }
+
+    /// The user selected another thread while a send awaited snapshots: the
+    /// send's text and files go back into the draft of the thread they were
+    /// typed in, ahead of any draft the user wrote there since.
+    private func abandonSendAfterThreadSwitch(
+        _ sendThreadId: AgentThreadID,
+        providerInstanceId: String,
+        text: String,
+        attachments: [AgentAttachment]
+    ) {
+        guard embedding?.ownsComposerDraft != false else { return }
+        let stored = composerDraftsByThread[sendThreadId]?[providerInstanceId]
+            ?? (try? draftRepo?.get(threadId: sendThreadId, providerInstanceId: providerInstanceId))
+        var draft = stored ?? AgentThreadDraft(threadId: sendThreadId, providerInstanceId: providerInstanceId, text: "")
+        draft.text = draft.text.isEmpty ? text : text + "\n\n" + draft.text
+        let carriedKeys = Set(attachments.map { $0.id ?? $0.path })
+        draft.attachments = attachments + draft.attachments.filter { !carriedKeys.contains($0.id ?? $0.path) }
+        cacheComposerDraft(draft)
+        persistComposerDraftToRepository(draft)
     }
 
     /// Puts the draft back only when send never started a turn and the composer

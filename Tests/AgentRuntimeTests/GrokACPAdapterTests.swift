@@ -250,6 +250,29 @@ final class GrokACPAdapterTests: ProviderProcessTestCase {
                        "a stopped provider tree cannot remain reusable")
     }
 
+    func test_stopSessionThenAppTerminationKillsTermIgnoringRootWithinBound() async throws {
+        // WHY: stopSession unmaps the session before client.stop(), so the quit
+        // sweep cannot see it. The stopped client must stay reachable, or a
+        // TERM-ignoring root survives quit (its 2 s SIGKILL escalation never runs).
+        let peer = try FakeGrokACPPeer(mode: .ignoreTerm)
+        defer { peer.remove() }
+        let adapter = GrokACPAdapter(binaryNameOverride: peer.path, cancellationGracePeriod: 5)
+        let request = makeRequest()
+        let handle = try await adapter.startSession(request) { _ in }
+        let process = try XCTUnwrap(handle.process)
+        defer { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
+
+        try adapter.stopSession(threadId: request.threadId)
+        adapter.stopAllForAppTermination()
+
+        let deadline = Date().addingTimeInterval(1)
+        while process.isRunning, Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertFalse(process.isRunning,
+                       "quit after stopSession must SIGKILL a TERM-ignoring Grok root before the 2 s escalation")
+    }
+
     func test_crashBeforePromptResponseIsFailedButKeepsProviderIdentity() async throws {
         let peer = try FakeGrokACPPeer(mode: .crash)
         defer { peer.remove() }
@@ -1400,6 +1423,9 @@ private final class FakeGrokACPPeer {
         /// The first launch holds session/load until the load gate file exists,
         /// then requests permission for the loaded session id. Later launches never hold.
         case heldFirstLoad
+        /// Traps SIGTERM at startup and never resolves session/prompt. Quit must
+        /// still SIGKILL the root after a stopSession that has no escalation left.
+        case ignoreTerm
     }
     static let burstChunkCount = 2_000
     let root: URL
@@ -1437,6 +1463,7 @@ private final class FakeGrokACPPeer {
         mode="MODE"
         current_mode="default"
         session_id="session-fixed"
+        if [ "$mode" = ignoreTerm ]; then trap '' TERM; fi
         printf x >> "COUNT_PATH"
         while IFS= read -r line; do
           if printf '%s' "$line" | grep -q '"method":"initialize"'; then
@@ -1491,7 +1518,7 @@ private final class FakeGrokACPPeer {
                 prompt_id="$id"
                 continue
               fi
-              if [ "$mode" = cancel ] || [ "$mode" = ignoreCancel ]; then prompt_id="$id"; continue; fi
+              if [ "$mode" = cancel ] || [ "$mode" = ignoreCancel ] || [ "$mode" = ignoreTerm ]; then prompt_id="$id"; continue; fi
               if [ "$mode" = auth ]; then
                 printf '{"jsonrpc":"2.0","id":%s,"error":{"code":401,"message":"Unauthorized access_token=fake-secret-value at /Users/example/.grok/config"}}\n' "$id"
                 continue

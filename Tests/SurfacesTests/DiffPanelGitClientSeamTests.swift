@@ -1,6 +1,7 @@
 import XCTest
 @testable import Surfaces
 import AgentRuntime
+import CoreModel
 
 // MARK: - FakeGitClient
 
@@ -24,7 +25,14 @@ final class FakeGitClient: GitClient, @unchecked Sendable {
     private var _diffCallCount = 0
     private var _actionCallCount = 0
     private var _logCallCount = 0
+    private var _prLookupMainThreadFlags: [Bool] = []
+    private var _logLimits: [Int] = []
 
+    /// One entry per `log(in:limit:)` call, in call order.
+    var logLimits: [Int] { lock.lock(); defer { lock.unlock() }; return _logLimits }
+
+    /// One entry per `pullRequestURL` call: true when git ran on the main thread.
+    var prLookupMainThreadFlags: [Bool] { lock.lock(); defer { lock.unlock() }; return _prLookupMainThreadFlags }
     var summaryCallCount: Int { lock.lock(); defer { lock.unlock() }; return _summaryCallCount }
     var diffCallCount: Int   { lock.lock(); defer { lock.unlock() }; return _diffCallCount }
     var actionCallCount: Int { lock.lock(); defer { lock.unlock() }; return _actionCallCount }
@@ -65,7 +73,7 @@ final class FakeGitClient: GitClient, @unchecked Sendable {
     }
     func branches(in cwd: String) -> GitBranches { stubbedBranches }
     func log(in cwd: String, limit: Int) -> [GitCommit] {
-        lock.lock(); _logCallCount += 1; let call = _logCallCount; lock.unlock()
+        lock.lock(); _logCallCount += 1; let call = _logCallCount; _logLimits.append(limit); lock.unlock()
         return logProvider?(call) ?? stubbedLog
     }
     func diff(in cwd: String, path: String?, ignoreWhitespace: Bool) -> String {
@@ -107,7 +115,10 @@ final class FakeGitClient: GitClient, @unchecked Sendable {
         lock.lock(); _actionCallCount += 1; lock.unlock()
         return stubbedActionResult
     }
-    func pullRequestURL(in cwd: String) -> String? { stubbedPRURL }
+    func pullRequestURL(in cwd: String) -> String? {
+        lock.lock(); _prLookupMainThreadFlags.append(Thread.isMainThread); lock.unlock()
+        return stubbedPRURL
+    }
     func humanizeError(_ raw: String) -> String { stubbedHumanizeError }
 }
 
@@ -389,6 +400,113 @@ final class DiffPanelGitClientSeamTests: XCTestCase {
         XCTAssertEqual(outcomes, 1, "The accepted mutation must publish its canonical outcome exactly once")
     }
 
+    /// WHY: "Load 100 more" raises historyLoadLimit; a refresh that re-reads history
+    /// with a fixed limit of 100 shrinks the list back and hides the Load-more footer.
+    func test_reloadAllKeepsLoadedHistoryWindow() {
+        let fake = FakeGitClient(log: Self.commits(200))
+        let vm = DiffPanelViewModel(cwd: "/fake", gitClient: fake)
+        vm.loadMoreHistory()
+        waitUntil("first page of 200 commits") { !vm.isLoading && vm.commits.count == 200 }
+
+        vm.reloadAll()
+        waitUntil("reload settled") { !vm.isLoading }
+
+        XCTAssertEqual(fake.logLimits.last, 200, "Refresh must re-read the loaded window, not the default 100")
+        XCTAssertEqual(vm.commits.count, 200)
+    }
+
+    /// WHY: same shrink on the git-action path; a checkout must not drop the
+    /// commits the user already paged in.
+    func test_gitActionKeepsLoadedHistoryWindow() {
+        let fake = FakeGitClient(log: Self.commits(200))
+        let vm = DiffPanelViewModel(cwd: "/fake", gitClient: fake)
+        vm.loadMoreHistory()
+        waitUntil("first page of 200 commits") { !vm.isLoading && vm.commits.count == 200 }
+
+        vm.switchBranch("feature")
+        waitUntil("action settled") { !vm.isBusy && !vm.isLoading }
+
+        XCTAssertEqual(fake.logLimits.last, 200, "A git action must re-read the loaded window, not the default 100")
+        XCTAssertEqual(vm.commits.count, 200)
+    }
+
+    private static func commits(_ n: Int) -> [GitCommit] {
+        (0..<n).map { GitCommit(hash: "h\($0)", shortHash: "h\($0)", author: "a", date: "d", subject: "s") }
+    }
+
+    /// WHY: a discard, branch switch or new branch sent while another git action
+    /// runs is refused. It must not vanish silently: the selected file stays on
+    /// screen, no git call runs, and the banner says the user should retry.
+    func test_userActionRefusedWhileGitActionRunsKeepsStateAndSaysWhy() {
+        let fake = FakeGitClient(diff: "a-patch")
+        let vm = DiffPanelViewModel(cwd: "/fake", gitClient: fake)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        fake.checkoutProvider = {
+            release.wait()
+            return GitActionResult(ok: true, message: "switched")
+        }
+        vm.switchBranch("next")
+        waitUntil("checkout started") { fake.actionCallCount == 1 }
+        vm.selectFile("a.txt")
+
+        vm.discardFile("a.txt")
+        vm.newBranch("spike")
+        vm.switchBranch("feature")
+
+        XCTAssertEqual(fake.actionCallCount, 1, "refused actions must not reach git")
+        XCTAssertEqual(vm.branches.current, "main", "HEAD must not move for a refused switch")
+        XCTAssertEqual(vm.selectedPath, "a.txt", "a refused discard must keep the file the user selected")
+        XCTAssertEqual(vm.lastError, L("Another Git action is still running. Try again when it finishes."))
+        release.signal()
+        waitUntil("checkout settled") { !vm.isBusy }
+    }
+
+    /// WHY: a refused commit must keep the message, the checked files, the
+    /// amend mode and the open diff, so the user can press Commit again once the
+    /// running action ends. Clearing them here would throw away the work silently.
+    func test_commitRefusedWhileGitActionRunsKeepsCommitStateAndNoGitCall() {
+        let fake = FakeGitClient(
+            summary: GitSummary(isGitRepo: true, branch: "main", dirty: true,
+                                files: [GitFileEntry(path: "a.txt", oldPath: nil, status: .modified,
+                                                     additions: 1, deletions: 0, binary: false)],
+                                totalAdditions: 1, totalDeletions: 0),
+            diff: "a-patch"
+        )
+        let vm = DiffPanelViewModel(cwd: "/fake", gitClient: fake)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        fake.checkoutProvider = {
+            release.wait()
+            return GitActionResult(ok: true, message: "switched")
+        }
+        vm.switchBranch("next")
+        waitUntil("checkout started") { fake.actionCallCount == 1 }
+        vm.commitMessage = "Ship it"
+        vm.selectFile("a.txt")
+        vm.selectedFiles = ["a.txt"]
+        vm.amendLastCommit = true
+
+        vm.commitSelected()
+        vm.commit()
+
+        XCTAssertEqual(fake.actionCallCount, 1, "refused commits must not reach git")
+        XCTAssertEqual(vm.commitMessage, "Ship it", "a refused commit must keep the typed message")
+        XCTAssertEqual(vm.selectedFiles, ["a.txt"], "a refused commit must keep the checked files")
+        XCTAssertTrue(vm.amendLastCommit, "a refused amend must keep amend mode for the retry")
+        XCTAssertEqual(vm.selectedPath, "a.txt", "a refused commit must keep the open diff")
+        XCTAssertEqual(vm.lastError, L("Another Git action is still running. Try again when it finishes."))
+
+        vm.amendLastCommit = false
+        vm.commitSelected()
+
+        XCTAssertEqual(fake.actionCallCount, 1, "refused selected-file commits must not reach git")
+        XCTAssertEqual(vm.selectedFiles, ["a.txt"], "a refused selected-file commit must keep the checked files")
+        XCTAssertEqual(vm.selectedPath, "a.txt", "a refused selected-file commit must keep the open diff")
+        release.signal()
+        waitUntil("checkout settled") { !vm.isBusy }
+    }
+
     func test_oldReloadCannotReplaceBranchesAfterNewerActionReadback() {
         let fake = FakeGitClient()
         let vm = DiffPanelViewModel(cwd: "/fake", gitClient: fake)
@@ -433,6 +551,22 @@ final class DiffPanelGitClientSeamTests: XCTestCase {
         XCTAssertTrue(vm.isLoading, "The old reload must finish only its own loading token, not the newer history page")
         secondRelease.signal()
         waitUntil("all read owners settled") { !vm.isLoading }
+    }
+
+    // MARK: - pull request lookup off main
+
+    /// WHY: the PR URL lookup runs several blocking git processes. On main, a
+    /// slow repo freezes the UI for each click on Pull Request, so the lookup
+    /// must run off the main thread and only the open/banner step returns to it.
+    func test_openPullRequest_runsGitLookupOffMainThread() {
+        let fake = FakeGitClient(prURL: nil)
+        let vm = DiffPanelViewModel(cwd: "/fake", gitClient: fake)
+
+        vm.openPullRequest()
+        waitUntil("the PR lookup finishes and reports the missing URL") { vm.lastError != nil }
+
+        XCTAssertEqual(fake.prLookupMainThreadFlags, [false],
+            "pullRequestURL must run off the main thread so git latency never blocks the UI")
     }
 
     // MARK: - production default unchanged

@@ -6599,7 +6599,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             modelId: t.model,
             customModelId: persistedCustomModel,
             reasoningEffort: t.reasoningEffort,
-            serviceTier: t.serviceTier
+            serviceTier: t.serviceTier,
+            distillMainEffortSelection: t.modelSelection.distillMainEffortSelection,
+            distillReasoningEffortSelection: t.modelSelection.distillReasoningEffortSelection,
+            distillExecutionMode: t.modelSelection.distillExecutionMode
         )
         // Picker/permission/run-as-user only. A leftover full-row `upsert`
         // hitchs every send and rewrites routing JSON even when nothing
@@ -10465,13 +10468,15 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             let surfaceID = terminal.descriptor.id
             try? self.context?.apply(.markUnread(workspace, surfaceID, true))
             self.windowController?.refreshFromState()
-            _ = try? self.notificationCreate(
-                workspaceId: workspace,
-                surfaceId: surfaceID,
-                title: title,
-                body: body,
-                category: "terminal"
-            )
+            Task {
+                _ = try? await self.notificationCreate(
+                    workspaceId: workspace,
+                    surfaceId: surfaceID,
+                    title: title,
+                    body: body,
+                    category: "terminal"
+                )
+            }
         }
         terminal.onBusyStateChanged = { [weak self, weak terminal] busy in
             guard let self, let terminal else { return }
@@ -11711,8 +11716,14 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         }
     }
 
-    static func titioNoticeRecipientProof(host: String, boot: UInt64, notification: String, device: String) -> String {
+    nonisolated static func titioNoticeRecipientProof(host: String, boot: UInt64, notification: String, device: String) -> String {
         SnapshotChunkCodec.sha256Hex(Data("\(host)\0\(boot)\0\(notification)\0\(device)".utf8))
+    }
+
+    struct NotificationIntake: Sendable {
+        let settings: AppSettings
+        let postsSystemNotification: Bool
+        let audienceProofs: [String]
     }
 
     public func notificationCreate(
@@ -11721,9 +11732,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         title: String,
         body: String?,
         category: String?
-    ) throws -> String {
+    ) async throws -> String {
         guard let ctx = context else { throw LayoutError.workspaceNotFound }
-        let repo = NotificationRepository(db: ctx.db)
         let n = AppNotification(
             workspaceId: workspaceId,
             surfaceId: surfaceId,
@@ -11731,7 +11741,19 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             body: body,
             category: category
         )
-        try repo.insert(n)
+        // The insert commits with synchronous=FULL and fullfsync, so it stays off the MainActor
+        // (a main-thread commit blocked the app for 1.2 s on 2026-12-10T08:37:38Z).
+        let db = ctx.db
+        let titioCenter = ctx.titioNoticeCenter
+        let bridge = ctx.privateNotificationBridge
+        let host = ctx.liveActivityHostIdentity
+        let intake = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<NotificationIntake, Error>) in
+            ctx.backgroundWriterQueue.async {
+                continuation.resume(with: Result {
+                    try Self.persistNotification(n, db: db, titioCenter: titioCenter, bridge: bridge, host: host)
+                })
+            }
+        }
         // bump workspace unread + flash
         if let wid = workspaceId, var ws = ctx.state.workspaces[wid] {
             ws.notificationsUnread += 1
@@ -11739,16 +11761,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             windowController?.refreshFromState()
         }
         // Mirror into macOS notification center, or as a Titio notice (§5 "External").
-        let accepted: TitioNoticeRecord?
-        if ctx.titioNoticeCenter.isEnabled(SettingsStore(db: ctx.db).load()) {
-            accepted = ctx.titioNoticeCenter.ingest(TitioNoticeFact(
-                key: TitioNoticeIDs.externalNotification(id: n.id),
-                kind: .external,
-                source: TitioNoticeSource(workspaceId: workspaceId?.value.uuidString, notificationId: n.id),
-                facts: TitioNoticeFacts(title: title, body: body)
-            ))
-        } else {
-            accepted = nil
+        if intake.postsSystemNotification {
             var routeInfo: [String: String] = [
                 "notificationId": n.id,
                 "activityItemId": "notification:\(n.id)",
@@ -11767,7 +11780,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                     userInfo: routeInfo,
                     soundEnabled: true
                 ),
-                settings: SettingsStore(db: ctx.db).load()
+                settings: intake.settings
             )
         }
         var eventPayload: [String: JSONValue] = [
@@ -11775,21 +11788,45 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             "notificationId": .string(n.id),
             "activityItemId": .string("notification:\(n.id)"),
             "activityDestination": .string("true"),
-            "soundEnabled": .bool(SettingsStore(db: ctx.db).load().notificationSoundEnabled)
+            "soundEnabled": .bool(intake.settings.notificationSoundEnabled)
         ]
         // Durable intake owns retries, not presentation. Old phones must keep their local fallback.
-        if accepted?.kind == .external, accepted?.state == .pending, accepted?.source.notificationId == n.id {
-            let host = ctx.liveActivityHostIdentity
-            let proofs = ctx.privateNotificationBridge.alertPushTargetDeviceIDs.map {
-                Self.titioNoticeRecipientProof(host: host.serverId, boot: host.bootEpoch, notification: n.id, device: $0)
-            }.sorted()
-            if !proofs.isEmpty { eventPayload["titio_notice_audience_v1"] = .array(proofs.map(JSONValue.string)) }
+        if !intake.audienceProofs.isEmpty {
+            eventPayload["titio_notice_audience_v1"] = .array(intake.audienceProofs.map(JSONValue.string))
         }
         if let workspaceId { eventPayload["workspace_id"] = .string(workspaceId.value.uuidString) }
         if let surfaceId { eventPayload["surface_id"] = .string(surfaceId.value.uuidString) }
         if let category { eventPayload["category"] = .string(category) }
         EventBus.shared.publish(kind: .notificationCreated, payload: .object(eventPayload))
         return n.id
+    }
+
+    /// SQLite side of `notificationCreate`. Runs on `backgroundWriterQueue`, never the MainActor.
+    nonisolated static func persistNotification(
+        _ n: AppNotification,
+        db: SQLiteDB,
+        titioCenter: TitioNoticeCenter,
+        bridge: PrivateNotificationBridge,
+        host: LiveActivityHostIdentity
+    ) throws -> NotificationIntake {
+        try NotificationRepository(db: db).insert(n)
+        let settings = SettingsStore(db: db).load()
+        guard titioCenter.isEnabled(settings) else {
+            return NotificationIntake(settings: settings, postsSystemNotification: true, audienceProofs: [])
+        }
+        let accepted = titioCenter.ingest(TitioNoticeFact(
+            key: TitioNoticeIDs.externalNotification(id: n.id),
+            kind: .external,
+            source: TitioNoticeSource(workspaceId: n.workspaceId?.value.uuidString, notificationId: n.id),
+            facts: TitioNoticeFacts(title: n.title, body: n.body)
+        ))
+        var proofs: [String] = []
+        if accepted?.kind == .external, accepted?.state == .pending, accepted?.source.notificationId == n.id {
+            proofs = bridge.alertPushTargetDeviceIDs.map {
+                titioNoticeRecipientProof(host: host.serverId, boot: host.bootEpoch, notification: n.id, device: $0)
+            }.sorted()
+        }
+        return NotificationIntake(settings: settings, postsSystemNotification: false, audienceProofs: proofs)
     }
 
     public func notificationList(workspaceId: WorkspaceID?, unreadOnly: Bool) async throws -> [[String: JSONValue]] {

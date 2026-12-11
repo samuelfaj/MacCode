@@ -21,12 +21,16 @@ final class AgentAppSendCatalogProbeTests: XCTestCase {
         super.tearDown()
     }
 
+    private var draftRepoForTest: AgentThreadDraftRepository?
+
     private func makeVM() throws -> AgentAppViewModel {
         let tmp = NSTemporaryDirectory() + "rc2-send-catalog-" + UUID().uuidString
         let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: tmp).run()
         let threadRepo = AgentThreadRepository(db: db)
         let messageRepo = AgentMessageRepository(db: db)
         let runRepo = AgentRunRepository(db: db)
+        let draftRepo = AgentThreadDraftRepository(db: db)
+        draftRepoForTest = draftRepo
         let coord = AgentRunCoordinator(
             runRepo: runRepo,
             messageRepo: messageRepo,
@@ -43,7 +47,7 @@ final class AgentAppSendCatalogProbeTests: XCTestCase {
             coordinator: coord,
             threadRepo: threadRepo,
             messageRepo: messageRepo,
-            draftRepo: AgentThreadDraftRepository(db: db),
+            draftRepo: draftRepo,
             attachmentStore: AgentAttachmentStore(
                 root: URL(fileURLWithPath: tmp).appendingPathComponent("agent-attachments")
             ),
@@ -141,6 +145,103 @@ final class AgentAppSendCatalogProbeTests: XCTestCase {
             loads,
             1,
             "a fresh runnable catalog must not re-trigger the snapshot loader on send"
+        )
+    }
+
+    // MARK: - send() thread switch while snapshots load
+
+    /// A and B get distinct codex instances: drafts are keyed by provider instance,
+    /// so a send that re-reads the live instance after the switch would miss A's draft.
+    private func setUpTwoThreadsWithDraftInB(_ vm: AgentAppViewModel) throws -> (threadA: AgentThreadID, threadB: AgentThreadID, snapshots: [AgentProviderSnapshot]) {
+        let snapshotA = AgentProviderSnapshotFactory.snapshot(
+            provider: .codex,
+            models: [AgentModelDescriptor(id: "gpt-5.5", label: "GPT-5.5", provider: .codex)],
+            binaryPath: "/usr/bin/true",
+            authenticated: true,
+            id: "codex-a",
+            modelDiscoverySource: .live
+        )
+        let snapshotB = AgentProviderSnapshotFactory.snapshot(
+            provider: .codex,
+            models: [AgentModelDescriptor(id: "gpt-5.5", label: "GPT-5.5", provider: .codex)],
+            binaryPath: "/usr/bin/true",
+            authenticated: true,
+            id: "codex-b",
+            modelDiscoverySource: .live
+        )
+        vm.provider = .codex
+        vm.providerSnapshots = [snapshotA, snapshotB]
+        vm.providerInstanceId = snapshotA.id
+        vm.createThread(title: "A")
+        let threadA = try XCTUnwrap(vm.selectedThreadId)
+        vm.providerInstanceId = snapshotB.id
+        vm.createThread(title: "B")
+        let threadB = try XCTUnwrap(vm.selectedThreadId)
+        vm.prompt = "draft B"
+        vm.persistComposerDraft(for: threadB)
+        vm.selectThread(threadA)
+        vm.providerSnapshots = []
+        return (threadA, threadB, [snapshotA, snapshotB])
+    }
+
+    func test_send_isDroppedWhenUserSelectsOtherThreadWhileSnapshotsLoad() async throws {
+        // WHY: a prompt typed in one conversation must never run in another.
+        // send() awaits the snapshot load before it binds a thread; selecting
+        // thread B during that await must neither start A's turn in B nor
+        // clear B's composer or durable draft. A's text must come back in A.
+        let vm = try makeVM()
+        let (threadA, threadB, snapshots) = try setUpTwoThreadsWithDraftInB(vm)
+        vm.prompt = "hello A"
+        var pendingLoad: CheckedContinuation<[AgentProviderSnapshot], Error>?
+        vm.providerSnapshotLoader = {
+            try await withCheckedThrowingContinuation { pendingLoad = $0 }
+        }
+        let sending = Task { await vm.send() }
+        while pendingLoad == nil { await Task.yield() }
+        vm.selectThread(threadB)
+        pendingLoad?.resume(returning: snapshots)
+        await sending.value
+
+        XCTAssertEqual(vm.selectedThreadId, threadB)
+        XCTAssertEqual(vm.prompt, "draft B", "B's composer must not be cleared by A's send")
+        XCTAssertTrue(vm.queuedMessages.isEmpty, "A's prompt must not be queued into B")
+        XCTAssertEqual(
+            try draftRepoForTest?.get(threadId: threadB, providerInstanceId: snapshots[1].id)?.text,
+            "draft B",
+            "B's durable draft must not be deleted by A's send"
+        )
+        await vm.waitForMessageHistoryLoad()
+        XCTAssertFalse(
+            vm.messages.contains { $0.content.contains("hello A") },
+            "A's prompt must not start a turn in B"
+        )
+
+        vm.selectThread(threadA)
+        XCTAssertEqual(vm.prompt, "hello A", "A's text must come back in A's draft")
+    }
+
+    func test_send_keepsNewerDraftTypedInThreadAWhileSnapshotsLoad() async throws {
+        // WHY: text the user types in A while the send awaits snapshots is newer
+        // than the send's text. Abandoning the send must keep both, not overwrite.
+        let vm = try makeVM()
+        let (threadA, threadB, snapshots) = try setUpTwoThreadsWithDraftInB(vm)
+        vm.prompt = "hello A"
+        var pendingLoad: CheckedContinuation<[AgentProviderSnapshot], Error>?
+        vm.providerSnapshotLoader = {
+            try await withCheckedThrowingContinuation { pendingLoad = $0 }
+        }
+        let sending = Task { await vm.send() }
+        while pendingLoad == nil { await Task.yield() }
+        vm.prompt = "newer A"
+        vm.selectThread(threadB)
+        pendingLoad?.resume(returning: snapshots)
+        await sending.value
+
+        vm.selectThread(threadA)
+        XCTAssertEqual(
+            vm.prompt,
+            "hello A\n\nnewer A",
+            "the send's text and the newer draft typed in A must both survive"
         )
     }
 
