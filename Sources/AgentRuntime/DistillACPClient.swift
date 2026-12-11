@@ -1743,15 +1743,19 @@ public final class DistillACPClient: @unchecked Sendable {
         let shouldStop = !stopped
         stopped = true
         lock.unlock()
-        guard shouldStop else { return }
-        stdoutPipe.fileHandleForReading.readabilityHandler = nil
-        stderrPipe.fileHandleForReading.readabilityHandler = nil
+        // WHY: a prior stop() may have sent SIGTERM and scheduled a SIGKILL that
+        // never runs once the app exits. Kill the tree even when already stopped.
+        if shouldStop {
+            stdoutPipe.fileHandleForReading.readabilityHandler = nil
+            stderrPipe.fileHandleForReading.readabilityHandler = nil
+        }
         if process.isRunning {
             ProcessTerminator.terminateTreeImmediately(
                 process,
                 foreignUserUID: foreignUserUID
             )
         }
+        guard shouldStop else { return }
         releaseStagedPromptDirectories(lock.withLock { Array(stagedPromptDirectories) })
         guest?.killGuestDetached()
     }

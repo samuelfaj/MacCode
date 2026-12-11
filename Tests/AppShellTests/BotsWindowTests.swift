@@ -7401,6 +7401,22 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertEqual(settledOK, true)
     }
 
+    func test_studioFilesTabHideStopsHomeWatcherAndShowRearmsIt() throws {
+        // WHY: the Bots view model outlives the Studio Files tab. Without a hide hook the
+        // FSEvents stream and git polling kept running on the bot home after the tab closed.
+        let (_, vm, bot, _) = try makeDockerStudio()
+        vm.setStudioFilesLocation(.botFiles, for: bot)
+        let model = try XCTUnwrap(vm.homeFilesModel)
+        defer { model.close() }
+        XCTAssertNotNil(model.fileWatcher, "the open bot home tab watches its folder")
+
+        vm.studioFilesDidHide()
+        XCTAssertNil(model.fileWatcher, "a hidden bot home tab must not keep the FSEvents stream")
+
+        vm.studioFilesDidShow(for: bot)
+        XCTAssertNotNil(model.fileWatcher, "showing the bot home tab again re-arms the watcher")
+    }
+
     func test_openHomeFileRevealsOwnedSkillInStudioFiles() throws {
         // WHY: Skills Open used to write homeDraft only. Studio Files now
         // hosts FilesSurfaceRoot, so that path left the preview on

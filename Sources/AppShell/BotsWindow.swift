@@ -7864,6 +7864,17 @@ public final class BotsViewModel: ObservableObject {
         model.loadInitialState()
     }
 
+    /// The Studio Files tab left the screen: release its FSEvents stream and git polling.
+    /// The view model outlives the tab, so nothing else stops them until the bot root changes.
+    public func studioFilesDidHide() {
+        homeFilesModel?.didBecomeHidden()
+    }
+
+    public func studioFilesDidShow(for bot: BotDefinition) {
+        attachHomeFilesSurface(for: bot)
+        homeFilesModel?.didBecomeVisible()
+    }
+
     public func setStudioFilesLocation(
         _ location: BotStudioFilesLocation,
         for bot: BotDefinition
@@ -16317,9 +16328,10 @@ public struct BotsRootView: View {
         .accessibilityIdentifier("bots.studio.files")
         .onAppear {
             if let bot = vm.selectedBot {
-                vm.attachHomeFilesSurface(for: bot)
+                vm.studioFilesDidShow(for: bot)
             }
         }
+        .onDisappear { vm.studioFilesDidHide() }
         .onChange(of: vm.selectedBotID) { _ in
             if let bot = vm.selectedBot {
                 vm.attachHomeFilesSurface(for: bot)

@@ -1,6 +1,7 @@
 import XCTest
 @testable import Surfaces
 import AgentRuntime
+import CoreModel
 
 // MARK: - FakeGitClient
 
@@ -393,6 +394,79 @@ final class DiffPanelGitClientSeamTests: XCTestCase {
         release.signal()
         waitUntil("checkout settled") { !vm.isBusy }
         XCTAssertEqual(outcomes, 1, "The accepted mutation must publish its canonical outcome exactly once")
+    }
+
+    /// WHY: a discard, branch switch or new branch sent while another git action
+    /// runs is refused. It must not vanish silently: the selected file stays on
+    /// screen, no git call runs, and the banner says the user should retry.
+    func test_userActionRefusedWhileGitActionRunsKeepsStateAndSaysWhy() {
+        let fake = FakeGitClient(diff: "a-patch")
+        let vm = DiffPanelViewModel(cwd: "/fake", gitClient: fake)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        fake.checkoutProvider = {
+            release.wait()
+            return GitActionResult(ok: true, message: "switched")
+        }
+        vm.switchBranch("next")
+        waitUntil("checkout started") { fake.actionCallCount == 1 }
+        vm.selectFile("a.txt")
+
+        vm.discardFile("a.txt")
+        vm.newBranch("spike")
+        vm.switchBranch("feature")
+
+        XCTAssertEqual(fake.actionCallCount, 1, "refused actions must not reach git")
+        XCTAssertEqual(vm.branches.current, "main", "HEAD must not move for a refused switch")
+        XCTAssertEqual(vm.selectedPath, "a.txt", "a refused discard must keep the file the user selected")
+        XCTAssertEqual(vm.lastError, L("Another Git action is still running. Try again when it finishes."))
+        release.signal()
+        waitUntil("checkout settled") { !vm.isBusy }
+    }
+
+    /// WHY: a refused commit must keep the message, the checked files, the
+    /// amend mode and the open diff, so the user can press Commit again once the
+    /// running action ends. Clearing them here would throw away the work silently.
+    func test_commitRefusedWhileGitActionRunsKeepsCommitStateAndNoGitCall() {
+        let fake = FakeGitClient(
+            summary: GitSummary(isGitRepo: true, branch: "main", dirty: true,
+                                files: [GitFileEntry(path: "a.txt", oldPath: nil, status: .modified,
+                                                     additions: 1, deletions: 0, binary: false)],
+                                totalAdditions: 1, totalDeletions: 0),
+            diff: "a-patch"
+        )
+        let vm = DiffPanelViewModel(cwd: "/fake", gitClient: fake)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        fake.checkoutProvider = {
+            release.wait()
+            return GitActionResult(ok: true, message: "switched")
+        }
+        vm.switchBranch("next")
+        waitUntil("checkout started") { fake.actionCallCount == 1 }
+        vm.commitMessage = "Ship it"
+        vm.selectFile("a.txt")
+        vm.selectedFiles = ["a.txt"]
+        vm.amendLastCommit = true
+
+        vm.commitSelected()
+        vm.commit()
+
+        XCTAssertEqual(fake.actionCallCount, 1, "refused commits must not reach git")
+        XCTAssertEqual(vm.commitMessage, "Ship it", "a refused commit must keep the typed message")
+        XCTAssertEqual(vm.selectedFiles, ["a.txt"], "a refused commit must keep the checked files")
+        XCTAssertTrue(vm.amendLastCommit, "a refused amend must keep amend mode for the retry")
+        XCTAssertEqual(vm.selectedPath, "a.txt", "a refused commit must keep the open diff")
+        XCTAssertEqual(vm.lastError, L("Another Git action is still running. Try again when it finishes."))
+
+        vm.amendLastCommit = false
+        vm.commitSelected()
+
+        XCTAssertEqual(fake.actionCallCount, 1, "refused selected-file commits must not reach git")
+        XCTAssertEqual(vm.selectedFiles, ["a.txt"], "a refused selected-file commit must keep the checked files")
+        XCTAssertEqual(vm.selectedPath, "a.txt", "a refused selected-file commit must keep the open diff")
+        release.signal()
+        waitUntil("checkout settled") { !vm.isBusy }
     }
 
     func test_oldReloadCannotReplaceBranchesAfterNewerActionReadback() {
