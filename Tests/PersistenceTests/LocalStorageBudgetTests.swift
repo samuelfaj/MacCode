@@ -310,6 +310,170 @@ final class LocalStorageBudgetTests: XCTestCase {
                       "GC must resolve a durable opaque reference through host metadata before deleting its shared blob")
     }
 
+    func test_expiredBlobGCReclaimsComposerPathHardlinkAndItsBytes() throws {
+        // A composer-path hardlink shares the blob inode. Unlinking only the
+        // blob leaves the link pinning the full bytes outside GC accounting.
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(atPath: fixture.directory) }
+        let attachmentRoot = URL(fileURLWithPath: fixture.directory)
+            .appendingPathComponent("agent-attachments", isDirectory: true)
+        let source = URL(fileURLWithPath: fixture.directory).appendingPathComponent("composer.txt")
+        let contents = Data("composer hardlink owned bytes".utf8)
+        try contents.write(to: source)
+        let store = AgentAttachmentStore(root: attachmentRoot)
+        let staged = try store.stage(path: source.path)
+        let link = URL(fileURLWithPath: try store.composerInsertionPath(for: staged))
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 1)],
+            ofItemAtPath: staged.path
+        )
+        let manager = LocalStorageBudgetManager(db: fixture.db, attachmentRoot: attachmentRoot)
+        XCTAssertEqual(try classUsage(.attachmentBlobs, in: manager.snapshot()).payloadBytes,
+                       Int64(contents.count),
+                       "a composer-path link shares the blob inode and must be counted once")
+
+        let result = try manager.cleanupExpired(now: Date(timeIntervalSince1970: 4_000_000), compact: false)
+
+        XCTAssertEqual(result.removedRows[.attachmentBlobs], 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: link.path),
+                       "GC must remove the composer-path hardlink with its blob or the bytes stay on disk")
+        XCTAssertEqual(try classUsage(.attachmentBlobs, in: result.snapshot).payloadBytes, 0,
+                       "budget usage must reach zero once the shared bytes are reclaimed")
+    }
+
+    func test_expiredBlobGCKeepsComposerPathLinkWhileDraftOwnsBlob() throws {
+        // A pending draft is a durable owner. Its composer path must keep
+        // resolving until the draft drops the attachment.
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(atPath: fixture.directory) }
+        let attachmentRoot = URL(fileURLWithPath: fixture.directory)
+            .appendingPathComponent("agent-attachments", isDirectory: true)
+        let source = URL(fileURLWithPath: fixture.directory).appendingPathComponent("draft.txt")
+        try Data("draft owned bytes".utf8).write(to: source)
+        let store = AgentAttachmentStore(root: attachmentRoot)
+        let staged = try store.stage(path: source.path)
+        let link = try store.composerInsertionPath(for: staged)
+        try AgentThreadDraftRepository(db: fixture.db).upsert(AgentThreadDraft(
+            threadId: fixture.thread.id,
+            providerInstanceId: "codex-default",
+            text: "draft attachment",
+            attachments: [staged]
+        ))
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 1)],
+            ofItemAtPath: staged.path
+        )
+
+        let result = try LocalStorageBudgetManager(
+            db: fixture.db,
+            attachmentRoot: attachmentRoot
+        ).cleanupExpired(now: Date(timeIntervalSince1970: 4_000_000), compact: false)
+
+        XCTAssertEqual(result.removedRows[.attachmentBlobs], 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: link),
+                      "GC must not remove a composer path whose blob a pending draft still owns")
+    }
+
+    func test_identicalBytesStagedTwiceAreFullyReclaimedWithTheirBlob() throws {
+        // Each stage gives its own composer name on the same inode. A single
+        // link-count check misses the second name, so its bytes never reach GC.
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(atPath: fixture.directory) }
+        let attachmentRoot = URL(fileURLWithPath: fixture.directory)
+            .appendingPathComponent("agent-attachments", isDirectory: true)
+        let source = URL(fileURLWithPath: fixture.directory).appendingPathComponent("twice.txt")
+        let contents = Data("identical composer bytes".utf8)
+        try contents.write(to: source)
+        let store = AgentAttachmentStore(root: attachmentRoot)
+        let first = try store.stage(path: source.path)
+        let second = try store.stage(path: source.path)
+        let links = [
+            URL(fileURLWithPath: try store.composerInsertionPath(for: first)),
+            URL(fileURLWithPath: try store.composerInsertionPath(for: second))
+        ]
+        XCTAssertEqual(Set(links.map(\.path)).count, 2, "each stage must create its own composer name")
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 1)],
+            ofItemAtPath: first.path
+        )
+        let manager = LocalStorageBudgetManager(db: fixture.db, attachmentRoot: attachmentRoot)
+        XCTAssertEqual(try classUsage(.attachmentBlobs, in: manager.snapshot()).payloadBytes,
+                       Int64(contents.count),
+                       "two composer names on one inode must be counted once")
+
+        let result = try manager.cleanupExpired(now: Date(timeIntervalSince1970: 4_000_000), compact: false)
+
+        XCTAssertEqual(result.removedRows[.attachmentBlobs], 1)
+        for link in links {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: link.path),
+                           "GC must remove every composer name of a reclaimed blob, not only one")
+        }
+        XCTAssertEqual(try classUsage(.attachmentBlobs, in: result.snapshot).payloadBytes, 0,
+                       "budget usage must reach zero once every name of the shared inode is gone")
+    }
+
+    func test_composerPathTraversalNeverFollowsSymlinkedDirectoryOutsideRoot() throws {
+        // GC walks composer-paths to find links. A symlinked directory there
+        // points outside the attachment root, so its old files must survive.
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(atPath: fixture.directory) }
+        let attachmentRoot = URL(fileURLWithPath: fixture.directory)
+            .appendingPathComponent("agent-attachments", isDirectory: true)
+        let composerRoot = attachmentRoot.appendingPathComponent("composer-paths", isDirectory: true)
+        try FileManager.default.createDirectory(at: composerRoot, withIntermediateDirectories: true)
+        let external = URL(fileURLWithPath: fixture.directory).appendingPathComponent("external", isDirectory: true)
+        try FileManager.default.createDirectory(at: external, withIntermediateDirectories: true)
+        let outside = external.appendingPathComponent("outside.txt")
+        try Data("outside the attachment root".utf8).write(to: outside)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 1)],
+            ofItemAtPath: outside.path
+        )
+        try FileManager.default.createSymbolicLink(
+            at: composerRoot.appendingPathComponent("escape", isDirectory: true),
+            withDestinationURL: external
+        )
+
+        _ = try LocalStorageBudgetManager(
+            db: fixture.db,
+            attachmentRoot: attachmentRoot
+        ).cleanupExpired(now: Date(timeIntervalSince1970: 4_000_000), compact: false)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outside.path),
+                      "GC must never unlink files reached through a symlink outside the attachment root")
+    }
+
+    func test_composerPathsRootSymlinkNeverLeadsGCOutsideRoot() throws {
+        // composer-paths itself is a symlink to an external tree. Enumerating it
+        // would reach the external directory's old files.
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(atPath: fixture.directory) }
+        let attachmentRoot = URL(fileURLWithPath: fixture.directory)
+            .appendingPathComponent("agent-attachments", isDirectory: true)
+        try FileManager.default.createDirectory(at: attachmentRoot, withIntermediateDirectories: true)
+        let external = URL(fileURLWithPath: fixture.directory).appendingPathComponent("external-root", isDirectory: true)
+        let externalChild = external.appendingPathComponent("old-id", isDirectory: true)
+        try FileManager.default.createDirectory(at: externalChild, withIntermediateDirectories: true)
+        let outside = externalChild.appendingPathComponent("outside.txt")
+        try Data("outside the attachment root".utf8).write(to: outside)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 1)],
+            ofItemAtPath: outside.path
+        )
+        try FileManager.default.createSymbolicLink(
+            at: attachmentRoot.appendingPathComponent("composer-paths", isDirectory: true),
+            withDestinationURL: external
+        )
+
+        _ = try LocalStorageBudgetManager(
+            db: fixture.db,
+            attachmentRoot: attachmentRoot
+        ).cleanupExpired(now: Date(timeIntervalSince1970: 4_000_000), compact: false)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outside.path),
+                      "GC must never unlink files reached through a symlinked composer-paths root")
+    }
+
     func test_attachmentStageRefreshLeaseWinsCleanupReferenceScanRace() throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(atPath: fixture.directory) }

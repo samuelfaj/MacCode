@@ -510,6 +510,18 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
                 bytes += Int64(values.fileSize ?? 0)
                 rows += 1
             }
+            // Composer-path names on a live blob inode are already counted above;
+            // any other inode is counted once, however many names it has.
+            let liveIdentities = Set(try attachmentFiles(in: attachmentRoot).compactMap { fileIdentity($0) })
+            var countedIdentities = Set<FileIdentity>()
+            for url in try composerPathLinks(in: attachmentRoot) {
+                guard let identity = fileIdentity(url),
+                      !liveIdentities.contains(identity),
+                      countedIdentities.insert(identity).inserted else { continue }
+                let values = try url.resourceValues(forKeys: [.fileSizeKey])
+                bytes += Int64(values.fileSize ?? 0)
+                rows += 1
+            }
             return (bytes, rows)
         }
     }
@@ -735,7 +747,7 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
         guard let attachmentRoot,
               fileManager.fileExists(atPath: attachmentRoot.path) else { return false }
         return try AgentAttachmentStorageSynchronization.withLock(root: attachmentRoot) {
-            try attachmentFiles(in: attachmentRoot).contains { url in
+            try (attachmentFiles(in: attachmentRoot) + composerPathLinks(in: attachmentRoot)).contains { url in
                 let values = try url.resourceValues(forKeys: [.contentModificationDateKey])
                 return values.contentModificationDate.map { $0 < cutoffDate } ?? false
             }
@@ -771,6 +783,21 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
                 }
                 removed += 1
             }
+            // Composer-path names share the blob inode. Once no live blob has that
+            // inode, every expired unreferenced name is the only holder of the bytes.
+            let liveIdentities = Set(try attachmentFiles(in: attachmentRoot).compactMap { fileIdentity($0) })
+            for url in try composerPathLinks(in: attachmentRoot) {
+                guard let identity = fileIdentity(url),
+                      !liveIdentities.contains(identity) else { continue }
+                let values = try url.resourceValues(forKeys: [.contentModificationDateKey])
+                guard let modifiedAt = values.contentModificationDate,
+                      modifiedAt < cutoffDate else { continue }
+                let directoryName = url.deletingLastPathComponent().lastPathComponent.lowercased()
+                guard !references.paths.contains(url.standardizedFileURL.path),
+                      !protectedDigests.contains(directoryName),
+                      !references.referenceIDs.contains(directoryName) else { continue }
+                try fileManager.removeItem(at: url)
+            }
             return removed
         }
     }
@@ -786,6 +813,39 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
             }
             return values.isRegularFile == true && values.isSymbolicLink != true
         }
+    }
+
+    private struct FileIdentity: Hashable {
+        let device: dev_t
+        let inode: ino_t
+    }
+
+    /// Uses lstat so a symlink is never identified as its target.
+    private func fileIdentity(_ url: URL) -> FileIdentity? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return nil }
+        return FileIdentity(device: info.st_dev, inode: info.st_ino)
+    }
+
+    /// True only for a real directory; symlinks are never followed.
+    private func isRealDirectory(_ url: URL) -> Bool {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return false }
+        return (info.st_mode & S_IFMT) == S_IFDIR
+    }
+
+    private func composerPathLinks(in root: URL) throws -> [URL] {
+        let linkRoot = root.appendingPathComponent("composer-paths", isDirectory: true)
+        guard isRealDirectory(linkRoot) else { return [] }
+        var links: [URL] = []
+        for directory in try fileManager.contentsOfDirectory(
+            at: linkRoot,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) where isRealDirectory(directory) {
+            links += try attachmentFiles(in: directory)
+        }
+        return links
     }
 
     private func managedAttachmentPath(_ rawPath: String) -> String? {
