@@ -53,7 +53,7 @@ final class PetActivityCountsTests: XCTestCase {
         let router = AppCommandRouter(context: context)
         context.router = router
         let workspace = try router.createWorkspace(name: "Pet", cwd: NSTemporaryDirectory())
-        let id = try router.notificationCreate(
+        let id = try await router.notificationCreate(
             workspaceId: workspace.id,
             title: "Agent input requested",
             body: "Review the active Agent thread",
@@ -81,7 +81,7 @@ final class PetActivityCountsTests: XCTestCase {
         let router = AppCommandRouter(context: context)
         context.router = router
         let workspace = try router.createWorkspace(name: "Pet", cwd: NSTemporaryDirectory())
-        let id = try router.notificationCreate(
+        let id = try await router.notificationCreate(
             workspaceId: workspace.id,
             title: "Git push finished",
             body: "Pushed main",
@@ -117,7 +117,7 @@ final class PetActivityCountsTests: XCTestCase {
         let router = AppCommandRouter(context: context)
         context.router = router
         let workspace = try router.createWorkspace(name: "Pet", cwd: NSTemporaryDirectory())
-        _ = try router.notificationCreate(
+        _ = try await router.notificationCreate(
             workspaceId: workspace.id,
             title: "Agent input requested",
             body: "Review the active Agent thread",
@@ -139,7 +139,7 @@ final class PetActivityCountsTests: XCTestCase {
         XCTAssertEqual(calls.count, settled, "identical counts must not republish")
         XCTAssertEqual(projection.byWorkspace[workspace.id.value.uuidString]?.needsYou, 1)
 
-        _ = try router.notificationCreate(
+        _ = try await router.notificationCreate(
             workspaceId: workspace.id,
             title: "Agent input requested",
             body: "Review another Agent thread",
@@ -159,7 +159,7 @@ final class PetActivityCountsTests: XCTestCase {
         let routerA = AppCommandRouter(context: context)
         context.router = routerA
         let workspace = try routerA.createWorkspace(name: "Pet", cwd: NSTemporaryDirectory())
-        _ = try routerA.notificationCreate(
+        _ = try await routerA.notificationCreate(
             workspaceId: workspace.id,
             title: "Agent input requested",
             body: "Review the active Agent thread",

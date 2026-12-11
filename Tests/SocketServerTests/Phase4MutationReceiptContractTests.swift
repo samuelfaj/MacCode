@@ -348,7 +348,7 @@ private final class Phase4ReceiptFakeRouter: FakeRouter, CommandReceiptStateRout
         title: String,
         body: String?,
         category: String?
-    ) throws -> String {
+    ) async throws -> String {
         synchronousBatchEffectCallCount += 1
         return "phase4-notification"
     }

@@ -1,5 +1,6 @@
 {
   "pt-BR": {
+    "Save or discard your changes to %1$@ before renaming or moving it.": "Salve ou descarte as alterações em %1$@ antes de renomeá-lo ou movê-lo.",
     "\n\n---\n\n_Preview truncated after %1$@ bytes._": "\n\n---\n\n_Prévia truncada após %1$@ bytes._",
     "\n\n[Open full file in default app](rc-action:open) · [Reveal in Finder](rc-action:reveal)": "\n\n[Abrir arquivo completo no app padrão](rc-action:open) · [Mostrar no Finder](rc-action:reveal)",
     "\n[ssh %1$@ started]\n": "\n[ssh %1$@ iniciado]\n",
@@ -352,6 +353,7 @@
     "Agent worktree is unavailable.": "O worktree do agente está indisponível.",
     "The workspace folder is missing from the agent worktree.": "A pasta do workspace não existe no worktree do agente.",
     "Agent worktree path exists and is not a worktree of this repository.": "O caminho do worktree do agente já existe e não é um worktree deste repositório.",
+    "Staged renames are too many to commit selected files safely.": "Há renomeações preparadas demais para fazer commit dos arquivos selecionados com segurança.",
     "Agent: Jump to %1$@": "Agente: ir para %1$@",
     "Agent: Loading models...": "Agente: carregando modelos...",
     "Agent: Model → %1$@": "Agente: Modelo → %1$@",
@@ -3251,6 +3253,7 @@
     "Watching %1$@": "Acompanhando %1$@"
   },
   "es": {
+    "Save or discard your changes to %1$@ before renaming or moving it.": "Guarda o descarta tus cambios en %1$@ antes de renombrarlo o moverlo.",
     "\n\n---\n\n_Preview truncated after %1$@ bytes._": "\n\n---\n\n_Vista previa truncada después de %1$@ bytes._",
     "\n\n[Open full file in default app](rc-action:open) · [Reveal in Finder](rc-action:reveal)": "\n\n[Abrir el archivo completo en la app predeterminada](rc-action:open) · [Mostrar en Finder](rc-action:reveal)",
     "\n[ssh %1$@ started]\n": "\n[ssh %1$@ iniciado]\n",
@@ -3603,6 +3606,7 @@
     "Agent worktree is unavailable.": "El worktree del agente no está disponible.",
     "The workspace folder is missing from the agent worktree.": "La carpeta del workspace no existe en el worktree del agente.",
     "Agent worktree path exists and is not a worktree of this repository.": "La ruta del worktree del agente ya existe y no es un worktree de este repositorio.",
+    "Staged renames are too many to commit selected files safely.": "Hay demasiados cambios de nombre preparados para confirmar los archivos seleccionados de forma segura.",
     "Agent: Jump to %1$@": "Agente: Ir a %1$@",
     "Agent: Loading models...": "Agente: cargando modelos...",
     "Agent: Model → %1$@": "Agente: Modelo → %1$@",
@@ -6502,6 +6506,7 @@
     "Watching %1$@": "Siguiendo %1$@"
   },
   "fr": {
+    "Save or discard your changes to %1$@ before renaming or moving it.": "Enregistrez ou abandonnez vos modifications de %1$@ avant de le renommer ou de le déplacer.",
     "\n\n---\n\n_Preview truncated after %1$@ bytes._": "\n\n---\n\n_Aperçu tronqué après %1$@ octets._",
     "\n\n[Open full file in default app](rc-action:open) · [Reveal in Finder](rc-action:reveal)": "\n\n[Ouvrir le fichier complet dans l'app par défaut](rc-action:open) · [Afficher dans le Finder](rc-action:reveal)",
     "\n[ssh %1$@ started]\n": "\n[ssh %1$@ démarré]\n",
@@ -6854,6 +6859,7 @@
     "Agent worktree is unavailable.": "Le worktree de l'agent n'est pas disponible.",
     "The workspace folder is missing from the agent worktree.": "Le dossier du workspace est absent du worktree de l'agent.",
     "Agent worktree path exists and is not a worktree of this repository.": "Le chemin du worktree de l'agent existe déjà et n'est pas un worktree de ce dépôt.",
+    "Staged renames are too many to commit selected files safely.": "Trop de renommages indexés pour valider les fichiers sélectionnés en toute sécurité.",
     "Agent: Jump to %1$@": "Agent : aller à %1$@",
     "Agent: Loading models...": "Agent : chargement des modèles...",
     "Agent: Model → %1$@": "Agent : modèle → %1$@",
@@ -9753,6 +9759,7 @@
     "Watching %1$@": "Suivi de %1$@"
   },
   "ar": {
+    "Save or discard your changes to %1$@ before renaming or moving it.": "احفظ التغييرات في %1$@ أو تجاهلها قبل إعادة تسميته أو نقله.",
     "\n\n---\n\n_Preview truncated after %1$@ bytes._": "\n\n---\n\n_تم اقتطاع المعاينة بعد %1$@ بايت._",
     "\n\n[Open full file in default app](rc-action:open) · [Reveal in Finder](rc-action:reveal)": "\n\n[فتح الملف كاملًا في التطبيق الافتراضي](rc-action:open) · [إظهار في Finder](rc-action:reveal)",
     "\n[ssh %1$@ started]\n": "\n[بدأ ssh %1$@]\n",
@@ -10105,6 +10112,7 @@
     "Agent worktree is unavailable.": "شجرة عمل الوكيل غير متاحة.",
     "The workspace folder is missing from the agent worktree.": "مجلد مساحة العمل غير موجود في شجرة عمل الوكيل.",
     "Agent worktree path exists and is not a worktree of this repository.": "مسار شجرة عمل الوكيل موجود بالفعل وليس شجرة عمل لهذا المستودع.",
+    "Staged renames are too many to commit selected files safely.": "توجد عمليات إعادة تسمية مُجهّزة كثيرة جدًا لإيداع الملفات المحددة بأمان.",
     "Agent: Jump to %1$@": "الوكيل: الانتقال إلى %1$@",
     "Agent: Loading models...": "الوكيل: جارٍ تحميل النماذج...",
     "Agent: Model → %1$@": "الوكيل: النموذج → %1$@",
@@ -13004,6 +13012,7 @@
     "Watching %1$@": "تتم متابعة %1$@"
   },
   "zh-Hans": {
+    "Save or discard your changes to %1$@ before renaming or moving it.": "请先保存或放弃 %1$@ 的更改，然后再重命名或移动它。",
     "\n\n---\n\n_Preview truncated after %1$@ bytes._": "\n\n---\n\n_预览已在 %1$@ 字节后截断。_",
     "\n\n[Open full file in default app](rc-action:open) · [Reveal in Finder](rc-action:reveal)": "\n\n[在默认应用中打开完整文件](rc-action:open) · [在访达中显示](rc-action:reveal)",
     "\n[ssh %1$@ started]\n": "\n[ssh %1$@ 已启动]\n",
@@ -13356,6 +13365,7 @@
     "Agent worktree is unavailable.": "智能体工作树不可用。",
     "The workspace folder is missing from the agent worktree.": "智能体工作树中缺少工作区文件夹。",
     "Agent worktree path exists and is not a worktree of this repository.": "智能体工作树路径已存在，但它不是此仓库的工作树。",
+    "Staged renames are too many to commit selected files safely.": "已暂存的重命名过多，无法安全提交所选文件。",
     "Agent: Jump to %1$@": "智能体：跳转到 %1$@",
     "Agent: Loading models...": "智能体：正在加载模型…",
     "Agent: Model → %1$@": "智能体：模型 → %1$@",
@@ -16255,6 +16265,7 @@
     "Watching %1$@": "正在查看 %1$@"
   },
   "zh-Hant": {
+    "Save or discard your changes to %1$@ before renaming or moving it.": "請先儲存或捨棄 %1$@ 的變更，然後再重新命名或移動它。",
     "\n\n---\n\n_Preview truncated after %1$@ bytes._": "\n\n---\n\n_預覽已在 %1$@ 位元組後截斷。_",
     "\n\n[Open full file in default app](rc-action:open) · [Reveal in Finder](rc-action:reveal)": "\n\n[以預設 App 開啟完整檔案](rc-action:open) · [在 Finder 中顯示](rc-action:reveal)",
     "\n[ssh %1$@ started]\n": "\n[ssh %1$@ 已啟動]\n",
@@ -16607,6 +16618,7 @@
     "Agent worktree is unavailable.": "代理程式工作樹無法使用。",
     "The workspace folder is missing from the agent worktree.": "代理程式工作樹中缺少工作區資料夾。",
     "Agent worktree path exists and is not a worktree of this repository.": "代理程式工作樹路徑已存在，但它不是此儲存庫的工作樹。",
+    "Staged renames are too many to commit selected files safely.": "已暫存的重新命名過多，無法安全提交所選檔案。",
     "Agent: Jump to %1$@": "代理程式：跳至 %1$@",
     "Agent: Loading models...": "代理程式：正在載入模型...",
     "Agent: Model → %1$@": "代理程式：模型 → %1$@",
