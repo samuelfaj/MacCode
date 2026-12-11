@@ -3982,6 +3982,7 @@ public final class BotsViewModel: ObservableObject {
     public private(set) var deskLiveTurnWatchApplyCountForTesting = 0
     /// BT-23: full hot-window replays the watch fetched + decoded off the main actor.
     public private(set) var deskLiveReplayOffMainFetchCountForTesting = 0
+    var deskLiveReplayFetchGateForTesting: (@Sendable () async -> Void)?
     private var deskLiveReplayGeneration = 0
     private var lastDeskStreamPushAt: Date?
     /// Cross-thread mirror of the selected desk `linkedAgentThreadID` so
@@ -10908,6 +10909,7 @@ public final class BotsViewModel: ObservableObject {
                     liveObservedEventBytesByThread[threadID] = remaining.isEmpty
                         ? nil
                         : remainingBytes
+                    deskLiveReplayGeneration += 1
                     liveStreamCursorByThread[threadID] = cursor
                     liveStreamCountByThread[threadID] = cursor.count
                     if selectedBotID == botID {
@@ -10928,11 +10930,16 @@ public final class BotsViewModel: ObservableObject {
             deskLiveReplayGeneration += 1
             let generation = deskLiveReplayGeneration
             let coordinator = context.coordinator
+            let gate = deskLiveReplayFetchGateForTesting
             Task.detached(priority: .userInitiated) { [weak self] in
+                await gate?()
                 let events = coordinator.latestStreamEvents(threadId: threadID)
                 let state = AgentChatLiveTurnChrome.timelineByReplaying(events)
                 await MainActor.run {
-                    guard let self, generation == self.deskLiveReplayGeneration else { return }
+                    // A newer sync replay (any thread) or a switch to another
+                    // desk thread makes this result stale; drop it.
+                    guard let self, generation == self.deskLiveReplayGeneration,
+                          self.selectedConversation?.linkedAgentThreadID == threadID else { return }
                     let adopted = self.adoptReplayedDeskTimeline(
                         state,
                         cursor: cursor,
@@ -10946,6 +10953,9 @@ public final class BotsViewModel: ObservableObject {
             }
             return false
         }
+        // Invalidate any detached replay still in flight: it was fetched before
+        // this sync result and must not overwrite it.
+        deskLiveReplayGeneration += 1
         let events = context.coordinator.latestStreamEvents(threadId: threadID)
         let state = AgentChatLiveTurnChrome.timelineByReplaying(events)
         return adoptReplayedDeskTimeline(
