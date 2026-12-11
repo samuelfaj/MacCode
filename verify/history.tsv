@@ -213,3 +213,39 @@ ts	id	event	commit	hash	note	result
 2026-12-11T06:44:35Z	activity-resources-ui	sync	8c83e4640	4d222389f934ab6a	blocking resource work moved to nonisolated statics taking a value ResourcesInputs snapshot; off-main test added; filters and build green	holds
 2026-12-11T07:44:13Z	release-kept-process-id	add	de5928c97	d7345bcea7fae442	The Activity kept section releases every kind by the registry item id, so a kept process returns to the agent section and can then be stopped; Release and Stop act on the same row identity.	unchecked
 2026-12-11T07:44:13Z	release-kept-process-id	run	de5928c97	d7345bcea7fae442	exit 0, 31.7 s	holds
+2026-12-11T08:21:37Z	reaper-selection	run	0d7830c63	da1481cd8713175d	exit 0, 101.4 s	holds
+2026-12-11T08:23:27Z	reaper-selection	sync	0d7830c63	da1481cd8713175d	Reran AgentResourceReaperTests at HEAD 0d7830c63; the later commits touch Activity/filter UI, and the covered reaper file is unchanged since d7b2afdb9. Exit 0.	holds
+2026-12-11T08:23:33Z	reaper-selection	sync	0d7830c63	da1481cd8713175d	Reran AgentResourceReaperTests at HEAD 0d7830c63 after the covered reaper changed in 8c83e4640 (Resources listing) and a3f3a8528 (container/compose/simulator backends). Exit 0.	holds
+2026-12-11T08:28:23Z	reaper-deadlines	run	79c248758	da1481cd8713175d	exit 0, 6.5 s	holds
+2026-12-11T08:28:30Z	reaper-deadlines	sync	79c248758	da1481cd8713175d	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:28:30Z	resource-keep-registry	run	79c248758	da1481cd8713175d	exit 0, 4.1 s	holds
+2026-12-11T08:28:34Z	resource-keep-registry	sync	79c248758	da1481cd8713175d	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:28:34Z	resource-keep-tool	run	79c248758	da1481cd8713175d	exit 0, 4 s	holds
+2026-12-11T08:28:38Z	resource-keep-tool	sync	79c248758	da1481cd8713175d	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:28:38Z	container-reap	run	79c248758	15d4bc756b130898	exit 0, 4 s	holds
+2026-12-11T08:28:42Z	container-reap	sync	79c248758	15d4bc756b130898	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:28:42Z	container-label-case	run	79c248758	15d4bc756b130898	exit 0, 8 s	holds
+2026-12-11T08:28:50Z	container-label-case	sync	79c248758	15d4bc756b130898	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:28:50Z	kept-container-prefix	run	79c248758	15d4bc756b130898	exit 0, 4 s	holds
+2026-12-11T08:28:54Z	kept-container-prefix	sync	79c248758	15d4bc756b130898	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:28:54Z	container-activity-recheck	run	79c248758	15d4bc756b130898	exit 0, 3.9 s	holds
+2026-12-11T08:28:58Z	container-activity-recheck	sync	79c248758	15d4bc756b130898	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:28:58Z	cleanup-retry-deadline	run	79c248758	da1481cd8713175d	exit 0, 5.5 s	holds
+2026-12-11T08:29:04Z	cleanup-retry-deadline	sync	79c248758	da1481cd8713175d	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:29:04Z	signal-recheck-per-target	run	79c248758	da1481cd8713175d	exit 0, 5.6 s	holds
+2026-12-11T08:29:09Z	signal-recheck-per-target	sync	79c248758	da1481cd8713175d	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:29:09Z	kept-registry-fail-closed	run	79c248758	da1481cd8713175d	exit 0, 4.3 s	holds
+2026-12-11T08:29:14Z	kept-registry-fail-closed	sync	79c248758	da1481cd8713175d	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:29:14Z	pid-enumeration-complete	run	79c248758	da1481cd8713175d	exit 0, 5.8 s	holds
+2026-12-11T08:29:19Z	pid-enumeration-complete	sync	79c248758	da1481cd8713175d	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:29:19Z	kept-start-identity	run	79c248758	da1481cd8713175d	exit 0, 5.5 s	holds
+2026-12-11T08:29:25Z	kept-start-identity	sync	79c248758	da1481cd8713175d	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:29:25Z	docker-pipe-drain	run	79c248758	15d4bc756b130898	exit 0, 4.5 s	holds
+2026-12-11T08:29:29Z	docker-pipe-drain	sync	79c248758	15d4bc756b130898	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:29:30Z	keep-kinds	run	79c248758	55432fbe545b2601	exit 0, 3.9 s	holds
+2026-12-11T08:29:33Z	keep-kinds	sync	79c248758	55432fbe545b2601	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:29:34Z	activity-resources-ui	run	79c248758	55432fbe545b2601	exit 0, 7.8 s	holds
+2026-12-11T08:29:41Z	activity-resources-ui	sync	79c248758	55432fbe545b2601	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:29:41Z	release-kept-process-id	run	79c248758	aea68fa10b3241d5	exit 1, 10 s	broken
+2026-12-11T08:30:11Z	release-kept-process-id	run	79c248758	aea68fa10b3241d5	exit 0, 8.9 s	holds
+2026-12-11T08:30:20Z	release-kept-process-id	sync	79c248758	aea68fa10b3241d5	re-ran after merging origin/main; covered code unchanged in meaning	holds
