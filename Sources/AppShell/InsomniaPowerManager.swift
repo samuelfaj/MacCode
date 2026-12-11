@@ -31,6 +31,13 @@ public protocol InsomniaPowerManaging: AnyObject {
     func activate(reason: String, options: InsomniaPowerOptions) -> Bool
     func deactivate()
     func releaseProcessAssertions()
+    /// Tells the manager the Mac's current power source. Battery drops the
+    /// display-sleep assertion; system sleep stays prevented.
+    func setOnBattery(_ onBattery: Bool)
+}
+
+extension InsomniaPowerManaging {
+    public func setOnBattery(_ onBattery: Bool) {}
 }
 
 public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
@@ -39,6 +46,8 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
     private var closedDisplaySleepAssertion: IOPMAssertionID = 0
     private var displaySleepAssertion: IOPMAssertionID = 0
     private var clamshellSleepDisabled = false
+    private var onBattery = false
+    private var sessionActive = false
     private var reason: String = "MacCode Insomnia"
     private var options: InsomniaPowerOptions = .defaultSession
     private var screenSaverTimer: Timer?
@@ -101,10 +110,19 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
             return false
         }
         startScreenSaverTimerIfNeeded()
+        sessionActive = true
         return true
     }
 
+    public func setOnBattery(_ onBattery: Bool) {
+        guard onBattery != self.onBattery else { return }
+        self.onBattery = onBattery
+        guard sessionActive else { return }
+        refreshDisplaySleepAssertion()
+    }
+
     public func releaseProcessAssertions() {
+        sessionActive = false
         screenSaverTimer?.invalidate()
         screenSaverTimer = nil
         if systemSleepAssertion != 0 {
@@ -276,12 +294,13 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
     }
 
     private func shouldPreventDisplaySleep() -> Bool {
-        if options.allowDisplaySleep { return false }
-        if options.allowScreenSaverAfter45MinutesOfInactivity,
-           inactiveLongEnoughForScreenSaver() {
-            return false
-        }
-        return true
+        InsomniaDisplaySleepPolicy.shouldPreventDisplaySleep(
+            insomniaEnabled: true,
+            onBattery: onBattery,
+            allowDisplaySleep: options.allowDisplaySleep,
+            allowScreenSaverAfter45MinutesOfInactivity: options.allowScreenSaverAfter45MinutesOfInactivity,
+            inactiveLongEnoughForScreenSaver: inactiveLongEnoughForScreenSaver()
+        )
     }
 
     private func inactiveLongEnoughForScreenSaver() -> Bool {
@@ -349,6 +368,27 @@ enum InsomniaPollDecider {
         if satisfied { return .done }
         if elapsed >= timeout { return .timedOut }
         return .keepPolling
+    }
+}
+
+// MARK: - Display-sleep policy (pure, testable)
+
+/// Whether Insomnia may hold `PreventUserIdleDisplaySleep`. On battery the
+/// display always sleeps; only the system-sleep assertions stay.
+enum InsomniaDisplaySleepPolicy {
+    nonisolated static func shouldPreventDisplaySleep(
+        insomniaEnabled: Bool,
+        onBattery: Bool,
+        allowDisplaySleep: Bool,
+        allowScreenSaverAfter45MinutesOfInactivity: Bool,
+        inactiveLongEnoughForScreenSaver: Bool
+    ) -> Bool {
+        guard insomniaEnabled, !onBattery else { return false }
+        if allowDisplaySleep { return false }
+        if allowScreenSaverAfter45MinutesOfInactivity, inactiveLongEnoughForScreenSaver {
+            return false
+        }
+        return true
     }
 }
 
