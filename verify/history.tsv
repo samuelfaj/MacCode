@@ -37,3 +37,4 @@ ts	id	event	commit	hash	note	result
 2026-12-11T00:19:25Z	reaper-selection	sync	680882c52	8d81748bbf8bec44	Writer added above Selection; select() untouched this step	holds
 2026-12-11T00:19:25Z	reaper-deadlines	run	d9db4d4a6	8d81748bbf8bec44	exit 0, 3.8 s	holds
 2026-12-11T00:19:29Z	reaper-deadlines	sync	d9db4d4a6	8d81748bbf8bec44	Writer added above Selection; deadline math untouched this step	holds
+2026-12-11T00:20:25Z	bot-container-restart	run	4f24df16c	9be26a9dd19a003a	exit 0, 7.6 s	holds
