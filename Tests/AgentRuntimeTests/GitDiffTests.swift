@@ -249,6 +249,28 @@ final class GitDiffTests: XCTestCase {
                        "selected changes must leave a clean tree")
     }
 
+    /// WHY: the Diff panel lists a staged rename once, under its new path. Checking that
+    /// entry must commit the whole rename; committing only the new path splits it into an add
+    /// plus a staged delete of the old path.
+    func test_commitPaths_stagedRenameSelectedByNewPath_commitsWholeRename() throws {
+        let dir = try mkTmpRepo()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        try seedCommit(dir)                                   // commits a.txt
+        try "c\n".write(toFile: dir + "/c.txt", atomically: true, encoding: .utf8)
+        run(["git", "-C", dir, "add", "c.txt"])              // unrelated staged change
+        run(["git", "-C", dir, "mv", "a.txt", "b.txt"])       // staged rename
+
+        let r = GitDiff.commitPaths(in: dir, message: "rename a to b", paths: ["b.txt"])
+
+        XCTAssertTrue(r.ok, "commitPaths failed: \(r.message)")
+        XCTAssertEqual(shell(["git", "-C", dir, "show", "--name-status", "--format=", "-M", "HEAD"])
+                        .trimmingCharacters(in: .whitespacesAndNewlines), "R100\ta.txt\tb.txt",
+                       "HEAD must record the rename as one change")
+        XCTAssertEqual(shell(["git", "-C", dir, "diff", "--cached", "--name-only"])
+                        .trimmingCharacters(in: .whitespacesAndNewlines), "c.txt",
+                       "the unrelated staged change must stay staged")
+    }
+
     // MARK: edge cases / fail-loud contract
 
     func test_branches_inNonGitDir_isEmptyAndNoCurrent() {

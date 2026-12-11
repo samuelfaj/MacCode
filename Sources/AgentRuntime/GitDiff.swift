@@ -654,8 +654,34 @@ public enum GitDiff {
         guard !paths.isEmpty else { return GitActionResult(ok: false, message: "No paths specified.") }
         let add = runRetryingIndexLock(["add", "--"] + paths, cwd: cwd)
         guard add.exit == 0 else { return GitActionResult(ok: false, message: actionMessage(add)) }
-        let r = runRetryingIndexLock(["commit", "-m", message, "--"] + paths, cwd: cwd)
+        // A staged rename is listed only under its new path. Committing that alone
+        // splits the rename into an add plus a staged delete, so the old path joins the pathspec.
+        let staged = run(["diff", "--cached", "--name-status", "-M", "-z", "--diff-filter=R"], cwd: cwd)
+        guard staged.exit == 0 else { return GitActionResult(ok: false, message: actionMessage(staged)) }
+        guard !staged.stdoutTruncated else {
+            return GitActionResult(ok: false, message: L("Staged renames are too many to commit selected files safely."))
+        }
+        var pathspec = paths
+        for old in renameSources(ofNameStatusZ: staged.stdout, toNewPaths: Set(paths)) where !pathspec.contains(old) {
+            pathspec.append(old)
+        }
+        let r = runRetryingIndexLock(["commit", "-m", message, "--"] + pathspec, cwd: cwd)
         return GitActionResult(ok: r.exit == 0, message: actionMessage(r))
+    }
+
+    /// Old paths of renames in `git diff --name-status -z` output whose new path is in `newPaths`.
+    /// Records are `R<score>\0old\0new\0`, `C<score>\0old\0new\0` (copy: old path is not removed)
+    /// and `<status>\0path\0`.
+    private static func renameSources(ofNameStatusZ output: String, toNewPaths newPaths: Set<String>) -> [String] {
+        let fields = output.split(separator: "\0", omittingEmptySubsequences: false).map(String.init)
+        var sources: [String] = []
+        var i = 0
+        while i < fields.count {
+            let isRename = fields[i].hasPrefix("R")
+            if isRename, i + 2 < fields.count, newPaths.contains(fields[i + 2]) { sources.append(fields[i + 1]) }
+            i += isRename || fields[i].hasPrefix("C") ? 3 : 2
+        }
+        return sources
     }
 
     public static func log(in cwd: String, limit: Int = 100) -> [GitCommit] {
