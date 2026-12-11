@@ -271,6 +271,29 @@ final class GitDiffTests: XCTestCase {
                        "the unrelated staged change must stay staged")
     }
 
+    /// WHY: a selected file name is a literal path. Selecting `report*.txt` must not
+    /// pull in the unselected `report-private.txt` through glob matching.
+    func test_commitPaths_globCharactersInSelectedName_matchOnlyThatFile() throws {
+        let dir = try mkTmpRepo()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        try "a\n".write(toFile: dir + "/report*.txt", atomically: true, encoding: .utf8)
+        try "b\n".write(toFile: dir + "/report-private.txt", atomically: true, encoding: .utf8)
+        run(["git", "-C", dir, "add", "."])
+        run(["git", "-C", dir, "commit", "-q", "-m", "init"])
+        try "A\n".write(toFile: dir + "/report*.txt", atomically: true, encoding: .utf8)
+        try "B\n".write(toFile: dir + "/report-private.txt", atomically: true, encoding: .utf8)
+
+        let r = GitDiff.commitPaths(in: dir, message: "literal", paths: ["report*.txt"])
+
+        XCTAssertTrue(r.ok, "commitPaths failed: \(r.message)")
+        XCTAssertEqual(shell(["git", "-C", dir, "show", "--name-only", "--format=", "HEAD"])
+                        .trimmingCharacters(in: .whitespacesAndNewlines), "report*.txt",
+                       "HEAD must not include the unselected report-private.txt")
+        XCTAssertEqual(shell(["git", "-C", dir, "status", "--porcelain"])
+                        .trimmingCharacters(in: .whitespacesAndNewlines), "M report-private.txt",
+                       "the unselected file must stay modified in the worktree")
+    }
+
     // MARK: edge cases / fail-loud contract
 
     func test_branches_inNonGitDir_isEmptyAndNoCurrent() {

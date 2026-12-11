@@ -652,7 +652,8 @@ public enum GitDiff {
     public static func commitPaths(in cwd: String, message: String, paths: [String]) -> GitActionResult {
         guard isGit(cwd) else { return GitActionResult(ok: false, message: "Not a git repository.") }
         guard !paths.isEmpty else { return GitActionResult(ok: false, message: "No paths specified.") }
-        let add = runRetryingIndexLock(["add", "--"] + paths, cwd: cwd)
+        // Paths are file names, not pathspecs: `report*.txt` must not match `report-private.txt`.
+        let add = runRetryingIndexLock(["--literal-pathspecs", "add", "--"] + paths, cwd: cwd)
         guard add.exit == 0 else { return GitActionResult(ok: false, message: actionMessage(add)) }
         // A staged rename is listed only under its new path. Committing that alone
         // splits the rename into an add plus a staged delete, so the old path joins the pathspec.
@@ -665,7 +666,7 @@ public enum GitDiff {
         for old in renameSources(ofNameStatusZ: staged.stdout, toNewPaths: Set(paths)) where !pathspec.contains(old) {
             pathspec.append(old)
         }
-        let r = runRetryingIndexLock(["commit", "-m", message, "--"] + pathspec, cwd: cwd)
+        let r = runRetryingIndexLock(["--literal-pathspecs", "commit", "-m", message, "--"] + pathspec, cwd: cwd)
         return GitActionResult(ok: r.exit == 0, message: actionMessage(r))
     }
 
