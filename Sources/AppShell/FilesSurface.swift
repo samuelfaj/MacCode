@@ -1710,12 +1710,11 @@ final class FilesViewModel: ObservableObject {
             errorText = L("Cannot move a folder into itself or a descendant.")
             return
         }
-        if selectedEntry?.id == entry.id {
-            closeSessionIfSelected(path: entry.relativePath)
-        }
+        guard !refuseIfUnsavedEdits(entry) else { return }
         do {
             _ = try await router?.fsWorkspaceMoveItem(workspace: workspaceID, sourcePath: entry.relativePath, destinationDirectoryPath: destRelativePath)
             if selectedEntry?.id == entry.id {
+                closeSessionIfSelected(path: entry.relativePath)
                 selectedEntry = nil
                 setDraft("")
                 renderedText = ""
@@ -1730,9 +1729,10 @@ final class FilesViewModel: ObservableObject {
     func rename(_ entry: FileEntry, to rawName: String) async {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
-        closeSessionIfSelected(path: entry.relativePath)
+        guard !refuseIfUnsavedEdits(entry) else { return }
         do {
             let result = try await router?.fsWorkspaceRename(workspace: workspaceID, path: entry.relativePath, newName: name)
+            closeSessionIfSelected(path: entry.relativePath)
             let renamed = result.flatMap(FileEntry.init(value:))
             if entry.isDirectory, expandedPaths.contains(entry.relativePath), let renamed {
                 expandedPaths.remove(entry.relativePath)
@@ -2033,6 +2033,14 @@ final class FilesViewModel: ObservableObject {
         draftText = text
         lastSyncedText = text
         suppressEditorChange = false
+    }
+
+    /// Closing the edit session drops its unsaved draft, so a rename or move of the selected
+    /// file waits until the user saves or discards. Returns true when the operation must not run.
+    private func refuseIfUnsavedEdits(_ entry: FileEntry) -> Bool {
+        guard selectedEntry?.id == entry.id, isDirty else { return false }
+        errorText = L("Save or discard your changes to %1$@ before renaming or moving it.", entry.name)
+        return true
     }
 
     private func closeSessionIfSelected(path: String) {
