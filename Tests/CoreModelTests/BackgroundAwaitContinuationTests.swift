@@ -199,6 +199,12 @@ final class BackgroundAwaitContinuationTests: XCTestCase {
             BackgroundAwaitContinuation.systemPromptDirective.lowercased().contains("ending the turn"),
             "directive must state that ending the turn stops the agent even if it intends to keep polling"
         )
+        XCTAssertTrue(
+            BackgroundAwaitContinuation.systemPromptDirective.contains(
+                "Resource cleanup: processes you start are stopped automatically a few minutes after your turn ends (immediately when the thread is deleted or the app quits). Keep one running only when the user explicitly asks, by calling rc_resource_keep with the user's own words as the reason. Bind dev servers to 127.0.0.1."
+            ),
+            "directive must tell every agent how its processes are cleaned up and how to keep one"
+        )
     }
 
     func test_claudeAlwaysOnDirectivesIncludeAIDelegationContract() {
