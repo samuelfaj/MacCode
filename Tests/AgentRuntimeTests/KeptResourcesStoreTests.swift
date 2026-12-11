@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 @testable import AgentRuntime
@@ -133,6 +134,54 @@ final class KeptResourcesStoreTests: XCTestCase {
         XCTAssertEqual(first.id, second.id)
         XCTAssertEqual(store().list().count, 1)
         XCTAssertEqual(store().list().first?.reason, "second")
+    }
+
+    func test_keepWaitsForExclusiveRegistryLock() throws {
+        let lockPath = path + ".lock"
+        let fd = open(lockPath, O_CREAT | O_RDWR, 0o600)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX), 0)
+
+        let finished = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            _ = try? self.store().keep(pid: 4242, reason: "r", ownerThreadId: nil)
+            finished.signal()
+        }
+
+        XCTAssertEqual(
+            finished.wait(timeout: .now() + 0.3),
+            .timedOut,
+            "keep must wait for the shared registry lock"
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lockPath))
+
+        XCTAssertEqual(flock(fd, LOCK_UN), 0)
+        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(store().list().map(\.pid), [4242])
+    }
+
+    func test_rekeepPreservesFieldsAnotherWriterStored() throws {
+        let seeded: [String: Any] = [
+            "version": 1,
+            "items": [[
+                "id": "keep-distill",
+                "kind": "process",
+                "pid": 77,
+                "startTimeSec": 1_700_000_000,
+                "reason": "distill kept",
+                "ownerSessionId": "session-1",
+                "distillExtra": "keep-me",
+            ]],
+        ]
+        try JSONSerialization.data(withJSONObject: seeded).write(to: URL(fileURLWithPath: path))
+
+        XCTAssertEqual(try store().keep(pid: 77, reason: "maccode re-keep", ownerThreadId: nil).id, "keep-distill")
+        let item = try XCTUnwrap(try rawRoot()["items"] as? [[String: Any]]).first
+        XCTAssertEqual(item?["reason"] as? String, "maccode re-keep")
+        XCTAssertEqual(item?["ownerSessionId"] as? String, "session-1", "omitted owner ids must not erase the other writer's field")
+        XCTAssertEqual(item?["distillExtra"] as? String, "keep-me")
+        XCTAssertEqual(item?["pid"] as? Int, 77)
     }
 
     func test_keepThrowsWhenProcessCannotBeRead() {

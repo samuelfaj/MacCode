@@ -328,8 +328,33 @@ public enum AgentResourceReaper {
         ) throws -> KeptResourceItem {
             guard let info = processInfo(pid) else { throw KeptResourcesError.processNotFound(pid) }
             let keptAt = Self.timestamp(now())
-            var root = try loadRoot()
-            var items = root["items"] as? [[String: Any]] ?? []
+            return try withRegistryLock {
+                var root = try loadRoot()
+                var items = root["items"] as? [[String: Any]] ?? []
+                let item = mergeItem(
+                    pid: pid,
+                    info: info,
+                    reason: reason,
+                    ownerThreadId: ownerThreadId,
+                    ownerSessionId: ownerSessionId,
+                    keptAt: keptAt,
+                    items: &items
+                )
+                root["items"] = items
+                try writeRoot(root)
+                return Self.item(item)
+            }
+        }
+
+        private func mergeItem(
+            pid: Int32,
+            info: KeptProcessInfo,
+            reason: String,
+            ownerThreadId: String?,
+            ownerSessionId: String?,
+            keptAt: String,
+            items: inout [[String: Any]]
+        ) -> [String: Any] {
             var item = items.first {
                 ($0["kind"] as? String ?? "process") == "process"
                     && ($0["pid"] as? Int32 ?? ($0["pid"] as? Int).map(Int32.init) ?? -1) == pid
@@ -350,9 +375,11 @@ public enum AgentResourceReaper {
                 ]
                 items.append(item!)
             } else {
+                // Re-keep merges: omitted owner ids keep whatever the other
+                // product already stored, and unknown fields stay untouched.
                 item?["reason"] = reason
-                item?["ownerThreadId"] = ownerThreadId ?? NSNull()
-                item?["ownerSessionId"] = ownerSessionId ?? NSNull()
+                if let ownerThreadId { item?["ownerThreadId"] = ownerThreadId }
+                if let ownerSessionId { item?["ownerSessionId"] = ownerSessionId }
                 item?["keptAt"] = keptAt
                 item?["command"] = info.command
                 item?["cwd"] = info.cwd ?? NSNull()
@@ -362,9 +389,7 @@ public enum AgentResourceReaper {
                     items[index] = item!
                 }
             }
-            root["items"] = items
-            try writeRoot(root)
-            return Self.item(item!)
+            return item!
         }
 
         /// Removes items whose id matches `idOrPid`, or every process item with
@@ -373,6 +398,12 @@ public enum AgentResourceReaper {
         public func release(idOrPid: String) throws -> [KeptResourceItem] {
             let target = idOrPid.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !target.isEmpty else { return [] }
+            return try withRegistryLock {
+                try releaseLocked(target: target)
+            }
+        }
+
+        private func releaseLocked(target: String) throws -> [KeptResourceItem] {
             var root = try loadRoot()
             var items = root["items"] as? [[String: Any]] ?? []
             let pid = Int32(target)
@@ -405,6 +436,19 @@ public enum AgentResourceReaper {
         }
 
         // MARK: Raw JSON
+
+        /// Exclusive `<path>.lock` around every read-modify-write so MacCode
+        /// and Distill never lose each other's items.
+        private func withRegistryLock<T>(_ body: () throws -> T) throws -> T {
+            let directory = URL(fileURLWithPath: path).deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: nil)
+            let fd = open(path + ".lock", O_CREAT | O_RDWR, 0o600)
+            guard fd >= 0 else { throw KeptResourcesError.writeFailed("lock errno \(errno)") }
+            defer { close(fd) }
+            guard flock(fd, LOCK_EX) == 0 else { throw KeptResourcesError.writeFailed("flock errno \(errno)") }
+            defer { flock(fd, LOCK_UN) }
+            return try body()
+        }
 
         /// Missing file is an empty root. A corrupt one is renamed to
         /// `.corrupt-<unix ts>` before an empty root replaces it.

@@ -83,3 +83,16 @@ ts	id	event	commit	hash	note	result
 2026-12-11T00:53:13Z	reaper-race	sync	6cf4a1d21	1b96fdf593ae9c43	snapshot first, active threads/protected roots just before selection, pending/reserved starts treated active, targetsStillIdle re-check per target; red seeded in verify/red/reaper-race.txt	holds
 2026-12-11T00:53:13Z	resource-keep-registry	sync	6cf4a1d21	e83a095dde223da3	no registry logic changed; reaper select signature changed; KeptResourcesStoreTests green	holds
 2026-12-11T00:53:13Z	resource-keep-tool	sync	6cf4a1d21	e83a095dde223da3	no admission logic changed; protected provider set no longer includes app pid; KeepAuthorizationTests green	holds
+2026-12-11T01:25:32Z	reaper-selection	run	02c1c9741	eaaa01db232b61f8	timed out after 600 s, 600 s	broken
+2026-12-11T01:35:32Z	reaper-deadlines	run	02c1c9741	eaaa01db232b61f8	timed out after 600 s, 600 s	broken
+2026-12-11T02:28:54Z	reaper-selection	run	02c1c9741	eaaa01db232b61f8	exit 0, 11 s	holds
+2026-12-11T02:29:05Z	reaper-deadlines	run	02c1c9741	eaaa01db232b61f8	exit 0, 4 s	holds
+2026-12-11T02:29:09Z	resource-keep-registry	run	02c1c9741	eaaa01db232b61f8	exit 0, 4.1 s	holds
+2026-12-11T02:29:13Z	resource-keep-tool	run	02c1c9741	eaaa01db232b61f8	exit 0, 7.6 s	holds
+2026-12-11T02:29:23Z	resource-keep-registry	run	02c1c9741	eaaa01db232b61f8	exit 0, 7.7 s	holds
+2026-12-11T02:29:34Z	reaper-selection	sync	02c1c9741	eaaa01db232b61f8	registry keep/release now hold an exclusive flock on <path>.lock across read-modify-write and merge re-keeps; selection onChanged by the store moves within the same file, tests green	holds
+2026-12-11T02:29:34Z	reaper-deadlines	sync	02c1c9741	eaaa01db232b61f8	same file; deadline logic untouched; reaper tests green	holds
+2026-12-11T02:29:34Z	resource-keep-registry	sync	02c1c9741	eaaa01db232b61f8	keep/release hold an exclusive <path>.lock across read-modify-write; re-keep merges (omitted owner ids and unknown fields preserved); new tests cover lock blocking and merge, all 8 green	holds
+2026-12-11T02:29:34Z	resource-keep-tool	sync	02c1c9741	eaaa01db232b61f8	admission logic untouched; KeepAuthorization green	holds
+2026-12-11T02:29:37Z	resource-keep-registry	amend	02c1c9741	eaaa01db232b61f8	was {"property":"The shared kept-resources writer round-trips the contract fields, preserves unknown top-level and item fields and non-process items, writes 0600 atomically, renames a corrupt file before rewriting, and releases items by id or pid","covers":"Sources/AgentRuntime/AgentResourceReaper.swift","command":"scripts/isolated-sandbox.sh test --filter KeptResourcesStoreTests","level":"sampled"} evidence: Keep/release now take an exclusive flock on <path>.lock across every read-modify-write (shared with Distill) and a re-keep merges into the existing object, so omitted owner ids and unknown fields another writer stored survive.	unchecked
+2026-12-11T02:29:37Z	resource-keep-registry	run	02c1c9741	eaaa01db232b61f8	exit 0, 8.1 s	holds
