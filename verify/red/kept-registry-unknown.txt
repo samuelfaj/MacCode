@@ -1,0 +1,7 @@
+# f3-kept-registry-unknown — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter 'AgentContainerReaperTests|DockerShimTests|KeptResourcesStoreTests|AgentResourceReaperTests'
+# the defect was hand-seeded, this output is the failing run, then the file was restored.
+
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/KeptResourcesStoreTests.swift:112: error: -[AgentRuntimeTests.KeptResourcesStoreTests test_loadResultSeparatesMissingFromUnreadable] : XCTAssertEqual failed: ("loaded(AgentRuntime.AgentResourceReaper.KeptResources(processes: [], containers: Set([])))") is not equal to ("unknown(path: "/var/folders/wp/st3y6js14rs708k9pgyxr7jr0000gn/T/kept-resources-46B3A247-EFAD-4F47-AC75-196F1ABAC1E9/kept-resources.json")") - corrupt protection state must fail closed instead of reading as empty
+	 Executed 52 tests, with 18 failures (0 unexpected) in 5.394 (5.398) seconds
+FAIL AgentRuntimeTests exit 1 (seeded defect above)

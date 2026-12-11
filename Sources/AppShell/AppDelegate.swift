@@ -983,7 +983,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             recorder.record("ghostty_crash_harvested source=shared-ghostty file=\(file.lastPathComponent)")
         }
         recorder.beginRun()
-        recorder.installSignalHandlers()
+        recorder.installSignalHandlers { [weak self] in
+            // Off signal context already; MainActor serializes the context.
+            let finished = DispatchSemaphore(value: 0)
+            DispatchQueue.main.async {
+                self?.handleTerminatingSignal()
+                finished.signal()
+            }
+            _ = finished.wait(timeout: .now() + 3)
+        }
         recorder.installExitHandler()
         lifecycleRecorder = recorder
         // How each unclean run ended comes from launchd's log, which takes a
@@ -1207,7 +1215,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         let coordinator = context.coordinator
         let containerThreads = Set(dueIDs)
         Task.detached(priority: .utility) {
-            Self.performAgentResourceSweep(
+            let success = Self.performAgentResourceSweep(
                 endedAt: inputs.endedAt,
                 graceByThread: inputs.grace,
                 appPID: ProcessInfo.processInfo.processIdentifier,
@@ -1221,7 +1229,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
                 totalWait: nil,
                 reason: "deadline"
             )
-            await MainActor.run { state.consumeReaped(dueIDs) }
+            await MainActor.run { state.completeReap(dueIDs, succeeded: success) }
         }
     }
 
@@ -1235,7 +1243,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         let threadRepo = context.threadRepo
         let coordinator = context.coordinator
         Task.detached(priority: .utility) {
-            Self.performAgentResourceSweep(
+            _ = Self.performAgentResourceSweep(
                 endedAt: inputs.endedAt,
                 graceByThread: inputs.grace,
                 appPID: ProcessInfo.processInfo.processIdentifier,
@@ -1253,6 +1261,22 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         }
     }
 
+    /// SIGTERM/SIGINT never reaches applicationWillTerminate. Run the same
+    /// bounded quit sweep and retire the watchdog pid file.
+    @MainActor
+    private func handleTerminatingSignal() {
+        let quitPassFinished = reapAllAgentResourcesOnTerminate()
+        guard let appSupport = context?.appSupportDirectory else { return }
+        if quitPassFinished {
+            AgentResourceWatchdogLauncher.stop(appSupportDirectory: appSupport)
+        } else {
+            try? FileManager.default.removeItem(
+                at: appSupport.appendingPathComponent(AgentResourceWatchdogLauncher.stateFileName)
+            )
+            appLifecycleLog.error("app.signal_terminate resource_reap=timed_out watchdog_pid_file=removed")
+        }
+    }
+
     /// Quit: every marked process not owned by a live run stops now. The whole
     /// pass (prep + signals) runs on a background queue and
     /// applicationWillTerminate waits at most one 3 s deadline; returns false
@@ -1266,7 +1290,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         let finished = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .utility).async {
             let remaining = max(0, deadline.timeIntervalSinceNow)
-            Self.performAgentResourceSweep(
+            _ = Self.performAgentResourceSweep(
                 endedAt: [:],
                 graceByThread: [:],
                 appPID: ProcessInfo.processInfo.processIdentifier,
@@ -1310,12 +1334,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         termWait: TimeInterval,
         totalWait: TimeInterval?,
         reason: String
-    ) {
+    ) -> Bool {
         let rows = AgentResourceReaper.snapshot()
         let threadsInUse = activeThreadIDs()
         let protectedPIDs = AgentResourceReaper.protectedPIDs()
         let knownThreadIDs = threadRepo.map(Self.knownThreadIDs) ?? []
-        let keptResources = AgentResourceReaper.KeptResources.load()
+        let keptResources: AgentResourceReaper.KeptResources
+        switch AgentResourceReaper.KeptResources.loadResult() {
+        case .loaded(let resources):
+            keptResources = resources
+        case .unknown(let path):
+            appLifecycleLog.error("resource.reap skipped reason=\(reason, privacy: .public) kept_registry_unknown path=\(path, privacy: .public)")
+            return false
+        }
         let kept = keptResources.processes.map { (pid: $0.pid, start: $0.startTimeSec) }
         let targets = rows.isEmpty ? [] : AgentResourceReaper.select(
             rows: rows,
@@ -1331,21 +1362,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         )
         let reapable = AgentResourceReaper.targetsStillIdle(targets, isThreadActive: isThreadActive)
         let processes = reapable.reduce(0) { $0 + $1.pids.count }
-        if !reapable.isEmpty {
-            AgentResourceReaper.execute(
-                reapable,
-                identity: AgentResourceReaper.identityMap(rows),
-                termWait: termWait,
-                totalWait: totalWait
-            )
-        }
-        let stoppedContainers = Self.reapAgentContainers(
+        let processesComplete = reapable.isEmpty || AgentResourceReaper.execute(
+            reapable,
+            identity: AgentResourceReaper.identityMap(rows),
+            termWait: termWait,
+            totalWait: totalWait
+        )
+        let containers = Self.reapAgentContainers(
             threadIDs: containerThreadIDs,
             scopeReapExcluding: scopeReapExcludingActive ? threadsInUse : containerScopeReapExcluding,
             keptContainerIDs: keptResources.containers,
-            ownerScope: ownerScope
+            ownerScope: ownerScope,
+            isThreadActive: isThreadActive
         )
-        appLifecycleLog.info("resource.reap reason=\(reason, privacy: .public) rows=\(rows.count, privacy: .public) targets=\(reapable.count, privacy: .public) processes=\(processes, privacy: .public) threads=\(Set(reapable.map(\.threadId)).count, privacy: .public) containers=\(stoppedContainers, privacy: .public)")
+        appLifecycleLog.info("resource.reap reason=\(reason, privacy: .public) rows=\(rows.count, privacy: .public) targets=\(reapable.count, privacy: .public) processes=\(processes, privacy: .public) threads=\(Set(reapable.map(\.threadId)).count, privacy: .public) containers=\(containers.stopped.count, privacy: .public) complete=\(processesComplete && containers.complete, privacy: .public)")
+        return processesComplete && containers.complete
     }
 
     /// Deadline reaps named threads; launch and quit list the whole app scope
@@ -1354,23 +1385,26 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         threadIDs: Set<String>,
         scopeReapExcluding: Set<String>?,
         keptContainerIDs: Set<String>,
-        ownerScope: String
-    ) -> Int {
+        ownerScope: String,
+        isThreadActive: (String) -> Bool
+    ) -> AgentContainerReaper.ReapOutcome {
         let dockerPath = AgentContainerReaper.dockerPath()
         if let excluding = scopeReapExcluding {
-            return AgentContainerReaper.reapScope(
+            return AgentContainerReaper.reapScopeDetailed(
                 appScope: ownerScope,
                 excludingThreads: excluding,
                 keptContainerIDs: keptContainerIDs,
-                dockerPath: dockerPath
-            ).count
+                dockerPath: dockerPath,
+                isThreadActive: isThreadActive
+            )
         }
-        return AgentContainerReaper.reap(
+        return AgentContainerReaper.reapDetailed(
             threadIds: Array(threadIDs),
             appScope: ownerScope,
             keptContainerIDs: keptContainerIDs,
-            dockerPath: dockerPath
-        ).count
+            dockerPath: dockerPath,
+            isThreadActive: isThreadActive
+        )
     }
 
     /// S-F6: the scan, the DB writes and the process teardown run on the

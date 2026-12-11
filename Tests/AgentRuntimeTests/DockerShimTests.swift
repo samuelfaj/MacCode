@@ -62,6 +62,16 @@ final class DockerShimTests: XCTestCase {
         XCTAssertEqual(output, ["run"] + labels + ["-d", "--name", "x", "img"])
     }
 
+    func test_uppercaseThreadMarkerIsWrittenLowercase() throws {
+        let output = try runShim(["run", "img"], marker: "ABCDEF00-1111-2222-3333-444455556666")
+        XCTAssertEqual(output, [
+            "run",
+            "--label", "io.remotecode.thread=abcdef00-1111-2222-3333-444455556666",
+            "--label", "io.remotecode.scope=/tmp/app scope",
+            "img",
+        ])
+    }
+
     func test_createInsertsLabels() throws {
         let output = try runShim(["create", "img"])
         XCTAssertEqual(output, ["create"] + labels + ["img"])

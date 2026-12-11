@@ -1,0 +1,8 @@
+# f1-container-label-case — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter 'AgentContainerReaperTests|DockerShimTests|KeptResourcesStoreTests|AgentResourceReaperTests'
+# the defect was hand-seeded, this output is the failing run, then the file was restored.
+
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/DockerShimTests.swift:67: error: -[AgentRuntimeTests.DockerShimTests test_uppercaseThreadMarkerIsWrittenLowercase] : XCTAssertEqual failed: ("["run", "--label", "io.remotecode.thread=ABCDEF00-1111-2222-3333-444455556666", "--label", "io.remotecode.scope=/tmp/app scope", "img"]") is not equal to ("["run", "--label", "io.remotecode.thread=abcdef00-1111-2222-3333-444455556666", "--label", "io.remotecode.scope=/tmp/app scope", "img"]")
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentContainerReaperTests.swift:54: error: -[AgentRuntimeTests.AgentContainerReaperTests test_reapListsScopeOnceAndMatchesThreadLabelsCaseInsensitively] : XCTAssertEqual failed: ("["ps", "--filter", "label=io.remotecode.scope=/tmp/app support", "--format", "{{.ID}} {{.Label \"io.remotecode.thread\"}}"]") is not equal to ("["ps", "--no-trunc", "--filter", "label=io.remotecode.scope=/tmp/app support", "--format", "{{.ID}} {{.Label \"io.remotecode.thread\"}}"]")
+	 Executed 52 tests, with 18 failures (0 unexpected) in 5.394 (5.398) seconds
+FAIL AgentRuntimeTests exit 1 (seeded defect above)

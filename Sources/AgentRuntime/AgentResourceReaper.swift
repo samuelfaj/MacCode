@@ -207,9 +207,23 @@ public enum AgentResourceReaper {
                 .appendingPathComponent(".remote-code/kept-resources.json").path
         }
 
+        /// Missing means empty; unreadable or corrupt means protection is
+        /// unknown, so destructive cleanup must fail closed.
+        public enum LoadResult: Sendable, Equatable {
+            case loaded(KeptResources)
+            case unknown(path: String)
+        }
+
         public static func load(path: String = defaultPath) -> KeptResources {
+            switch loadResult(path: path) {
+            case .loaded(let resources): return resources
+            case .unknown: return KeptResources(processes: [])
+            }
+        }
+
+        public static func loadResult(path: String = defaultPath) -> LoadResult {
             guard let data = FileManager.default.contents(atPath: path) else {
-                return KeptResources(processes: [])
+                return .loaded(KeptResources(processes: []))
             }
             struct File: Decodable { let items: [Item]? }
             struct Item: Decodable {
@@ -220,7 +234,7 @@ public enum AgentResourceReaper {
             }
             guard let file = try? JSONDecoder().decode(File.self, from: data) else {
                 log.error("kept-resources unreadable path=\(path, privacy: .public)")
-                return KeptResources(processes: [])
+                return .unknown(path: path)
             }
             let items = file.items ?? []
             let processes = items.compactMap { item -> (pid: Int32, startTimeSec: Int64)? in
@@ -232,7 +246,7 @@ public enum AgentResourceReaper {
                 guard item.kind == "container", let id = item.containerId, !id.isEmpty else { return nil }
                 return id
             })
-            return KeptResources(processes: processes, containers: containers)
+            return .loaded(KeptResources(processes: processes, containers: containers))
         }
     }
 
@@ -741,14 +755,16 @@ public enum AgentResourceReaper {
     /// (poll + sleep) — never call on the main actor; callers dispatch to a
     /// background queue. Each signal re-checks the kernel start time so a
     /// recycled pid is never hit.
+    @discardableResult
     public static func execute(
         _ targets: [ReapTarget],
         identity: [Int32: Int64],
         termWait: TimeInterval = 10,
         totalWait: TimeInterval? = nil,
         groupMembers: (Int32) -> [Int32]? = { currentGroupMembers($0) }
-    ) {
+    ) -> Bool {
         let overallDeadline = totalWait.map { Date().addingTimeInterval($0) }
+        var complete = true
         for target in targets {
             let livePIDs = target.pids.filter { pid in
                 guard let expected = identity[pid] else { return false }
@@ -795,12 +811,17 @@ public enum AgentResourceReaper {
                 for pid in survivors where identityStillMatches(pid, identity) {
                     _ = kill(pid, SIGKILL)
                 }
+                Thread.sleep(forTimeInterval: 0.1)
+                if survivors.contains(where: { identityStillMatches($0, identity) && isAlive($0) }) {
+                    complete = false
+                }
             }
 
             log.info(
                 "reaped pids=\(livePIDs.map(String.init).joined(separator: ","), privacy: .public) pgid=\(target.pgid.map(String.init) ?? "-", privacy: .public) thread=\(target.threadId, privacy: .public) reason=\(target.reason, privacy: .public) command=\(String(target.command.prefix(200)), privacy: .public) survivors=\(survivors.count, privacy: .public)"
             )
         }
+        return complete
     }
 
     static func identityStillMatches(_ pid: Int32, _ identity: [Int32: Int64]) -> Bool {

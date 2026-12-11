@@ -1268,7 +1268,7 @@ public final class AgentSkillInstaller: @unchecked Sendable {
           exit 127
         fi
 
-        marker=${RC_REMOTE_CODE_SUBAGENT_THREAD_ID:-}
+        marker=$(printf '%s' "${RC_REMOTE_CODE_SUBAGENT_THREAD_ID:-}" | tr '[:upper:]' '[:lower:]')
         scope=${RC_REMOTE_CODE_APP_SUPPORT_DIRECTORY:-}
 
         if [ -z "$marker" ]; then

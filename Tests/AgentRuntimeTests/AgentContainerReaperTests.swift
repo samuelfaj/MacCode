@@ -39,8 +39,8 @@ final class AgentContainerReaperTests: XCTestCase {
         }
     }
 
-    func test_reapUsesThreadAndScopeFiltersAndStopsListedIDs() throws {
-        let recorder = daemonUp(ps: "abc\ndef\n")
+    func test_reapListsScopeOnceAndMatchesThreadLabelsCaseInsensitively() throws {
+        let recorder = daemonUp(ps: "abc THREAD-1\ndef thread-2\n")
         let stopped = AgentContainerReaper.reap(
             threadIds: ["thread-1"],
             appScope: scope,
@@ -49,28 +49,43 @@ final class AgentContainerReaperTests: XCTestCase {
             runner: recorder.runner
         )
 
-        XCTAssertEqual(stopped, ["abc", "def"])
+        XCTAssertEqual(stopped, ["abc"], "an uppercase label written before the shim normalized case must still match")
         XCTAssertEqual(recorder.calls.map(\.arguments.first), ["info", "ps", "stop"])
         XCTAssertEqual(recorder.calls[1].arguments, [
-            "ps", "-q",
-            "--filter", "label=io.remotecode.thread=thread-1",
+            "ps", "--no-trunc",
             "--filter", "label=io.remotecode.scope=\(scope)",
+            "--format", "{{.ID}} {{.Label \"io.remotecode.thread\"}}",
         ])
-        XCTAssertEqual(recorder.calls[2].arguments, ["stop", "abc", "def"])
+        XCTAssertEqual(recorder.calls[2].arguments, ["stop", "abc"])
     }
 
-    func test_reapSkipsKeptContainer() throws {
-        let recorder = daemonUp(ps: "abc\ndef\n")
+    func test_reapSkipsKeptContainerByPrefix() throws {
+        let full = "0123456789ab" + String(repeating: "c", count: 52)
+        let recorder = daemonUp(ps: "0123456789ab thread-1\ndef thread-1\n")
         let stopped = AgentContainerReaper.reap(
             threadIds: ["thread-1"],
             appScope: scope,
-            keptContainerIDs: ["def"],
+            keptContainerIDs: [full],
             dockerPath: docker,
             runner: recorder.runner
         )
 
-        XCTAssertEqual(stopped, ["abc"])
-        XCTAssertEqual(recorder.calls.last?.arguments, ["stop", "abc"])
+        XCTAssertEqual(stopped, ["def"], "a kept full id protects Docker's short id")
+        XCTAssertEqual(recorder.calls.last?.arguments, ["stop", "def"])
+    }
+
+    func test_reapRechecksThreadActivityBeforeEachStop() throws {
+        let recorder = daemonUp(ps: "abc thread-a\ndef thread-b\n")
+        let stopped = AgentContainerReaper.reap(
+            threadIds: ["thread-a", "thread-b"],
+            appScope: scope,
+            keptContainerIDs: [],
+            dockerPath: docker,
+            isThreadActive: { $0 == "thread-b" },
+            runner: recorder.runner
+        )
+        XCTAssertEqual(stopped, ["abc"], "a thread that resumed during process cleanup keeps its container")
+        XCTAssertEqual(recorder.calls.filter { $0.arguments.first == "stop" }.map(\.arguments), [["stop", "abc"]])
     }
 
     func test_reapDaemonDownMakesNoStopCalls() throws {
@@ -114,22 +129,21 @@ final class AgentContainerReaperTests: XCTestCase {
         )
 
         XCTAssertEqual(stopped, ["def"])
-        XCTAssertEqual(recorder.calls[1].arguments.first, "ps")
-        XCTAssertEqual(recorder.calls[1].arguments[1], "--filter")
-        XCTAssertEqual(recorder.calls[1].arguments[2], "label=io.remotecode.scope=\(scope)")
+        XCTAssertEqual(recorder.calls[1].arguments.prefix(3), ["ps", "--no-trunc", "--filter"])
+        XCTAssertEqual(recorder.calls[1].arguments[3], "label=io.remotecode.scope=\(scope)")
         XCTAssertEqual(recorder.calls.last?.arguments, ["stop", "def"])
     }
 
     func test_reapScopeSkipsKeptContainer() throws {
-        let recorder = daemonUp(ps: "abc thread-a\ndef thread-b\n")
+        let recorder = daemonUp(ps: "abcdef123456 thread-a\ndefabc123456 thread-b\n")
         let stopped = AgentContainerReaper.reapScope(
             appScope: scope,
             excludingThreads: [],
-            keptContainerIDs: ["abc"],
+            keptContainerIDs: ["abcdef123456"],
             dockerPath: docker,
             runner: recorder.runner
         )
-        XCTAssertEqual(stopped, ["def"])
+        XCTAssertEqual(stopped, ["defabc123456"])
     }
 
     func test_reapScopeDaemonDownMakesNoStopCalls() throws {

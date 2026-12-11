@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 /// Runs as a detached helper next to MacCode. When the app dies without
 /// `applicationWillTerminate` (crash, Force Quit, SIGKILL), the app cannot run
@@ -8,6 +9,7 @@ import Foundation
 public enum AgentResourceWatchdog {
     public static let modeName = "reaper-watchdog"
     public static let defaultTermWait: TimeInterval = 10
+    private static let log = Logger(subsystem: "io.remotecode.agent", category: "reaper-watchdog")
 
     /// Kernel start seconds for a pid, so a recycled pid is never mistaken for
     /// the app the watchdog was launched for.
@@ -66,7 +68,14 @@ public enum AgentResourceWatchdog {
     public static func reapOrphansOfDeadApp(ownerScope: String, termWait: TimeInterval) {
         guard !ownerScope.isEmpty else { return }
         let rows = AgentResourceReaper.snapshot()
-        let keptResources = AgentResourceReaper.KeptResources.load()
+        let keptResources: AgentResourceReaper.KeptResources
+        switch AgentResourceReaper.KeptResources.loadResult() {
+        case .loaded(let resources):
+            keptResources = resources
+        case .unknown(let path):
+            log.error("watchdog reap skipped kept_registry_unknown path=\(path, privacy: .public)")
+            return
+        }
         let kept = keptResources.processes.map {
             (pid: $0.pid, start: $0.startTimeSec)
         }

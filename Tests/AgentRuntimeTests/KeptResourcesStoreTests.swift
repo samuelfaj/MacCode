@@ -102,6 +102,20 @@ final class KeptResourcesStoreTests: XCTestCase {
         XCTAssertEqual(items.filter { $0["kind"] as? String == "container" }.count, 1)
     }
 
+    func test_loadResultSeparatesMissingFromUnreadable() throws {
+        XCTAssertEqual(
+            AgentResourceReaper.KeptResources.loadResult(path: path),
+            .loaded(AgentResourceReaper.KeptResources(processes: [])),
+            "a missing registry protects nothing but is not unknown"
+        )
+        try Data("not json {".utf8).write(to: URL(fileURLWithPath: path))
+        XCTAssertEqual(
+            AgentResourceReaper.KeptResources.loadResult(path: path),
+            .unknown(path: path),
+            "corrupt protection state must fail closed instead of reading as empty"
+        )
+    }
+
     func test_corruptFileIsRenamedBeforeRewrite() throws {
         try Data("not json {".utf8).write(to: URL(fileURLWithPath: path))
 

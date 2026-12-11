@@ -103,40 +103,57 @@ public enum AgentContainerReaper {
     /// containers that carry this thread label and this app scope are stopped,
     /// and kept container ids are skipped. Returns the ids it asked Docker to
     /// stop (empty when the daemon is down or the stop failed).
+    public struct ReapOutcome: Sendable, Equatable {
+        public let stopped: [String]
+        /// False when the daemon was unreachable, a list failed or a stop failed.
+        public let complete: Bool
+
+        public init(stopped: [String], complete: Bool) {
+            self.stopped = stopped
+            self.complete = complete
+        }
+    }
+
     @discardableResult
     public static func reap(
         threadIds: [String],
         appScope: String,
         keptContainerIDs: Set<String>,
         dockerPath: String?,
+        isThreadActive: (String) -> Bool = { _ in false },
         runner: Runner = liveRunner
     ) -> [String] {
-        guard let dockerPath, !threadIds.isEmpty, !appScope.isEmpty else { return [] }
-        guard daemonAvailable(dockerPath: dockerPath, runner: runner) else { return [] }
+        reapDetailed(
+            threadIds: threadIds,
+            appScope: appScope,
+            keptContainerIDs: keptContainerIDs,
+            dockerPath: dockerPath,
+            isThreadActive: isThreadActive,
+            runner: runner
+        ).stopped
+    }
 
-        var candidates: [String] = []
-        var seen: Set<String> = []
-        for threadId in threadIds {
-            let result = runner(
-                dockerPath,
-                [
-                    "ps", "-q",
-                    "--filter", "label=\(threadLabel)=\(threadId)",
-                    "--filter", "label=\(scopeLabel)=\(appScope)",
-                ],
-                commandTimeout
-            )
-            guard result.succeeded else {
-                log.error("container list failed thread=\(threadId, privacy: .public)")
-                continue
-            }
-            for token in result.stdout.split(whereSeparator: { $0.isWhitespace }) {
-                let containerID = String(token)
-                guard !keptContainerIDs.contains(containerID) else { continue }
-                if seen.insert(containerID).inserted { candidates.append(containerID) }
-            }
+    /// Lists the scope once and filters thread labels in Swift, case-insensitively,
+    /// so an older uppercase label is still matched.
+    public static func reapDetailed(
+        threadIds: [String],
+        appScope: String,
+        keptContainerIDs: Set<String>,
+        dockerPath: String?,
+        isThreadActive: (String) -> Bool = { _ in false },
+        runner: Runner = liveRunner
+    ) -> ReapOutcome {
+        guard let dockerPath, !threadIds.isEmpty, !appScope.isEmpty else {
+            return ReapOutcome(stopped: [], complete: true)
         }
-        return stop(candidates, dockerPath: dockerPath, runner: runner)
+        guard daemonAvailable(dockerPath: dockerPath, runner: runner) else {
+            return ReapOutcome(stopped: [], complete: false)
+        }
+        let wanted = Set(threadIds.map { $0.lowercased() })
+        let listed = listScope(appScope: appScope, dockerPath: dockerPath, runner: runner)
+        guard let listed else { return ReapOutcome(stopped: [], complete: false) }
+        let candidates = listed.filter { !wanted.isDisjoint(with: $0.threadIds) }
+        return stop(candidates, keptContainerIDs: keptContainerIDs, dockerPath: dockerPath, isThreadActive: isThreadActive, runner: runner)
     }
 
     /// Scope-wide pass for launch, quit and the crash watchdog: list every
@@ -149,15 +166,57 @@ public enum AgentContainerReaper {
         excludingThreads: Set<String>,
         keptContainerIDs: Set<String>,
         dockerPath: String?,
+        isThreadActive: (String) -> Bool = { _ in false },
         runner: Runner = liveRunner
     ) -> [String] {
-        guard let dockerPath, !appScope.isEmpty else { return [] }
-        guard daemonAvailable(dockerPath: dockerPath, runner: runner) else { return [] }
+        reapScopeDetailed(
+            appScope: appScope,
+            excludingThreads: excludingThreads,
+            keptContainerIDs: keptContainerIDs,
+            dockerPath: dockerPath,
+            isThreadActive: isThreadActive,
+            runner: runner
+        ).stopped
+    }
 
+    public static func reapScopeDetailed(
+        appScope: String,
+        excludingThreads: Set<String>,
+        keptContainerIDs: Set<String>,
+        dockerPath: String?,
+        isThreadActive: (String) -> Bool = { _ in false },
+        runner: Runner = liveRunner
+    ) -> ReapOutcome {
+        guard let dockerPath, !appScope.isEmpty else {
+            return ReapOutcome(stopped: [], complete: true)
+        }
+        guard daemonAvailable(dockerPath: dockerPath, runner: runner) else {
+            return ReapOutcome(stopped: [], complete: false)
+        }
+        guard let listed = listScope(appScope: appScope, dockerPath: dockerPath, runner: runner) else {
+            return ReapOutcome(stopped: [], complete: false)
+        }
+        let excluded = Set(excludingThreads.map { $0.lowercased() })
+        let candidates = listed.filter { entry in
+            guard !entry.threadIds.isEmpty else { return false }
+            return entry.threadIds.isDisjoint(with: excluded)
+        }
+        return stop(candidates, keptContainerIDs: keptContainerIDs, dockerPath: dockerPath, isThreadActive: isThreadActive, runner: runner)
+    }
+
+    struct ListedContainer: Equatable {
+        let id: String
+        /// Lowercased thread labels. A container can only carry one.
+        let threadIds: Set<String>
+    }
+
+    /// `--no-trunc` keeps the ids canonical; the label is lowercased in Swift so
+    /// labels written before the shim normalized case still match.
+    static func listScope(appScope: String, dockerPath: String, runner: Runner) -> [ListedContainer]? {
         let result = runner(
             dockerPath,
             [
-                "ps",
+                "ps", "--no-trunc",
                 "--filter", "label=\(scopeLabel)=\(appScope)",
                 "--format", "{{.ID}} {{.Label \"\(threadLabel)\"}}",
             ],
@@ -165,21 +224,26 @@ public enum AgentContainerReaper {
         )
         guard result.succeeded else {
             log.error("container list failed scope=\(appScope, privacy: .public)")
-            return []
+            return nil
         }
-
-        var candidates: [String] = []
-        var seen: Set<String> = []
-        for line in result.stdout.split(whereSeparator: { $0.isNewline }) {
+        return result.stdout.split(whereSeparator: { $0.isNewline }).compactMap { line in
             let fields = line.split(whereSeparator: { $0.isWhitespace })
-            guard fields.count >= 2 else { continue }
-            let containerID = String(fields[0])
-            let threadID = String(fields[1])
-            guard !threadID.isEmpty, !excludingThreads.contains(threadID) else { continue }
-            guard !keptContainerIDs.contains(containerID) else { continue }
-            if seen.insert(containerID).inserted { candidates.append(containerID) }
+            guard let first = fields.first else { return nil }
+            let id = String(first)
+            let threads = fields.dropFirst().map { String($0).lowercased() }.filter { !$0.isEmpty }
+            return ListedContainer(id: id, threadIds: Set(threads))
         }
-        return stop(candidates, dockerPath: dockerPath, runner: runner)
+    }
+
+    /// A kept id may be a full 64-char id or Docker's 12-char form.
+    static func isKept(_ containerID: String, keptContainerIDs: Set<String>) -> Bool {
+        let id = containerID.lowercased()
+        return keptContainerIDs.contains { kept in
+            let other = kept.lowercased()
+            let shorter = id.count <= other.count ? id : other
+            let longer = id.count <= other.count ? other : id
+            return shorter.count >= 12 && longer.hasPrefix(shorter)
+        }
     }
 
     private static func daemonAvailable(dockerPath: String, runner: Runner) -> Bool {
@@ -190,14 +254,30 @@ public enum AgentContainerReaper {
         return true
     }
 
-    private static func stop(_ candidates: [String], dockerPath: String, runner: Runner) -> [String] {
-        guard !candidates.isEmpty else { return [] }
-        let result = runner(dockerPath, ["stop"] + candidates, commandTimeout)
-        guard result.succeeded else {
-            log.error("container stop failed ids=\(candidates.joined(separator: ","), privacy: .public)")
-            return []
+    /// One stop per container, each preceded by the ownership/activity check.
+    private static func stop(
+        _ candidates: [ListedContainer],
+        keptContainerIDs: Set<String>,
+        dockerPath: String,
+        isThreadActive: (String) -> Bool,
+        runner: Runner
+    ) -> ReapOutcome {
+        var stopped: [String] = []
+        var complete = true
+        for candidate in candidates {
+            guard !isKept(candidate.id, keptContainerIDs: keptContainerIDs) else { continue }
+            guard candidate.threadIds.allSatisfy({ !isThreadActive($0) }) else { continue }
+            let result = runner(dockerPath, ["stop", candidate.id], commandTimeout)
+            guard result.succeeded else {
+                complete = false
+                log.error("container stop failed id=\(candidate.id, privacy: .public)")
+                continue
+            }
+            stopped.append(candidate.id)
         }
-        log.info("stopped containers=\(candidates.joined(separator: ","), privacy: .public)")
-        return candidates
+        if !stopped.isEmpty {
+            log.info("stopped containers=\(stopped.joined(separator: ","), privacy: .public)")
+        }
+        return ReapOutcome(stopped: stopped, complete: complete)
     }
 }

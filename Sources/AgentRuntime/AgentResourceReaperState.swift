@@ -41,6 +41,12 @@ public enum AgentResourceDeadline {
 @MainActor
 public final class AgentResourceReaperState {
     private var endedThreads: [AgentThreadID: AgentResourceThreadEnd] = [:]
+    /// Failed cleanups are retried after this deadline instead of consuming the
+    /// thread's only pass.
+    private var retryAt: [AgentThreadID: Date] = [:]
+    private var retries: [AgentThreadID: Int] = [:]
+    public static let retryDelay: TimeInterval = 60
+    public static let maxRetries = 10
 
     public init() {}
 
@@ -49,6 +55,8 @@ public final class AgentResourceReaperState {
     /// A new run on the thread owns its processes again.
     public func noteRunStarted(threadId: AgentThreadID) {
         endedThreads.removeValue(forKey: threadId)
+        retryAt.removeValue(forKey: threadId)
+        retries.removeValue(forKey: threadId)
     }
 
     public func noteRunEnded(threadId: AgentThreadID, finalMessage: String?, immediate: Bool) {
@@ -66,7 +74,8 @@ public final class AgentResourceReaperState {
 
     public func dueThreadIDs(now: Date, onBattery: Bool) -> [AgentThreadID] {
         endedThreads.compactMap { threadId, end in
-            AgentResourceDeadline.isDue(end, now: now, onBattery: onBattery) ? threadId : nil
+            if let retry = retryAt[threadId], now < retry { return nil }
+            return AgentResourceDeadline.isDue(end, now: now, onBattery: onBattery) ? threadId : nil
         }
     }
 
@@ -89,7 +98,29 @@ public final class AgentResourceReaperState {
     /// A processed pass consumes its due entries even when no process matched,
     /// so an empty thread does not force a snapshot every timer tick.
     public func consumeReaped(_ threadIds: [String]) {
+        completeReap(threadIds, succeeded: true)
+    }
+
+    /// A cleanup that failed (stop failed, daemon unreachable or survivors)
+    /// keeps its entry and retries after 60 s; after 10 failures it is dropped.
+    public func completeReap(_ threadIds: [String], succeeded: Bool, now: Date = Date()) {
         let ids = Set(threadIds.map { $0.lowercased() })
-        endedThreads = endedThreads.filter { !ids.contains($0.key.value.uuidString.lowercased()) }
+        for threadId in endedThreads.keys where ids.contains(threadId.value.uuidString.lowercased()) {
+            guard !succeeded else {
+                endedThreads.removeValue(forKey: threadId)
+                retryAt.removeValue(forKey: threadId)
+                retries.removeValue(forKey: threadId)
+                continue
+            }
+            let attempt = (retries[threadId] ?? 0) + 1
+            if attempt >= Self.maxRetries {
+                endedThreads.removeValue(forKey: threadId)
+                retryAt.removeValue(forKey: threadId)
+                retries.removeValue(forKey: threadId)
+            } else {
+                retries[threadId] = attempt
+                retryAt[threadId] = now.addingTimeInterval(Self.retryDelay)
+            }
+        }
     }
 }

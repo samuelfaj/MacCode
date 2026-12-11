@@ -96,3 +96,32 @@ ts	id	event	commit	hash	note	result
 2026-12-11T02:29:34Z	resource-keep-tool	sync	02c1c9741	eaaa01db232b61f8	admission logic untouched; KeepAuthorization green	holds
 2026-12-11T02:29:37Z	resource-keep-registry	amend	02c1c9741	eaaa01db232b61f8	was {"property":"The shared kept-resources writer round-trips the contract fields, preserves unknown top-level and item fields and non-process items, writes 0600 atomically, renames a corrupt file before rewriting, and releases items by id or pid","covers":"Sources/AgentRuntime/AgentResourceReaper.swift","command":"scripts/isolated-sandbox.sh test --filter KeptResourcesStoreTests","level":"sampled"} evidence: Keep/release now take an exclusive flock on <path>.lock across every read-modify-write (shared with Distill) and a re-keep merges into the existing object, so omitted owner ids and unknown fields another writer stored survive.	unchecked
 2026-12-11T02:29:37Z	resource-keep-registry	run	02c1c9741	eaaa01db232b61f8	exit 0, 8.1 s	holds
+2026-12-11T03:36:35Z	container-label-case	add	b41a649c8	92db4455971c8b7b	The docker shim writes the thread label lowercased, and the container reaper lists a scope once and matches thread labels case-insensitively so uppercase labels from older builds still reap or stay excluded.	unchecked
+2026-12-11T03:36:35Z	kept-container-prefix	add	b41a649c8	92db4455971c8b7b	The container reaper lists canonical full ids with --no-trunc and treats a kept id as protecting a Docker id when either is a prefix of the other and the shorter is at least 12 characters.	unchecked
+2026-12-11T03:36:36Z	kept-registry-unknown	add	b41a649c8	a3c3c60f58f846bf	Kept-resources load distinguishes a missing registry (empty) from an unreadable or corrupt one (unknown), and every automatic reap path skips all process and container stops on unknown, logging the path once.	unchecked
+2026-12-11T03:36:36Z	container-activity-recheck	add	b41a649c8	92db4455971c8b7b	The container reaper rechecks the owning thread's activity immediately before each docker stop, so a run that resumed during process cleanup keeps its container.	unchecked
+2026-12-11T03:36:36Z	cleanup-retry-deadline	add	b41a649c8	037df6b774f28289	A thread deadline survives a failed cleanup (failed stop, unreachable daemon or survivors), retries after 60 s, and is dropped with a log after 10 failures.	unchecked
+2026-12-11T03:36:39Z	container-label-case	run	b41a649c8	92db4455971c8b7b	exit 0, 9.3 s	holds
+2026-12-11T03:36:48Z	kept-container-prefix	run	b41a649c8	92db4455971c8b7b	exit 0, 4.5 s	holds
+2026-12-11T03:36:53Z	kept-registry-unknown	run	b41a649c8	a3c3c60f58f846bf	exit 1, 6.4 s	broken
+2026-12-11T03:36:59Z	container-activity-recheck	run	b41a649c8	92db4455971c8b7b	exit 0, 4 s	holds
+2026-12-11T03:37:03Z	cleanup-retry-deadline	run	b41a649c8	037df6b774f28289	exit 0, 4.7 s	holds
+2026-12-11T03:37:11Z	container-label-case	run	b41a649c8	92db4455971c8b7b	exit 0, 8.5 s	holds
+2026-12-11T03:37:19Z	kept-container-prefix	run	b41a649c8	92db4455971c8b7b	exit 0, 4.3 s	holds
+2026-12-11T03:37:24Z	kept-registry-unknown	run	b41a649c8	a3c3c60f58f846bf	exit 0, 4.8 s	holds
+2026-12-11T03:37:29Z	container-activity-recheck	run	b41a649c8	92db4455971c8b7b	exit 0, 3.7 s	holds
+2026-12-11T03:37:32Z	cleanup-retry-deadline	run	b41a649c8	037df6b774f28289	exit 0, 4.2 s	holds
+2026-12-11T03:37:41Z	reaper-selection	run	b41a649c8	037df6b774f28289	exit 0, 4 s	holds
+2026-12-11T03:37:45Z	reaper-deadlines	run	b41a649c8	037df6b774f28289	exit 0, 4 s	holds
+2026-12-11T03:37:49Z	crash-watchdog	run	b41a649c8	61688a416537e0fb	exit 0, 4.3 s	holds
+2026-12-11T03:37:53Z	resource-keep-registry	run	b41a649c8	037df6b774f28289	exit 0, 4 s	holds
+2026-12-11T03:37:57Z	resource-keep-tool	run	b41a649c8	037df6b774f28289	exit 0, 3.7 s	holds
+2026-12-11T03:38:01Z	container-reap	run	b41a649c8	92db4455971c8b7b	exit 0, 3.9 s	holds
+2026-12-11T03:38:05Z	container-shim	run	b41a649c8	aa3fdd8e4ec16b13	exit 0, 8 s	holds
+2026-12-11T03:38:18Z	reaper-selection	sync	b41a649c8	037df6b774f28289	execute now reports survivors; loadResult unknown fail-closed is wired in AppDelegate; tests green	holds
+2026-12-11T03:38:18Z	reaper-deadlines	sync	b41a649c8	037df6b774f28289	state keeps failed entries with 60s retry and 10 max; pass result drives completeReap; tests green	holds
+2026-12-11T03:38:18Z	crash-watchdog	sync	b41a649c8	61688a416537e0fb	watchdog skips all reaping when kept registry is unknown; crash-watchdog tests green	holds
+2026-12-11T03:38:18Z	resource-keep-registry	sync	b41a649c8	037df6b774f28289	tri-state load (missing empty vs corrupt unknown) covered; store lock/merge unchanged; tests green	holds
+2026-12-11T03:38:18Z	resource-keep-tool	sync	b41a649c8	037df6b774f28289	admission unchanged; KeepAuthorization green	holds
+2026-12-11T03:38:18Z	container-reap	sync	b41a649c8	92db4455971c8b7b	scope list --no-trunc, lowercase labels, prefix kept ids, per-stop activity recheck; 8 tests green	holds
+2026-12-11T03:38:18Z	container-shim	sync	b41a649c8	aa3fdd8e4ec16b13	shim lowercases the thread marker with tr; DockerShimTests green	holds

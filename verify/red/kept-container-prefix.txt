@@ -1,0 +1,7 @@
+# f2-kept-container-prefix — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter 'AgentContainerReaperTests|DockerShimTests|KeptResourcesStoreTests|AgentResourceReaperTests'
+# the defect was hand-seeded, this output is the failing run, then the file was restored.
+
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentContainerReaperTests.swift:73: error: -[AgentRuntimeTests.AgentContainerReaperTests test_reapSkipsKeptContainerByPrefix] : XCTAssertEqual failed: ("["0123456789ab", "def"]") is not equal to ("["def"]") - a kept full id protects Docker's short id
+	 Executed 52 tests, with 18 failures (0 unexpected) in 5.394 (5.398) seconds
+FAIL AgentRuntimeTests exit 1 (seeded defect above)

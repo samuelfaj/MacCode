@@ -412,6 +412,37 @@ final class AgentResourceReaperTests: XCTestCase {
     }
 
     @MainActor
+    func test_failedCleanupKeepsEntryAndRetriesAfterSixtySeconds() {
+        let state = AgentResourceReaperState()
+        let thread = AgentThreadID(UUID())
+        let now = Date()
+        state.noteRunEnded(threadId: thread, finalMessage: nil, immediate: true)
+        XCTAssertEqual(state.dueThreadIDs(now: now, onBattery: false), [thread])
+
+        state.completeReap([thread.value.uuidString.lowercased()], succeeded: false, now: now)
+        XCTAssertEqual(state.dueThreadIDs(now: now.addingTimeInterval(59), onBattery: false), [])
+        XCTAssertEqual(state.dueThreadIDs(now: now.addingTimeInterval(61), onBattery: false), [thread],
+                       "a failed stop must be retried, not consumed")
+
+        state.completeReap([thread.value.uuidString.lowercased()], succeeded: true, now: now)
+        XCTAssertEqual(state.endedAtByThread().count, 0)
+    }
+
+    @MainActor
+    func test_tenFailedCleanupsLogAndDropTheEntry() {
+        let state = AgentResourceReaperState()
+        let thread = AgentThreadID(UUID())
+        state.noteRunEnded(threadId: thread, finalMessage: nil, immediate: true)
+        for attempt in 1...AgentResourceReaperState.maxRetries {
+            state.completeReap([thread.value.uuidString.lowercased()], succeeded: false, now: Date())
+            if attempt < AgentResourceReaperState.maxRetries {
+                XCTAssertEqual(state.endedAtByThread().count, 1, "entry \(attempt) still retries")
+            }
+        }
+        XCTAssertEqual(state.endedAtByThread().count, 0, "after the bounded retries the entry is dropped")
+    }
+
+    @MainActor
     func test_consumeReapedDropsOnlyMatchingThreads() {
         let state = AgentResourceReaperState()
         let a = AgentThreadID(UUID())
