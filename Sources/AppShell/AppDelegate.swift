@@ -694,10 +694,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         appLifecycleLog.info("app.will_terminate pid=\(ProcessInfo.processInfo.processIdentifier, privacy: .public)")
         lifecycleRecorder?.endRunCleanly(reason: "applicationWillTerminate")
         logDiagnosticsHeartbeat(reason: "will_terminate")
-        // Bounded (<=3 s): quit must not wait on the full SIGTERM grace.
-        reapAllAgentResourcesOnTerminate()
-        if let appSupport = context?.appSupportDirectory {
+        // Bounded (<=3 s): quit must not wait on the full SIGTERM grace. When
+        // the pass timed out, leave the watchdog running so it still reaps.
+        let quitPassFinished = reapAllAgentResourcesOnTerminate()
+        if quitPassFinished, let appSupport = context?.appSupportDirectory {
             AgentResourceWatchdogLauncher.stop(appSupportDirectory: appSupport)
+        } else if !quitPassFinished {
+            appLifecycleLog.info("app.will_terminate resource_reap=timed_out watchdog=kept")
         }
         stopInProcessScheduledTaskScheduler()
         removeScheduledTaskStoreObserver()
@@ -1197,23 +1200,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         let due = context.dueAgentResourceThreadIDs(now: Date())
         guard !due.isEmpty else { return }
         let inputs = context.agentResourceSweepInputs()
-        let occupied = Set(context.coordinator.activeThreadIdsSnapshot().map { $0.value.uuidString.lowercased() })
-        let protected = AgentResourceReaper.protectedPIDs()
         let dueIDs = due.map { $0.value.uuidString.lowercased() }
         let state = context.resourceReaperState
         let ownerScope = context.appSupportDirectory.path
         let threadRepo = context.threadRepo
+        let coordinator = context.coordinator
         let containerThreads = Set(dueIDs)
         Task.detached(priority: .utility) {
             Self.performAgentResourceSweep(
                 endedAt: inputs.endedAt,
                 graceByThread: inputs.grace,
-                threadsInUse: occupied,
-                knownThreadIDs: Self.knownThreadIDs(threadRepo),
+                appPID: ProcessInfo.processInfo.processIdentifier,
+                activeThreadIDs: { Self.activeThreadIDs(coordinator) },
+                isThreadActive: { coordinator.isThreadActive(threadId: $0) },
+                threadRepo: threadRepo,
                 containerThreadIDs: containerThreads,
                 containerScopeReapExcluding: nil,
                 ownerScope: ownerScope,
-                protectedPIDs: protected,
                 termWait: 10,
                 totalWait: nil,
                 reason: "deadline"
@@ -1228,20 +1231,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     private func reapAgentResourcesOnLaunch() {
         guard let context else { return }
         let inputs = context.agentResourceSweepInputs()
-        let occupied = Set(context.coordinator.activeThreadIdsSnapshot().map { $0.value.uuidString.lowercased() })
-        let protected = AgentResourceReaper.protectedPIDs()
         let ownerScope = context.appSupportDirectory.path
         let threadRepo = context.threadRepo
+        let coordinator = context.coordinator
         Task.detached(priority: .utility) {
             Self.performAgentResourceSweep(
                 endedAt: inputs.endedAt,
                 graceByThread: inputs.grace,
-                threadsInUse: occupied,
-                knownThreadIDs: Self.knownThreadIDs(threadRepo),
+                appPID: ProcessInfo.processInfo.processIdentifier,
+                activeThreadIDs: { Self.activeThreadIDs(coordinator) },
+                isThreadActive: { coordinator.isThreadActive(threadId: $0) },
+                threadRepo: threadRepo,
                 containerThreadIDs: [],
-                containerScopeReapExcluding: occupied,
+                containerScopeReapExcluding: nil,
+                scopeReapExcludingActive: true,
                 ownerScope: ownerScope,
-                protectedPIDs: protected,
                 termWait: 2,
                 totalWait: nil,
                 reason: "launch"
@@ -1249,46 +1253,68 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         }
     }
 
-    /// Quit: every marked process not owned by a live run stops now.
-    /// Blocking and bounded so applicationWillTerminate never waits long.
-    private func reapAllAgentResourcesOnTerminate() {
-        guard let context else { return }
-        let protected = AgentResourceReaper.protectedPIDs()
-        Self.performAgentResourceSweep(
-            endedAt: [:],
-            graceByThread: [:],
-            threadsInUse: [],
-            knownThreadIDs: Self.knownThreadIDs(context.threadRepo),
-            containerThreadIDs: [],
-            containerScopeReapExcluding: [],
-            ownerScope: context.appSupportDirectory.path,
-            protectedPIDs: protected,
-            termWait: 3,
-            totalWait: 3,
-            reason: "will_terminate"
-        )
+    /// Quit: every marked process not owned by a live run stops now. The whole
+    /// pass (prep + signals) runs on a background queue and
+    /// applicationWillTerminate waits at most one 3 s deadline; returns false
+    /// when it timed out so the watchdog is left running.
+    @MainActor
+    private func reapAllAgentResourcesOnTerminate() -> Bool {
+        guard let context else { return true }
+        let ownerScope = context.appSupportDirectory.path
+        let threadRepo = context.threadRepo
+        let deadline = Date().addingTimeInterval(3)
+        let finished = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            let remaining = max(0, deadline.timeIntervalSinceNow)
+            Self.performAgentResourceSweep(
+                endedAt: [:],
+                graceByThread: [:],
+                appPID: ProcessInfo.processInfo.processIdentifier,
+                activeThreadIDs: { [] },
+                isThreadActive: { _ in false },
+                threadRepo: threadRepo,
+                containerThreadIDs: [],
+                containerScopeReapExcluding: [],
+                ownerScope: ownerScope,
+                termWait: min(3, remaining),
+                totalWait: remaining,
+                reason: "will_terminate"
+            )
+            finished.signal()
+        }
+        return finished.wait(timeout: .now() + 3) == .success
     }
 
-    /// Blocking implementation: call from a background queue or from
-    /// applicationWillTerminate.
     nonisolated private static func knownThreadIDs(_ repo: AgentThreadRepository) -> Set<String> {
         Set((try? repo.allThreadIDs())?.map { $0.value.uuidString.lowercased() } ?? [])
     }
 
+    nonisolated private static func activeThreadIDs(_ coordinator: AgentRunCoordinator) -> Set<String> {
+        Set(coordinator.activeThreadIdsSnapshot().map { $0.value.uuidString.lowercased() })
+    }
+
+    /// Blocking implementation: call from a background queue or from
+    /// applicationWillTerminate. The process snapshot is taken first; the
+    /// active-thread and protection sets are fetched right before selection.
     nonisolated private static func performAgentResourceSweep(
         endedAt: [String: Date],
         graceByThread: [String: TimeInterval],
-        threadsInUse: Set<String>,
-        knownThreadIDs: Set<String>,
+        appPID: Int32,
+        activeThreadIDs: () -> Set<String>,
+        isThreadActive: (String) -> Bool,
+        threadRepo: AgentThreadRepository?,
         containerThreadIDs: Set<String>,
         containerScopeReapExcluding: Set<String>?,
+        scopeReapExcludingActive: Bool = false,
         ownerScope: String,
-        protectedPIDs: Set<Int32>,
         termWait: TimeInterval,
         totalWait: TimeInterval?,
         reason: String
     ) {
         let rows = AgentResourceReaper.snapshot()
+        let threadsInUse = activeThreadIDs()
+        let protectedPIDs = AgentResourceReaper.protectedPIDs()
+        let knownThreadIDs = threadRepo.map(Self.knownThreadIDs) ?? []
         let keptResources = AgentResourceReaper.KeptResources.load()
         let kept = keptResources.processes.map { (pid: $0.pid, start: $0.startTimeSec) }
         let targets = rows.isEmpty ? [] : AgentResourceReaper.select(
@@ -1300,12 +1326,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             now: Date(),
             graceFor: { graceByThread[$0] ?? 0 },
             kept: kept,
-            protectedPIDs: protectedPIDs
+            protectedPIDs: protectedPIDs,
+            appPID: appPID
         )
-        let processes = targets.reduce(0) { $0 + $1.pids.count }
-        if !targets.isEmpty {
+        let reapable = AgentResourceReaper.targetsStillIdle(targets, isThreadActive: isThreadActive)
+        let processes = reapable.reduce(0) { $0 + $1.pids.count }
+        if !reapable.isEmpty {
             AgentResourceReaper.execute(
-                targets,
+                reapable,
                 identity: AgentResourceReaper.identityMap(rows),
                 termWait: termWait,
                 totalWait: totalWait
@@ -1313,11 +1341,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         }
         let stoppedContainers = Self.reapAgentContainers(
             threadIDs: containerThreadIDs,
-            scopeReapExcluding: containerScopeReapExcluding,
+            scopeReapExcluding: scopeReapExcludingActive ? threadsInUse : containerScopeReapExcluding,
             keptContainerIDs: keptResources.containers,
             ownerScope: ownerScope
         )
-        appLifecycleLog.info("resource.reap reason=\(reason, privacy: .public) rows=\(rows.count, privacy: .public) targets=\(targets.count, privacy: .public) processes=\(processes, privacy: .public) threads=\(Set(targets.map(\.threadId)).count, privacy: .public) containers=\(stoppedContainers, privacy: .public)")
+        appLifecycleLog.info("resource.reap reason=\(reason, privacy: .public) rows=\(rows.count, privacy: .public) targets=\(reapable.count, privacy: .public) processes=\(processes, privacy: .public) threads=\(Set(reapable.map(\.threadId)).count, privacy: .public) containers=\(stoppedContainers, privacy: .public)")
     }
 
     /// Deadline reaps named threads; launch and quit list the whole app scope

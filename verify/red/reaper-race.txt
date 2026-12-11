@@ -1,0 +1,10 @@
+# reaper-race — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter 'AgentResourceReaperTests|ActiveRunProjectionLifecycleTests'
+# defect: targetsStillIdle() returned every selected target and dropped the
+# isThreadActive re-check, so a thread that became active between selection
+# and execution was still signalled. test_targetThatBecomesActiveBeforeSignalIsSkipped failed.
+# the file was restored; the run below is the failing output.
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentResourceReaperTests.swift:168: error: -[AgentRuntimeTests.AgentResourceReaperTests test_targetThatBecomesActiveBeforeSignalIsSkipped] : XCTAssertEqual failed: ("[910, 911]") is not equal to ("[911]") - a thread that became active loses no process
+Test Suite 'AgentResourceReaperTests' failed at 2026-12-10 22:05:00.000.
+ Executed 25 tests, with 1 failure (0 unexpected) in 1.057 (1.059) seconds
+FAIL AgentResourceReaperTests exit 1 (1 failure, seeded defect above)

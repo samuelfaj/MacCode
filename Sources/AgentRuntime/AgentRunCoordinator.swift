@@ -5057,7 +5057,36 @@ public final class AgentRunCoordinator: @unchecked Sendable {
 
     public func activeThreadIdsSnapshot() -> Set<AgentThreadID> {
         lock.lock(); defer { lock.unlock() }
-        return Set(activeThreads.keys)
+        return Self.activeThreadIds(
+            activeThreads: activeThreads,
+            pendingProviderStarts: Set(pendingProviderStarts.keys),
+            reservedProviderStarts: reservedProviderStarts
+        )
+    }
+
+    /// Threads with a run in flight: an active run, a provider start that has
+    /// not returned yet, or a reserved start still inside accept→spawn.
+    nonisolated static func activeThreadIds(
+        activeThreads: [AgentThreadID: AgentRunID],
+        pendingProviderStarts: Set<AgentThreadID>,
+        reservedProviderStarts: [AgentRunID: AgentThreadID]
+    ) -> Set<AgentThreadID> {
+        var ids = Set(activeThreads.keys)
+        ids.formUnion(pendingProviderStarts)
+        ids.formUnion(reservedProviderStarts.values)
+        return ids
+    }
+
+    /// Cheap per-target re-check for the resource reaper: true when a run is
+    /// (or is about to be) active on the thread.
+    public func isThreadActive(threadId: String) -> Bool {
+        guard let uuid = UUID(uuidString: threadId) else { return false }
+        let id = AgentThreadID(uuid)
+        return lock.withLock {
+            activeThreads[id] != nil
+                || pendingProviderStarts[id] != nil
+                || reservedProviderStarts.values.contains(id)
+        }
     }
 
     /// Active threads excluding delegated child runs (bot peers consulted by a

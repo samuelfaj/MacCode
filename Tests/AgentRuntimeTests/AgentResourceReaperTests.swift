@@ -44,6 +44,7 @@ final class AgentResourceReaperTests: XCTestCase {
         known: Set<String> = [],
         kept: [(pid: Int32, start: Int64)] = [],
         protected: Set<Int32> = [],
+        appPID: Int32? = nil,
         ownerScope: String = "/tmp/reaper-test-app-support"
     ) -> [AgentResourceReaper.ReapTarget] {
         AgentResourceReaper.select(
@@ -55,7 +56,8 @@ final class AgentResourceReaperTests: XCTestCase {
             now: now,
             graceFor: { _ in grace },
             kept: kept,
-            protectedPIDs: protected
+            protectedPIDs: protected,
+            appPID: appPID
         )
     }
 
@@ -122,12 +124,61 @@ final class AgentResourceReaperTests: XCTestCase {
         XCTAssertEqual(targets.flatMap(\.pids), [603])
     }
 
-    func test_protectedPIDAndDescendantsAreUntouched() {
-        let app = row(700, ppid: 1, pgid: 700, start: 9)
-        let sidecar = row(701, ppid: 700, pgid: 701, thread: threadA)
-        let other = row(702, ppid: 1, pgid: 702, thread: threadA)
-        let targets = select([app, sidecar, other], known: [threadA], protected: [700])
-        XCTAssertEqual(targets.flatMap(\.pids), [702])
+    func test_appPIDProtectsOnlyItself() {
+        let app = row(700, ppid: 1, pgid: 700, start: 9, thread: threadA)
+        let attached = row(701, ppid: 700, pgid: 700, thread: threadA)
+        let targets = select([app, attached], ended: [threadA: .distantPast], appPID: 700)
+        XCTAssertEqual(targets.flatMap(\.pids).sorted(), [701], "the app itself stays; its descendants are not exempt")
+    }
+
+    func test_endedThreadServerUnderProviderIsReaped() {
+        let app = row(710, ppid: 1, pgid: 710, start: 9)
+        let provider = row(711, ppid: 710, pgid: 711, command: "distill agent stdio")
+        let shell = row(712, ppid: 711, pgid: 712, thread: threadA)
+        let server = row(713, ppid: 712, pgid: 713, thread: threadA)
+        let targets = select(
+            [app, provider, shell, server],
+            ended: [threadA: .distantPast],
+            protected: [711],
+            appPID: 710
+        )
+        XCTAssertEqual(targets.flatMap(\.pids).sorted(), [713], "ended thread's attached server must be reaped")
+        XCTAssertFalse(targets.contains { $0.pids.contains(711) }, "the live provider root stays")
+        XCTAssertFalse(targets.contains { $0.pids.contains(712) }, "a direct child of the provider root is treated as a sidecar")
+    }
+
+    func test_residentProviderSidecarIsNeverReapedWhileThreadIdle() {
+        let provider = row(720, ppid: 1, pgid: 720, command: "distill agent stdio")
+        let sidecar = row(721, ppid: 720, pgid: 721, thread: threadA, command: "mcp-server")
+        XCTAssertTrue(select([provider, sidecar], known: [threadA], protected: [720]).isEmpty)
+        XCTAssertTrue(select([provider, sidecar], inUse: [threadA], ended: [threadA: .distantPast], protected: [720]).isEmpty)
+    }
+
+    // MARK: - Race re-check
+
+    func test_targetThatBecomesActiveBeforeSignalIsSkipped() {
+        let targets = select([row(910, thread: threadA), row(911, thread: threadB)], ended: [threadA: .distantPast, threadB: .distantPast])
+        XCTAssertEqual(targets.count, 2)
+        var active: Set<String> = []
+        let selected = AgentResourceReaper.targetsStillIdle(targets) { active.contains($0) }
+        XCTAssertEqual(selected.count, 2)
+
+        active.insert(threadA)
+        let afterRace = AgentResourceReaper.targetsStillIdle(targets) { active.contains($0) }
+        XCTAssertEqual(afterRace.flatMap(\.pids), [911], "a thread that became active loses no process")
+    }
+
+    // MARK: - Group signal safety
+
+    func test_groupSignalAllowedOnlyWhenCurrentMembersAreSelected() throws {
+        let me = getpid()
+        let start = try XCTUnwrap(AgentResourceReaper.startTimeSec(me))
+        let identity: [Int32: Int64] = [me: start]
+        let listed = { (members: [Int32]) in { (_: Int32) in members } }
+        XCTAssertTrue(AgentResourceReaper.groupSignalAllowed(pgid: me, expected: [me], identity: identity, groupMembers: listed([me])))
+        XCTAssertFalse(AgentResourceReaper.groupSignalAllowed(pgid: me, expected: [me], identity: identity, groupMembers: listed([me, 921])), "an extra live member forbids killpg")
+        XCTAssertFalse(AgentResourceReaper.groupSignalAllowed(pgid: me, expected: [me], identity: [me: start + 1], groupMembers: listed([me])), "a recycled pid forbids killpg")
+        XCTAssertFalse(AgentResourceReaper.groupSignalAllowed(pgid: me, expected: [me], identity: identity, groupMembers: { _ in nil }), "an unknown member list forbids killpg")
     }
 
     // MARK: - Grouping

@@ -555,7 +555,8 @@ public enum AgentResourceReaper {
         now: Date,
         graceFor: (String) -> TimeInterval,
         kept: [(pid: Int32, start: Int64)],
-        protectedPIDs: Set<Int32>
+        protectedPIDs: Set<Int32>,
+        appPID: Int32? = nil
     ) -> [ReapTarget] {
         let rowByPID = Dictionary(rows.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
         let rowsByPGID = Dictionary(grouping: rows, by: \.pgid)
@@ -594,7 +595,14 @@ public enum AgentResourceReaper {
         }
 
         func isProtected(_ row: AgentProcessRow) -> Bool {
-            protectedPIDs.contains(row.pid) || hasAncestor(in: protectedPIDs, from: row)
+            // The app protects only itself: every provider and every attached
+            // agent child lives below it and must stay reachable.
+            if let appPID, row.pid == appPID { return true }
+            // A live provider root is protected, and so are its direct children
+            // (MCP sidecars and bridge helpers). Those carry the resident
+            // session's thread marker but belong to the provider, so an idle
+            // thread must never reap them.
+            return protectedPIDs.contains(row.pid) || protectedPIDs.contains(row.ppid)
         }
 
         func isCandidate(_ row: AgentProcessRow) -> Bool {
@@ -656,13 +664,20 @@ public enum AgentResourceReaper {
         return targets
     }
 
-    /// MacCode itself plus every provider root still recorded in the
-    /// process-ownership ledger with a matching kernel start time. select()
-    /// protects those trees and everything below them.
-    public static func protectedPIDs(
-        ownPID: Int32 = ProcessInfo.processInfo.processIdentifier
-    ) -> Set<Int32> {
-        var pids: Set<Int32> = [ownPID]
+    /// Re-checks the ownership a selection assumed right before signalling:
+    /// a thread that became active after the snapshot loses no process.
+    public static func targetsStillIdle(
+        _ targets: [ReapTarget],
+        isThreadActive: (String) -> Bool
+    ) -> [ReapTarget] {
+        targets.filter { !$0.threadId.isEmpty && !isThreadActive($0.threadId) }
+    }
+
+    /// Every provider root still recorded in the process-ownership ledger with
+    /// a matching kernel start time. select() protects those roots and their
+    /// direct children; the app pid is passed separately as `appPID`.
+    public static func protectedPIDs() -> Set<Int32> {
+        var pids: Set<Int32> = []
         guard let store = ProviderProcessOwnership.shared.store(),
               let tags = try? store.load() else { return pids }
         for tag in tags {
@@ -686,7 +701,8 @@ public enum AgentResourceReaper {
         _ targets: [ReapTarget],
         identity: [Int32: Int64],
         termWait: TimeInterval = 10,
-        totalWait: TimeInterval? = nil
+        totalWait: TimeInterval? = nil,
+        groupMembers: (Int32) -> [Int32]? = { currentGroupMembers($0) }
     ) {
         let overallDeadline = totalWait.map { Date().addingTimeInterval($0) }
         for target in targets {
@@ -696,12 +712,15 @@ public enum AgentResourceReaper {
             }
             guard !livePIDs.isEmpty else { continue }
 
-            // Group signal only when every member is still the same process in
-            // the same group; otherwise signal each verified pid.
-            let useGroup = target.pgid.map { group in
-                livePIDs.count == target.pids.count
-                    && livePIDs.allSatisfy { rowPGID($0) == group }
-            } ?? false
+            // The group may have gained members since the snapshot. killpg is
+            // safe only when every current member is one of the selected pids
+            // with the same start time; otherwise signal each verified pid.
+            let useGroup = groupSignalAllowed(
+                pgid: target.pgid,
+                expected: livePIDs,
+                identity: identity,
+                groupMembers: groupMembers
+            )
             if useGroup, let group = target.pgid {
                 _ = kill(-group, SIGTERM)
             } else {
@@ -720,7 +739,13 @@ public enum AgentResourceReaper {
 
             let survivors = livePIDs.filter { identityStillMatches($0, identity) && isAlive($0) }
             if !survivors.isEmpty {
-                if useGroup, let group = target.pgid {
+                let groupStillOwned = groupSignalAllowed(
+                    pgid: target.pgid,
+                    expected: survivors,
+                    identity: identity,
+                    groupMembers: groupMembers
+                )
+                if groupStillOwned, let group = target.pgid {
                     _ = kill(-group, SIGKILL)
                 }
                 for pid in survivors where identityStillMatches(pid, identity) {
@@ -746,15 +771,37 @@ public enum AgentResourceReaper {
         return Int64(bitPattern: UInt64(info.pbi_start_tvsec))
     }
 
-    static func rowPGID(_ pid: Int32) -> Int32? {
-        var info = proc_bsdinfo()
-        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
-        return Int32(bitPattern: info.pbi_pgid)
-    }
-
     static func isAlive(_ pid: Int32) -> Bool {
         kill(pid, 0) == 0 || errno == EPERM
+    }
+
+    /// Pure guard for a group signal: every current member of the pgid must be
+    /// one of the selected pids and still be the same kernel process.
+    static func groupSignalAllowed(
+        pgid: Int32?,
+        expected: [Int32],
+        identity: [Int32: Int64],
+        groupMembers: (Int32) -> [Int32]?
+    ) -> Bool {
+        guard let pgid, pgid > 1,
+              let members = groupMembers(pgid),
+              !members.isEmpty else { return false }
+        let expectedSet = Set(expected)
+        return members.allSatisfy { expectedSet.contains($0) && identityStillMatches($0, identity) }
+    }
+
+    /// Live members of a process group, or nil when the kernel refuses.
+    public static func currentGroupMembers(_ pgid: Int32) -> [Int32]? {
+        guard pgid > 1 else { return nil }
+        let byteCount = proc_listpgrppids(pgid, nil, 0)
+        guard byteCount > 0 else { return nil }
+        let capacity = Int(byteCount) / MemoryLayout<pid_t>.size + 64
+        var pids = [pid_t](repeating: 0, count: capacity)
+        let read = pids.withUnsafeMutableBytes { buffer in
+            proc_listpgrppids(pgid, buffer.baseAddress, Int32(buffer.count))
+        }
+        guard read > 0 else { return nil }
+        return pids.prefix(min(Int(read), capacity)).filter { $0 > 1 }.map { Int32($0) }
     }
 
     /// Pure keep admission: only a process the calling interactive run started
