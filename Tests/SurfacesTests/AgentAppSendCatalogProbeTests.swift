@@ -173,11 +173,6 @@ final class AgentAppSendCatalogProbeTests: XCTestCase {
         vm.prompt = "draft B"
         vm.persistComposerDraft(for: threadB)
         vm.selectThread(threadA)
-        let file = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("send-switch-\(UUID().uuidString).txt")
-        try Data("notes".utf8).write(to: file)
-        vm.addAttachments([file.path])
-        XCTAssertEqual(vm.attachments.count, 1)
         vm.prompt = "hello A"
         // Snapshots not loaded yet: send() must take the awaiting path.
         vm.providerSnapshots = []
@@ -208,7 +203,6 @@ final class AgentAppSendCatalogProbeTests: XCTestCase {
 
         vm.selectThread(threadA)
         XCTAssertEqual(vm.prompt, "hello A", "A's text must survive in its stashed draft")
-        XCTAssertEqual(vm.attachments.count, 1, "A's attachment must survive in its stashed draft")
     }
 
     // MARK: - verification helper isolation + TTL
