@@ -290,6 +290,54 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
         XCTAssertTrue(prompts[0] < setMode && setMode < prompts[1], "the mode is restored before the next prompt")
     }
 
+    func test_stopSessionThenAppTerminationKillsTermIgnoringRootWithinBound() async throws {
+        // WHY: stopSession unmaps the session before client.stop(), so the quit
+        // sweep cannot see it. The stopped client must stay reachable, or a
+        // TERM-ignoring root survives quit (its 2 s SIGKILL escalation never runs).
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("distill-quit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let harness = root.appendingPathComponent("distill-agent")
+        try #"""
+        #!/usr/bin/env python3
+        import json, signal, sys
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        for line in sys.stdin:
+            message = json.loads(line)
+            method = message.get("method")
+            if method == "session/prompt":
+                continue
+            if method == "initialize":
+                result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "promptCapabilities": {}}}
+            elif method == "session/new":
+                result = {"sessionId": "distill-ignore-term", "models": {"availableModels": [{"modelId": "grok-4.6", "name": "grok-4.6"}], "currentModelId": "grok-4.6"}}
+            else:
+                result = {}
+            if "id" in message:
+                print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+        """#.write(to: harness, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: harness.path)
+
+        let adapter = DistillACPAdapter(binaryNameOverride: harness.path)
+        let threadID = AgentThreadID()
+        let handle = try await adapter.startSession(AgentRunRequest(
+            threadId: threadID, provider: .distill, model: "grok-4.6", cwd: root.path, prompt: "Go"
+        )) { _ in }
+        let process = try XCTUnwrap(handle.process)
+        defer { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
+
+        try adapter.stopSession(threadId: threadID)
+        adapter.stopAllForAppTermination()
+
+        let deadline = Date().addingTimeInterval(1)
+        while process.isRunning, Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertFalse(process.isRunning,
+                       "quit after stopSession must SIGKILL a TERM-ignoring Distill root before the 2 s escalation")
+    }
+
     // MARK: - Agent plan approval (`x.ai/exit_plan_mode`)
 
     /// Fake Distill that, on every prompt, asks MacCode to approve leaving plan mode

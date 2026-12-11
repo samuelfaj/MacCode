@@ -355,6 +355,9 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
     private static var sharedDiscoveryCache: [String: (result: DistillACPDiscoveryResult, fetchedAt: Date, scope: String)] = [:]
     private static var discoveryCacheGenerations: [String: UInt64] = [:]
     private var sessions: [AgentThreadID: Session] = [:]
+    // Clients already stopped and unmapped from `sessions`. Quit reaches a
+    // TERM-ignoring tree only through this list; its SIGKILL escalation never runs.
+    private var stoppedClients: [DistillACPClient] = []
     /// Loops seeded before the thread's session exists.
     private var pendingSeedLoops: [AgentThreadID: [DistillLoopState]] = [:]
     private var onLoopsChangedStorage: (@Sendable (AgentThreadID, [DistillLoopState]) -> Void)?
@@ -1082,6 +1085,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         session.promptWritePermit.invalidate()
         let pending = session.pendingPermissions
         session.pendingPermissions.removeAll()
+        retainStoppedClientLocked(session.client)
         lock.unlock()
         // Stop does not claim the terminal, so a finisher may claim it before this emit.
         settleDrainedPermissions(pending, session: session, error: AgentProviderAdapterError.sessionNotFound(threadId))
@@ -1304,6 +1308,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         all.forEach {
             $0.isLive = false
             $0.promptWritePermit.invalidate()
+            retainStoppedClientLocked($0.client)
         }
         sessions.removeAll()
         lock.unlock()
@@ -1321,8 +1326,16 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
             $0.promptWritePermit.invalidate()
         }
         sessions.removeAll()
+        let stopped = stoppedClients
+        stoppedClients.removeAll()
         lock.unlock()
-        all.forEach { $0.client.stopImmediatelyForAppTermination() }
+        (all.map { $0.client } + stopped).forEach { $0.stopImmediatelyForAppTermination() }
+    }
+
+    /// Caller holds `lock`. Prunes exited clients so the list stays bounded.
+    private func retainStoppedClientLocked(_ client: DistillACPClient) {
+        stoppedClients.removeAll { !$0.runningProcess.isRunning }
+        stoppedClients.append(client)
     }
 
     public func streamEvents(
@@ -1470,7 +1483,11 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         }
         // Stop before the prompt is accepted ends the open now instead of after
         // initialize/session/new/set_model; the coordinator records the Stop.
-        request.acceptancePermit?.onInvalidate { [weak client] in client?.stop() }
+        request.acceptancePermit?.onInvalidate { [weak self, weak client] in
+            guard let client else { return }
+            self?.lock.withLock { self?.retainStoppedClientLocked(client) }
+            client.stop()
+        }
         // Both fresh and resumed turns validate the guest catalog before any
         // prompt is sent; the resolver verifies the live run's ownership.
         if guestPlan != nil, let resolver {
@@ -1621,6 +1638,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                 if let replaced {
                     replaced.isLive = false
                     replaced.promptWritePermit.invalidate()
+                    retainStoppedClientLocked(replaced.client)
                 }
                 return replaced
             }
@@ -1669,6 +1687,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                 if sessions[request.threadId]?.client === client {
                     sessions.removeValue(forKey: request.threadId)
                 }
+                retainStoppedClientLocked(client)
             }
             guestPlan?.finish(.failed)
             client.stop()
@@ -2828,6 +2847,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
             }
             session.isLive = false
             session.promptWritePermit.invalidate()
+            retainStoppedClientLocked(session.client)
         }
         session.forceKillWorkItem?.cancel()
         session.forceKillWorkItem = nil
