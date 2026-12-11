@@ -1,0 +1,8 @@
+# quit-no-escalation — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter (round 2 regression set)
+# the defect was hand-seeded, this is the failing run, then the source was restored.
+
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentResourceReaperTests.swift:198: error: -[AgentRuntimeTests.AgentResourceReaperTests test_executeWithoutEscalationLeavesSurvivors] : XCTAssertFalse failed
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentResourceReaperTests.swift:199: error: -[AgentRuntimeTests.AgentResourceReaperTests test_executeWithoutEscalationLeavesSurvivors] : XCTAssertTrue failed - the quit pass must leave escalation to the watchdog
+Test Case '-[AgentRuntimeTests.AgentResourceReaperTests test_executeWithoutEscalationLeavesSurvivors]' failed (0.180 seconds).
+FAIL AgentRuntimeTests exit 1 (seeded defect above)

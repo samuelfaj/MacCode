@@ -88,6 +88,17 @@ final class AgentContainerReaperTests: XCTestCase {
         XCTAssertEqual(recorder.calls.filter { $0.arguments.first == "stop" }.map(\.arguments), [["stop", "abc"]])
     }
 
+    func test_runProcessDrainsLargeOutputAndKeepsStderr() throws {
+        let result = AgentContainerReaper.runProcess(
+            executable: "/bin/sh",
+            arguments: ["-c", "head -c 300000 /dev/zero | tr '\\0' x; echo oops >&2"],
+            timeout: 10
+        )
+        XCTAssertFalse(result.timedOut, "a finite command that fills the pipe must not be classified as a timeout")
+        XCTAssertEqual(result.stdout.count, 300_000)
+        XCTAssertTrue(result.stderrTail.contains("oops"))
+    }
+
     func test_reapDaemonDownMakesNoStopCalls() throws {
         let recorder = Recorder { _, args in
             args.first == "info" ? self.result(status: 1) : self.result("abc\n")

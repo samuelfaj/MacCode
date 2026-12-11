@@ -1,0 +1,7 @@
+# deadline-generation — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter (round 2 regression set)
+# the defect was hand-seeded, this is the failing run, then the source was restored.
+
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentResourceReaperTests.swift:543: error: -[AgentRuntimeTests.AgentResourceReaperTests test_oldPassCompletionKeepsNewerTurnDeadline] : XCTAssertEqual failed: ("0") is not equal to ("1") - an old pass must not clear a newer turn
+Test Case '-[AgentRuntimeTests.AgentResourceReaperTests test_oldPassCompletionKeepsNewerTurnDeadline]' failed (0.002 seconds).
+FAIL AgentRuntimeTests exit 1 (seeded defect above)

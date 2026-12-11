@@ -16,11 +16,13 @@ public enum AgentContainerReaper {
     public struct CommandResult: Sendable, Equatable {
         public let status: Int32
         public let stdout: String
+        public let stderrTail: String
         public let timedOut: Bool
 
-        public init(status: Int32, stdout: String, timedOut: Bool = false) {
+        public init(status: Int32, stdout: String, stderrTail: String = "", timedOut: Bool = false) {
             self.status = status
             self.stdout = stdout
+            self.stderrTail = stderrTail
             self.timedOut = timedOut
         }
 
@@ -68,31 +70,85 @@ public enum AgentContainerReaper {
         timeout: TimeInterval
     ) -> CommandResult {
         guard FileManager.default.isExecutableFile(atPath: executable) else {
-            return CommandResult(status: 127, stdout: "")
+            return CommandResult(status: 127, stdout: "", stderrTail: "not executable")
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
+        let stdoutPipe = Pipe()
+        let stderrPipe = Pipe()
+        process.standardOutput = stdoutPipe
+        process.standardError = stderrPipe
+        let output = LockedOutput(limit: 4 * 1024 * 1024)
+        // Drain both pipes while the command runs, otherwise a finite command
+        // that prints more than the pipe buffer blocks and looks like a timeout.
+        stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
+            output.append(handle.availableData, toStderr: false)
+        }
+        stderrPipe.fileHandleForReading.readabilityHandler = { handle in
+            output.append(handle.availableData, toStderr: true)
+        }
         let finished = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in finished.signal() }
         do {
             try process.run()
         } catch {
-            return CommandResult(status: 127, stdout: "")
+            output.finish()
+            return CommandResult(status: 127, stdout: "", stderrTail: error.localizedDescription)
         }
+        var timedOut = false
         if finished.wait(timeout: .now() + timeout) == .timedOut {
+            timedOut = true
             process.terminate()
-            _ = finished.wait(timeout: .now() + 2)
-            return CommandResult(status: -1, stdout: "", timedOut: true)
+            if finished.wait(timeout: .now() + 2) == .timedOut {
+                kill(process.processIdentifier, SIGKILL)
+                _ = finished.wait(timeout: .now() + 2)
+            }
         }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        output.finish()
+        stdoutPipe.fileHandleForReading.readabilityHandler = nil
+        stderrPipe.fileHandleForReading.readabilityHandler = nil
+        let stderrTail = output.stderrTail
+        if timedOut {
+            log.error("docker command timed out command=\(arguments.prefix(3).joined(separator: " "), privacy: .public) stderr=\(stderrTail, privacy: .public)")
+        }
         return CommandResult(
-            status: process.terminationStatus,
-            stdout: String(decoding: data, as: UTF8.self)
+            status: timedOut ? -1 : process.terminationStatus,
+            stdout: output.stdout,
+            stderrTail: stderrTail,
+            timedOut: timedOut
         )
+    }
+
+    private final class LockedOutput: @unchecked Sendable {
+        private let lock = NSLock()
+        private let limit: Int
+        private var out = Data()
+        private var err = Data()
+
+        init(limit: Int) { self.limit = limit }
+
+        func append(_ data: Data, toStderr: Bool) {
+            guard !data.isEmpty else { return }
+            lock.withLock {
+                if toStderr {
+                    err.append(data)
+                    if err.count > limit { err = err.suffix(limit) }
+                } else {
+                    out.append(data)
+                    if out.count > limit { out = out.suffix(limit) }
+                }
+            }
+        }
+
+        func finish() { lock.withLock { } }
+
+        var stdout: String { lock.withLock { String(decoding: out, as: UTF8.self) } }
+        var stderrTail: String {
+            lock.withLock {
+                String(decoding: err.suffix(2048), as: UTF8.self)
+            }
+        }
     }
 
     public static let liveRunner: Runner = { executable, arguments, timeout in
@@ -223,7 +279,7 @@ public enum AgentContainerReaper {
             commandTimeout
         )
         guard result.succeeded else {
-            log.error("container list failed scope=\(appScope, privacy: .public)")
+            log.error("container list failed scope=\(appScope, privacy: .public) stderr=\(result.stderrTail, privacy: .public)")
             return nil
         }
         return result.stdout.split(whereSeparator: { $0.isNewline }).compactMap { line in
@@ -247,8 +303,9 @@ public enum AgentContainerReaper {
     }
 
     private static func daemonAvailable(dockerPath: String, runner: Runner) -> Bool {
-        guard runner(dockerPath, ["info"], daemonProbeTimeout).succeeded else {
-            log.info("container reap skipped: docker daemon unavailable")
+        let result = runner(dockerPath, ["info"], daemonProbeTimeout)
+        guard result.succeeded else {
+            log.info("container reap skipped: docker daemon unavailable stderr=\(result.stderrTail, privacy: .public)")
             return false
         }
         return true
@@ -270,7 +327,7 @@ public enum AgentContainerReaper {
             let result = runner(dockerPath, ["stop", candidate.id], commandTimeout)
             guard result.succeeded else {
                 complete = false
-                log.error("container stop failed id=\(candidate.id, privacy: .public)")
+                log.error("container stop failed id=\(candidate.id, privacy: .public) stderr=\(result.stderrTail, privacy: .public)")
                 continue
             }
             stopped.append(candidate.id)

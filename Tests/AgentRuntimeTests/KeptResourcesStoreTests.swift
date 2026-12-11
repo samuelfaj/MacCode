@@ -116,18 +116,45 @@ final class KeptResourcesStoreTests: XCTestCase {
         )
     }
 
-    func test_corruptFileIsRenamedBeforeRewrite() throws {
+    func test_listIsReadOnlyAndWriterRefusesCorruptRegistry() throws {
         try Data("not json {".utf8).write(to: URL(fileURLWithPath: path))
+        let filesBefore = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .filter { !$0.hasSuffix(".lock") }.sorted()
 
-        XCTAssertEqual(store().list().count, 0)
+        XCTAssertEqual(store().list().count, 0, "listing corrupt state returns no items")
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { !$0.hasSuffix(".lock") }.sorted(),
+            filesBefore,
+            "list must not rename or rewrite the corrupt registry"
+        )
 
-        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-        let corrupt = files.filter { $0.contains(".corrupt-") }
+        XCTAssertThrowsError(try store().keep(pid: 4242, reason: "reason", ownerThreadId: "thread-1")) { error in
+            guard case AgentResourceReaper.KeptResourcesError.corrupt = error else {
+                return XCTFail("expected .corrupt, got \(error)")
+            }
+        }
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: path),
+            "recovery must not silently start a fresh registry"
+        )
+        let corrupt = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .filter { $0.contains(".corrupt-") }
         XCTAssertEqual(corrupt.count, 1)
-        XCTAssertFalse(files.contains("kept-resources.json"))
+    }
 
-        try store().keep(pid: 4242, reason: "reason", ownerThreadId: "thread-1")
-        XCTAssertEqual(store().list().map(\.pid), [4242])
+    func test_directoryPathIsUnknown() throws {
+        let directoryPath = directory.appendingPathComponent("not-a-file", isDirectory: true).path
+        try FileManager.default.createDirectory(atPath: directoryPath, withIntermediateDirectories: true)
+        XCTAssertEqual(
+            AgentResourceReaper.KeptResources.loadResult(path: directoryPath),
+            .unknown(path: directoryPath),
+            "a directory is not an empty registry"
+        )
+        XCTAssertEqual(
+            AgentResourceReaper.KeptResources.loadResult(path: directory.appendingPathComponent("missing.json").path),
+            .loaded(AgentResourceReaper.KeptResources(processes: [])),
+            "only ENOENT reads as empty"
+        )
     }
 
     func test_releaseByIDAndByPID() throws {

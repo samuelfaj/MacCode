@@ -124,6 +124,82 @@ final class AgentResourceReaperTests: XCTestCase {
         XCTAssertEqual(targets.flatMap(\.pids), [603])
     }
 
+    func test_staleKeptStartIdentityDoesNotProtectDescendants() throws {
+        let parent = Process()
+        parent.executableURL = URL(fileURLWithPath: "/bin/sh")
+        parent.arguments = ["-c", "sleep 5 & echo $!; wait"]
+        let childPipe = Pipe()
+        parent.standardOutput = childPipe
+        try parent.run()
+        defer { if parent.isRunning { parent.terminate() }; parent.waitUntilExit() }
+        let parentPID = parent.processIdentifier
+        let parentStart = try XCTUnwrap(AgentResourceReaper.startTimeSec(parentPID))
+        let line = childPipe.fileHandleForReading.availableData
+        let childPID = try XCTUnwrap(Int32(String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)))
+        let parentRow = row(parentPID, ppid: 1, pgid: parentPID, thread: threadA)
+        let childRow = row(childPID, ppid: parentPID, pgid: parentPID, thread: threadA)
+        let stale = [(pid: parentPID, start: parentStart - 1)]
+        let targets = select([parentRow, childRow], ended: [threadA: .distantPast], kept: stale)
+        XCTAssertTrue(targets.contains { $0.pids.contains(childPID) }, "a recycled keep entry protects no descendant")
+    }
+
+    func test_snapshotCoversMostLiveProcesses() throws {
+        let ps = Process()
+        let pipe = Pipe()
+        ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+        ps.arguments = ["-A"]
+        ps.standardOutput = pipe
+        try ps.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        ps.waitUntilExit()
+        let expected = String(decoding: data, as: UTF8.self)
+            .split(whereSeparator: \.isNewline).count - 1
+        let actual = try XCTUnwrap(AgentResourceReaper.allPIDs()).count
+        XCTAssertGreaterThan(
+            actual,
+            Int(Double(expected) * 0.95),
+            "process enumeration must not truncate the buffer (ps counted \\(expected), snapshot \\(actual))"
+        )
+    }
+
+    func test_executeRechecksBeforeEverySignal() throws {
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        child.arguments = ["5"]
+        try child.run()
+        defer { if child.isRunning { kill(child.processIdentifier, SIGKILL) }; child.waitUntilExit() }
+        let pid = child.processIdentifier
+        let start = try XCTUnwrap(AgentResourceReaper.startTimeSec(pid))
+        let target = AgentResourceReaper.ReapTarget(pids: [pid], pgid: nil, threadId: threadA, reason: "test", command: "sleep")
+        _ = AgentResourceReaper.execute(
+            [target],
+            identity: [pid: start],
+            termWait: 0.2,
+            shouldStillSignal: { _ in false }
+        )
+        XCTAssertTrue(AgentResourceReaper.isAlive(pid), "a target rejected by the live check must not be signalled")
+    }
+
+    func test_executeWithoutEscalationLeavesSurvivors() throws {
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        child.arguments = ["-c", "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(5)"]
+        try child.run()
+        defer { if child.isRunning { kill(child.processIdentifier, SIGKILL) }; child.waitUntilExit() }
+        Thread.sleep(forTimeInterval: 0.5) // let Python install its SIGTERM handler
+        let pid = child.processIdentifier
+        let start = try XCTUnwrap(AgentResourceReaper.startTimeSec(pid))
+        let target = AgentResourceReaper.ReapTarget(pids: [pid], pgid: nil, threadId: threadA, reason: "test", command: "sh")
+        let complete = AgentResourceReaper.execute(
+            [target],
+            identity: [pid: start],
+            termWait: 0.2,
+            escalate: false
+        )
+        XCTAssertFalse(complete)
+        XCTAssertTrue(AgentResourceReaper.isAlive(pid), "the quit pass must leave escalation to the watchdog")
+    }
+
     func test_appPIDProtectsOnlyItself() {
         let app = row(700, ppid: 1, pgid: 700, start: 9, thread: threadA)
         let attached = row(701, ppid: 700, pgid: 700, thread: threadA)
@@ -415,8 +491,8 @@ final class AgentResourceReaperTests: XCTestCase {
     func test_failedCleanupKeepsEntryAndRetriesAfterSixtySeconds() {
         let state = AgentResourceReaperState()
         let thread = AgentThreadID(UUID())
-        let now = Date()
         state.noteRunEnded(threadId: thread, finalMessage: nil, immediate: true)
+        let now = Date()
         XCTAssertEqual(state.dueThreadIDs(now: now, onBattery: false), [thread])
 
         state.completeReap([thread.value.uuidString.lowercased()], succeeded: false, now: now)
@@ -429,17 +505,45 @@ final class AgentResourceReaperTests: XCTestCase {
     }
 
     @MainActor
-    func test_tenFailedCleanupsLogAndDropTheEntry() {
+    func test_failuresBackOffAndAreNeverDropped() {
         let state = AgentResourceReaperState()
         let thread = AgentThreadID(UUID())
+        let key = thread.value.uuidString.lowercased()
         state.noteRunEnded(threadId: thread, finalMessage: nil, immediate: true)
-        for attempt in 1...AgentResourceReaperState.maxRetries {
-            state.completeReap([thread.value.uuidString.lowercased()], succeeded: false, now: Date())
-            if attempt < AgentResourceReaperState.maxRetries {
-                XCTAssertEqual(state.endedAtByThread().count, 1, "entry \(attempt) still retries")
-            }
+        var now = Date()
+        for attempt in 1...12 {
+            state.completeReap([key], succeeded: false, cause: "docker down", now: now)
+            XCTAssertEqual(state.endedAtByThread().count, 1, "entry \(attempt) must survive")
+            let expected = min(60 * pow(2, Double(attempt - 1)), 1800)
+            XCTAssertFalse(
+                state.dueThreadIDs(now: now.addingTimeInterval(expected - 1), onBattery: false).contains(thread),
+                "attempt \(attempt) waits \(expected)s"
+            )
+            XCTAssertEqual(
+                state.dueThreadIDs(now: now.addingTimeInterval(expected + 1), onBattery: false), [thread],
+                "attempt \(attempt) retries after the capped backoff"
+            )
+            now = now.addingTimeInterval(expected + 1)
         }
-        XCTAssertEqual(state.endedAtByThread().count, 0, "after the bounded retries the entry is dropped")
+    }
+
+    @MainActor
+    func test_oldPassCompletionKeepsNewerTurnDeadline() {
+        let state = AgentResourceReaperState()
+        let thread = AgentThreadID(UUID())
+        let key = thread.value.uuidString.lowercased()
+        state.noteThreadRemoved(threadId: thread)
+        let old = try! XCTUnwrap(state.dueEntries(now: Date(), onBattery: false).first)
+
+        state.noteRunStarted(threadId: thread)
+        state.noteRunEnded(threadId: thread, finalMessage: nil, immediate: true)
+        let newer = try! XCTUnwrap(state.dueEntries(now: Date(), onBattery: false).first)
+        XCTAssertGreaterThan(newer.generation, old.generation)
+
+        state.completeReap([key], generations: [key: old.generation], succeeded: true, now: Date())
+        XCTAssertEqual(state.endedAtByThread().count, 1, "an old pass must not clear a newer turn")
+        state.completeReap([key], generations: [key: newer.generation], succeeded: true, now: Date())
+        XCTAssertEqual(state.endedAtByThread().count, 0)
     }
 
     @MainActor

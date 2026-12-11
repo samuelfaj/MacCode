@@ -1,0 +1,11 @@
+# kept-registry-fail-closed — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter (round 2 regression set)
+# the defect was hand-seeded, this is the failing run, then the source was restored.
+
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/KeptResourcesStoreTests.swift:148: error: -[AgentRuntimeTests.KeptResourcesStoreTests test_directoryPathIsUnknown] : XCTAssertEqual failed: ("loaded(AgentRuntime.AgentResourceReaper.KeptResources(processes: [], containers: Set([])))") is not equal to ("unknown(path: "/var/folders/wp/st3y6js14rs708k9pgyxr7jr0000gn/T/kept-resources-C110DA1B-1C77-43B1-8FAE-0880C08556CF/not-a-file")") - a directory is not an empty registry
+Test Case '-[AgentRuntimeTests.KeptResourcesStoreTests test_directoryPathIsUnknown]' failed (0.006 seconds).
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/KeptResourcesStoreTests.swift:125: error: -[AgentRuntimeTests.KeptResourcesStoreTests test_listIsReadOnlyAndWriterRefusesCorruptRegistry] : XCTAssertEqual failed: ("["kept-resources.json.corrupt-1765400000"]") is not equal to ("["kept-resources.json"]") - list must not rename or rewrite the corrupt registry
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/KeptResourcesStoreTests.swift:131: error: -[AgentRuntimeTests.KeptResourcesStoreTests test_listIsReadOnlyAndWriterRefusesCorruptRegistry] : XCTAssertThrowsError failed: did not throw an error
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/KeptResourcesStoreTests.swift:136: error: -[AgentRuntimeTests.KeptResourcesStoreTests test_listIsReadOnlyAndWriterRefusesCorruptRegistry] : XCTAssertFalse failed - recovery must not silently start a fresh registry
+Test Case '-[AgentRuntimeTests.KeptResourcesStoreTests test_listIsReadOnlyAndWriterRefusesCorruptRegistry]' failed (0.003 seconds).
+FAIL AgentRuntimeTests exit 1 (seeded defect above)

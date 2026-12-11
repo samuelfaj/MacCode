@@ -61,6 +61,17 @@ public enum AgentResourceWatchdog {
 
         waitForExit(pid: appPID, startTimeSec: appStartTimeSec)
         reapOrphansOfDeadApp(ownerScope: ownerScope, termWait: termWait)
+        removeOwnPidFile(ownerScope: ownerScope)
+    }
+
+    /// Remove the launcher's pid file only when it still points at this
+    /// watchdog, so a concurrent relaunch's newer file is never deleted.
+    static func removeOwnPidFile(ownerScope: String) {
+        let url = URL(fileURLWithPath: ownerScope).appendingPathComponent("reaper-watchdog.pid")
+        guard let data = try? Data(contentsOf: url),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (object["watchdogPID"] as? Int32 ?? (object["watchdogPID"] as? Int).map(Int32.init)) == getpid() else { return }
+        try? FileManager.default.removeItem(at: url)
     }
 
     /// The owner app is gone, so every marked process of this scope is an

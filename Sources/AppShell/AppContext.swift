@@ -3480,6 +3480,10 @@ public final class AppContext {
         resourceReaperState.dueThreadIDs(now: now, onBattery: AgentResourceReaper.isOnBattery())
     }
 
+    public func dueAgentResourceEntries(now: Date) -> [(threadId: AgentThreadID, generation: Int)] {
+        resourceReaperState.dueEntries(now: now, onBattery: AgentResourceReaper.isOnBattery())
+    }
+
     public func agentResourceSweepInputs() -> (endedAt: [String: Date], grace: [String: TimeInterval]) {
         let onBattery = AgentResourceReaper.isOnBattery()
         return (resourceReaperState.endedAtByThread(), resourceReaperState.graceByThread(onBattery: onBattery))

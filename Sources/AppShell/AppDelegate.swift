@@ -696,12 +696,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         logDiagnosticsHeartbeat(reason: "will_terminate")
         // Bounded (<=3 s): quit must not wait on the full SIGTERM grace. When
         // the pass timed out, leave the watchdog running so it still reaps.
-        let quitPassFinished = reapAllAgentResourcesOnTerminate()
-        if quitPassFinished, let appSupport = context?.appSupportDirectory {
-            AgentResourceWatchdogLauncher.stop(appSupportDirectory: appSupport)
-        } else if !quitPassFinished {
-            appLifecycleLog.info("app.will_terminate resource_reap=timed_out watchdog=kept")
-        }
+        // SIGTERM only: the detached watchdog keeps the full 10 s grace and
+        // escalates after this process exits. Its pid file is removed by the
+        // watchdog itself when it finishes.
+        _ = reapAllAgentResourcesOnTerminate()
         stopInProcessScheduledTaskScheduler()
         removeScheduledTaskStoreObserver()
         LanguageServerPool.terminateAllProcessesNow()
@@ -1205,10 +1203,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     @MainActor
     private func reapExpiredAgentResources() {
         guard let context else { return }
-        let due = context.dueAgentResourceThreadIDs(now: Date())
+        let due = context.dueAgentResourceEntries(now: Date())
         guard !due.isEmpty else { return }
         let inputs = context.agentResourceSweepInputs()
-        let dueIDs = due.map { $0.value.uuidString.lowercased() }
+        let dueIDs = due.map { $0.threadId.value.uuidString.lowercased() }
+        let generations = Dictionary(
+            due.map { ($0.threadId.value.uuidString.lowercased(), $0.generation) },
+            uniquingKeysWith: { first, _ in first }
+        )
         let state = context.resourceReaperState
         let ownerScope = context.appSupportDirectory.path
         let threadRepo = context.threadRepo
@@ -1229,7 +1231,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
                 totalWait: nil,
                 reason: "deadline"
             )
-            await MainActor.run { state.completeReap(dueIDs, succeeded: success) }
+            await MainActor.run {
+                state.completeReap(dueIDs, generations: generations, succeeded: success, cause: "deadline pass")
+            }
         }
     }
 
@@ -1265,16 +1269,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     /// bounded quit sweep and retire the watchdog pid file.
     @MainActor
     private func handleTerminatingSignal() {
-        let quitPassFinished = reapAllAgentResourcesOnTerminate()
-        guard let appSupport = context?.appSupportDirectory else { return }
-        if quitPassFinished {
-            AgentResourceWatchdogLauncher.stop(appSupportDirectory: appSupport)
-        } else {
-            try? FileManager.default.removeItem(
-                at: appSupport.appendingPathComponent(AgentResourceWatchdogLauncher.stateFileName)
-            )
-            appLifecycleLog.error("app.signal_terminate resource_reap=timed_out watchdog_pid_file=removed")
-        }
+        // SIGTERM only; the watchdog owns escalation and pid-file removal.
+        _ = reapAllAgentResourcesOnTerminate()
     }
 
     /// Quit: every marked process not owned by a live run stops now. The whole
@@ -1302,6 +1298,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
                 ownerScope: ownerScope,
                 termWait: min(3, remaining),
                 totalWait: remaining,
+                escalate: false,
                 reason: "will_terminate"
             )
             finished.signal()
@@ -1333,6 +1330,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         ownerScope: String,
         termWait: TimeInterval,
         totalWait: TimeInterval?,
+        escalate: Bool = true,
         reason: String
     ) -> Bool {
         let rows = AgentResourceReaper.snapshot()
@@ -1366,7 +1364,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             reapable,
             identity: AgentResourceReaper.identityMap(rows),
             termWait: termWait,
-            totalWait: totalWait
+            totalWait: totalWait,
+            escalate: escalate,
+            shouldStillSignal: { target in
+                guard !isThreadActive(target.threadId) else { return false }
+                guard case .loaded(let liveKept) = AgentResourceReaper.KeptResources.loadResult() else { return false }
+                let keptPIDs = Set(liveKept.processes.map { $0.pid })
+                return target.pids.allSatisfy { !keptPIDs.contains($0) }
+            }
         )
         let containers = Self.reapAgentContainers(
             threadIDs: containerThreadIDs,

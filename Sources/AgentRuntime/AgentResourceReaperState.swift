@@ -1,5 +1,8 @@
 import CoreModel
 import Foundation
+import os
+
+private let reaperStateLog = Logger(subsystem: "io.remotecode.agent", category: "resource-reaper")
 
 /// One thread's run-terminal record: when it ended, whether the agent declared
 /// it still waits on background work (`[[RC_AWAITING]]`), and whether the run
@@ -40,13 +43,19 @@ public enum AgentResourceDeadline {
 /// which threads are due.
 @MainActor
 public final class AgentResourceReaperState {
-    private var endedThreads: [AgentThreadID: AgentResourceThreadEnd] = [:]
-    /// Failed cleanups are retried after this deadline instead of consuming the
-    /// thread's only pass.
+    private struct Entry {
+        var end: AgentResourceThreadEnd
+        var generation: Int
+    }
+
+    private var endedThreads: [AgentThreadID: Entry] = [:]
+    /// Failed cleanups are retried with capped exponential backoff; they are
+    /// never dropped while the process tree may still be alive.
     private var retryAt: [AgentThreadID: Date] = [:]
     private var retries: [AgentThreadID: Int] = [:]
+    private var lastGeneration = 0
     public static let retryDelay: TimeInterval = 60
-    public static let maxRetries = 10
+    public static let maxRetryDelay: TimeInterval = 30 * 60
 
     public init() {}
 
@@ -60,28 +69,44 @@ public final class AgentResourceReaperState {
     }
 
     public func noteRunEnded(threadId: AgentThreadID, finalMessage: String?, immediate: Bool) {
-        endedThreads[threadId] = AgentResourceThreadEnd(
-            endedAt: Date(),
-            awaiting: AgentResourceThreadEnd.isAwaiting(finalMessage: finalMessage),
-            immediate: immediate
+        lastGeneration += 1
+        endedThreads[threadId] = Entry(
+            end: AgentResourceThreadEnd(
+                endedAt: Date(),
+                awaiting: AgentResourceThreadEnd.isAwaiting(finalMessage: finalMessage),
+                immediate: immediate
+            ),
+            generation: lastGeneration
         )
     }
 
     /// Archive/delete: stop the thread's processes without waiting for a grace.
     public func noteThreadRemoved(threadId: AgentThreadID) {
-        endedThreads[threadId] = AgentResourceThreadEnd(endedAt: .distantPast, awaiting: false, immediate: true)
+        lastGeneration += 1
+        endedThreads[threadId] = Entry(
+            end: AgentResourceThreadEnd(endedAt: .distantPast, awaiting: false, immediate: true),
+            generation: lastGeneration
+        )
     }
 
     public func dueThreadIDs(now: Date, onBattery: Bool) -> [AgentThreadID] {
-        endedThreads.compactMap { threadId, end in
+        dueEntries(now: now, onBattery: onBattery).map(\.threadId)
+    }
+
+    /// A dispatched pass carries its generation so a completion cannot clear a
+    /// newer turn's deadline.
+    public func dueEntries(now: Date, onBattery: Bool) -> [(threadId: AgentThreadID, generation: Int)] {
+        endedThreads.compactMap { threadId, entry in
             if let retry = retryAt[threadId], now < retry { return nil }
-            return AgentResourceDeadline.isDue(end, now: now, onBattery: onBattery) ? threadId : nil
+            return AgentResourceDeadline.isDue(entry.end, now: now, onBattery: onBattery)
+                ? (threadId, entry.generation)
+                : nil
         }
     }
 
     public func endedAtByThread() -> [String: Date] {
         Dictionary(
-            endedThreads.map { ($0.key.value.uuidString.lowercased(), $0.value.endedAt) },
+            endedThreads.map { ($0.key.value.uuidString.lowercased(), $0.value.end.endedAt) },
             uniquingKeysWith: { first, _ in first }
         )
     }
@@ -89,7 +114,7 @@ public final class AgentResourceReaperState {
     public func graceByThread(onBattery: Bool) -> [String: TimeInterval] {
         Dictionary(
             endedThreads.map {
-                ($0.key.value.uuidString.lowercased(), AgentResourceDeadline.grace($0.value, onBattery: onBattery))
+                ($0.key.value.uuidString.lowercased(), AgentResourceDeadline.grace($0.value.end, onBattery: onBattery))
             },
             uniquingKeysWith: { first, _ in first }
         )
@@ -101,11 +126,21 @@ public final class AgentResourceReaperState {
         completeReap(threadIds, succeeded: true)
     }
 
-    /// A cleanup that failed (stop failed, daemon unreachable or survivors)
-    /// keeps its entry and retries after 60 s; after 10 failures it is dropped.
-    public func completeReap(_ threadIds: [String], succeeded: Bool, now: Date = Date()) {
+    /// Clears only the generation that was dispatched. A failed cleanup keeps
+    /// its entry and retries with 60 s doubling up to 30 min; it is never
+    /// dropped while the resources may still exist.
+    public func completeReap(
+        _ threadIds: [String],
+        generations: [String: Int] = [:],
+        succeeded: Bool,
+        cause: String? = nil,
+        now: Date = Date()
+    ) {
         let ids = Set(threadIds.map { $0.lowercased() })
-        for threadId in endedThreads.keys where ids.contains(threadId.value.uuidString.lowercased()) {
+        for (threadId, entry) in endedThreads {
+            let key = threadId.value.uuidString.lowercased()
+            guard ids.contains(key) else { continue }
+            if let generation = generations[key], generation != entry.generation { continue }
             guard !succeeded else {
                 endedThreads.removeValue(forKey: threadId)
                 retryAt.removeValue(forKey: threadId)
@@ -113,14 +148,10 @@ public final class AgentResourceReaperState {
                 continue
             }
             let attempt = (retries[threadId] ?? 0) + 1
-            if attempt >= Self.maxRetries {
-                endedThreads.removeValue(forKey: threadId)
-                retryAt.removeValue(forKey: threadId)
-                retries.removeValue(forKey: threadId)
-            } else {
-                retries[threadId] = attempt
-                retryAt[threadId] = now.addingTimeInterval(Self.retryDelay)
-            }
+            retries[threadId] = attempt
+            let delay = min(Self.retryDelay * pow(2, Double(attempt - 1)), Self.maxRetryDelay)
+            retryAt[threadId] = now.addingTimeInterval(delay)
+            reaperStateLog.error("resource.cleanup.retry thread=\(key, privacy: .public) attempt=\(attempt, privacy: .public) delay=\(delay, privacy: .public) cause=\(cause ?? "unknown", privacy: .public)")
         }
     }
 }

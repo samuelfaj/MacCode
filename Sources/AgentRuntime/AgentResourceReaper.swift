@@ -97,17 +97,24 @@ public enum AgentResourceReaper {
     }
 
     static func allPIDs() -> [Int32]? {
-        let byteCount = proc_listallpids(nil, 0)
-        guard byteCount > 0 else { return nil }
-        // Leave headroom for processes spawned between the two calls.
-        let capacity = Int(byteCount) / MemoryLayout<pid_t>.size + 128
-        var pids = [pid_t](repeating: 0, count: capacity)
-        let read = pids.withUnsafeMutableBytes { buffer in
-            proc_listallpids(buffer.baseAddress, Int32(buffer.count))
+        // `proc_listallpids(nil, 0)` returns a PID count, not bytes.
+        let probe = proc_listallpids(nil, 0)
+        guard probe > 0 else { return nil }
+        var capacity = Int(probe) + 64
+        for _ in 0..<3 {
+            var pids = [pid_t](repeating: 0, count: capacity)
+            let read = pids.withUnsafeMutableBytes { buffer in
+                proc_listallpids(buffer.baseAddress, Int32(buffer.count))
+            }
+            guard read > 0 else { return nil }
+            let count = Int(read)
+            if count >= capacity {
+                capacity *= 2
+                continue
+            }
+            return pids.prefix(count).filter { $0 > 0 }.map { Int32($0) }
         }
-        guard read > 0 else { return nil }
-        let count = min(Int(read), capacity)
-        return pids.prefix(count).map { Int32($0) }
+        return nil
     }
 
     static func processArguments(pid: Int32) -> (command: String, env: [String: String])? {
@@ -222,8 +229,12 @@ public enum AgentResourceReaper {
         }
 
         public static func loadResult(path: String = defaultPath) -> LoadResult {
-            guard let data = FileManager.default.contents(atPath: path) else {
+            guard FileManager.default.fileExists(atPath: path) else {
                 return .loaded(KeptResources(processes: []))
+            }
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
+                log.error("kept-resources unreadable path=\(path, privacy: .public)")
+                return .unknown(path: path)
             }
             struct File: Decodable { let items: [Item]? }
             struct Item: Decodable {
@@ -305,6 +316,9 @@ public enum AgentResourceReaper {
     public enum KeptResourcesError: Error, Equatable {
         case processNotFound(Int32)
         case writeFailed(String)
+        /// The registry is corrupt; it was renamed aside so the user can
+        /// inspect it, and nothing new is written until they fix or delete it.
+        case corrupt(path: String)
     }
 
     /// Writer for the shared `kept-resources.json` registry. Reads and writes
@@ -440,9 +454,12 @@ public enum AgentResourceReaper {
             return removed.map(Self.item)
         }
 
-        /// Every process item. Other kinds and corrupt files read as empty.
+        /// Strictly read-only: takes the shared lock and never renames or
+        /// rewrites the registry. Corrupt state lists as empty but stays in
+        /// the fail-closed unknown state for the automatic reapers.
         public func list() -> [KeptResourceItem] {
-            guard let root = try? loadRoot(), let items = root["items"] as? [[String: Any]] else { return [] }
+            guard let root = withSharedRegistryLock({ try? readRoot() }).flatMap({ $0 }),
+                  let items = root["items"] as? [[String: Any]] else { return [] }
             return items.compactMap { raw in
                 guard (raw["kind"] as? String ?? "process") == "process" else { return nil }
                 return Self.item(raw)
@@ -454,30 +471,28 @@ public enum AgentResourceReaper {
         /// Exclusive `<path>.lock` around every read-modify-write so MacCode
         /// and Distill never lose each other's items.
         private func withRegistryLock<T>(_ body: () throws -> T) throws -> T {
+            try withLock(LOCK_EX, body)
+        }
+
+        private func withSharedRegistryLock<T>(_ body: () throws -> T) -> T? {
+            try? withLock(LOCK_SH, body)
+        }
+
+        private func withLock<T>(_ operation: Int32, _ body: () throws -> T) throws -> T {
             let directory = URL(fileURLWithPath: path).deletingLastPathComponent()
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: nil)
             let fd = open(path + ".lock", O_CREAT | O_RDWR, 0o600)
             guard fd >= 0 else { throw KeptResourcesError.writeFailed("lock errno \(errno)") }
             defer { close(fd) }
-            guard flock(fd, LOCK_EX) == 0 else { throw KeptResourcesError.writeFailed("flock errno \(errno)") }
+            guard flock(fd, operation) == 0 else { throw KeptResourcesError.writeFailed("flock errno \(errno)") }
             defer { flock(fd, LOCK_UN) }
             return try body()
         }
 
-        /// Missing file is an empty root. A corrupt one is renamed to
-        /// `.corrupt-<unix ts>` before an empty root replaces it.
+        /// Missing file is an empty root. A corrupt one is renamed aside and
+        /// then refused: recovery never silently starts a fresh registry.
         private func loadRoot() throws -> [String: Any] {
-            guard let data = FileManager.default.contents(atPath: path) else {
-                return ["version": 1, "items": [[String: Any]]()]
-            }
-            if let object = try? JSONSerialization.jsonObject(with: data),
-               let root = object as? [String: Any],
-               root["items"] == nil || root["items"] is [[String: Any]] {
-                var root = root
-                if root["version"] == nil { root["version"] = 1 }
-                if root["items"] == nil { root["items"] = [[String: Any]]() }
-                return root
-            }
+            if let root = try readRoot() { return root }
             let stamp = Int(now().timeIntervalSince1970)
             let corrupt = "\(path).corrupt-\(stamp)"
             try? FileManager.default.removeItem(atPath: corrupt)
@@ -486,8 +501,22 @@ public enum AgentResourceReaper {
             } catch {
                 log.error("kept-resources corrupt rename failed path=\(path, privacy: .public)")
             }
-            log.error("kept-resources unreadable path=\(path, privacy: .public) renamed=\(corrupt, privacy: .public)")
-            return ["version": 1, "items": [[String: Any]]()]
+            log.error("kept-resources unreadable path=\(path, privacy: .public) renamed=\(corrupt, privacy: .public) refusing_write")
+            throw KeptResourcesError.corrupt(path: corrupt)
+        }
+
+        /// Missing → empty root; unreadable or malformed → nil.
+        private func readRoot() throws -> [String: Any]? {
+            guard FileManager.default.fileExists(atPath: path) else {
+                return ["version": 1, "items": [[String: Any]]()]
+            }
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
+            guard let object = try? JSONSerialization.jsonObject(with: data),
+                  var root = object as? [String: Any],
+                  root["items"] == nil || root["items"] is [[String: Any]] else { return nil }
+            if root["version"] == nil { root["version"] = 1 }
+            if root["items"] == nil { root["items"] = [[String: Any]]() }
+            return root
         }
 
         private func writeRoot(_ root: [String: Any]) throws {
@@ -632,8 +661,14 @@ public enum AgentResourceReaper {
             uniquingKeysWith: { first, _ in first }
         )
         let keptKeys = Set(kept.map { "\($0.pid):\($0.start)" })
-        let keptPIDs = Set(kept.map(\.pid))
-        let keptPGIDs = Set(kept.compactMap { rowByPID[$0.pid]?.pgid })
+        // A kept pid only protects its group and descendants when the live
+        // process still has the recorded start time; a recycled pid does not.
+        let liveKeptPIDs = Set(kept.compactMap { entry -> Int32? in
+            guard rowByPID[entry.pid]?.startTimeSec == entry.start else { return nil }
+            return entry.pid
+        })
+        let keptPIDs = liveKeptPIDs
+        let keptPGIDs = Set(liveKeptPIDs.compactMap { rowByPID[$0]?.pgid })
 
         func hasAncestor(in set: Set<Int32>, from row: AgentProcessRow) -> Bool {
             var seen: Set<Int32> = []
@@ -761,11 +796,14 @@ public enum AgentResourceReaper {
         identity: [Int32: Int64],
         termWait: TimeInterval = 10,
         totalWait: TimeInterval? = nil,
+        escalate: Bool = true,
+        shouldStillSignal: (ReapTarget) -> Bool = { _ in true },
         groupMembers: (Int32) -> [Int32]? = { currentGroupMembers($0) }
     ) -> Bool {
         let overallDeadline = totalWait.map { Date().addingTimeInterval($0) }
         var complete = true
         for target in targets {
+            guard shouldStillSignal(target) else { continue }
             let livePIDs = target.pids.filter { pid in
                 guard let expected = identity[pid] else { return false }
                 return startTimeSec(pid) == expected && isAlive(pid)
@@ -798,7 +836,8 @@ public enum AgentResourceReaper {
             }
 
             let survivors = livePIDs.filter { identityStillMatches($0, identity) && isAlive($0) }
-            if !survivors.isEmpty {
+            if !survivors.isEmpty { complete = false }
+            if !survivors.isEmpty, escalate, shouldStillSignal(target) {
                 let groupStillOwned = groupSignalAllowed(
                     pgid: target.pgid,
                     expected: survivors,
