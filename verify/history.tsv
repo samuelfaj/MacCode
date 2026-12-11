@@ -14,3 +14,8 @@ ts	id	event	commit	hash	note	result
 2026-12-10T23:41:41Z	reaper-deadlines	run	822a9fef3	1703958a70c0ac3a	exit 0, 4.1 s	holds
 2026-12-10T23:41:45Z	reaper-selection	sync	822a9fef3	1703958a70c0ac3a	Read the threadId change: marker now lowercased; selection rules unchanged; new uppercase-marker cases red without the fix, green with it	holds
 2026-12-10T23:41:45Z	reaper-deadlines	sync	822a9fef3	1703958a70c0ac3a	Read the threadId change: marker now lowercased; selection rules unchanged; new uppercase-marker cases red without the fix, green with it; deadline state already lowercases its keys	holds
+2026-12-11T00:01:17Z	crash-watchdog	add	be61242a4	7bdb8a48105d7ab3	When the MacCode app dies without applicationWillTerminate, the detached reaper-watchdog waits for that pid (start time checked) and reaps only marked agent processes of the dead app's owner scope, never another app scope or an unmarked sibling; SIGTERM exits without reaping.	unchecked
+2026-12-11T00:01:20Z	crash-watchdog	run	be61242a4	7bdb8a48105d7ab3	exit 0, 13.4 s	holds
+2026-12-11T00:01:33Z	waived-sources-appshell-appdelegate-swift	waive	be61242a4		Only two glue calls: start the watchdog after the launch sweep and stop it after the quit sweep; behavior lives in AgentResourceWatchdog and AgentResourceWatchdogLauncher.	waived
+2026-12-11T00:01:33Z	waived-sources-remotecodedistillservice-remotecodedistillservicemain-swift	waive	be61242a4		Mode dispatch only: calls AgentResourceWatchdog.run for the parsed reaper-watchdog route and exits; parsing and behavior are covered by crash-watchdog.	waived
+2026-12-11T00:01:36Z	crash-watchdog	run	be61242a4	7bdb8a48105d7ab3	exit 0, 3.6 s	holds

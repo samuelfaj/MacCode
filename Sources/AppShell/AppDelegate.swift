@@ -515,6 +515,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         // hitch the first interactive frame after cold launch.
         scheduleOrphanRuntimeSweep(reason: "launch")
         reapAgentResourcesOnLaunch()
+        if let appSupport = context?.appSupportDirectory {
+            AgentResourceWatchdogLauncher.start(appSupportDirectory: appSupport)
+        }
 
         if let log = context?.eventLog {
             do {
@@ -693,6 +696,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         logDiagnosticsHeartbeat(reason: "will_terminate")
         // Bounded (<=3 s): quit must not wait on the full SIGTERM grace.
         reapAllAgentResourcesOnTerminate()
+        if let appSupport = context?.appSupportDirectory {
+            AgentResourceWatchdogLauncher.stop(appSupportDirectory: appSupport)
+        }
         stopInProcessScheduledTaskScheduler()
         removeScheduledTaskStoreObserver()
         LanguageServerPool.terminateAllProcessesNow()

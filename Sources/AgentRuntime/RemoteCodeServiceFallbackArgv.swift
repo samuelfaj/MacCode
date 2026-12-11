@@ -22,6 +22,8 @@ public enum RemoteCodeServiceFallbackArgv {
         case passthrough(command: String, arguments: [String])
         /// The service binary itself was called with arguments no mode accepts.
         case usage
+        /// Detached helper that reaps a dead app's agent processes.
+        case reaperWatchdog(appPID: Int32, appStartTimeSec: Int64, ownerScope: String)
     }
 
     public static func route(programName: String, arguments: [String]) -> Route {
@@ -30,6 +32,9 @@ public enum RemoteCodeServiceFallbackArgv {
             return legacyDistill(arguments)
         }
         if name == serviceProgramName {
+            if arguments.first == AgentResourceWatchdog.modeName {
+                return reaperWatchdog(Array(arguments.dropFirst()))
+            }
             if arguments.first == "cli" {
                 return legacyDistill(Array(arguments.dropFirst()))
             }
@@ -43,5 +48,21 @@ public enum RemoteCodeServiceFallbackArgv {
             return .legacyHookNoOp
         }
         return .passthrough(command: legacyDistillProgramName, arguments: arguments)
+    }
+
+    /// `reaper-watchdog --app-pid N --app-start S --owner-scope PATH`. Any
+    /// missing or non-numeric value is a usage error, never a guess.
+    private static func reaperWatchdog(_ arguments: [String]) -> Route {
+        func value(after flag: String) -> String? {
+            guard let index = arguments.firstIndex(of: flag), arguments.indices.contains(index + 1) else {
+                return nil
+            }
+            return arguments[index + 1]
+        }
+        guard let pidText = value(after: "--app-pid"), let pid = Int32(pidText), pid > 1,
+              let startText = value(after: "--app-start"), let start = Int64(startText),
+              let ownerScope = value(after: "--owner-scope"), !ownerScope.isEmpty
+        else { return .usage }
+        return .reaperWatchdog(appPID: pid, appStartTimeSec: start, ownerScope: ownerScope)
     }
 }
