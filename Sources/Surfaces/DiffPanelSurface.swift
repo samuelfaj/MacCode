@@ -799,16 +799,19 @@ public final class DiffPanelViewModel: ObservableObject {
         }
     }
 
-    public func newBranch(_ name: String) {
+    @discardableResult
+    public func newBranch(_ name: String) -> Bool {
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !n.isEmpty else { return }
+        guard !n.isEmpty else { return false }
         let gc = gitClient
-        runAction(eventKind: "git.branch_created", successMessage: L("Created branch %1$@", n)) { gc.createBranch(in: $0, name: n) }
+        return runAction(eventKind: "git.branch_created", successMessage: L("Created branch %1$@", n)) { gc.createBranch(in: $0, name: n) }
     }
 
-    public func commit() {
+    /// Returns false when the commit was not started (blank message or another git action running).
+    @discardableResult
+    public func commit() -> Bool {
         let msg = commitMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !msg.isEmpty else { return }
+        guard !msg.isEmpty else { return false }
         // `git add -A` commits the entire working tree — there is no
         // staging model, so the success copy says "all changes" to match
         // what actually happens (UX-005). Clear selection so the panel
@@ -817,11 +820,13 @@ public final class DiffPanelViewModel: ObservableObject {
         let amend = amendLastCommit
         let argv = Self.commitArgv(message: msg, amend: amend)
         let label = amend ? L("Amended last commit") : (n == 1 ? L("Committed all changes (%1$@ file)", n) : L("Committed all changes (%1$@ files)", n))
-        runAction(eventKind: "git.commit", clearMessageOnOK: true, successMessage: label) { cwd in
+        let accepted = runAction(eventKind: "git.commit", clearMessageOnOK: true, successMessage: label) { cwd in
             Self.runGitCommit(cwd: cwd, argv: argv)
         }
+        guard accepted else { return false }
         if amend { amendLastCommit = false }
         selectFile(nil)
+        return true
     }
 
     /// Stages and commits only the files in `selectedFiles`.
@@ -835,9 +840,10 @@ public final class DiffPanelViewModel: ObservableObject {
         // Amend path: stage everything and amend.
         if amend {
             let argv = Self.commitArgv(message: msg, amend: true)
-            runAction(eventKind: "git.commit", clearMessageOnOK: true, successMessage: L("Amended last commit")) { cwd in
+            let accepted = runAction(eventKind: "git.commit", clearMessageOnOK: true, successMessage: L("Amended last commit")) { cwd in
                 Self.runGitCommit(cwd: cwd, argv: argv)
             }
+            guard accepted else { return }
             amendLastCommit = false
             selectedFiles = []
             selectFile(nil)
@@ -855,10 +861,11 @@ public final class DiffPanelViewModel: ObservableObject {
         }
         let n = paths.count
         let gc = gitClient
-        runAction(eventKind: "git.commit", clearMessageOnOK: true,
+        let accepted = runAction(eventKind: "git.commit", clearMessageOnOK: true,
                   successMessage: (n == 1 ? L("Committed %1$@ selected file", n) : L("Committed %1$@ selected files", n))) {
             gc.commitPaths(in: $0, message: msg, paths: paths)
         }
+        guard accepted else { return }
         selectedFiles = []
         selectFile(nil)
     }
@@ -867,10 +874,10 @@ public final class DiffPanelViewModel: ObservableObject {
     /// Clears the diff if the discarded file was the one on screen.
     public func discardFile(_ path: String) {
         let gc = gitClient
-        runAction(successMessage: L("Discarded changes in %1$@", path)) {
+        let accepted = runAction(successMessage: L("Discarded changes in %1$@", path)) {
             gc.restorePathToHead(in: $0, path: path)
         }
-        if selectedPath == path {
+        if accepted, selectedPath == path {
             selectFile(nil)
         }
     }
@@ -1132,11 +1139,17 @@ public final class DiffPanelViewModel: ObservableObject {
     /// Runs a mutating git op off the main thread, then re-reads summary,
     /// branches and log so the panel always reflects post-op truth.
     /// Failures surface in `lastError` — never silent (CLAUDE.md Rule 6).
+    /// Returns false when refused: a second action must not be dropped silently.
+    @discardableResult
     private func runAction(eventKind: String? = nil,
                            clearMessageOnOK: Bool = false,
                            successMessage: String? = nil,
-                           _ op: @escaping @Sendable (String) -> GitActionResult) {
-        guard !isBusy else { return }
+                           _ op: @escaping @Sendable (String) -> GitActionResult) -> Bool {
+        guard !isBusy else {
+            lastErrorRaw = nil
+            lastError = L("Another Git action is still running. Try again when it finishes.")
+            return false
+        }
         let cwd = self.cwd
         let gc = gitClient
         let limit = historyLoadLimit
@@ -1182,6 +1195,7 @@ public final class DiffPanelViewModel: ObservableObject {
                 }
             }
         }
+        return true
     }
 }
 
@@ -1504,7 +1518,7 @@ public struct DiffPanelView: View {
     private func confirmNewBranch() {
         let name = newBranchName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
-        vm.newBranch(name)
+        guard vm.newBranch(name) else { return }
         newBranchName = ""
         withAnimation(DS.Motion.standard) { showNewBranchField = false }
     }
