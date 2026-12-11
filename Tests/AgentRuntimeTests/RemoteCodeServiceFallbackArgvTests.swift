@@ -70,4 +70,30 @@ final class RemoteCodeServiceFallbackArgvTests: XCTestCase {
             )
         }
     }
+
+    func test_reaperWatchdogRoute_requiresNumericPidAndStartAndScope() {
+        // WHY: the detached watchdog is spawned by the app; a malformed or
+        // truncated command line must be a usage error, never a guess that
+        // watches or reaps the wrong pid.
+        XCTAssertEqual(
+            RemoteCodeServiceFallbackArgv.route(
+                programName: "RemoteCodeDistillService",
+                arguments: ["reaper-watchdog", "--app-pid", "4242", "--app-start", "1700000000", "--owner-scope", "/tmp/scope"]
+            ),
+            .reaperWatchdog(appPID: 4242, appStartTimeSec: 1_700_000_000, ownerScope: "/tmp/scope")
+        )
+        for arguments in [
+            ["reaper-watchdog"],
+            ["reaper-watchdog", "--app-pid", "1", "--app-start", "1700000000", "--owner-scope", "/tmp/scope"],
+            ["reaper-watchdog", "--app-pid", "4242", "--app-start", "soon", "--owner-scope", "/tmp/scope"],
+            ["reaper-watchdog", "--app-pid", "4242", "--app-start", "1700000000", "--owner-scope", ""],
+            ["reaper-watchdog", "--app-pid", "4242", "--app-start", "1700000000"],
+        ] {
+            XCTAssertEqual(
+                RemoteCodeServiceFallbackArgv.route(programName: "RemoteCodeDistillService", arguments: arguments),
+                .usage,
+                "\(arguments)"
+            )
+        }
+    }
 }
