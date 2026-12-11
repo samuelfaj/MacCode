@@ -3982,6 +3982,7 @@ public final class BotsViewModel: ObservableObject {
     public private(set) var deskLiveTurnWatchApplyCountForTesting = 0
     /// BT-23: full hot-window replays the watch fetched + decoded off the main actor.
     public private(set) var deskLiveReplayOffMainFetchCountForTesting = 0
+    var deskLiveReplayFetchGateForTesting: (@Sendable () async -> Void)?
     private var deskLiveReplayGeneration = 0
     private var lastDeskStreamPushAt: Date?
     /// Cross-thread mirror of the selected desk `linkedAgentThreadID` so
@@ -5207,7 +5208,7 @@ public final class BotsViewModel: ObservableObject {
         let selectedBotIDBeforeReload = selectedBotID
         let selectedConversationIDBeforeReload = selectedConversation?.id
         if !bots.isEmpty, let selectedBotID {
-            reloadSelectedBot(id: selectedBotID)
+            reloadSelectedBot(id: selectedBotID, fetchOffMain: true)
         }
         reloadFleet()
         restoreSelectedBotIfNeeded()
@@ -5217,7 +5218,7 @@ public final class BotsViewModel: ObservableObject {
             // restore reads (messages, work log, live turn, inspector support).
             let conversationChanged = selectedConversation?.id != selectedConversationIDBeforeReload
             if selectedBotID != selectedBotIDBeforeReload || conversationChanged {
-                reloadSelectedBot(id: selectedBotID)
+                reloadSelectedBot(id: selectedBotID, fetchOffMain: true)
             }
         }
         // Dest first. First paint dest used to dest inbox
@@ -8882,7 +8883,7 @@ public final class BotsViewModel: ObservableObject {
         }
     }
 
-    private func reloadSelectedBot(id: BotID) {
+    private func reloadSelectedBot(id: BotID, fetchOffMain: Bool = false) {
 #if DEBUG
         reloadSelectedBotCountForTesting += 1
 #endif
@@ -8901,7 +8902,7 @@ public final class BotsViewModel: ObservableObject {
             restoreDeskMessages(botID: id)
         }
         restoreDeskWorkLog(botID: id)
-        restoreDeskLiveTurn(botID: id)
+        restoreDeskLiveTurn(botID: id, fetchOffMain: fetchOffMain)
         reloadStudioSupport(id: id)
         if let bot = bots.first(where: { $0.id == id }) {
             settleTerminalWorkingConversation(bot: bot)
@@ -10825,7 +10826,8 @@ public final class BotsViewModel: ObservableObject {
 
     private func restoreDeskLiveTurn(
         botID: BotID,
-        reconcileObservedAtTerminal: Bool = false
+        reconcileObservedAtTerminal: Bool = false,
+        fetchOffMain: Bool = false
     ) {
         let conversation = conversationForBot(botID)
         guard let threadID = conversation?.linkedAgentThreadID else {
@@ -10842,7 +10844,8 @@ public final class BotsViewModel: ObservableObject {
         applyDeskLiveReplay(
             botID: botID,
             threadID: threadID,
-            reconcileObservedAtTerminal: reconcileObservedAtTerminal
+            reconcileObservedAtTerminal: reconcileObservedAtTerminal,
+            fetchOffMain: fetchOffMain
         )
         if selectedBotID == botID, screen == .desk, deskRunIsLive {
             startDeskLiveTurnWatch(botID: botID, threadID: threadID)
@@ -10906,6 +10909,7 @@ public final class BotsViewModel: ObservableObject {
                     liveObservedEventBytesByThread[threadID] = remaining.isEmpty
                         ? nil
                         : remainingBytes
+                    deskLiveReplayGeneration += 1
                     liveStreamCursorByThread[threadID] = cursor
                     liveStreamCountByThread[threadID] = cursor.count
                     if selectedBotID == botID {
@@ -10926,11 +10930,16 @@ public final class BotsViewModel: ObservableObject {
             deskLiveReplayGeneration += 1
             let generation = deskLiveReplayGeneration
             let coordinator = context.coordinator
+            let gate = deskLiveReplayFetchGateForTesting
             Task.detached(priority: .userInitiated) { [weak self] in
+                await gate?()
                 let events = coordinator.latestStreamEvents(threadId: threadID)
                 let state = AgentChatLiveTurnChrome.timelineByReplaying(events)
                 await MainActor.run {
-                    guard let self, generation == self.deskLiveReplayGeneration else { return }
+                    // A newer sync replay (any thread) or a switch to another
+                    // desk thread makes this result stale; drop it.
+                    guard let self, generation == self.deskLiveReplayGeneration,
+                          self.selectedConversation?.linkedAgentThreadID == threadID else { return }
                     let adopted = self.adoptReplayedDeskTimeline(
                         state,
                         cursor: cursor,
@@ -10944,6 +10953,9 @@ public final class BotsViewModel: ObservableObject {
             }
             return false
         }
+        // Invalidate any detached replay still in flight: it was fetched before
+        // this sync result and must not overwrite it.
+        deskLiveReplayGeneration += 1
         let events = context.coordinator.latestStreamEvents(threadId: threadID)
         let state = AgentChatLiveTurnChrome.timelineByReplaying(events)
         return adoptReplayedDeskTimeline(

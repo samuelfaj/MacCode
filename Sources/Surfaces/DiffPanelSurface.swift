@@ -626,12 +626,13 @@ public final class DiffPanelViewModel: ObservableObject {
         guard !isBusy else { refreshDeferredByAction = true; return }
         let cwd = self.cwd
         let gc = gitClient
+        let limit = historyLoadLimit
         let loading = beginLoading()
         let generation = nextSummaryGeneration()
         DispatchQueue.global().async { [weak self] in
             let s = gc.summary(in: cwd)
             let b = gc.branches(in: cwd)
-            let log = gc.log(in: cwd, limit: 100)
+            let log = gc.log(in: cwd, limit: limit)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.applyBranches(b, generation: generation)
@@ -1151,6 +1152,7 @@ public final class DiffPanelViewModel: ObservableObject {
         }
         let cwd = self.cwd
         let gc = gitClient
+        let limit = historyLoadLimit
         isBusy = true
         actionSuccess = nil
         let generation = nextSummaryGeneration()
@@ -1158,7 +1160,7 @@ public final class DiffPanelViewModel: ObservableObject {
             let r = op(cwd)
             let s = gc.summary(in: cwd)
             let b = gc.branches(in: cwd)
-            let log = gc.log(in: cwd, limit: 100)
+            let log = gc.log(in: cwd, limit: limit)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.applyBranches(b, generation: generation)

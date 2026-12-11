@@ -4369,6 +4369,11 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             }
             pref[key] = value
         }
+        if params["distill_execution_mode"] != nil {
+            guard let value = string(params, "distill_execution_mode"),
+                  DistillExecutionMode(rawValue: value) != nil else { throw Error.invalidParams }
+            pref["distill_execution_mode"] = value
+        }
         if let rawConversationID = string(params, "conversation_id") {
             guard let uuid = UUID(uuidString: rawConversationID),
                   let conversation = try store.conversation(id: BotConversationID(uuid)) else {
@@ -4381,7 +4386,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
                 // resolves like the Mac desk), so the device echoes and the
                 // send runs exactly this route. Receipt keys stay.
                 let resolved = try onConversationRoutingSet(bot.id, conversation.id, pref)
-                for key in ["model"] + Self.workerRoutingKeys {
+                for key in ["model", "distill_execution_mode"] + Self.workerRoutingKeys {
                     if let value = resolved[key] { pref[key] = value }
                 }
             }

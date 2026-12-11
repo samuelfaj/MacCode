@@ -201,6 +201,62 @@ final class BotDeskRoutingParityTests: XCTestCase {
         f.runner.finish(runID: request.runId, status: .completed, reply: "ok")
     }
 
+    func test_pairedRouteChange_keepsDistillExecutionModeThroughTheReceiptSend() async throws {
+        // WHY: the Mac desk mode is the user's pick; a paired route change or a
+        // receipt-bound send must run and show that mode, not reset it to Auto.
+        // Older peers that omit the key still get the Auto default.
+        let f = try makeFixture()
+        let bot = try f.vm.create(name: "Piper", title: "Scout")
+        f.vm.openDesk(bot)
+        XCTAssertTrue(f.vm.createDeskThread())
+        let conversation = try XCTUnwrap(f.vm.selectedConversation)
+        let botID = bot.id.value.uuidString.lowercased()
+        let conversationID = conversation.id.value.uuidString.lowercased()
+        var params: [String: JSONValue] = [
+            "client_request_id": .string("mode-route"), "bot_id": .string(botID),
+            "host_id": .string("paired-host"), "conversation_id": .string(conversationID),
+            "provider": .string("distill"), "provider_instance_id": .string("distill-acp"),
+            "model": .string("main-b"), "routing_mode": .string("manual"),
+            "permission_mode": .string("supervised"), "reasoning_effort": .string("medium"),
+            "service_tier": .string("auto"), "distill_execution_mode": .string("100x"),
+        ]
+        let routed = try await f.router.dispatchPairedBotRemote(method: "bot.routing.set", params: params)
+        let readback = try XCTUnwrap(routed.objectValue?["readback"]?.objectValue)
+        let receiptID = try XCTUnwrap(routed.objectValue?["receipt_id"]?.stringValue)
+        XCTAssertEqual(f.vm.deskRouting.distillExecutionMode, .x100)
+        XCTAssertEqual(readback["effective"]?.objectValue?["distill_execution_mode"]?.stringValue, "100x")
+
+        let listed = try await f.router.dispatchPairedBotRemote(
+            method: "bot.conversation.list", params: ["bot_id": .string(botID)]
+        )
+        let row = listed.objectValue?["conversations"]?.arrayValue?.first?.objectValue
+        XCTAssertEqual(row?["desk_routing"]?.objectValue?["distill_execution_mode"]?.stringValue, "100x")
+
+        // iOS echoes the receipt keys (Worker keys included) but not the mode;
+        // the receipt must still carry 100x.
+        params["client_request_id"] = .string("mode-send")
+        params["distill_execution_mode"] = nil
+        params["routing_receipt_id"] = .string(receiptID)
+        params["text"] = .string("go")
+        params["run_as_user"] = readback["run_as_user"]
+        for key in ["worker_model", "worker_effort", "distill_main_effort"] {
+            params[key] = readback[key]
+        }
+        _ = try await f.router.dispatchPairedBotRemote(method: "bot.send", params: params)
+        let started = await waitUntil { !f.runner.requests.isEmpty }
+        XCTAssertTrue(started)
+        let request = try XCTUnwrap(f.runner.requests.first)
+        XCTAssertEqual(request.distillExecutionMode, .x100)
+        XCTAssertEqual(f.vm.deskRouting.distillExecutionMode, .x100)
+        f.runner.finish(runID: request.runId, status: .completed, reply: "ok")
+
+        params["client_request_id"] = .string("mode-older-peer")
+        params["routing_receipt_id"] = nil
+        params["text"] = nil
+        _ = try await f.router.dispatchPairedBotRemote(method: "bot.routing.set", params: params)
+        XCTAssertEqual(f.vm.deskRouting.distillExecutionMode, .auto)
+    }
+
     func test_conversationRoutingSetForAnEmptyMain_issuesTheResolvedRouteAsTheReceipt() async throws {
         // WHY: iOS echoes the receipt route and requires the send readback to
         // equal it; an unlinked conversation's empty Main resolves on the Mac,

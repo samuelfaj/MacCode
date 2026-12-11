@@ -19,6 +19,7 @@ extension BotDeskRouting {
             "worker_model": .string(reasoningModel ?? ""),
             "worker_effort": .string(selection.distillReasoningEffortSelection?.effort?.rawValue ?? "auto"),
             "distill_main_effort": .string(selection.distillMainEffortSelection?.effort?.rawValue ?? "auto"),
+            "distill_execution_mode": .string(distillExecutionMode.rawValue),
         ]
         if let data = try? JSONEncoder().encode(runAsUser),
            let value = try? JSONDecoder().decode(JSONValue.self, from: data) {
@@ -27,8 +28,9 @@ extension BotDeskRouting {
         return object
     }
 
-    /// Applies the optional Worker/effort wire fields. Absent keys keep the
-    /// current value; "" turns the Worker off; "auto" clears a pinned effort.
+    /// Applies the optional Worker, effort and Distill mode wire fields. Absent
+    /// keys keep the current value; "" turns the Worker off; "auto" clears a
+    /// pinned effort.
     public mutating func applyRemoteWorkerFields(_ values: [String: Any]) throws {
         if let raw = values["worker_model"] {
             guard let model = raw as? String else { throw BotDeskRoutingWireError.invalid("worker_model") }
@@ -40,6 +42,12 @@ extension BotDeskRouting {
         }
         if let raw = values["distill_main_effort"] {
             distillMainEffortSelection = try Self.effortSelection(raw, key: "distill_main_effort")
+        }
+        if let raw = values["distill_execution_mode"] {
+            guard let value = raw as? String, let mode = DistillExecutionMode(rawValue: value) else {
+                throw BotDeskRoutingWireError.invalid("distill_execution_mode")
+            }
+            distillExecutionMode = mode
         }
     }
 
