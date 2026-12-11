@@ -11984,7 +11984,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         if let body = result.objectValue,
            let sid = body["surface_id"]?.stringValue.flatMap(UUID.init).map(SurfaceID.init),
            let path = body["path"]?.stringValue {
-            try updateFilesDirty(surface: sid, path: path, dirty: true)
+            try updateFilesDirty(surface: sid, path: path, dirty: true, updatedBy: deviceID ?? "mac-host")
         }
         return result
     }
@@ -12824,7 +12824,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         }
     }
 
-    private func updateFilesDirty(surface: SurfaceID, path: String, dirty: Bool) throws {
+    private func updateFilesDirty(surface: SurfaceID, path: String, dirty: Bool, updatedBy: String = "mac-host") throws {
         let located = try locateSurface(surface)
         var state = try filesStateGet(surface: surface).objectValue ?? [:]
         var dirtyPaths: [String] = []
@@ -12841,7 +12841,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             "workspace_id": .string(located.workspaceID.value.uuidString),
             "state": .object(state),
             "revision": state["revision"] ?? .number(0),
-            "updated_by_device": .string("mac-host")
+            "updated_by_device": .string(updatedBy)
         ]))
     }
 
