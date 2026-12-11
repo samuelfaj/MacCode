@@ -293,6 +293,9 @@ public protocol CommandRouting: AnyObject {
     func delegateHostBot(bot: String, text: String, conversationID: BotConversationID?, callerThread: AgentThreadID, callerRun: AgentRunID) async throws -> JSONValue
     func runNextHostScheduledTask(workspace: String, taskID: UUID?) throws -> JSONValue
     func scheduleOnceHostTask(callerThread: AgentThreadID, clientRequestID: String?, request: HostScheduleOnceRequest) async throws -> JSONValue
+    func keepHostResource(callerThread: AgentThreadID, callerRun: AgentRunID, kind: String, pid: Int32?, containerID: String?, udid: String?, reason: String) throws -> JSONValue
+    func releaseHostResource(idOrPid: String) throws -> JSONValue
+    func listHostResources() throws -> JSONValue
     func captureHostBrowserToChat(callerThread: AgentThreadID, surface: SurfaceID?, reason: String) throws -> JSONValue
     func postChatImages(callerThread: AgentThreadID, paths: [String], caption: String?) throws -> JSONValue
     func createHostBotSkill(botID: BotID, skillID: String, body: String?, callerRun: AgentRunID, callerThread: AgentThreadID) throws -> JSONValue
@@ -545,6 +548,9 @@ public extension CommandRouting {
     func stopThreadLoop(thread: AgentThreadID, taskId: String) async throws -> Bool { throw JSONRPCError.notSupported("agent.thread.loop.stop") }
     func activityList(params: [String: JSONValue]) throws -> JSONValue { throw JSONRPCError.notSupported("agent.activity.list") }
     func captureHostBrowserToChat(callerThread: AgentThreadID, surface: SurfaceID?, reason: String) throws -> JSONValue { throw JSONRPCError.notSupported("host.browser.screenshot") }
+    func keepHostResource(callerThread: AgentThreadID, callerRun: AgentRunID, kind: String, pid: Int32?, containerID: String?, udid: String?, reason: String) throws -> JSONValue { throw JSONRPCError.notSupported("host.resource.keep") }
+    func releaseHostResource(idOrPid: String) throws -> JSONValue { throw JSONRPCError.notSupported("host.resource.release") }
+    func listHostResources() throws -> JSONValue { throw JSONRPCError.notSupported("host.resource.list") }
     func postChatImages(callerThread: AgentThreadID, paths: [String], caption: String?) throws -> JSONValue { throw JSONRPCError.notSupported("host.chat.image") }
     func scheduleOnceHostTask(callerThread: AgentThreadID, clientRequestID: String?, request: HostScheduleOnceRequest) async throws -> JSONValue { throw JSONRPCError.notSupported("host.scheduled_task.schedule_once") }
     func activityListOffMain(params: [String: JSONValue]) async throws -> JSONValue { try activityList(params: params) }
@@ -4387,6 +4393,31 @@ public final class JSONRPCDispatcher {
                     clientRequestID: params["client_request_id"]?.stringValue,
                     request: request
                 ))
+            case "host.resource.keep":
+                guard let threadID = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init),
+                      let runID = params["run_id"]?.stringValue.flatMap(UUID.init).map(AgentRunID.init),
+                      let reason = params["reason"]?.stringValue else {
+                    throw DefiniteMutationRejection(JSONRPCError.invalidParams)
+                }
+                let kind = params["kind"]?.stringValue ?? "process"
+                let pid = params["pid"]?.intValue.flatMap { Int32(exactly: $0) }.flatMap { $0 > 1 ? $0 : nil }
+                guard kind != "process" || pid != nil else {
+                    throw DefiniteMutationRejection(JSONRPCError.invalidParams)
+                }
+                return .init(id: id, result: try router.keepHostResource(
+                    callerThread: threadID, callerRun: runID, kind: kind,
+                    pid: pid,
+                    containerID: params["container_id"]?.stringValue,
+                    udid: params["udid"]?.stringValue,
+                    reason: reason
+                ))
+            case "host.resource.release":
+                guard let idOrPid = params["id_or_pid"]?.stringValue else {
+                    throw DefiniteMutationRejection(JSONRPCError.invalidParams)
+                }
+                return .init(id: id, result: try router.releaseHostResource(idOrPid: idOrPid))
+            case "host.resource.list":
+                return .init(id: id, result: try router.listHostResources())
             case "host.bot.thread.create":
                 guard let botID = params["bot_id"]?.stringValue.flatMap(UUID.init).map(BotID.init) else {
                     throw JSONRPCError.invalidParams

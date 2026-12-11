@@ -214,6 +214,8 @@ public final class AgentSkillInstaller: @unchecked Sendable {
     public static let computerUseHostAdmissionEnvironmentKey = "RC_REMOTE_CODE_COMPUTER_USE_HOST"
     public static let botSelfConfigMCPName = BotSelfConfigMCPAdmit.serverName
     public static let agentAppMiddlewareCommand = "remote-code"
+    public static let dockerShimCommand = "docker"
+    public static let dockerShimMarker = "# rc-managed-docker-shim"
     public static let remoteCodeOrchestrateManifestName = ".remote-code-install.json"
     public static let remoteCodeOrchestrateRuntimeManifestName = "manifest.json"
     public static let remoteCodeOrchestratePinnedPackage = RemoteCodeOrchestratePackage(
@@ -1185,6 +1187,195 @@ public final class AgentSkillInstaller: @unchecked Sendable {
         else {
             return nil
         }
+        return link
+    }
+
+    /// The managed `docker` shim. It forwards to the real binary and, when a
+    /// thread marker is present, labels `run`/`create` containers so the reaper
+    /// can find exactly the containers that thread started.
+    public static func dockerShimScript() -> String {
+        #"""
+        #!/bin/sh
+        # RemoteCode managed docker shim. Do not edit; MacCode rewrites this file.
+        # rc-managed-docker-shim
+
+        self_dir=$(CDPATH= cd -P -- "$(dirname -- "$0")" 2>/dev/null && pwd)
+
+        find_real_docker() {
+          old_ifs=$IFS
+          IFS=:
+          result=""
+          for dir in ${PATH:-}; do
+            [ -n "$dir" ] || dir=.
+            if [ -n "$self_dir" ]; then
+              dir_real=$(CDPATH= cd -P -- "$dir" 2>/dev/null && pwd)
+              [ "$dir_real" = "$self_dir" ] && continue
+            fi
+            if [ -x "$dir/docker" ] && [ ! -d "$dir/docker" ]; then
+              result=$dir/docker
+              break
+            fi
+          done
+          IFS=$old_ifs
+          if [ -z "$result" ]; then
+            for cand in /usr/local/bin/docker /opt/homebrew/bin/docker; do
+              if [ -x "$cand" ] && [ ! -d "$cand" ]; then result=$cand; break; fi
+            done
+          fi
+          printf '%s' "$result"
+        }
+
+        quote() {
+          printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+        }
+
+        global_option_count() {
+          count=0
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -D|--debug|--tls|--tlsverify)
+                shift; count=$((count + 1));;
+              --context|--host|--config|--log-level|-H|-c|-l|--tlscacert|--tlscert|--tlskey)
+                [ $# -ge 2 ] || return 1
+                shift 2; count=$((count + 2));;
+              --context=*|--host=*|--config=*|--log-level=*|--tls*=*)
+                shift; count=$((count + 1));;
+              *) break;;
+            esac
+          done
+          printf '%s' "$count"
+        }
+
+        print_global_prefix() {
+          out=""
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -D|--debug|--tls|--tlsverify)
+                out="$out$(quote "$1") "; shift;;
+              --context|--host|--config|--log-level|-H|-c|-l|--tlscacert|--tlscert|--tlskey)
+                out="$out$(quote "$1") $(quote "$2") "; shift 2;;
+              --context=*|--host=*|--config=*|--log-level=*|--tls*=*)
+                out="$out$(quote "$1") "; shift;;
+              *) break;;
+            esac
+          done
+          printf '%s' "$out"
+        }
+
+        real_docker=$(find_real_docker)
+        if [ -z "$real_docker" ]; then
+          echo "docker: command not found (RemoteCode shim)" >&2
+          exit 127
+        fi
+
+        marker=$(printf '%s' "${RC_REMOTE_CODE_SUBAGENT_THREAD_ID:-}" | tr '[:upper:]' '[:lower:]')
+        scope=${RC_REMOTE_CODE_APP_SUPPORT_DIRECTORY:-}
+
+        if [ -z "$marker" ]; then
+          exec "$real_docker" "$@"
+        fi
+
+        skip=$(global_option_count "$@")
+        status=$?
+        [ "$status" -eq 0 ] || exec "$real_docker" "$@"
+
+        sub=$( (shift "$skip"; printf '%s' "${1:-}") )
+        second=$( (shift "$skip"; printf '%s' "${2:-}") )
+
+        if [ "$sub" = "compose" ] || [ "${0##*/}" = "docker-compose" ]; then
+          action=$second
+          [ "${0##*/}" = "docker-compose" ] && action=$sub
+          if [ "$action" = "up" ]; then
+            project=""; file_dir=""; prev=""
+            for arg in "$@"; do
+              case "$prev" in
+                -p|--project-name) project=$arg ;;
+                -f|--file) file_dir=$(dirname "$arg") ;;
+              esac
+              case "$arg" in
+                --project-name=*) project=${arg#*=} ;;
+                --file=*) file_dir=$(dirname "${arg#*=}") ;;
+              esac
+              prev=$arg
+            done
+            [ -z "$project" ] && project=${COMPOSE_PROJECT_NAME:-}
+            if [ -z "$project" ] && [ -n "$file_dir" ]; then project=$(basename "$file_dir"); fi
+            [ -z "$project" ] && project=$(basename "$(pwd)")
+            project=$(printf '%s' "$project" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-' '-' | sed 's/^-*//;s/-*$//')
+            printf '{"thread":"%s","scope":"%s","project":"%s","cwd":"%s","at":"%s"}\n' "$marker" "$scope" "$project" "$(pwd)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$scope/agent-compose-projects.jsonl"
+          fi
+        fi
+
+        case "$sub" in
+          run|create) head_count=1 ;;
+          container)
+            case "$second" in
+              run|create) head_count=2 ;;
+              *) head_count=0 ;;
+            esac ;;
+          *) head_count=0 ;;
+        esac
+
+        if [ "$head_count" -eq 0 ]; then
+          exec "$real_docker" "$@"
+        fi
+
+        prefix=$(print_global_prefix "$@")
+        labels="--label $(quote "io.remotecode.thread=$marker") --label $(quote "io.remotecode.scope=$scope")"
+        shift "$skip"
+        if [ "$head_count" -eq 2 ]; then
+          head="$(quote "$1") $(quote "$2")"
+          shift 2
+        else
+          head=$(quote "$1")
+          shift
+        fi
+        eval "exec \"\$real_docker\" $prefix $head $labels \"\$@\""
+        """#
+    }
+
+    /// Write the managed `docker` shim only when the path is free or already
+    /// ours. A user regular file at that name is never overwritten.
+    @discardableResult
+    public func installDockerShim() throws -> URL? {
+        try fileManager.createDirectory(at: cliBinDirectory, withIntermediateDirectories: true)
+        let link = cliBinDirectory.appendingPathComponent(Self.dockerShimCommand)
+        if fileManager.fileExists(atPath: link.path) {
+            let text = (try? String(contentsOf: link, encoding: .utf8)) ?? ""
+            guard text.contains(Self.dockerShimMarker) else { return nil }
+        }
+        try Data(Self.dockerShimScript().utf8).write(to: link, options: .atomic)
+        try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: link.path)
+        return link
+    }
+
+    public static let xcrunShimCommand = "xcrun"
+
+    static func xcrunShimScript() -> String {
+        """
+        #!/bin/sh
+        # RemoteCode managed xcrun shim: record simulators a thread boots.
+        real_xcrun=/usr/bin/xcrun
+        marker=$(printf '%s' "${RC_REMOTE_CODE_SUBAGENT_THREAD_ID:-}" | tr '[:upper:]' '[:lower:]')
+        scope=${RC_REMOTE_CODE_APP_SUPPORT_DIRECTORY:-}
+        if [ -n "$marker" ] && [ -n "$scope" ] && [ "$1" = "simctl" ] && [ "$2" = "boot" ] && [ -n "$3" ]; then
+          printf '{"thread":"%s","scope":"%s","udid":"%s","at":"%s"}\n' "$marker" "$scope" "$3" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$scope/agent-simulators.jsonl"
+        fi
+        exec "$real_xcrun" "$@"
+        """
+    }
+
+    /// Same never-clobber contract as the docker shim.
+    @discardableResult
+    public func installXcrunShim() throws -> URL? {
+        try fileManager.createDirectory(at: cliBinDirectory, withIntermediateDirectories: true)
+        let link = cliBinDirectory.appendingPathComponent(Self.xcrunShimCommand)
+        if fileManager.fileExists(atPath: link.path) {
+            let text = (try? String(contentsOf: link, encoding: .utf8)) ?? ""
+            guard text.contains("RemoteCode managed xcrun shim") || text.contains("RemoteCode shim") else { return nil }
+        }
+        try Data(Self.xcrunShimScript().utf8).write(to: link, options: .atomic)
+        try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: link.path)
         return link
     }
 

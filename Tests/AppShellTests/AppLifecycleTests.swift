@@ -263,6 +263,90 @@ final class AppLifecycleRecorderTests: XCTestCase {
         // must not crash if a signal somehow fires.
         lifecycleSignalRecord(fd: -1, markerPath: nil, signo: SIGINT)
     }
+
+    // MARK: - SIGTERM dispatch source -> cleanup
+
+    /// Child fixture: installs the real handlers, then SIGTERMs itself. It can
+    /// only be observed from a parent process because the handler restores the
+    /// default disposition and re-raises the signal, which kills this process.
+    func test_childSigtermRunsTerminationCleanupThenReRaises() throws {
+        guard let directory = ProcessInfo.processInfo.environment["RC_LIFECYCLE_SIGNAL_DIR"] else {
+            throw XCTSkip("child-process signal fixture only")
+        }
+        let dir = URL(fileURLWithPath: directory, isDirectory: true)
+        let recorder = AppLifecycleRecorder(directory: dir)
+        recorder.beginRun()
+        recorder.installSignalHandlers {
+            try? Data("ran".utf8).write(to: dir.appendingPathComponent("cleanup.txt"))
+        }
+        FileManager.default.createFile(atPath: dir.appendingPathComponent("ready").path, contents: Data())
+        _ = kill(getpid(), SIGTERM)
+        while true { sleep(1) }
+    }
+
+    func test_sigtermRunsTerminationCleanupBeforeReRaising() throws {
+        // WHY: the quit sweep and watchdog stop must run off signal context
+        // before the re-raised SIGTERM kills the app; a missed onTerminate
+        // would leak the quit cleanup every time a relaunch sends SIGTERM.
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RC2SignalE2E-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let logURL = dir.appendingPathComponent("child.log")
+        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        let log = try FileHandle(forWritingTo: logURL)
+        defer { try? log.close() }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        process.arguments = [
+            "xctest", "-XCTest",
+            "AppShellTests.AppLifecycleRecorderTests/test_childSigtermRunsTerminationCleanupThenReRaises",
+            Bundle(for: Self.self).bundleURL.path,
+        ]
+        var environment = ProcessInfo.processInfo.environment
+        environment["RC_LIFECYCLE_SIGNAL_DIR"] = dir.path
+        process.environment = environment
+        process.standardOutput = log
+        process.standardError = log
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
+        try process.run()
+        let pid = process.processIdentifier
+
+        let deadline = Date().addingTimeInterval(60)
+        while !FileManager.default.fileExists(atPath: dir.appendingPathComponent("ready").path),
+              Date() < deadline, process.isRunning {
+            usleep(50_000)
+        }
+        let childLog = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: dir.appendingPathComponent("ready").path),
+            "child signal fixture never became ready: \(childLog)"
+        )
+        _ = kill(pid, SIGTERM)
+        if exited.wait(timeout: .now() + 60) == .timedOut {
+            Darwin.kill(pid, SIGKILL)
+            XCTFail("child signal fixture did not exit after SIGTERM")
+            return
+        }
+
+        XCTAssertEqual(process.terminationReason, .uncaughtSignal,
+                       "the handler must restore SIG_DFL and re-raise so the process still dies")
+        XCTAssertEqual(process.terminationStatus, SIGTERM)
+        let recorded = try String(contentsOf: dir.appendingPathComponent("lifecycle.log"), encoding: .utf8)
+        XCTAssertTrue(recorded.contains("signal=SIGTERM terminating"),
+                      "the dispatch source must record the terminating signal")
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: dir.appendingPathComponent("running.\(pid).marker").path),
+            "the handler must unlink the run marker so the next launch does not read a hard kill"
+        )
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: dir.appendingPathComponent("cleanup.txt").path),
+            "onTerminate must run before the signal is re-raised"
+        )
+    }
 }
 
 final class AppLifecycleTests: XCTestCase {

@@ -1,0 +1,9 @@
+# docker-pipe-drain — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter (round 2 regression set)
+# the defect was hand-seeded, this is the failing run, then the source was restored.
+
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentContainerReaperTests.swift:97: error: -[AgentRuntimeTests.AgentContainerReaperTests test_runProcessDrainsLargeOutputAndKeepsStderr] : XCTAssertFalse failed - a finite command that fills the pipe must not be classified as a timeout
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentContainerReaperTests.swift:98: error: -[AgentRuntimeTests.AgentContainerReaperTests test_runProcessDrainsLargeOutputAndKeepsStderr] : XCTAssertEqual failed: ("65536") is not equal to ("300000")
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentContainerReaperTests.swift:99: error: -[AgentRuntimeTests.AgentContainerReaperTests test_runProcessDrainsLargeOutputAndKeepsStderr] : XCTAssertTrue failed
+Test Case '-[AgentRuntimeTests.AgentContainerReaperTests test_runProcessDrainsLargeOutputAndKeepsStderr]' failed (10.636 seconds).
+FAIL AgentRuntimeTests exit 1 (seeded defect above)

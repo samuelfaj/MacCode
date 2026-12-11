@@ -1,0 +1,10 @@
+# bot-container-restart — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter BotComputer
+# defect: idleStopInterval(onBattery:) returned 1800 s on battery too,
+# so an unused guest kept running on the MacBook ten times longer.
+# test_idleStopIntervalIsShorterOnBattery failed.
+# the file was restored; the run below is the failing output.
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AppShellTests/BotComputerRestartPolicyTests.swift:10: error: -[AppShellTests.BotComputerRestartPolicyTests test_idleStopIntervalIsShorterOnBattery] : XCTAssertEqual failed: ("1800.0") is not equal to ("600.0") - battery stops an idle guest after 10 minutes
+Test Suite 'BotComputerRestartPolicyTests' failed at 2026-12-10 21:18:29.431.
+	 Executed 2 tests, with 1 failure (0 unexpected) in 3.389 (3.389) seconds
+FAIL BotComputerRestartPolicyTests exit 1 (1 failure, seeded defect above)

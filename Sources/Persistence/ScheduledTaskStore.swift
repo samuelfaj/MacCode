@@ -185,6 +185,19 @@ public final class ScheduledTaskStore: @unchecked Sendable {
         }
     }
 
+    /// Whether any occurrence ever ran on this thread, whatever its final
+    /// status. Used to reap a scheduled run's processes with no grace.
+    public func hasRun(forThreadID threadID: AgentThreadID) throws -> Bool {
+        try db.performSync { database in
+            let statement = try database.prepare(
+                "SELECT 1 FROM scheduled_task_runs WHERE thread_id = ? LIMIT 1;"
+            )
+            defer { statement.reset() }
+            try statement.bind(1, threadID.value.uuidString.lowercased())
+            return try statement.step()
+        }
+    }
+
     /// Thread IDs currently owned by a live scheduled occurrence (LaunchAgent).
     /// Used so interactive launch reconciliation does not interrupt them.
     public func activeOwnedThreadIDs() throws -> Set<AgentThreadID> {

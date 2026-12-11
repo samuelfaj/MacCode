@@ -1,0 +1,7 @@
+# kept-start-identity — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter (round 2 regression set)
+# the defect was hand-seeded, this is the failing run, then the source was restored.
+
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentResourceReaperTests.swift:143: error: -[AgentRuntimeTests.AgentResourceReaperTests test_staleKeptStartIdentityDoesNotProtectDescendants] : XCTAssertTrue failed - a recycled keep entry protects no descendant
+Test Case '-[AgentRuntimeTests.AgentResourceReaperTests test_staleKeptStartIdentityDoesNotProtectDescendants]' failed (0.089 seconds).
+FAIL AgentRuntimeTests exit 1 (seeded defect above)

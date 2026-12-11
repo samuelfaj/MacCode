@@ -94,6 +94,13 @@ struct RemoteCodeDistillServiceMain {
             Darwin.exit(0)
         case .passthrough(let command, let arguments):
             Darwin.exit(PassthroughExec.runInheritingStreams(command: command, args: arguments))
+        case .reaperWatchdog(let appPID, let appStartTimeSec, let ownerScope):
+            AgentResourceWatchdog.run(
+                appPID: appPID,
+                appStartTimeSec: appStartTimeSec,
+                ownerScope: ownerScope
+            )
+            Darwin.exit(0)
         case .usage:
             FileHandle.standardError.write(Data(usageText.utf8))
             Darwin.exit(64)

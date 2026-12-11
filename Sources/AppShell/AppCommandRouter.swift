@@ -8971,6 +8971,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         defer { ctx.releaseQueueDrainSuppression(threadId: thread, lease: suppressionLease) }
         await stopDistillLoops(threads: [thread], ctx: ctx)
         try await ctx.coordinator.stopAndAwaitTermination(threadId: thread)
+        ctx.requestImmediateAgentResourceReap(threadIds: [thread])
         try ctx.threadRepo.delete(id: thread)
         didDeleteSource = true
         _ = ctx.botPeerHandoffAuthority.commitDeletion(handoffDeletion)
@@ -8999,6 +9000,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         }
         await stopDistillLoops(threads: threads, ctx: ctx)
         try await ctx.coordinator.stopAndAwaitTermination(threadIds: threads)
+        ctx.requestImmediateAgentResourceReap(threadIds: threads)
         try ctx.threadRepo.delete(ids: threads)
         didDeleteSource = true
         _ = ctx.botPeerHandoffAuthority.commitDeletion(handoffDeletion)
@@ -11151,8 +11153,331 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         ])
     }
 
-    public func browserScreenshot(surface: SurfaceID, savePath: String?) throws -> String {
-        let s = try browserSurface(surface)
+    public func keepHostResource(
+        callerThread: AgentThreadID, callerRun: AgentRunID, kind: String = "process",
+        pid: Int32? = nil, containerID: String? = nil, udid: String? = nil, reason: String
+    ) throws -> JSONValue {
+        guard let ctx = context else {
+            throw DefiniteMutationRejection(JSONRPCError(code: -32044, message: "MacCode is unavailable."))
+        }
+        let scheduled = (try? ScheduledTaskStore(db: ctx.readDB).hasRun(forThreadID: callerThread)) ?? false
+        let delegated = ctx.coordinator.isDelegatedRun(callerRun, threadId: callerThread)
+        let callerThreadID = callerThread.value.uuidString.lowercased()
+        if kind == "container" {
+            guard let containerID,
+                  AgentContainerReaper.containerOwned(
+                    byThread: callerThreadID, appScope: ctx.appSupportDirectory.path, containerID: containerID,
+                    dockerPath: AgentContainerReaper.dockerPath()
+                  ) else {
+                throw DefiniteMutationRejection(JSONRPCError(
+                    code: -32602, message: "That container does not belong to this run's thread."
+                ))
+            }
+            let item = try AgentResourceReaper.KeptResourcesStore().keepContainer(
+                containerID: containerID, name: nil, reason: reason, ownerThreadId: callerThreadID
+            )
+            return Self.keptResourceJSON(item)
+        }
+        if kind == "simulator" {
+            guard let udid,
+                  AgentExternalResources.simulators(
+                    appScope: ctx.appSupportDirectory.path,
+                    threadIds: [callerThreadID]
+                  ).contains(where: {
+                      $0.udid == udid.lowercased()
+                          || $0.udid.hasPrefix(udid.lowercased())
+                          || udid.lowercased().hasPrefix($0.udid)
+                  }) else {
+                throw DefiniteMutationRejection(JSONRPCError(
+                    code: -32602, message: "That simulator was not booted by this run's thread."
+                ))
+            }
+            let item = try AgentResourceReaper.KeptResourcesStore().keepSimulator(
+                udid: udid, reason: reason, ownerThreadId: callerThreadID
+            )
+            return Self.keptResourceJSON(item)
+        }
+        guard let pid else {
+            throw DefiniteMutationRejection(JSONRPCError.invalidParams)
+        }
+        let check = AgentResourceReaper.KeepAuthorization.check(
+            rows: AgentResourceReaper.snapshot(),
+            pid: pid,
+            callerThread: callerThreadID,
+            appScope: ctx.appSupportDirectory.path,
+            isScheduled: scheduled,
+            isDelegated: delegated,
+            reason: reason
+        )
+        if case .failure(let rejection) = check {
+            let message: String
+            switch rejection {
+            case .emptyReason:
+                message = "Pass the user's own words asking to keep this process as reason."
+            case .scheduledRun:
+                message = "Scheduled-task runs cannot keep processes; they end immediately."
+            case .delegatedRun:
+                message = "Delegated and peer runs cannot keep processes; they end immediately."
+            case .notOwnedByCaller:
+                message = "That process does not belong to this run's thread."
+            case .foreignScope:
+                message = "That process belongs to another MacCode instance."
+            }
+            throw DefiniteMutationRejection(JSONRPCError(code: -32602, message: message))
+        }
+        let item: AgentResourceReaper.KeptResourceItem
+        do {
+            item = try AgentResourceReaper.KeptResourcesStore().keep(
+                pid: pid, reason: reason, ownerThreadId: callerThreadID
+            )
+        } catch AgentResourceReaper.KeptResourcesError.processNotFound {
+            throw DefiniteMutationRejection(JSONRPCError(
+                code: -32602, message: "That process is no longer running."
+            ))
+        } catch {
+            throw DefiniteMutationRejection(error)
+        }
+        return Self.keptResourceJSON(item)
+    }
+
+    public func releaseHostResource(idOrPid: String) throws -> JSONValue {
+        do {
+            let released = try AgentResourceReaper.KeptResourcesStore().release(idOrPid: idOrPid)
+            return .object([
+                "released": .array(released.map(Self.keptResourceJSON)),
+                "count": .number(Double(released.count)),
+            ])
+        } catch {
+            throw DefiniteMutationRejection(error)
+        }
+    }
+
+    /// Main-actor values the blocking resource work needs; captured first so
+    /// the heavy part can run off the main actor without reading app state.
+    public struct ResourcesInputs: Sendable {
+        public let appScope: String
+        public let ownPID: Int32
+        public let activeThreadIDs: Set<String>
+        public let isThreadActive: @Sendable (String) -> Bool
+        public let threadTitles: [String: String]
+
+        public init(
+            appScope: String,
+            ownPID: Int32,
+            activeThreadIDs: Set<String>,
+            isThreadActive: @escaping @Sendable (String) -> Bool,
+            threadTitles: [String: String] = [:]
+        ) {
+            self.appScope = appScope
+            self.ownPID = ownPID
+            self.activeThreadIDs = activeThreadIDs
+            self.isThreadActive = isThreadActive
+            self.threadTitles = threadTitles
+        }
+
+    }
+
+    private func resourcesInputs() throws -> ResourcesInputs {
+        guard let context else { throw JSONRPCError.internalError }
+        let coordinator = context.coordinator
+        return ResourcesInputs(
+            appScope: context.appSupportDirectory.path,
+            ownPID: ProcessInfo.processInfo.processIdentifier,
+            activeThreadIDs: Set(coordinator.activeThreadIdsSnapshot().map { $0.value.uuidString.lowercased() }),
+            isThreadActive: { coordinator.isThreadActive(threadId: $0) },
+            threadTitles: (try? context.threadRepo.list())?.reduce(into: [:]) { result, thread in
+                result[thread.id.value.uuidString.lowercased()] = thread.title
+            } ?? [:]
+        )
+    }
+
+    /// One shared payload for rc_resource_list and the Activity Resources section.
+    public nonisolated static func buildResourcesPayload(inputs: ResourcesInputs) throws -> JSONValue {
+        let kept = AgentResourceReaper.KeptResourcesStore().list()
+        let rows = AgentResourceReaper.snapshot()
+        let now = Date()
+        var items: [JSONValue] = []
+        var processesByThread: [String: [JSONValue]] = [:]
+        for row in rows where row.pid != inputs.ownPID && row.env[AgentResourceReaper.ownerScopeKey] == inputs.appScope {
+            guard let thread = row.env[AgentResourceReaper.threadMarkerKey] else { continue }
+            let age = max(0, Int(now.timeIntervalSince1970) - Int(row.startTimeSec))
+            let entry = JSONValue.object([
+                "kind": .string("process"),
+                "pid": .number(Double(row.pid)),
+                "command": .string(row.command),
+                "cwd": .string(AgentResourceReaper.workingDirectory(row.pid) ?? ""),
+                "age_seconds": .number(Double(age)),
+                "state": .string(AgentResourceReaper.isAlive(row.pid) ? "running" : "gone"),
+            ])
+            processesByThread[thread.lowercased(), default: []].append(entry)
+        }
+        var agentCount = 0
+        for (thread, entries) in processesByThread.sorted(by: { $0.key < $1.key }) {
+            agentCount += entries.count
+            items.append(.object([
+                "kind": .string("agent_thread"), "thread_id": .string(thread),
+                "title": .string(inputs.threadTitles[thread] ?? thread),
+                "items": .array(entries),
+            ]))
+        }
+        let keptItems = kept.map { item -> JSONValue in
+            var object = Self.keptResourceJSON(item).objectValue ?? [:]
+            object["section"] = .string("kept")
+            return .object(object)
+        }
+        items.append(contentsOf: keptItems)
+        let unknown = AgentExternalResources.unknownOwners(rows: rows, ownPID: inputs.ownPID).map { entry in
+            JSONValue.object([
+                "kind": .string("process"), "section": .string("unknown"), "pid": .number(Double(entry.pid)),
+                "command": .string(entry.command), "owner": .string("unknown owner"),
+                "reason": .string(entry.reason),
+            ])
+        }
+        items.append(contentsOf: unknown)
+        return .object([
+            "items": .array(items),
+            "counts": .object([
+                "agent": .number(Double(agentCount)),
+                "kept": .number(Double(keptItems.count)),
+                "unknown": .number(Double(unknown.count)),
+            ]),
+        ])
+    }
+
+    public func resourcesPayload() throws -> JSONValue {
+        try Self.buildResourcesPayload(inputs: try resourcesInputs())
+    }
+
+    public func resourcesPayloadOffMain() async throws -> JSONValue {
+        let inputs = try resourcesInputs()
+        return try await Task.detached(priority: .utility) {
+            try Self.buildResourcesPayload(inputs: inputs)
+        }.value
+    }
+
+    public func stopHostResourceOffMain(pid: Int32) async throws -> JSONValue {
+        let inputs = try resourcesInputs()
+        return try await Task.detached(priority: .userInitiated) {
+            try Self.stopAgentResource(pid: pid, inputs: inputs)
+        }.value
+    }
+
+    public func keepHostResourceFromUIOffMain(kind: String, id: String, reason: String) async throws -> JSONValue {
+        let inputs = try resourcesInputs()
+        return try await Task.detached(priority: .userInitiated) {
+            try Self.keepResourceFromUI(kind: kind, id: id, reason: reason, inputs: inputs)
+        }.value
+    }
+
+    public func stopHostResource(pid: Int32) throws -> JSONValue {
+        try Self.stopAgentResource(pid: pid, inputs: try resourcesInputs())
+    }
+
+    public nonisolated static func stopAgentResource(pid: Int32, inputs: ResourcesInputs) throws -> JSONValue {
+        let rows = AgentResourceReaper.snapshot()
+        guard case .loaded(let keptResources) = AgentResourceReaper.KeptResources.loadResult() else {
+            throw JSONRPCError(code: -32000, message: "Kept resources are unreadable; nothing was stopped.")
+        }
+        let targets = AgentResourceReaper.select(
+            rows: rows,
+            ownerScope: inputs.appScope,
+            threadsInUse: [],
+            endedThreads: [:],
+            isKnownThread: { _ in true },
+            now: Date(),
+            graceFor: { _ in 0 },
+            kept: keptResources.processes.map { (pid: $0.pid, start: $0.startTimeSec) },
+            protectedPIDs: AgentResourceReaper.protectedPIDs(),
+            appPID: inputs.ownPID
+        ).filter { $0.pids.contains(pid) }
+        guard !targets.isEmpty else {
+            throw JSONRPCError(code: -32000, message: "This process is not an agent process MacCode may stop.")
+        }
+        _ = AgentResourceReaper.execute(
+            targets,
+            identity: AgentResourceReaper.identityMap(rows),
+            termWait: 2,
+            totalWait: 3,
+            shouldStillSignal: { target in
+                target.threadId.isEmpty || !inputs.isThreadActive(target.threadId)
+            }
+        )
+        return .object(["stopped": .number(Double(pid))])
+    }
+
+    /// User-initiated keep from the UI: the process only needs this app's
+    /// scope, not a live thread run.
+    public func keepHostResourceFromUI(kind: String, id: String, reason: String) throws -> JSONValue {
+        try Self.keepResourceFromUI(kind: kind, id: id, reason: reason, inputs: try resourcesInputs())
+    }
+
+    public nonisolated static func keepResourceFromUI(kind: String, id: String, reason: String, inputs: ResourcesInputs) throws -> JSONValue {
+        let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw JSONRPCError(code: -32602, message: "A reason is required.") }
+        let store = AgentResourceReaper.KeptResourcesStore()
+        switch kind {
+        case "process":
+            guard let pid = Int32(id) else { throw JSONRPCError.invalidParams }
+            guard let row = AgentResourceReaper.snapshot().first(where: { $0.pid == pid }),
+                  row.env[AgentResourceReaper.ownerScopeKey] == inputs.appScope,
+                  row.env[AgentResourceReaper.threadMarkerKey] != nil else {
+                throw JSONRPCError(code: -32000, message: "This process does not belong to MacCode.")
+            }
+            return try keptResourceJSON(
+                store.keep(
+                    pid: pid,
+                    reason: trimmed,
+                    ownerThreadId: row.env[AgentResourceReaper.threadMarkerKey]
+                )
+            )
+        case "container":
+            guard AgentContainerReaper.containerOwned(
+                byScope: inputs.appScope, containerID: id, dockerPath: AgentContainerReaper.dockerPath()
+            ) else { throw JSONRPCError(code: -32000, message: "This container does not belong to MacCode.") }
+            return keptResourceJSON(try store.keepContainer(containerID: id, name: nil, reason: trimmed, ownerThreadId: nil))
+        case "simulator":
+            return keptResourceJSON(try store.keepSimulator(udid: id, reason: trimmed, ownerThreadId: nil))
+        default:
+            throw JSONRPCError.invalidParams
+        }
+    }
+
+    public func listHostResources() throws -> JSONValue {
+        let kept = AgentResourceReaper.KeptResourcesStore().list().map(Self.keptResourceJSON)
+        let unknown = AgentExternalResources.unknownOwners(
+            rows: AgentResourceReaper.snapshot(),
+            ownPID: ProcessInfo.processInfo.processIdentifier
+        ).map { entry in
+            JSONValue.object([
+                "kind": .string("process"),
+                "pid": .number(Double(entry.pid)),
+                "command": .string(entry.command),
+                "owner": .string("unknown owner"),
+                "reason": .string(entry.reason),
+            ])
+        }
+        return .object(["items": .array(kept + unknown)])
+    }
+
+    nonisolated static func keptResourceJSON(_ item: AgentResourceReaper.KeptResourceItem) -> JSONValue {
+        .object([
+            "id": .string(item.id),
+            "kind": .string(item.kind),
+            "pid": item.pid.map { .number(Double($0)) } ?? .null,
+            "startTimeSec": item.startTimeSec.map { .number(Double($0)) } ?? .null,
+            "command": item.command.map(JSONValue.string) ?? .null,
+            "cwd": item.cwd.map(JSONValue.string) ?? .null,
+            "reason": .string(item.reason),
+            "ownerThreadId": item.ownerThreadId.map(JSONValue.string) ?? .null,
+            "ownerSessionId": item.ownerSessionId.map(JSONValue.string) ?? .null,
+            "keptAt": .string(item.keptAt),
+            "containerId": item.containerId.map(JSONValue.string) ?? .null,
+            "udid": item.udid.map(JSONValue.string) ?? .null,
+            "name": item.name.map(JSONValue.string) ?? .null,
+        ])
+    }
+
+    public func browserScreenshot(surface: SurfaceID, savePath: String?) throws -> String {        let s = try browserSurface(surface)
         guard let png = s.screenshotPNG() else { throw LayoutError.invalidLayout }
         let path = savePath ?? (NSTemporaryDirectory() + "rc2-screenshot-\(UUID().uuidString).png")
         try png.write(to: URL(fileURLWithPath: path))

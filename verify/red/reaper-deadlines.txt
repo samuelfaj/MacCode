@@ -1,0 +1,30 @@
+# reaper-deadlines — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter AgentResourceReaperTests
+# defect: AgentResourceDeadline.isDue compared `now < endedAt + grace` (reversed),
+# so no ended thread ever became due and awaiting threads became due at once.
+# the file was restored; the run below is the failing output.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+Test Suite 'AgentResourceReaperTests' started at 2026-12-10 20:38:50.408.
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentResourceReaperTests.swift:327: error: -[AgentRuntimeTests.AgentResourceReaperTests test_deadlineHonorsImmediateAwaitingAndPowerSource] : XCTAssertTrue failed
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentResourceReaperTests.swift:328: error: -[AgentRuntimeTests.AgentResourceReaperTests test_deadlineHonorsImmediateAwaitingAndPowerSource] : XCTAssertTrue failed
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentResourceReaperTests.swift:329: error: -[AgentRuntimeTests.AgentResourceReaperTests test_deadlineHonorsImmediateAwaitingAndPowerSource] : XCTAssertFalse failed
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentResourceReaperTests.swift:342: error: -[AgentRuntimeTests.AgentResourceReaperTests test_stateClearsOnNewRunAndConsumesReapedThreads] : XCTAssertEqual failed: ("[]") is not equal to ("[35E6AFA8-3425-4963-AA26-33B93C7A839F]")
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentResourceReaperTests.swift:355: error: -[AgentRuntimeTests.AgentResourceReaperTests test_stateKeepsAwaitingThreadUntilTheTwoHourCap] : XCTAssertEqual failed: ("1") is not equal to ("0")
+Test Suite 'AgentResourceReaperTests' failed at 2026-12-10 20:38:51.827.
+	 Executed 21 tests, with 5 failures (0 unexpected) in 1.417 (1.419) seconds
+	 Executed 21 tests, with 5 failures (0 unexpected) in 1.417 (1.419) seconds
+	 Executed 21 tests, with 5 failures (0 unexpected) in 1.417 (1.420) seconds
+FAIL AgentResourceReaperTests exit 1 (seeded defect above)

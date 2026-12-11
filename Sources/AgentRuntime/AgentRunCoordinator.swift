@@ -736,6 +736,9 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     public var onRunStarted: ((AgentThreadID, AgentRunID) -> Void)?
     public var onAssistantEvent: ((AssistantEvent, AgentThreadID, AgentRunID) -> Void)?
     public var onRunFinished: ((AgentThreadID, AgentRunID, AgentRunStatus) -> Void)?
+    /// Terminal resource hint: final assistant message and whether this was a
+    /// delegated peer run (consulted Bot), which reaps with no grace.
+    public var onRunTerminalResources: ((AgentThreadID, AgentRunID, String?, Bool) -> Void)?
     /// D12: claims the bot VM an auto-continuation runs on; false (a rebuild
     /// or stop holds it) skips the continuation. The release frees a claim
     /// whose continuation did not start.
@@ -5054,7 +5057,36 @@ public final class AgentRunCoordinator: @unchecked Sendable {
 
     public func activeThreadIdsSnapshot() -> Set<AgentThreadID> {
         lock.lock(); defer { lock.unlock() }
-        return Set(activeThreads.keys)
+        return Self.activeThreadIds(
+            activeThreads: activeThreads,
+            pendingProviderStarts: Set(pendingProviderStarts.keys),
+            reservedProviderStarts: reservedProviderStarts
+        )
+    }
+
+    /// Threads with a run in flight: an active run, a provider start that has
+    /// not returned yet, or a reserved start still inside accept→spawn.
+    nonisolated static func activeThreadIds(
+        activeThreads: [AgentThreadID: AgentRunID],
+        pendingProviderStarts: Set<AgentThreadID>,
+        reservedProviderStarts: [AgentRunID: AgentThreadID]
+    ) -> Set<AgentThreadID> {
+        var ids = Set(activeThreads.keys)
+        ids.formUnion(pendingProviderStarts)
+        ids.formUnion(reservedProviderStarts.values)
+        return ids
+    }
+
+    /// Cheap per-target re-check for the resource reaper: true when a run is
+    /// (or is about to be) active on the thread.
+    public func isThreadActive(threadId: String) -> Bool {
+        guard let uuid = UUID(uuidString: threadId) else { return false }
+        let id = AgentThreadID(uuid)
+        return lock.withLock {
+            activeThreads[id] != nil
+                || pendingProviderStarts[id] != nil
+                || reservedProviderStarts.values.contains(id)
+        }
     }
 
     /// Active threads excluding delegated child runs (bot peers consulted by a
@@ -6854,6 +6886,10 @@ public final class AgentRunCoordinator: @unchecked Sendable {
                 )
             }
             onRunFinished?(threadId, runId, status)
+            lock.lock()
+            let delegatedTerminal = delegatedRuns[runId] != nil
+            lock.unlock()
+            onRunTerminalResources?(threadId, runId, callbackFinalMessage, delegatedTerminal)
             fileLeaseService?.end(runId: runId)
             let touchResult = fileTouchTracker.map { tracker in
                 Task { await tracker.complete(runId: runId) }
@@ -7225,6 +7261,10 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         if !pending.otherRunActive {
             maybeScheduleStartFailureRetry(pending)
             onRunFinished?(pending.request.threadId, runId, .failed)
+            lock.lock()
+            let delegatedFailure = delegatedRuns[runId] != nil
+            lock.unlock()
+            onRunTerminalResources?(pending.request.threadId, runId, nil, delegatedFailure)
         }
     }
 

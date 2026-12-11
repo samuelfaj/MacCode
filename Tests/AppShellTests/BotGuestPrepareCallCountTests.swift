@@ -21,6 +21,8 @@ private final class ScriptedDockerDaemon: @unchecked Sendable {
         var labels: [String: String]
         /// Docker's `.State.StartedAt`: a new value at every start.
         var startedAt = "start-0"
+        /// `--restart` the container was created with; empty for an old build.
+        var restartPolicy = ""
     }
 
     static let png = BotComputerGuestObserve.pngSignature + Data(repeating: 1, count: 16)
@@ -98,7 +100,8 @@ private final class ScriptedDockerDaemon: @unchecked Sendable {
                 running: false,
                 imageID: images[last]?.id ?? "",
                 networks: value(after: "--network", in: args).map { [$0] } ?? [],
-                labels: labels(in: args)
+                labels: labels(in: args),
+                restartPolicy: value(after: "--restart", in: args) ?? ""
             )
             return Data(name.utf8)
         case "start":
@@ -165,7 +168,7 @@ private final class ScriptedDockerDaemon: @unchecked Sendable {
         guard let container = containers[name] else { throw BotComputerDockerError.provisioningFailed }
         let labels = String(decoding: try JSONEncoder().encode(container.labels), as: UTF8.self)
         let networks = container.networks.map { $0 + "," }.joined()
-        return Data("\(container.running) \(container.imageID) 49152 \(networks) \(labels)\n\n\(container.startedAt)\n".utf8)
+        return Data("\(container.running) \(container.imageID) 49152 \(networks) \(labels)\n\n\(container.startedAt)\n\(container.restartPolicy)".utf8)
     }
 
     private func value(after flag: String, in args: [String]) -> String? {
@@ -433,14 +436,31 @@ final class BotGuestPrepareCallCountTests: XCTestCase {
         XCTAssertEqual(verbs(guest), [
             "info", "image inspect", "inspect",
             "image inspect", "inspect", "inspect", "network create", "network inspect",
-            // `update` sets the always-on restart policy on older containers (2026-10-19).
-            "image inspect", "inspect", "inspect", "update", "start", "screenshot", "inspect",
+            // No `update`: this container was created with `--restart no`; only
+            // older containers without that policy pay for one update.
+            "image inspect", "inspect", "inspect", "start", "screenshot", "inspect",
             // A container that started again resolves names again before a run (2026-12-02).
             "exec",
         ], "a stopped container is started and screenshotted, not recreated")
         guest.daemon.forgetLaunches()
         try prepare(vm, guest)
         XCTAssertEqual(verbs(guest), ["info", "image inspect", "inspect"])
+    }
+
+    func test_anOldManagedContainerWithAnAlwaysRestartPolicyGetsOneUpdate() throws {
+        // WHY: containers from older builds came back after the app quit; one
+        // `docker update --restart no` fixes them, and only that case pays.
+        let guest = try makeRunningGuest()
+        var container = try XCTUnwrap(guest.daemon.containers[guest.container])
+        container.running = false
+        container.restartPolicy = "unless-stopped"
+        container.labels["remotecode.managed"] = "1"
+        guest.daemon.containers[guest.container] = container
+        guest.daemon.forgetLaunches()
+
+        try prepare(makeVM(guest), guest)
+
+        XCTAssertEqual(verbs(guest).filter { $0 == "update" }.count, 1)
     }
 
     func test_aContainerAMountRestarted_isScreenshottedOnceBeforeTheShortPathTrustsIt() throws {

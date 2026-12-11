@@ -1,0 +1,10 @@
+# lifecycle-sigterm-cleanup — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter AppLifecycleRecorderTests
+# defect: handleTerminatingSignal skipped terminationCleanup?(), so the quit
+# cleanup never ran before SIGTERM was re-raised.
+# the file was restored; the run below is the failing output.
+Test Case '-[AppShellTests.AppLifecycleRecorderTests test_sigtermRunsTerminationCleanupBeforeReRaising]' started.
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AppShellTests/AppLifecycleTests.swift:345: error: -[AppShellTests.AppLifecycleRecorderTests test_sigtermRunsTerminationCleanupBeforeReRaising] : XCTAssertTrue failed - onTerminate must run before the signal is re-raised
+Test Case '-[AppShellTests.AppLifecycleRecorderTests test_sigtermRunsTerminationCleanupBeforeReRaising]' failed (1.358 seconds).
+ Executed 1 test, with 1 failure (0 unexpected) in 1.358 (1.359) seconds
+FAIL AppLifecycleRecorderTests exit 1 (1 failure, seeded defect above)

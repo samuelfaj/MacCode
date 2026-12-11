@@ -1,0 +1,5 @@
+# activity-resources-ui — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter ActivityWindowModelTests
+# the defect was hand-seeded, this is the failing run, then the source was restored.
+
+FAIL AppShellTests exit 1 (seeded defect above)

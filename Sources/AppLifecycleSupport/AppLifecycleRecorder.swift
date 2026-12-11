@@ -4,18 +4,16 @@ import os
 
 private let lifecycleRecorderLog = Logger(subsystem: "io.remotecode.app", category: "lifecycle")
 
-// MARK: - Async-signal-safe signal handling
+// MARK: - Signal handling
 //
-// These globals back a C signal handler. A signal handler may only call
-// async-signal-safe functions, so it cannot touch Swift allocation, os_log,
-// FileHandle, or Foundation. It writes a fixed message to a pre-opened fd,
-// removes the run marker (so an intentional kill is not later misreported as a
-// silent death), then restores the default disposition and re-raises so the
-// process still terminates — letting a relaunch's `pkill` replace it.
-private var lifecycleSignalLogFD: Int32 = -1
-private var lifecycleSignalMarkerPath: UnsafeMutablePointer<CChar>?
-
-/// The (async-signal-safe) log line written for a terminating signal. Pure;
+// SIGTERM/SIGINT arrive through DispatchSource signal sources, not a raw C
+// handler, so the recorder can append the lifecycle line, remove the run
+// marker and run the bounded quit cleanup outside signal context (a raw
+// handler may only call async-signal-safe functions). After that the default
+// disposition is restored and the signal re-raised so the process still dies
+// with the expected status.
+//
+// The (async-signal-safe) log line written for a terminating signal. Pure;
 /// extracted so the signal->message mapping is unit-testable (QA-mac:48).
 func lifecycleSignalMessage(for signo: Int32) -> StaticString {
     switch signo {
@@ -41,11 +39,7 @@ func lifecycleSignalRecord(fd: Int32, markerPath: UnsafeMutablePointer<CChar>?, 
     }
 }
 
-private func lifecycleSignalHandler(_ signo: Int32) {
-    lifecycleSignalRecord(fd: lifecycleSignalLogFD, markerPath: lifecycleSignalMarkerPath, signo: signo)
-    signal(signo, SIG_DFL)
-    raise(signo)
-}
+
 
 // MARK: - Log rotation helpers (pure, no I/O - fully testable)
 
@@ -117,6 +111,9 @@ public final class AppLifecycleRecorder {
     /// thread-safe; FileHandle state is mutable). Matches the original
     /// per-call isolation without paying allocation costs on every append.
     private let ioQueue = DispatchQueue(label: "io.remotecode.lifecycle.io")
+    private let signalQueue = DispatchQueue(label: "io.remotecode.lifecycle.signal")
+    private var signalSources: [DispatchSourceSignal] = []
+    private var terminationCleanup: (() -> Void)?
     /// Maximum lifecycle.log size before rotation. 0 = disabled.
     public let rotationCapBytes: Int
 
@@ -299,19 +296,28 @@ public final class AppLifecycleRecorder {
     /// run loop, unlike a GCD signal source which does not fire when the signal
     /// is set to SIG_IGN). SIGHUP is ignored so a terminal hangup cannot kill the
     /// app; SIGTERM/SIGINT are recorded then re-raised so they still terminate.
-    public func installSignalHandlers() {
-        lifecycleSignalLogFD = open(logURL.path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
-        lifecycleSignalMarkerPath = strdup(markerURL.path)
-
+    /// `onTerminate` runs off signal context before the process re-raises the
+    /// signal; the app uses it for the bounded quit cleanup and watchdog stop.
+    public func installSignalHandlers(onTerminate: (() -> Void)? = nil) {
+        terminationCleanup = onTerminate
         signal(SIGHUP, SIG_IGN)
-
-        var action = sigaction()
-        action.__sigaction_u.__sa_handler = lifecycleSignalHandler
-        sigemptyset(&action.sa_mask)
-        action.sa_flags = 0
         for signo in [SIGTERM, SIGINT] where Self.shouldTerminate(onSignal: signo) {
-            sigaction(signo, &action, nil)
+            signal(signo, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: signo, queue: signalQueue)
+            source.setEventHandler { [weak self] in
+                self?.handleTerminatingSignal(signo)
+            }
+            source.resume()
+            signalSources.append(source)
         }
+    }
+
+    private func handleTerminatingSignal(_ signo: Int32) {
+        record("\(lifecycleSignalMessage(for: signo))".trimmingCharacters(in: .newlines))
+        try? FileManager.default.removeItem(at: markerURL)
+        terminationCleanup?()
+        signal(signo, SIG_DFL)
+        raise(signo)
     }
 
     /// Logs when the process exits via `exit()` / normal return. Combined with

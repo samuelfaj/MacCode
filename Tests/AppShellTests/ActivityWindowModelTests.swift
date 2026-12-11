@@ -35,6 +35,13 @@ final class ActivityWindowModelTests: XCTestCase {
         XCTAssertNil(legacy.editing_files)
     }
 
+    private final class Recorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: [String] = []
+        func add(_ value: String) { lock.withLock { storage.append(value) } }
+        var values: [String] { lock.withLock { storage } }
+    }
+
     private func json<T: Encodable>(_ value: T) -> JSONValue {
         JSONValue.decode(from: try! JSONEncoder().encode(value))!
     }
@@ -1178,4 +1185,155 @@ final class ActivityWindowModelTests: XCTestCase {
         await waitUntil("target appears") { model.detail?.id == "run:late" && !model.loading }
         XCTAssertNil(model.error, "a target that now exists must not keep reporting it missing")
     }
+
+    private func resourcesPayload() -> JSONValue {
+        .object(["items": .array([
+            .object([
+                "kind": .string("thread"),
+                "thread_id": .string("11111111-1111-1111-1111-111111111111"),
+                "items": .array([
+                    .object(["kind": .string("process"), "pid": .number(501), "command": .string("bun run dev"), "age_seconds": .number(120)]),
+                ]),
+            ]),
+            .object([
+                "kind": .string("process"), "pid": .number(900),
+                "command": .string("python http.server"), "owner": .string("unknown owner"),
+                "reason": .string("listening"),
+            ]),
+            .object([
+                "kind": .string("container"), "containerId": .string("abcdef123456"),
+                "reason": .string("Kept by you in MacCode"), "ownerThreadId": .string("t1"),
+            ]),
+        ])])
+    }
+
+    func testResourcesGroupProcessesAndUnknownOwnerHasNoStop() async {
+        let defaults = UserDefaults(suiteName: "activity-test-\(UUID())")!
+        let model = ActivityViewModel(service: ActivityClient(
+            list: { _ in self.page([]) }, setViewed: { _ in self.updated([]) },
+            acknowledge: { _ in .object([:]) },
+            resources: { self.resourcesPayload() }
+        ), defaults: defaults)
+        model.tab = .resources
+        model.refreshResources()
+        await waitUntil("resources") { model.resources.contains { $0.id == "process:501" } && model.resources.contains { $0.id == "process:900" } && model.resources.contains { $0.id == "container:abcdef123456" } }
+
+        let thread = model.resources.first { $0.id == "thread:11111111-1111-1111-1111-111111111111" }
+        XCTAssertEqual(thread?.kind, "thread")
+        let process = model.resources.first { $0.id == "process:501" }
+        XCTAssertEqual(process?.subtitle, "2m ago")
+        XCTAssertTrue(process?.canStop == true, "agent processes can be stopped")
+        XCTAssertTrue(process?.canKeep == true)
+        let unknown = model.resources.first { $0.id == "process:900" }
+        XCTAssertTrue(unknown?.isUnknownOwner == true)
+        XCTAssertFalse(unknown?.canStop == true, "unknown-owner rows have no Stop")
+        let kept = model.resources.first { $0.id == "container:abcdef123456" }
+        XCTAssertTrue(kept?.canRelease == true)
+        XCTAssertTrue(kept?.subtitle.contains("Kept by you") == true)
+        XCTAssertTrue(model.resources.contains { $0.isSectionHeader && $0.title == "Kept" })
+        XCTAssertTrue(model.resources.contains { $0.isSectionHeader && $0.title == "Unknown owner" })
+    }
+
+    func testResourceActionsCallBackendWithRowID() async {
+        let defaults = UserDefaults(suiteName: "activity-test-\(UUID())")!
+        let stopped = Recorder()
+        let kept = Recorder()
+        let released = Recorder()
+        let model = ActivityViewModel(service: ActivityClient(
+            list: { _ in self.page([]) }, setViewed: { _ in self.updated([]) },
+            acknowledge: { _ in .object([:]) },
+            resources: { self.resourcesPayload() },
+            stopResource: { pid in stopped.add("\(pid)"); return .object([:]) },
+            keepResource: { kind, id, reason in kept.add("\(kind):\(id):\(reason)"); return .object([:]) },
+            releaseResource: { id in released.add(id); return .object([:]) }
+        ), defaults: defaults)
+        model.tab = .resources
+        model.refreshResources()
+        await waitUntil("resources") { model.resources.contains { $0.id == "process:501" } && model.resources.contains { $0.id == "process:900" } && model.resources.contains { $0.id == "container:abcdef123456" } }
+
+        model.stopResource(try! XCTUnwrap(model.resources.first { $0.id == "process:501" }))
+        model.keepResource(try! XCTUnwrap(model.resources.first { $0.id == "process:501" }))
+        model.releaseResource(try! XCTUnwrap(model.resources.first { $0.id == "container:abcdef123456" }))
+        model.stopResource(try! XCTUnwrap(model.resources.first { $0.id == "process:900" }))
+        await waitUntil("actions") { stopped.values.count == 1 && kept.values.count == 1 && released.values.count == 1 }
+        XCTAssertEqual(stopped.values.first, "501")
+        XCTAssertEqual(kept.values.first?.split(separator: ":").first, "process")
+        XCTAssertTrue(kept.values.first?.contains("process:501:Kept by you in MacCode") == true)
+        XCTAssertEqual(released.values.first, "abcdef123456")
+        XCTAssertEqual(stopped.values.count, 1, "the unknown-owner row must not call stop")
+    }
+
+    func testResourcesPayloadRunsOffMainFromCapturedInputs() {
+        let done = expectation(description: "payload")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let inputs = AppCommandRouter.ResourcesInputs(
+                appScope: "/nonexistent-scope-\(UUID())",
+                ownPID: 1,
+                activeThreadIDs: ["11111111-1111-1111-1111-111111111111"],
+                isThreadActive: { _ in false }
+            )
+            let payload = try? AppCommandRouter.buildResourcesPayload(inputs: inputs)
+            if case .object(let object) = payload, case .array = object["items"] {
+                XCTAssertTrue(inputs.activeThreadIDs.contains("11111111-1111-1111-1111-111111111111"),
+                              "main-actor inputs are a value snapshot")
+            } else {
+                XCTFail("payload must build off the main actor")
+            }
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 10)
+    }
+    func testResourcesBadgeCountsOnlyAgentAndKeptItems() {
+        let payload: JSONValue = .object([
+            "counts": .object(["agent": .number(2), "kept": .number(1), "unknown": .number(40)]),
+        ])
+        XCTAssertEqual(ActivityViewModel.badgeCount(payload), 3, "unknown-owner rows never inflate the tab badge")
+    }
+
+    func testResourcesThreadHeaderUsesTitleWithShortIDFallback() {
+        let payload: JSONValue = .object([
+            "items": .array([
+                .object([
+                    "kind": .string("agent_thread"),
+                    "thread_id": .string("11111111-1111-1111-1111-111111111111"),
+                    "title": .string("Fix the parser"),
+                    "items": .array([]),
+                ]),
+            ]),
+        ])
+        let rows = ActivityViewModel.parseResources(payload)
+        XCTAssertEqual(rows.first { $0.kind == "thread" }?.title, "Fix the parser")
+        XCTAssertEqual(rows.first { $0.kind == "thread" }?.subtitle, "Fix the parser · 11111111")
+    }
+    func testKeptProcessRowReleasesByRegistryItemID() async throws {
+        let released = LockedStrings()
+        let payload: JSONValue = .object([
+            "items": .array([
+                .object([
+                    "id": .string("keep-1"), "kind": .string("process"), "section": .string("kept"),
+                    "pid": .number(501), "command": .string("bun run dev"),
+                    "reason": .string("Kept by you in MacCode"),
+                ]),
+            ]),
+        ])
+        let rows = ActivityViewModel.parseResources(payload)
+        let kept = try XCTUnwrap(rows.first { $0.isKept })
+        XCTAssertEqual(kept.actionID, "keep-1", "a kept process releases by its registry item id")
+
+        let model = ActivityViewModel(service: ActivityClient(
+            list: { _ in .object(["items": .array([])]) },
+            setViewed: { _ in .null },
+            acknowledge: { _ in .null },
+            releaseResource: { id in released.append(id); return .null }
+        ))
+        model.releaseResource(kept)
+        await waitUntil("release") { released.values == ["keep-1"] }
+    }
+}
+
+private final class LockedStrings: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String] = []
+    func append(_ value: String) { lock.withLock { storage.append(value) } }
+    var values: [String] { lock.withLock { storage } }
 }

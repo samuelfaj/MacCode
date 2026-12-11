@@ -1,0 +1,13 @@
+# watchdog-launcher-stale — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter AgentResourceWatchdogLauncherTests
+# defect: killStaleWatchdog inverted the liveness guard (`!isAlive == false`), so
+# it skipped the stale watchdog of a dead app and killed the one of a live app.
+# the file was restored; the run below is the failing output.
+Test Case '-[AppShellTests.AgentResourceWatchdogLauncherTests test_startKeepsWatchdogWhoseAppIsStillAlive]' started.
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AppShellTests/AgentResourceWatchdogLauncherTests.swift:58: error: -[AppShellTests.AgentResourceWatchdogLauncherTests test_startKeepsWatchdogWhoseAppIsStillAlive] : XCTAssertTrue failed - a watchdog for a live app must not be stopped
+Test Case '-[AppShellTests.AgentResourceWatchdogLauncherTests test_startKeepsWatchdogWhoseAppIsStillAlive]' failed (1.737 seconds).
+Test Case '-[AppShellTests.AgentResourceWatchdogLauncherTests test_startKillsStaleWatchdogWhoseAppIsDead]' started.
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AppShellTests/AgentResourceWatchdogLauncherTests.swift:41: error: -[AppShellTests.AgentResourceWatchdogLauncherTests test_startKillsStaleWatchdogWhoseAppIsDead] : XCTAssertTrue failed - a watchdog whose --app-pid is dead must be stopped before the new one starts
+Test Case '-[AppShellTests.AgentResourceWatchdogLauncherTests test_startKillsStaleWatchdogWhoseAppIsDead]' failed (5.107 seconds).
+ Executed 2 tests, with 2 failures (0 unexpected) in 6.845 (6.846) seconds
+FAIL AgentResourceWatchdogLauncherTests exit 1 (2 failures, seeded defect above)

@@ -1,0 +1,273 @@
+ts	id	event	commit	hash	note	result
+2026-12-10T23:21:24Z	reaper-selection	add	190fe83e9	d1f0e99f375a611c	The reaper never selects a process without the agent thread marker, a user-terminal process, a kept process or its group/descendants, a protected tree, or a process of a thread in use	unchecked
+2026-12-10T23:21:24Z	reaper-selection	run	190fe83e9	d1f0e99f375a611c	exit 0, 6.6 s	holds
+2026-12-10T23:22:21Z	reaper-selection	run	190fe83e9	d1f0e99f375a611c	exit 0, 14.3 s	holds
+2026-12-10T23:22:38Z	reaper-selection	run	190fe83e9	d1f0e99f375a611c	exit 0, 4.7 s	holds
+2026-12-10T23:22:46Z	waived-sources-surfaces-terminalruntime-swift	waive	190fe83e9		One environment assignment in the terminal startup env: no rule, state or branching logic to state as a property; behavior is covered by the reaper selection tests.	waived
+2026-12-10T23:38:30Z	reaper-deadlines	add	5103908ed	17bd8f2818fa533b	A thread's processes become due only after endedAt + grace(immediate 0, awaiting 7200, battery 120, AC 300); a new run clears the thread's deadline, and only due threads trigger a snapshot and reap	unchecked
+2026-12-10T23:38:30Z	reaper-deadlines	run	5103908ed	17bd8f2818fa533b	exit 0, 5.8 s	holds
+2026-12-10T23:38:55Z	reaper-deadlines	run	5103908ed	17bd8f2818fa533b	exit 0, 12.5 s	holds
+2026-12-10T23:39:10Z	reaper-selection	run	5103908ed	17bd8f2818fa533b	exit 0, 4.7 s	holds
+2026-12-10T23:39:16Z	reaper-selection	sync	5103908ed	17bd8f2818fa533b	read the rewritten select(): owner scope and known-thread rules added; the invariant still describes it (marker, user terminal, kept, protected, in-use exclusions) and the filtered test run passes	holds
+2026-12-10T23:41:02Z	reaper-selection	run	cc853d8a9	1703958a70c0ac3a	exit 0, 12.5 s	holds
+2026-12-10T23:41:18Z	reaper-deadlines	run	cc853d8a9	1703958a70c0ac3a	exit 0, 4.1 s	holds
+2026-12-10T23:41:41Z	reaper-deadlines	run	822a9fef3	1703958a70c0ac3a	exit 0, 4.1 s	holds
+2026-12-10T23:41:45Z	reaper-selection	sync	822a9fef3	1703958a70c0ac3a	Read the threadId change: marker now lowercased; selection rules unchanged; new uppercase-marker cases red without the fix, green with it	holds
+2026-12-10T23:41:45Z	reaper-deadlines	sync	822a9fef3	1703958a70c0ac3a	Read the threadId change: marker now lowercased; selection rules unchanged; new uppercase-marker cases red without the fix, green with it; deadline state already lowercases its keys	holds
+2026-12-11T00:01:17Z	crash-watchdog	add	be61242a4	7bdb8a48105d7ab3	When the MacCode app dies without applicationWillTerminate, the detached reaper-watchdog waits for that pid (start time checked) and reaps only marked agent processes of the dead app's owner scope, never another app scope or an unmarked sibling; SIGTERM exits without reaping.	unchecked
+2026-12-11T00:01:20Z	crash-watchdog	run	be61242a4	7bdb8a48105d7ab3	exit 0, 13.4 s	holds
+2026-12-11T00:01:33Z	waived-sources-appshell-appdelegate-swift	waive	be61242a4		Only two glue calls: start the watchdog after the launch sweep and stop it after the quit sweep; behavior lives in AgentResourceWatchdog and AgentResourceWatchdogLauncher.	waived
+2026-12-11T00:01:33Z	waived-sources-remotecodedistillservice-remotecodedistillservicemain-swift	waive	be61242a4		Mode dispatch only: calls AgentResourceWatchdog.run for the parsed reaper-watchdog route and exits; parsing and behavior are covered by crash-watchdog.	waived
+2026-12-11T00:01:36Z	crash-watchdog	run	be61242a4	7bdb8a48105d7ab3	exit 0, 3.6 s	holds
+2026-12-11T00:14:28Z	waived-sources-coremodel-backgroundawaitcontinuation-swift	waive	ef64bd272		Static prompt/detection text only: the added sentence is literal instruction copy, no state or branching; covered by BackgroundAwaitContinuationTests asserting the exact sentence.	waived
+2026-12-11T00:14:31Z	insomnia-battery	add	cbe237ed5	8d62e6ee204dab9b	While on battery, Insomnia never holds PreventUserIdleDisplaySleep and only the system-sleep assertions survive; a power-source change creates or releases only the display assertion, and display prevention otherwise follows the existing opt-outs.	unchecked
+2026-12-11T00:15:14Z	insomnia-battery	run	cbe237ed5	8d62e6ee204dab9b	exit 0, 30.5 s	holds
+2026-12-11T00:15:44Z	waived-sources-appshell-sidebarview-swift	waive	cbe237ed5		Only Insomnia power glue changed: two calls into InsomniaPowerManaging.setOnBattery. The decision lives in InsomniaDisplaySleepPolicy and is covered by insomnia-battery; the rest of the view is untouched.	waived
+2026-12-11T00:15:44Z	waived-sources-appshell-powersourcemonitor-swift	waive	cbe237ed5		Unchanged: the existing IOPS observer already publishes AC/battery transitions; the battery policy lives in InsomniaPowerManager.	waived
+2026-12-11T00:17:43Z	reaper-selection	run	680882c52	8d81748bbf8bec44	exit 0, 6.3 s	holds
+2026-12-11T00:17:49Z	reaper-deadlines	run	680882c52	8d81748bbf8bec44	exit 0, 10.5 s	holds
+2026-12-11T00:18:00Z	reaper-selection	sync	680882c52	8d81748bbf8bec44	Read AgentResourceReaper: added KeptResourcesStore before Selection; select() unchanged, writer only appends to registry	holds
+2026-12-11T00:18:00Z	reaper-deadlines	sync	680882c52	8d81748bbf8bec44	Read AgentResourceReaper: added KeptResourcesStore before Selection; deadline math untouched	holds
+2026-12-11T00:18:00Z	bot-container-restart	add	680882c52	9be26a9dd19a003a	Bot containers are created with --restart no so they never auto-restart; an existing managed container (label remotecode.managed=1) with another restart policy gets one best-effort docker update --restart no on ensure/start; the idle sweep uses 600 s on battery and 1800 s on AC.	unchecked
+2026-12-11T00:18:07Z	resource-keep-registry	add	680882c52	8d81748bbf8bec44	The shared kept-resources writer round-trips the contract fields, preserves unknown top-level and item fields and non-process items, writes 0600 atomically, renames a corrupt file before rewriting, and releases items by id or pid	unchecked
+2026-12-11T00:19:03Z	resource-keep-registry	run	680882c52	8d81748bbf8bec44	exit 0, 11.8 s	holds
+2026-12-11T00:19:15Z	resource-keep-registry	sync	680882c52	8d81748bbf8bec44	Added KeptResourcesStore raw-JSON writer and tests; seeded 0644 defect made the 0600 test red, restored to 0600 and green	holds
+2026-12-11T00:19:06Z	bot-container-restart	run	680882c52	9be26a9dd19a003a	exit 0, 15.9 s	holds
+2026-12-11T00:19:15Z	reaper-selection	run	680882c52	8d81748bbf8bec44	exit 0, 10.2 s	holds
+2026-12-11T00:19:25Z	reaper-selection	sync	680882c52	8d81748bbf8bec44	Writer added above Selection; select() untouched this step	holds
+2026-12-11T00:19:25Z	reaper-deadlines	run	d9db4d4a6	8d81748bbf8bec44	exit 0, 3.8 s	holds
+2026-12-11T00:19:29Z	reaper-deadlines	sync	d9db4d4a6	8d81748bbf8bec44	Writer added above Selection; deadline math untouched this step	holds
+2026-12-11T00:20:25Z	bot-container-restart	run	4f24df16c	9be26a9dd19a003a	exit 0, 7.6 s	holds
+2026-12-11T00:29:13Z	resource-keep-tool	add	05ed2146d	643e6d2afa8f834e	rc_resource_keep accepts only a non-empty user reason and a pid that inherits the calling run's thread marker and this app's Application Support scope, and only when the run was started by a user message rather than a scheduled task or a delegated/peer run	unchecked
+2026-12-11T00:29:35Z	resource-keep-tool	run	05ed2146d	643e6d2afa8f834e	exit 0, 11 s	holds
+2026-12-11T00:29:46Z	resource-keep-tool	sync	05ed2146d	643e6d2afa8f834e	KeepAuthorization: extracted inheritedThread/inheritedScope from select(); checks reason, scheduled, delegated, inherited thread and scope	holds
+2026-12-11T00:29:46Z	resource-keep-registry	run	05ed2146d	643e6d2afa8f834e	exit 0, 3.3 s	holds
+2026-12-11T00:29:49Z	resource-keep-registry	sync	05ed2146d	643e6d2afa8f834e	Writer unchanged this step; inheritance helpers added above	holds
+2026-12-11T00:29:49Z	reaper-selection	run	05ed2146d	643e6d2afa8f834e	exit 0, 3.8 s	holds
+2026-12-11T00:29:53Z	reaper-selection	sync	05ed2146d	643e6d2afa8f834e	Extracted inheritedThread/inheritedScope unchanged into static funcs; only call sites changed	holds
+2026-12-11T00:29:53Z	reaper-deadlines	run	05ed2146d	643e6d2afa8f834e	exit 0, 3.8 s	holds
+2026-12-11T00:29:57Z	reaper-deadlines	sync	05ed2146d	643e6d2afa8f834e	Deadline logic untouched; inheritance extracted above Selection	holds
+2026-12-11T00:30:00Z	waived-sources-coremodel-remotecodehostcatalog-swift	waive	05ed2146d		Static tool name, RPC name, description and JSON schema table; the admission rule is KeepAuthorization and is covered by resource-keep-tool.	waived
+2026-12-11T00:30:00Z	waived-sources-socketserver-hostmutationcontract-swift	waive	05ed2146d		Syntax-only preflight rules for host.resource.keep/release; admission logic is covered by resource-keep-tool.	waived
+2026-12-11T00:30:00Z	waived-sources-socketserver-dispatcher-swift	waive	05ed2146d		Route glue: parses params and forwards to CommandRouting; receipt/idempotency uses the existing catalog path, admission is covered by resource-keep-tool.	waived
+2026-12-11T00:30:01Z	waived-sources-appshell-appcommandrouter-swift	waive	05ed2146d		Thin host glue: gathers scheduled/delegated signals and calls KeepAuthorization plus KeptResourcesStore; both covered by resource-keep-tool and resource-keep-registry.	waived
+2026-12-11T00:41:31Z	container-reap	add	fa61bc224	1363d46cf4e1d0dd	Only containers labeled with an agent thread and this app scope are stopped, and only with docker stop (never rm).	unchecked
+2026-12-11T00:42:05Z	container-reap	run	fa61bc224	1363d46cf4e1d0dd	exit 0, 4.5 s	holds
+2026-12-11T00:42:10Z	reaper-selection	run	fa61bc224	295e289b964076ee	exit 0, 4.1 s	holds
+2026-12-11T00:42:14Z	reaper-deadlines	run	fa61bc224	295e289b964076ee	exit 0, 4.1 s	holds
+2026-12-11T00:42:18Z	crash-watchdog	run	fa61bc224	4164a59e1458be69	exit 0, 3.7 s	holds
+2026-12-11T00:42:22Z	resource-keep-registry	run	fa61bc224	295e289b964076ee	exit 0, 3.4 s	holds
+2026-12-11T00:42:25Z	resource-keep-tool	run	fa61bc224	295e289b964076ee	exit 0, 3.5 s	holds
+2026-12-11T00:42:33Z	container-reap	run	fa61bc224	1363d46cf4e1d0dd	exit 0, 3.6 s	holds
+2026-12-11T00:42:41Z	container-reap	sync	fa61bc224	1363d46cf4e1d0dd	Read AgentContainerReaper.swift: reap per-thread filters and reapScope format listing, both scope+thread gated, kept ids skipped, docker stop only.	holds
+2026-12-11T00:42:41Z	reaper-selection	sync	fa61bc224	295e289b964076ee	Read AgentResourceReaper.swift select unchanged; KeptResources gained a containers set parsed from kind container items, process selection untouched.	holds
+2026-12-11T00:42:41Z	reaper-deadlines	sync	fa61bc224	295e289b964076ee	Read AgentResourceReaperState unchanged; KeptResources initializer gained defaulted containers parameter, deadlines untouched.	holds
+2026-12-11T00:42:41Z	crash-watchdog	sync	fa61bc224	4164a59e1458be69	Read AgentResourceWatchdog.reapOrphansOfDeadApp: now also reapScope for the dead app scope, skipping kept container ids; process selection untouched.	holds
+2026-12-11T00:42:41Z	resource-keep-registry	sync	fa61bc224	295e289b964076ee	Read KeptResources.load: container kind items now read into containers set; processes and corrupt-file tolerance unchanged.	holds
+2026-12-11T00:42:41Z	resource-keep-tool	sync	fa61bc224	295e289b964076ee	Read KeepAuthorization and KeptResourcesStore unchanged; only KeptResources gained a defaulted containers field.	holds
+2026-12-11T00:42:51Z	waived-sources-appshell-appdelegate-swift	retire	fa61bc224		waive reason no longer describes the sweep call sites	retired
+2026-12-11T00:42:51Z	waived-sources-appshell-appdelegate-swift	waive	fa61bc224		Glue only: schedule launch/deadline/quit sweeps and start/stop the watchdog; the sweep forwards labeled-container stops to AgentContainerReaper, whose rule is container-reap.	waived
+2026-12-11T00:43:10Z	container-shim	add	fa61bc224	4ee7bfa8c7b6ef22	The managed docker shim rewrites run/create with thread and scope labels, passes other commands untouched, and install never overwrites a user file.	unchecked
+2026-12-11T00:43:10Z	container-shim	run	fa61bc224	4ee7bfa8c7b6ef22	exit 0, 6.9 s	holds
+2026-12-11T00:43:36Z	container-shim	run	fa61bc224	4ee7bfa8c7b6ef22	exit 0, 14.5 s	holds
+2026-12-11T00:43:54Z	waived-sources-appshell-appcontext-swift	waive	fa61bc224		One glue call in installAlwaysOnRouting: installer.installDockerShim() inside the existing production-reconcile gate; the shim behavior and install safety are covered by container-shim.	waived
+2026-12-11T00:52:09Z	reaper-race	add	6cf4a1d21	1b96fdf593ae9c43	A thread that becomes active between reaper selection and signalling loses no process: the sweep snapshots first, fetches active threads and protected provider roots just before selection, treats pending/reserved starts as active, and re-checks isThreadActive for every target before signalling.	unchecked
+2026-12-11T00:52:11Z	reaper-race	run	6cf4a1d21	1b96fdf593ae9c43	exit 0, 5.6 s	holds
+2026-12-11T00:52:42Z	reaper-selection	run	6cf4a1d21	e83a095dde223da3	exit 0, 11.8 s	holds
+2026-12-11T00:52:54Z	reaper-deadlines	run	6cf4a1d21	e83a095dde223da3	exit 0, 4.2 s	holds
+2026-12-11T00:52:58Z	reaper-race	run	6cf4a1d21	1b96fdf593ae9c43	exit 0, 4.7 s	holds
+2026-12-11T00:53:03Z	resource-keep-registry	run	6cf4a1d21	e83a095dde223da3	exit 0, 3.7 s	holds
+2026-12-11T00:53:07Z	resource-keep-tool	run	6cf4a1d21	e83a095dde223da3	exit 0, 3.5 s	holds
+2026-12-11T00:53:13Z	reaper-selection	sync	6cf4a1d21	e83a095dde223da3	select() now separates appPID (self only) from provider roots (self + direct-child sidecars) and reaps deeper marked descendants of ended threads; tests cover app pid alone, ended server under provider, idle sidecar	holds
+2026-12-11T00:53:13Z	reaper-deadlines	sync	6cf4a1d21	e83a095dde223da3	same deadline logic; select call only gained appPID; tests unchanged and green	holds
+2026-12-11T00:53:13Z	reaper-race	sync	6cf4a1d21	1b96fdf593ae9c43	snapshot first, active threads/protected roots just before selection, pending/reserved starts treated active, targetsStillIdle re-check per target; red seeded in verify/red/reaper-race.txt	holds
+2026-12-11T00:53:13Z	resource-keep-registry	sync	6cf4a1d21	e83a095dde223da3	no registry logic changed; reaper select signature changed; KeptResourcesStoreTests green	holds
+2026-12-11T00:53:13Z	resource-keep-tool	sync	6cf4a1d21	e83a095dde223da3	no admission logic changed; protected provider set no longer includes app pid; KeepAuthorizationTests green	holds
+2026-12-11T01:25:32Z	reaper-selection	run	02c1c9741	eaaa01db232b61f8	timed out after 600 s, 600 s	broken
+2026-12-11T01:35:32Z	reaper-deadlines	run	02c1c9741	eaaa01db232b61f8	timed out after 600 s, 600 s	broken
+2026-12-11T02:28:54Z	reaper-selection	run	02c1c9741	eaaa01db232b61f8	exit 0, 11 s	holds
+2026-12-11T02:29:05Z	reaper-deadlines	run	02c1c9741	eaaa01db232b61f8	exit 0, 4 s	holds
+2026-12-11T02:29:09Z	resource-keep-registry	run	02c1c9741	eaaa01db232b61f8	exit 0, 4.1 s	holds
+2026-12-11T02:29:13Z	resource-keep-tool	run	02c1c9741	eaaa01db232b61f8	exit 0, 7.6 s	holds
+2026-12-11T02:29:23Z	resource-keep-registry	run	02c1c9741	eaaa01db232b61f8	exit 0, 7.7 s	holds
+2026-12-11T02:29:34Z	reaper-selection	sync	02c1c9741	eaaa01db232b61f8	registry keep/release now hold an exclusive flock on <path>.lock across read-modify-write and merge re-keeps; selection onChanged by the store moves within the same file, tests green	holds
+2026-12-11T02:29:34Z	reaper-deadlines	sync	02c1c9741	eaaa01db232b61f8	same file; deadline logic untouched; reaper tests green	holds
+2026-12-11T02:29:34Z	resource-keep-registry	sync	02c1c9741	eaaa01db232b61f8	keep/release hold an exclusive <path>.lock across read-modify-write; re-keep merges (omitted owner ids and unknown fields preserved); new tests cover lock blocking and merge, all 8 green	holds
+2026-12-11T02:29:34Z	resource-keep-tool	sync	02c1c9741	eaaa01db232b61f8	admission logic untouched; KeepAuthorization green	holds
+2026-12-11T02:29:37Z	resource-keep-registry	amend	02c1c9741	eaaa01db232b61f8	was {"property":"The shared kept-resources writer round-trips the contract fields, preserves unknown top-level and item fields and non-process items, writes 0600 atomically, renames a corrupt file before rewriting, and releases items by id or pid","covers":"Sources/AgentRuntime/AgentResourceReaper.swift","command":"scripts/isolated-sandbox.sh test --filter KeptResourcesStoreTests","level":"sampled"} evidence: Keep/release now take an exclusive flock on <path>.lock across every read-modify-write (shared with Distill) and a re-keep merges into the existing object, so omitted owner ids and unknown fields another writer stored survive.	unchecked
+2026-12-11T02:29:37Z	resource-keep-registry	run	02c1c9741	eaaa01db232b61f8	exit 0, 8.1 s	holds
+2026-12-11T03:36:35Z	container-label-case	add	b41a649c8	92db4455971c8b7b	The docker shim writes the thread label lowercased, and the container reaper lists a scope once and matches thread labels case-insensitively so uppercase labels from older builds still reap or stay excluded.	unchecked
+2026-12-11T03:36:35Z	kept-container-prefix	add	b41a649c8	92db4455971c8b7b	The container reaper lists canonical full ids with --no-trunc and treats a kept id as protecting a Docker id when either is a prefix of the other and the shorter is at least 12 characters.	unchecked
+2026-12-11T03:36:36Z	kept-registry-unknown	add	b41a649c8	a3c3c60f58f846bf	Kept-resources load distinguishes a missing registry (empty) from an unreadable or corrupt one (unknown), and every automatic reap path skips all process and container stops on unknown, logging the path once.	unchecked
+2026-12-11T03:36:36Z	container-activity-recheck	add	b41a649c8	92db4455971c8b7b	The container reaper rechecks the owning thread's activity immediately before each docker stop, so a run that resumed during process cleanup keeps its container.	unchecked
+2026-12-11T03:36:36Z	cleanup-retry-deadline	add	b41a649c8	037df6b774f28289	A thread deadline survives a failed cleanup (failed stop, unreachable daemon or survivors), retries after 60 s, and is dropped with a log after 10 failures.	unchecked
+2026-12-11T03:36:39Z	container-label-case	run	b41a649c8	92db4455971c8b7b	exit 0, 9.3 s	holds
+2026-12-11T03:36:48Z	kept-container-prefix	run	b41a649c8	92db4455971c8b7b	exit 0, 4.5 s	holds
+2026-12-11T03:36:53Z	kept-registry-unknown	run	b41a649c8	a3c3c60f58f846bf	exit 1, 6.4 s	broken
+2026-12-11T03:36:59Z	container-activity-recheck	run	b41a649c8	92db4455971c8b7b	exit 0, 4 s	holds
+2026-12-11T03:37:03Z	cleanup-retry-deadline	run	b41a649c8	037df6b774f28289	exit 0, 4.7 s	holds
+2026-12-11T03:37:11Z	container-label-case	run	b41a649c8	92db4455971c8b7b	exit 0, 8.5 s	holds
+2026-12-11T03:37:19Z	kept-container-prefix	run	b41a649c8	92db4455971c8b7b	exit 0, 4.3 s	holds
+2026-12-11T03:37:24Z	kept-registry-unknown	run	b41a649c8	a3c3c60f58f846bf	exit 0, 4.8 s	holds
+2026-12-11T03:37:29Z	container-activity-recheck	run	b41a649c8	92db4455971c8b7b	exit 0, 3.7 s	holds
+2026-12-11T03:37:32Z	cleanup-retry-deadline	run	b41a649c8	037df6b774f28289	exit 0, 4.2 s	holds
+2026-12-11T03:37:41Z	reaper-selection	run	b41a649c8	037df6b774f28289	exit 0, 4 s	holds
+2026-12-11T03:37:45Z	reaper-deadlines	run	b41a649c8	037df6b774f28289	exit 0, 4 s	holds
+2026-12-11T03:37:49Z	crash-watchdog	run	b41a649c8	61688a416537e0fb	exit 0, 4.3 s	holds
+2026-12-11T03:37:53Z	resource-keep-registry	run	b41a649c8	037df6b774f28289	exit 0, 4 s	holds
+2026-12-11T03:37:57Z	resource-keep-tool	run	b41a649c8	037df6b774f28289	exit 0, 3.7 s	holds
+2026-12-11T03:38:01Z	container-reap	run	b41a649c8	92db4455971c8b7b	exit 0, 3.9 s	holds
+2026-12-11T03:38:05Z	container-shim	run	b41a649c8	aa3fdd8e4ec16b13	exit 0, 8 s	holds
+2026-12-11T03:38:18Z	reaper-selection	sync	b41a649c8	037df6b774f28289	execute now reports survivors; loadResult unknown fail-closed is wired in AppDelegate; tests green	holds
+2026-12-11T03:38:18Z	reaper-deadlines	sync	b41a649c8	037df6b774f28289	state keeps failed entries with 60s retry and 10 max; pass result drives completeReap; tests green	holds
+2026-12-11T03:38:18Z	crash-watchdog	sync	b41a649c8	61688a416537e0fb	watchdog skips all reaping when kept registry is unknown; crash-watchdog tests green	holds
+2026-12-11T03:38:18Z	resource-keep-registry	sync	b41a649c8	037df6b774f28289	tri-state load (missing empty vs corrupt unknown) covered; store lock/merge unchanged; tests green	holds
+2026-12-11T03:38:18Z	resource-keep-tool	sync	b41a649c8	037df6b774f28289	admission unchanged; KeepAuthorization green	holds
+2026-12-11T03:38:18Z	container-reap	sync	b41a649c8	92db4455971c8b7b	scope list --no-trunc, lowercase labels, prefix kept ids, per-stop activity recheck; 8 tests green	holds
+2026-12-11T03:38:18Z	container-shim	sync	b41a649c8	aa3fdd8e4ec16b13	shim lowercases the thread marker with tr; DockerShimTests green	holds
+2026-12-11T04:55:21Z	signal-recheck-per-target	add	aa2b84fa6	38c7ba82d7abe2f3	The process executor rechecks shouldStillSignal (thread not active, keep state loaded, target not kept) before SIGTERM and again before SIGKILL for every target.	unchecked
+2026-12-11T04:55:21Z	quit-no-escalation	add	aa2b84fa6	6f781ea7a5c54360	The quit and signal paths send SIGTERM only; escalation to SIGKILL is left to the detached watchdog so every resource gets the full ten-second grace.	unchecked
+2026-12-11T04:55:21Z	kept-registry-fail-closed	add	aa2b84fa6	38c7ba82d7abe2f3	Only ENOENT loads as an empty kept registry; a directory, permission error or corrupt JSON is unknown, list is strictly read-only, and a writer refuses to replace corrupt state.	unchecked
+2026-12-11T04:55:21Z	pid-enumeration-complete	add	aa2b84fa6	38c7ba82d7abe2f3	Process enumeration allocates from the returned pid count, passes bytes as the buffer size and retries when the result fills the buffer; the snapshot covers at least 95% of ps -A.	unchecked
+2026-12-11T04:55:21Z	deadline-generation	add	aa2b84fa6	69d6b87d80c70188	Every deadline entry carries a generation; a dispatched pass clears only the matching generation so an old completion never deletes a newer turn's cleanup deadline.	unchecked
+2026-12-11T04:55:21Z	cleanup-backoff-never-drop	add	aa2b84fa6	69d6b87d80c70188	A failed cleanup is never dropped: it retries after 60 s doubling up to 30 min and logs each failure with thread, attempt and cause.	unchecked
+2026-12-11T04:55:21Z	kept-start-identity	add	aa2b84fa6	38c7ba82d7abe2f3	A kept pid protects its group and descendants only while the live process start time matches the registry entry; a recycled pid protects nothing.	unchecked
+2026-12-11T04:55:21Z	docker-pipe-drain	add	aa2b84fa6	9f6834ae551f60bb	The docker runner drains stdout and stderr while the command runs, keeps a stderr tail, and terminates, then SIGKILLs and reaps a timed-out command.	unchecked
+2026-12-11T04:55:24Z	signal-recheck-per-target	run	aa2b84fa6	38c7ba82d7abe2f3	exit 0, 6.1 s	holds
+2026-12-11T04:55:30Z	quit-no-escalation	run	aa2b84fa6	6f781ea7a5c54360	exit 0, 5.3 s	holds
+2026-12-11T04:55:35Z	kept-registry-fail-closed	run	aa2b84fa6	38c7ba82d7abe2f3	exit 0, 3.9 s	holds
+2026-12-11T04:55:39Z	pid-enumeration-complete	run	aa2b84fa6	38c7ba82d7abe2f3	exit 0, 5.1 s	holds
+2026-12-11T04:55:45Z	deadline-generation	run	aa2b84fa6	69d6b87d80c70188	exit 0, 5 s	holds
+2026-12-11T04:55:50Z	cleanup-backoff-never-drop	run	aa2b84fa6	69d6b87d80c70188	exit 0, 5.6 s	holds
+2026-12-11T04:55:55Z	kept-start-identity	run	aa2b84fa6	38c7ba82d7abe2f3	exit 0, 5.5 s	holds
+2026-12-11T04:56:01Z	docker-pipe-drain	run	aa2b84fa6	9f6834ae551f60bb	exit 0, 3.4 s	holds
+2026-12-11T04:56:07Z	reaper-selection	run	aa2b84fa6	38c7ba82d7abe2f3	exit 0, 5.2 s	holds
+2026-12-11T04:56:12Z	reaper-deadlines	run	aa2b84fa6	38c7ba82d7abe2f3	exit 0, 5.1 s	holds
+2026-12-11T04:56:17Z	crash-watchdog	run	aa2b84fa6	8774e2fa71727e87	exit 0, 4 s	holds
+2026-12-11T04:56:21Z	resource-keep-registry	run	aa2b84fa6	38c7ba82d7abe2f3	exit 0, 4.2 s	holds
+2026-12-11T04:56:25Z	resource-keep-tool	run	aa2b84fa6	38c7ba82d7abe2f3	exit 0, 3.8 s	holds
+2026-12-11T04:56:29Z	container-reap	run	aa2b84fa6	9f6834ae551f60bb	exit 0, 4.1 s	holds
+2026-12-11T04:56:33Z	container-label-case	run	aa2b84fa6	9f6834ae551f60bb	exit 0, 7.9 s	holds
+2026-12-11T04:56:41Z	kept-container-prefix	run	aa2b84fa6	9f6834ae551f60bb	exit 0, 4.4 s	holds
+2026-12-11T04:56:46Z	kept-registry-unknown	run	aa2b84fa6	6f781ea7a5c54360	exit 0, 5.7 s	holds
+2026-12-11T04:56:51Z	container-activity-recheck	run	aa2b84fa6	9f6834ae551f60bb	exit 0, 4 s	holds
+2026-12-11T04:56:55Z	cleanup-retry-deadline	run	aa2b84fa6	38c7ba82d7abe2f3	exit 0, 5.4 s	holds
+2026-12-11T04:57:08Z	cleanup-retry-deadline	amend	aa2b84fa6	38c7ba82d7abe2f3	was {"property":"A thread deadline survives a failed cleanup (failed stop, unreachable daemon or survivors), retries after 60 s, and is dropped with a log after 10 failures.","covers":"Sources/AgentRuntime/AgentResourceReaper.swift","command":"scripts/isolated-sandbox.sh test --filter 'AgentResourceReaperTests'","level":"sampled"} evidence: AgentResourceReaperState keeps entries on failure; completeReap logs attempt/delay/cause.	unchecked
+2026-12-11T04:57:08Z	resource-keep-registry	amend	aa2b84fa6	38c7ba82d7abe2f3	was {"property":"The shared kept-resources writer holds an exclusive <path>.lock across every read-modify-write, round-trips the contract fields, preserves unknown top-level and item fields and non-process items on re-keep, writes 0600 atomically, renames a corrupt file before rewriting, and releases items by id or pid","covers":"Sources/AgentRuntime/AgentResourceReaper.swift","command":"scripts/isolated-sandbox.sh test --filter KeptResourcesStoreTests","level":"sampled"} evidence: Only ENOENT reads empty; corrupt writes throw .corrupt after rename; list takes LOCK_SH and never rewrites.	unchecked
+2026-12-11T04:57:08Z	cleanup-retry-deadline	run	aa2b84fa6	38c7ba82d7abe2f3	exit 0, 5.2 s	holds
+2026-12-11T04:57:13Z	resource-keep-registry	run	aa2b84fa6	38c7ba82d7abe2f3	exit 0, 4.3 s	holds
+2026-12-11T04:57:17Z	reaper-selection	sync	aa2b84fa6	38c7ba82d7abe2f3	create-retry-capped + selection unchanged; tests green	holds
+2026-12-11T04:57:17Z	reaper-deadlines	sync	aa2b84fa6	38c7ba82d7abe2f3	generation-carrying due entries; deadline tests green	holds
+2026-12-11T04:57:17Z	crash-watchdog	sync	aa2b84fa6	8774e2fa71727e87	removes own pid file after pass; watchdog tests green	holds
+2026-12-11T04:57:17Z	resource-keep-registry	sync	aa2b84fa6	38c7ba82d7abe2f3	tri-state load, read-only list, corrupt writer refuses; tests green	holds
+2026-12-11T04:57:17Z	resource-keep-tool	sync	aa2b84fa6	38c7ba82d7abe2f3	admission unchanged; green	holds
+2026-12-11T04:57:18Z	container-reap	sync	aa2b84fa6	9f6834ae551f60bb	concurrent pipe drain and stderr tail; 9 tests green	holds
+2026-12-11T04:57:18Z	container-label-case	sync	aa2b84fa6	9f6834ae551f60bb	unchanged shim/reaper label matching; green	holds
+2026-12-11T04:57:18Z	kept-container-prefix	sync	aa2b84fa6	9f6834ae551f60bb	unchanged prefix matching; green	holds
+2026-12-11T04:57:18Z	kept-registry-unknown	sync	aa2b84fa6	6f781ea7a5c54360	loadResult contract tightened to ENOENT-only; green	holds
+2026-12-11T04:57:18Z	container-activity-recheck	sync	aa2b84fa6	9f6834ae551f60bb	per-stop activity check unchanged; green	holds
+2026-12-11T04:57:18Z	cleanup-retry-deadline	sync	aa2b84fa6	38c7ba82d7abe2f3	generation-aware completeReap, backoff never drop; green	holds
+2026-12-11T05:07:03Z	compose-reap	add	d7b2afdb9	3b6b179cdaaa5eb5	Recorded compose projects of a reaped thread have their containers listed by com.docker.compose.project and stopped individually with the activity and kept-id rechecks; compose down/rm is never used.	unchecked
+2026-12-11T05:07:03Z	simulator-reap	add	d7b2afdb9	3b6b179cdaaa5eb5	The xcrun shim records simctl boot per thread and the reaper shuts down only recorded, still-Booted simulators of inactive threads that are not kept.	unchecked
+2026-12-11T05:07:03Z	keep-kinds	add	d7b2afdb9	598c0995a5cc67ef	rc_resource_keep records process, container and simulator entries with kind fields; container keep requires the thread+scope labels, simulator keep requires the thread's boot record, and release matches id, pid, container id or udid.	unchecked
+2026-12-11T05:07:07Z	compose-reap	run	d7b2afdb9	3b6b179cdaaa5eb5	exit 0, 17.4 s	holds
+2026-12-11T05:07:25Z	simulator-reap	run	d7b2afdb9	3b6b179cdaaa5eb5	exit 0, 4.2 s	holds
+2026-12-11T05:07:29Z	keep-kinds	run	d7b2afdb9	598c0995a5cc67ef	exit 0, 4 s	holds
+2026-12-11T05:09:15Z	reaper-selection	run	d7b2afdb9	74a9b1908d1553d4	exit 0, 5.3 s	holds
+2026-12-11T05:09:20Z	reaper-selection	sync	d7b2afdb9	74a9b1908d1553d4	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:09:20Z	reaper-deadlines	run	d7b2afdb9	74a9b1908d1553d4	exit 0, 5.1 s	holds
+2026-12-11T05:09:25Z	reaper-deadlines	sync	d7b2afdb9	74a9b1908d1553d4	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:09:25Z	resource-keep-registry	run	d7b2afdb9	74a9b1908d1553d4	exit 0, 3.9 s	holds
+2026-12-11T05:09:29Z	resource-keep-registry	sync	d7b2afdb9	74a9b1908d1553d4	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:09:29Z	resource-keep-tool	run	d7b2afdb9	74a9b1908d1553d4	exit 0, 3.9 s	holds
+2026-12-11T05:09:33Z	resource-keep-tool	sync	d7b2afdb9	74a9b1908d1553d4	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:09:33Z	container-reap	run	d7b2afdb9	f943cb2516860f31	exit 0, 3.9 s	holds
+2026-12-11T05:09:37Z	container-reap	sync	d7b2afdb9	f943cb2516860f31	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:09:37Z	container-shim	run	d7b2afdb9	3b6b179cdaaa5eb5	exit 0, 7.6 s	holds
+2026-12-11T05:09:45Z	container-shim	sync	d7b2afdb9	3b6b179cdaaa5eb5	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:09:45Z	container-label-case	run	d7b2afdb9	f943cb2516860f31	exit 0, 7.9 s	holds
+2026-12-11T05:09:53Z	container-label-case	sync	d7b2afdb9	f943cb2516860f31	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:09:53Z	kept-container-prefix	run	d7b2afdb9	f943cb2516860f31	exit 0, 4.2 s	holds
+2026-12-11T05:09:57Z	kept-container-prefix	sync	d7b2afdb9	f943cb2516860f31	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:09:57Z	kept-registry-unknown	run	d7b2afdb9	36d8744f3f81f7bd	exit 0, 6.7 s	holds
+2026-12-11T05:10:04Z	kept-registry-unknown	sync	d7b2afdb9	36d8744f3f81f7bd	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:10:04Z	container-activity-recheck	run	d7b2afdb9	f943cb2516860f31	exit 0, 4.3 s	holds
+2026-12-11T05:10:08Z	container-activity-recheck	sync	d7b2afdb9	f943cb2516860f31	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:10:08Z	cleanup-retry-deadline	run	d7b2afdb9	74a9b1908d1553d4	exit 0, 5.5 s	holds
+2026-12-11T05:10:14Z	cleanup-retry-deadline	sync	d7b2afdb9	74a9b1908d1553d4	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:10:14Z	signal-recheck-per-target	run	d7b2afdb9	74a9b1908d1553d4	exit 0, 6.6 s	holds
+2026-12-11T05:10:20Z	signal-recheck-per-target	sync	d7b2afdb9	74a9b1908d1553d4	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:10:20Z	quit-no-escalation	run	d7b2afdb9	36d8744f3f81f7bd	exit 0, 9.5 s	holds
+2026-12-11T05:10:30Z	quit-no-escalation	sync	d7b2afdb9	36d8744f3f81f7bd	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:10:30Z	kept-registry-fail-closed	run	d7b2afdb9	74a9b1908d1553d4	exit 0, 4.3 s	holds
+2026-12-11T05:10:34Z	kept-registry-fail-closed	sync	d7b2afdb9	74a9b1908d1553d4	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:10:34Z	pid-enumeration-complete	run	d7b2afdb9	74a9b1908d1553d4	exit 0, 5.3 s	holds
+2026-12-11T05:10:39Z	pid-enumeration-complete	sync	d7b2afdb9	74a9b1908d1553d4	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:10:39Z	kept-start-identity	run	d7b2afdb9	74a9b1908d1553d4	exit 0, 5.3 s	holds
+2026-12-11T05:10:45Z	kept-start-identity	sync	d7b2afdb9	74a9b1908d1553d4	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T05:10:45Z	docker-pipe-drain	run	d7b2afdb9	f943cb2516860f31	exit 0, 4 s	holds
+2026-12-11T05:10:49Z	docker-pipe-drain	sync	d7b2afdb9	f943cb2516860f31	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
+2026-12-11T06:09:59Z	activity-resources-ui	add	a3f3a8528	39d7f9f537d7cb7e	The Activity Resources section groups agent processes by thread, lists kept and unknown-owner items, offers Stop/Keep only on agent items, and unknown-owner rows never call stop; actions call the shared backend with the row ids and reload latest-wins.	unchecked
+2026-12-11T06:09:59Z	activity-resources-ui	run	a3f3a8528	39d7f9f537d7cb7e	exit 0, 60 s	holds
+2026-12-11T06:44:19Z	activity-resources-ui	run	8c83e4640	4d222389f934ab6a	exit 0, 12 s	holds
+2026-12-11T06:44:35Z	activity-resources-ui	sync	8c83e4640	4d222389f934ab6a	blocking resource work moved to nonisolated statics taking a value ResourcesInputs snapshot; off-main test added; filters and build green	holds
+2026-12-11T07:44:13Z	release-kept-process-id	add	de5928c97	d7345bcea7fae442	The Activity kept section releases every kind by the registry item id, so a kept process returns to the agent section and can then be stopped; Release and Stop act on the same row identity.	unchecked
+2026-12-11T07:44:13Z	release-kept-process-id	run	de5928c97	d7345bcea7fae442	exit 0, 31.7 s	holds
+2026-12-11T08:21:37Z	reaper-selection	run	0d7830c63	da1481cd8713175d	exit 0, 101.4 s	holds
+2026-12-11T08:23:27Z	reaper-selection	sync	0d7830c63	da1481cd8713175d	Reran AgentResourceReaperTests at HEAD 0d7830c63; the later commits touch Activity/filter UI, and the covered reaper file is unchanged since d7b2afdb9. Exit 0.	holds
+2026-12-11T08:23:33Z	reaper-selection	sync	0d7830c63	da1481cd8713175d	Reran AgentResourceReaperTests at HEAD 0d7830c63 after the covered reaper changed in 8c83e4640 (Resources listing) and a3f3a8528 (container/compose/simulator backends). Exit 0.	holds
+2026-12-11T08:28:23Z	reaper-deadlines	run	79c248758	da1481cd8713175d	exit 0, 6.5 s	holds
+2026-12-11T08:28:30Z	reaper-deadlines	sync	79c248758	da1481cd8713175d	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:28:30Z	resource-keep-registry	run	79c248758	da1481cd8713175d	exit 0, 4.1 s	holds
+2026-12-11T08:28:34Z	resource-keep-registry	sync	79c248758	da1481cd8713175d	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:28:34Z	resource-keep-tool	run	79c248758	da1481cd8713175d	exit 0, 4 s	holds
+2026-12-11T08:28:38Z	resource-keep-tool	sync	79c248758	da1481cd8713175d	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:28:38Z	container-reap	run	79c248758	15d4bc756b130898	exit 0, 4 s	holds
+2026-12-11T08:28:42Z	container-reap	sync	79c248758	15d4bc756b130898	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:28:42Z	container-label-case	run	79c248758	15d4bc756b130898	exit 0, 8 s	holds
+2026-12-11T08:28:50Z	container-label-case	sync	79c248758	15d4bc756b130898	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:28:50Z	kept-container-prefix	run	79c248758	15d4bc756b130898	exit 0, 4 s	holds
+2026-12-11T08:28:54Z	kept-container-prefix	sync	79c248758	15d4bc756b130898	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:28:54Z	container-activity-recheck	run	79c248758	15d4bc756b130898	exit 0, 3.9 s	holds
+2026-12-11T08:28:58Z	container-activity-recheck	sync	79c248758	15d4bc756b130898	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:28:58Z	cleanup-retry-deadline	run	79c248758	da1481cd8713175d	exit 0, 5.5 s	holds
+2026-12-11T08:29:04Z	cleanup-retry-deadline	sync	79c248758	da1481cd8713175d	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:29:04Z	signal-recheck-per-target	run	79c248758	da1481cd8713175d	exit 0, 5.6 s	holds
+2026-12-11T08:29:09Z	signal-recheck-per-target	sync	79c248758	da1481cd8713175d	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:29:09Z	kept-registry-fail-closed	run	79c248758	da1481cd8713175d	exit 0, 4.3 s	holds
+2026-12-11T08:29:14Z	kept-registry-fail-closed	sync	79c248758	da1481cd8713175d	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:29:14Z	pid-enumeration-complete	run	79c248758	da1481cd8713175d	exit 0, 5.8 s	holds
+2026-12-11T08:29:19Z	pid-enumeration-complete	sync	79c248758	da1481cd8713175d	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:29:19Z	kept-start-identity	run	79c248758	da1481cd8713175d	exit 0, 5.5 s	holds
+2026-12-11T08:29:25Z	kept-start-identity	sync	79c248758	da1481cd8713175d	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:29:25Z	docker-pipe-drain	run	79c248758	15d4bc756b130898	exit 0, 4.5 s	holds
+2026-12-11T08:29:29Z	docker-pipe-drain	sync	79c248758	15d4bc756b130898	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:29:30Z	keep-kinds	run	79c248758	55432fbe545b2601	exit 0, 3.9 s	holds
+2026-12-11T08:29:33Z	keep-kinds	sync	79c248758	55432fbe545b2601	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:29:34Z	activity-resources-ui	run	79c248758	55432fbe545b2601	exit 0, 7.8 s	holds
+2026-12-11T08:29:41Z	activity-resources-ui	sync	79c248758	55432fbe545b2601	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:29:41Z	release-kept-process-id	run	79c248758	aea68fa10b3241d5	exit 1, 10 s	broken
+2026-12-11T08:30:11Z	release-kept-process-id	run	79c248758	aea68fa10b3241d5	exit 0, 8.9 s	holds
+2026-12-11T08:30:20Z	release-kept-process-id	sync	79c248758	aea68fa10b3241d5	re-ran after merging origin/main; covered code unchanged in meaning	holds
+2026-12-11T08:31:24Z	reaper-selection	run	0c6f7e55f	da1481cd8713175d	exit 0, 10.4 s	holds
+2026-12-11T08:31:35Z	reaper-race	run	0c6f7e55f	1b96fdf593ae9c43	exit 0, 6.4 s	holds
+2026-12-11T08:55:54Z	watchdog-launcher-stale	add	0c6f7e55f	ae6f32f9b251194a	The launcher stops a recorded watchdog only when its command line contains reaper-watchdog, its recorded start time still matches and its --app-pid is no longer alive; a watchdog whose app is alive is left running, then one new detached watchdog is spawned and recorded.	unchecked
+2026-12-11T08:55:54Z	lifecycle-sigterm-cleanup	add	0c6f7e55f	01f35c91478d7cbe	On SIGTERM or SIGINT the lifecycle recorder's dispatch source records the signal line, unlinks the per-pid run marker and runs onTerminate before restoring SIG_DFL and re-raising, so the process still dies by the signal after the quit cleanup ran.	unchecked
+2026-12-11T08:55:57Z	watchdog-launcher-stale	run	0c6f7e55f	ae6f32f9b251194a	exit 0, 7.9 s	holds
+2026-12-11T08:56:05Z	lifecycle-sigterm-cleanup	run	0c6f7e55f	01f35c91478d7cbe	exit 0, 3.8 s	holds
+2026-12-11T08:56:14Z	watchdog-launcher-stale	sync	0c6f7e55f	ae6f32f9b251194a	Read AgentResourceWatchdogLauncher: start() loads the pid file, require matching start time and reaper-watchdog in the command, then kills only when --app-pid is dead; new tests drive start() with a live and a dead app process.	holds
+2026-12-11T08:56:14Z	lifecycle-sigterm-cleanup	sync	0c6f7e55f	01f35c91478d7cbe	Read AppLifecycleRecorder handleTerminatingSignal: records the signal, removes the per-pid marker, runs terminationCleanup, restores SIG_DFL and re-raises; the child-process test asserts every step.	holds
+2026-12-11T08:56:23Z	compose-reap	amend	0c6f7e55f	e67eec65e11fdeda	was {"property":"Recorded compose projects of a reaped thread have their containers listed by com.docker.compose.project and stopped individually with the activity and kept-id rechecks; compose down/rm is never used.","covers":"Sources/AgentRuntime/AgentSkillInstaller.swift","command":"scripts/isolated-sandbox.sh test --filter 'AgentExternalResourcesTests'","level":"sampled"} evidence: The compose record and reap logic moved into AgentExternalResources; the same AgentExternalResourcesTests now exercises both files.	unchecked
+2026-12-11T08:56:25Z	compose-reap	amend	0c6f7e55f	4c4987152a4ef3e4	was {"property":"Recorded compose projects of a reaped thread have their containers listed by com.docker.compose.project and stopped individually with the activity and kept-id rechecks; compose down/rm is never used.","covers":"Sources/AgentRuntime/AgentExternalResources.swift","command":"scripts/isolated-sandbox.sh test --filter 'AgentExternalResourcesTests'","level":"sampled"} evidence: Both the shim record and the host-side compose record/reap are exercised by AgentExternalResourcesTests; keep both covered.	unchecked
+2026-12-11T08:56:29Z	simulator-reap	amend	0c6f7e55f	4c4987152a4ef3e4	was {"property":"The xcrun shim records simctl boot per thread and the reaper shuts down only recorded, still-Booted simulators of inactive threads that are not kept.","covers":"Sources/AgentRuntime/AgentSkillInstaller.swift","command":"scripts/isolated-sandbox.sh test --filter 'AgentExternalResourcesTests'","level":"sampled"} evidence: The simctl shim record stays in AgentSkillInstaller and the booted-UDID reap moved into AgentExternalResources; AgentExternalResourcesTests exercises both.	unchecked
+2026-12-11T08:56:29Z	bot-container-restart	amend	0c6f7e55f	4524f57c9f6803b1	was {"property":"Bot containers are created with --restart no so they never auto-restart; an existing managed container (label remotecode.managed=1) with another restart policy gets one best-effort docker update --restart no on ensure/start; the idle sweep uses 600 s on battery and 1800 s on AC.","covers":"Sources/AppShell/BotComputerGuestService.swift","command":"scripts/isolated-sandbox.sh test --filter BotComputer","level":"sampled"} evidence: The --restart no create argument and inspect parse live in BotComputerDockerClient; the command must run its tests too.	unchecked
+2026-12-11T08:56:34Z	waived-sources-agentruntime-remotecodeservicefallbackargv-swift	waive	0c6f7e55f		Pure argv routing: the reaper-watchdog branch only forwards validated values to AgentResourceWatchdog, and RemoteCodeServiceFallbackArgvTests/test_reaperWatchdogRoute_requiresNumericPidAndStartAndScope pins every accept and reject case.	waived
+2026-12-11T08:56:34Z	waived-sources-persistence-repositories-swift	waive	0c6f7e55f		Single SQL read allThreadIDs with no branch of its own; the known-versus-orphan ownership decision it feeds is exercised by AgentResourceReaperTests using an injected isKnownThread closure.	waived
+2026-12-11T08:56:34Z	waived-sources-persistence-scheduledtaskstore-swift	waive	0c6f7e55f		Single indexed existence query hasRun(forThreadID:) with no branch of its own; the immediate-grace decision it feeds is exercised by AgentResourceReaperTests/test_deadlineHonorsImmediateAwaitingAndPowerSource and test_graceValues.	waived
+2026-12-11T08:56:34Z	waived-sources-appshell-titiohost-swift	waive	0c6f7e55f		Pass-through wiring that adds the existing resources payload to the activity-context reply; the reply is exercised end-to-end by TitioHostTests/testMacDispatchActivityContextReadsInventoryOffMainAndPreservesLiveRuns and the resources shape by ActivityWindowModelTests.	waived
+2026-12-11T08:56:38Z	compose-reap	run	0c6f7e55f	4c4987152a4ef3e4	exit 0, 3.6 s	holds
+2026-12-11T08:56:42Z	simulator-reap	run	0c6f7e55f	4c4987152a4ef3e4	exit 0, 3.4 s	holds
+2026-12-11T08:56:45Z	bot-container-restart	run	0c6f7e55f	4524f57c9f6803b1	exit 0, 7.6 s	holds
+2026-12-11T08:56:59Z	compose-reap	sync	0c6f7e55f	4c4987152a4ef3e4	Re-read the compose record/reap in AgentExternalResources and the shim record in AgentSkillInstaller; AgentExternalResourcesTests covers both after the covers amend.	holds
+2026-12-11T08:56:59Z	simulator-reap	sync	0c6f7e55f	4c4987152a4ef3e4	Re-read the simctl shim record and the booted-UDID reap in AgentExternalResources; AgentExternalResourcesTests covers both after the covers amend.	holds
+2026-12-11T08:56:59Z	bot-container-restart	sync	0c6f7e55f	4524f57c9f6803b1	Re-read the create --restart no argument and inspect parse in BotComputerDockerClient plus the ensure/start policy in the guest service; the BotComputer filter runs both test classes.	holds

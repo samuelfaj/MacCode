@@ -1,0 +1,12 @@
+# reaper-selection — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter AgentResourceReaperTests
+# defect: select() lost the RC_REMOTE_CODE_USER_TERMINAL exclusion, so a user
+# terminal carrying the thread marker became reapable. test_userTerminalIsNeverReaped failed.
+# the file was restored; the run below is the failing output.
+Test Suite 'AgentResourceReaperTests' started at 2026-12-10 20:22:17.291.
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentResourceReaperTests.swift:89: error: -[AgentRuntimeTests.AgentResourceReaperTests test_userTerminalIsNeverReaped] : XCTAssertTrue failed
+Test Suite 'AgentResourceReaperTests' failed at 2026-12-10 20:22:18.253.
+	 Executed 13 tests, with 1 failure (0 unexpected) in 0.961 (0.962) seconds
+	 Executed 13 tests, with 1 failure (0 unexpected) in 0.961 (0.962) seconds
+	 Executed 13 tests, with 1 failure (0 unexpected) in 0.961 (0.963) seconds
+FAIL AgentResourceReaperTests exit 1 (1 failure, seeded defect above)

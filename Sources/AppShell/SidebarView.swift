@@ -1832,6 +1832,8 @@ public final class SidebarViewModel: ObservableObject {
     private func handleExternalPowerStateChanged(_ state: ExternalPowerState) {
         let previousPowerState = lastPowerState
         lastPowerState = state
+        // Battery: drop only the display assertion; system sleep stays prevented.
+        insomniaPower.setOnBattery(state == .battery)
         guard previousPowerState != .battery, state == .battery else { return }
         confirmInsomniaOnBatteryIfNeeded()
     }
@@ -1849,6 +1851,7 @@ public final class SidebarViewModel: ObservableObject {
     }
 
     private func applyInsomniaPower() {
+        insomniaPower.setOnBattery(lastPowerState == .battery)
         guard insomniaEnabled else {
             insomniaPower.deactivate()
             return

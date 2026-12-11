@@ -1,0 +1,7 @@
+# release-kept-process-id — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter ActivityWindowModelTests
+# old code passed containerId/udid only, so a kept process released with an empty id.
+
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AppShellTests/ActivityWindowModelTests.swift:1321: error: -[AppShellTests.ActivityWindowModelTests testKeptProcessRowReleasesByRegistryItemID] : XCTAssertEqual failed: ("") is not equal to ("keep-1") - a kept process releases by its registry item id
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AppShellTests/ActivityWindowModelTests.swift:63: error: -[AppShellTests.ActivityWindowModelTests testKeptProcessRowReleasesByRegistryItemID] : XCTAssertTrue failed - Timed out waiting for release
+FAIL AppShellTests exit 1 (seeded defect above)

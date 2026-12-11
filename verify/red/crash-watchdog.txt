@@ -1,0 +1,11 @@
+# crash-watchdog — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter AgentResourceWatchdogTests
+# defect: selectOrphans() ignored the app scope and selected any marked process.
+# the file was restored; the run below is the failing output.
+Test Case '-[AgentRuntimeTests.AgentResourceWatchdogTests test_deadAppReapsMarkedChildAndLeavesUnmarkedSibling]' failed (15.704 seconds).
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentResourceWatchdogTests.swift:93: error: -[AgentRuntimeTests.AgentResourceWatchdogTests test_otherAppScopeIsNeverSelected] : XCTAssertEqual failed: ("[]") is not equal to ("[4243]")
+Test Case '-[AgentRuntimeTests.AgentResourceWatchdogTests test_otherAppScopeIsNeverSelected]' failed (0.001 seconds).
+	 Executed 2 tests, with 2 failures (0 unexpected) in 15.704 (15.705) seconds
+	 Executed 2 tests, with 2 failures (0 unexpected) in 15.704 (15.705) seconds
+	 Executed 2 tests, with 2 failures (0 unexpected) in 15.704 (15.705) seconds
+FAIL AgentResourceWatchdogTests exit 1 (2 failures, seeded defect above)

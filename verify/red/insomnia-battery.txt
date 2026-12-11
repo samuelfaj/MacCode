@@ -1,0 +1,10 @@
+# insomnia-battery — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter InsomniaBatteryPolicyTests
+# defect: the policy lost the !onBattery guard, so an active Insomnia
+# session kept holding PreventUserIdleDisplaySleep on battery.
+# test_displayPreventionHoldsOnlyWhileOnExternalPower failed.
+# the file was restored; the run below is the failing output.
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AppShellTests/InsomniaBatteryPolicyTests.swift:25: error: -[AppShellTests.InsomniaBatteryPolicyTests test_displayPreventionHoldsOnlyWhileOnExternalPower] : XCTAssertFalse failed - on battery the display must be allowed to sleep
+Test Suite 'InsomniaBatteryPolicyTests' failed at 2026-12-10 21:14:53.927.
+	 Executed 3 tests, with 1 failure (0 unexpected) in 0.160 (0.160) seconds
+FAIL InsomniaBatteryPolicyTests exit 1 (1 failure, seeded defect above)

@@ -1,0 +1,20 @@
+# container-shim — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter DockerShimTests
+# defect: installDockerShim() stopped checking the managed marker, so it
+# overwrote a user-owned docker file. test_installWritesShimAndNeverClobbersUserFile failed.
+# the file was restored; the run below is the failing output.
+Test Case '-[AgentRuntimeTests.DockerShimTests test_noMarkerLeavesArgsUntouched]' started.
+Test Case '-[AgentRuntimeTests.DockerShimTests test_noMarkerLeavesArgsUntouched]' passed (0.472 seconds).
+Test Case '-[AgentRuntimeTests.DockerShimTests test_nonCreateSubcommandsAreUntouched]' started.
+Test Case '-[AgentRuntimeTests.DockerShimTests test_nonCreateSubcommandsAreUntouched]' passed (0.724 seconds).
+Test Case '-[AgentRuntimeTests.DockerShimTests test_runInsertsLabelsAfterSubcommand]' started.
+Test Case '-[AgentRuntimeTests.DockerShimTests test_runInsertsLabelsAfterSubcommand]' passed (0.512 seconds).
+Test Suite 'DockerShimTests' failed at 2026-12-10 21:43:34.073.
+	 Executed 7 tests, with 2 failures (0 unexpected) in 3.783 (3.785) seconds
+Test Suite 'AgentRuntimeTests.xctest' failed at 2026-12-10 21:43:34.074.
+	 Executed 7 tests, with 2 failures (0 unexpected) in 3.783 (3.785) seconds
+Test Suite 'Selected tests' failed at 2026-12-10 21:43:34.074.
+	 Executed 7 tests, with 2 failures (0 unexpected) in 3.783 (3.786) seconds
+Note: Some test targets reported failures:
+  - AgentRuntimeTests (XCTest)
+FAIL DockerShimTests exit 1 (1 failure, seeded defect above)

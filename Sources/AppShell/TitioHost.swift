@@ -158,15 +158,18 @@ extension AppCommandRouter {
         let inventory = try await listAgentThreadsOffMain(workspace: nil)
         let runs = try await activeAgentRunsOffMain(threads: inventory.map(\.id))
         let hostID = ctx.liveActivityHostIdentity.serverId
+        let resources = try await resourcesPayloadOffMain()
         return try await agentAppReadGateway.readActivityContext { db in
             try Self.hostActivityContext(db: db, hostID: hostID, activity: activity,
-                                         workspaces: workspaces, inventory: inventory, activeRuns: runs)
+                                         workspaces: workspaces, inventory: inventory, activeRuns: runs,
+                                         resources: resources)
         }
     }
 
     nonisolated private static func hostActivityContext(
         db: SQLiteDB, hostID: String, activity: JSONValue,
-        workspaces: [Workspace], inventory: [AgentThread], activeRuns: [AgentThreadID: AgentActiveRunSnapshot]
+        workspaces: [Workspace], inventory: [AgentThread], activeRuns: [AgentThreadID: AgentActiveRunSnapshot],
+        resources: JSONValue
     ) throws -> JSONValue {
         let names = Dictionary(uniqueKeysWithValues: workspaces.map { ($0.id, $0.name) })
         let botStore = BotStore(db: db)
@@ -267,6 +270,8 @@ extension AppCommandRouter {
             "open_decisions": .array(openDecisions),
             "open_decisions_truncated": .bool(openCards.count > 200),
             "open_decision_count": .number(Double(try notices.openDecisionCount())),
+            // Additive: iOS may render the Resources list; absent on older hosts.
+            "resources": resources,
         ])
     }
 

@@ -1,0 +1,28 @@
+# resource-keep-registry — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter KeptResourcesStoreTests
+# defect: atomic writer created the file 0644 instead of 0600, so the registry was readable by other users. test_keepWritesContractFieldsAndReadsBack failed.
+# the file was restored; the run below is the failing output.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+Test Suite 'KeptResourcesStoreTests' started at 2026-12-10 21:18:56.123.
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/KeptResourcesStoreTests.swift:62: error: -[AgentRuntimeTests.KeptResourcesStoreTests test_keepWritesContractFieldsAndReadsBack] : XCTAssertEqual failed: ("420") is not equal to ("384")
+Test Case '-[AgentRuntimeTests.KeptResourcesStoreTests test_keepWritesContractFieldsAndReadsBack]' failed (0.470 seconds).
+Test Suite 'KeptResourcesStoreTests' failed at 2026-12-10 21:18:56.600.
+	 Executed 6 tests, with 1 failure (0 unexpected) in 0.477 (0.478) seconds
+Test Suite 'AgentRuntimeTests.xctest' failed at 2026-12-10 21:18:56.600.
+	 Executed 6 tests, with 1 failure (0 unexpected) in 0.477 (0.478) seconds
+Test Suite 'Selected tests' failed at 2026-12-10 21:18:56.600.
+	 Executed 6 tests, with 1 failure (0 unexpected) in 0.477 (0.478) seconds
+FAIL KeptResourcesStoreTests exit 1 (1 failure, seeded defect above)

@@ -1,0 +1,7 @@
+# signal-recheck-per-target — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter (round 2 regression set)
+# the defect was hand-seeded, this is the failing run, then the source was restored.
+
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentResourceReaperTests.swift:180: error: -[AgentRuntimeTests.AgentResourceReaperTests test_executeRechecksBeforeEverySignal] : XCTAssertTrue failed - a target rejected by the live check must not be signalled
+Test Case '-[AgentRuntimeTests.AgentResourceReaperTests test_executeRechecksBeforeEverySignal]' failed (0.177 seconds).
+FAIL AgentRuntimeTests exit 1 (seeded defect above)

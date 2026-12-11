@@ -168,6 +168,18 @@ final class ActiveRunProjectionLifecycleTests: XCTestCase {
         XCTAssertEqual(recorder.snapshots.map(\.activeRunCount), [1, 2, 1, 0])
     }
 
+    func testActiveThreadIdsIncludePendingAndReservedStarts() {
+        let active = AgentThreadID(UUID())
+        let pending = AgentThreadID(UUID())
+        let reserved = AgentThreadID(UUID())
+        let ids = AgentRunCoordinator.activeThreadIds(
+            activeThreads: [active: AgentRunID(UUID())],
+            pendingProviderStarts: [pending],
+            reservedProviderStarts: [AgentRunID(UUID()): reserved]
+        )
+        XCTAssertEqual(ids, [active, pending, reserved], "a starting run keeps its thread out of the reaper")
+    }
+
     func testLaunchReconciliationPublishesEmptyCorrection() throws {
         let (coordinator, _, _) = try makeCoordinator(runner: ControlledRunner(), label: "launch")
         let recorder = ProjectionRecorder()

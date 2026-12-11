@@ -1120,6 +1120,21 @@ public final class AgentThreadRepository {
     /// or recency ordering. Validate routing only for running rows so corrupt
     /// active persistence aborts cleanup before it can terminate any session;
     /// routing attached to a non-running row cannot make that row active.
+    /// Every stored thread id, for ownership checks that must not load rows.
+    public func allThreadIDs() throws -> Set<AgentThreadID> {
+        try db.performSync { database in
+            let statement = try database.prepare("SELECT id FROM agent_threads;")
+            defer { statement.reset() }
+            var ids: Set<AgentThreadID> = []
+            while try statement.step() {
+                if let raw = statement.columnText(0), let uuid = UUID(uuidString: raw) {
+                    ids.insert(AgentThreadID(uuid))
+                }
+            }
+            return ids
+        }
+    }
+
     public func runningThreadIds() throws -> Set<AgentThreadID> {
         let statement = try db.prepare("""
             SELECT t.id, r.mode, r.configuration_json, r.revision

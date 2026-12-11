@@ -1298,7 +1298,8 @@ final class Phase4MutationReceiptContractTests: XCTestCase {
         // + bot.notice.reply.
         // + host.chat.image (agents post local images to their own chat).
         // + bot.conversation.set_pinned/rename/delete (desk thread context menu on iPhone).
-        XCTAssertEqual(canonical.count, 204)
+        // + ssh.transfer.upload (Phase 4 gate had drifted from the manifest).
+        XCTAssertEqual(canonical.count, 205)
         XCTAssertEqual(JSONRPCDispatcher.hostMutationMethods, canonical,
                        "every and only canonical host mutators must enter the Phase 4 gate")
     }
