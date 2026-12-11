@@ -1,0 +1,11 @@
+# resource-keep-tool — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter KeepAuthorizationTests
+# defect: KeepAuthorization dropped the delegated-run guard, so a peer/subagent run could keep a process. test_refusesDelegatedRun failed.
+# the file was restored; the run below is the failing output.
+Test Suite 'KeepAuthorizationTests' started at 2026-12-10 21:29:29.448.
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/KeepAuthorizationTests.swift:129: error: -[AgentRuntimeTests.KeepAuthorizationTests test_refusesDelegatedRun] : failed - expected failure(AgentRuntime.AgentResourceReaper.KeepAuthorization.Rejection.delegatedRun), got success()
+Test Suite 'KeepAuthorizationTests' failed at 2026-12-10 21:29:30.119.
+	 Executed 10 tests, with 1 failure (0 unexpected) in 0.670 (0.671) seconds
+	 Executed 10 tests, with 1 failure (0 unexpected) in 0.670 (0.671) seconds
+	 Executed 10 tests, with 1 failure (0 unexpected) in 0.670 (0.672) seconds
+FAIL KeepAuthorizationTests exit 1 (1 failure, seeded defect above)
