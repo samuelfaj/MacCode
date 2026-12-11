@@ -156,21 +156,37 @@ struct ActivityClient {
     var list: ([String: JSONValue]) async throws -> JSONValue
     var setViewed: @MainActor ([String: JSONValue]) async throws -> JSONValue
     var acknowledge: @MainActor ([String: JSONValue]) async throws -> JSONValue
+    var resources: () async throws -> JSONValue
+    var stopResource: @MainActor (Int32) async throws -> JSONValue
+    var keepResource: @MainActor (String, String, String) async throws -> JSONValue
+    var releaseResource: @MainActor (String) async throws -> JSONValue
 
     init(router: AppCommandRouter) {
         list = { try await router.activityListOffMain(params: $0) }
         setViewed = { try await router.activitySetViewed(params: $0) }
         acknowledge = { try await router.activityAcknowledge(params: $0) }
+        resources = { try await router.resourcesPayloadOffMain() }
+        stopResource = { try await router.stopHostResourceOffMain(pid: $0) }
+        keepResource = { try await router.keepHostResourceFromUIOffMain(kind: $0, id: $1, reason: $2) }
+        releaseResource = { try await router.releaseHostResource(idOrPid: $0) }
     }
 
     init(
         list: @escaping ([String: JSONValue]) async throws -> JSONValue,
         setViewed: @escaping @MainActor ([String: JSONValue]) async throws -> JSONValue,
-        acknowledge: @escaping @MainActor ([String: JSONValue]) async throws -> JSONValue
+        acknowledge: @escaping @MainActor ([String: JSONValue]) async throws -> JSONValue,
+        resources: @escaping () async throws -> JSONValue = { .object(["items": .array([])]) },
+        stopResource: @escaping @MainActor (Int32) async throws -> JSONValue = { _ in .null },
+        keepResource: @escaping @MainActor (String, String, String) async throws -> JSONValue = { _, _, _ in .null },
+        releaseResource: @escaping @MainActor (String) async throws -> JSONValue = { _ in .null }
     ) {
         self.list = list
         self.setViewed = setViewed
         self.acknowledge = acknowledge
+        self.resources = resources
+        self.stopResource = stopResource
+        self.keepResource = keepResource
+        self.releaseResource = releaseResource
     }
 }
 
@@ -193,7 +209,7 @@ private enum ActivityBatchError: LocalizedError {
 @MainActor
 final class ActivityViewModel: ObservableObject {
     enum Tab: String, CaseIterable, Identifiable {
-        case running, needsYou, justFinished, finished
+        case running, needsYou, justFinished, finished, resources
         var id: String { rawValue }
         var wireValue: String {
             switch self {
@@ -208,6 +224,7 @@ final class ActivityViewModel: ObservableObject {
             case .needsYou: L("Needs you")
             case .justFinished: L("Just finished")
             case .finished: L("Results")
+            case .resources: L("Resources")
             }
         }
     }
@@ -239,6 +256,9 @@ final class ActivityViewModel: ObservableObject {
     @Published private(set) var undoCount: Int?
     @Published private(set) var batchStatus: String?
     @Published private(set) var batchRunning = false
+    @Published private(set) var resources: [ActivityResourceRow] = []
+    @Published private(set) var resourcesLoading = false
+    @Published private(set) var resourcesError: String?
     @Published private(set) var showingCachedResults = false
     @Published private(set) var hasSuccessfulSnapshot = false
     @Published var tab: Tab { didSet { needsInitialTabChoice = false; resetSelectionForFilterChange(); persist(); if !applyingInitialTabChoice { refreshAfterFrame() } } }
@@ -279,6 +299,7 @@ final class ActivityViewModel: ObservableObject {
     private var recentlyFinishedWindow: TimeInterval { recentlyFinishedWindowForTesting ?? Self.recentlyFinishedWindow }
     private var recentFinishedSeconds: Int { max(1, Int(recentlyFinishedWindow.rounded(.up))) }
     private var recentlyFinishedExpiry: DispatchWorkItem?
+    private var resourcesGeneration: UInt64 = 0
 
     init(router: AppCommandRouter, defaults: UserDefaults = .standard) {
         service = ActivityClient(router: router)
@@ -448,6 +469,93 @@ final class ActivityViewModel: ObservableObject {
             scrollID = itemID
         }
         refreshAfterFrame()
+    }
+
+    struct ActivityResourceRow: Identifiable, Equatable, Sendable {
+        let id: String
+        let kind: String
+        let title: String
+        let subtitle: String
+        let actionID: String
+        let isUnknownOwner: Bool
+        let isKept: Bool
+        let threadID: String?
+
+        var canStop: Bool { ["process", "container", "simulator"].contains(kind) && !isUnknownOwner && !isKept }
+        var canKeep: Bool { canStop }
+        var canRelease: Bool { isKept }
+    }
+
+    /// Latest-wins load; old rows stay on screen while the refresh runs.
+    func refreshResources() {
+        resourcesGeneration &+= 1
+        let generation = resourcesGeneration
+        resourcesLoading = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let payload = try await self.service.resources()
+                guard self.resourcesGeneration == generation else { return }
+                self.resources = Self.parseResources(payload)
+                self.resourcesError = nil
+            } catch {
+                guard self.resourcesGeneration == generation else { return }
+                self.resourcesError = L("Could not load resources.")
+            }
+            self.resourcesLoading = false
+        }
+    }
+
+    static func parseResources(_ payload: JSONValue) -> [ActivityResourceRow] {
+        guard let items = payload.objectValue?["items"]?.arrayValue else { return [] }
+        var rows: [ActivityResourceRow] = []
+        for item in items {
+            guard let object = item.objectValue, let kind = object["kind"]?.stringValue else { continue }
+            if kind == "thread" {
+                let thread = object["thread_id"]?.stringValue ?? ""
+                rows.append(.init(id: "thread:\(thread)", kind: "thread", title: L("Agent processes"), subtitle: thread.isEmpty ? L("No thread") : thread, actionID: "", isUnknownOwner: false, isKept: false, threadID: thread))
+                for child in object["items"]?.arrayValue ?? [] {
+                    guard let c = child.objectValue, let pid = c["pid"]?.intValue else { continue }
+                    let command = c["command"]?.stringValue ?? ""
+                    let age = c["age_seconds"]?.intValue.map { L("%1$@m", max(1, $0 / 60)) } ?? ""
+                    rows.append(.init(id: "process:\(pid)", kind: "process", title: command, subtitle: age, actionID: String(pid), isUnknownOwner: false, isKept: false, threadID: thread))
+                }
+            } else if kind == "process" {
+                let pid = object["pid"]?.intValue ?? 0
+                let unknown = object["owner"]?.stringValue == "unknown owner"
+                rows.append(.init(id: "process:\(pid)", kind: "process", title: object["command"]?.stringValue ?? "", subtitle: object["reason"]?.stringValue ?? L("Unknown owner"), actionID: String(pid), isUnknownOwner: unknown, isKept: false, threadID: nil))
+            } else {
+                let actionID = object["containerId"]?.stringValue ?? object["udid"]?.stringValue ?? ""
+                let kept = object["kind"] != nil
+                let reason = object["reason"]?.stringValue ?? ""
+                rows.append(.init(id: "\(kind):\(actionID)", kind: kind, title: actionID, subtitle: reason, actionID: actionID, isUnknownOwner: false, isKept: kept, threadID: object["ownerThreadId"]?.stringValue))
+            }
+        }
+        return rows
+    }
+
+    func stopResource(_ row: ActivityResourceRow) {
+        guard row.canStop else { return }
+        Task { @MainActor [weak self] in
+            _ = try? await self?.service.stopResource(Int32(row.actionID) ?? 0)
+            self?.refreshResources()
+        }
+    }
+
+    func keepResource(_ row: ActivityResourceRow) {
+        guard row.canKeep else { return }
+        Task { @MainActor [weak self] in
+            _ = try? await self?.service.keepResource(row.kind, row.actionID, L("Kept by you in MacCode"))
+            self?.refreshResources()
+        }
+    }
+
+    func releaseResource(_ row: ActivityResourceRow) {
+        guard row.canRelease else { return }
+        Task { @MainActor [weak self] in
+            _ = try? await self?.service.releaseResource(row.actionID)
+            self?.refreshResources()
+        }
     }
 
     func refreshAfterFrame() {
@@ -1122,7 +1230,9 @@ struct ActivityRootView: View {
             if let error = model.error { errorBanner(error) }
             Rectangle().fill(DS.Palette.line).frame(height: DS.Border.hairline)
             GeometryReader { proxy in
-                if proxy.size.width < Self.compactWidth {
+                if model.tab == .resources {
+                    resourcesList
+                } else if proxy.size.width < Self.compactWidth {
                     if narrowDetail, let item = model.detail { compactDetail(item) } else { list }
                 } else {
                     HStack(spacing: 0) {
@@ -1144,6 +1254,7 @@ struct ActivityRootView: View {
         .onAppear {
             if let route { apply(route) }
             else { model.refreshAfterFrame() }
+            if model.tab == .resources { model.refreshResources() }
             syncConversation()
         }
         .onDisappear {
@@ -1325,6 +1436,63 @@ struct ActivityRootView: View {
     }
 
     @ViewBuilder
+    private var resourcesList: some View {
+        Group {
+            if model.resources.isEmpty && model.resourcesLoading {
+                VStack(spacing: DS.Space.md) {
+                    DSBusySpinner(label: L("Loading resources"), identifier: "activity.resources.busy")
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.resources.isEmpty {
+                DSEmptyState(icon: "shippingbox", title: L("No resources"), subtitle: L("Processes, containers and simulators started by agents appear here."))
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: DS.Space.sm) {
+                        ForEach(model.resources) { row in
+                            HStack(alignment: .center, spacing: DS.Space.md) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(row.title.isEmpty ? L("Unknown") : row.title)
+                                        .font(row.kind == "thread" ? DS.Font.body.weight(.semibold) : DS.Font.body)
+                                        .foregroundColor(DS.Palette.text)
+                                        .lineLimit(1)
+                                    if !row.subtitle.isEmpty {
+                                        Text(row.subtitle).font(DS.Font.caption).foregroundColor(DS.Palette.textSecondary).lineLimit(1)
+                                    }
+                                }
+                                Spacer(minLength: DS.Space.md)
+                                if row.canStop {
+                                    Button(L("Stop")) { model.stopResource(row) }
+                                        .buttonStyle(DSSecondaryButtonStyle())
+                                        .accessibilityIdentifier("activity.resources.stop")
+                                }
+                                if row.canKeep {
+                                    Button(L("Keep")) { model.keepResource(row) }
+                                        .buttonStyle(DSSecondaryButtonStyle())
+                                        .accessibilityIdentifier("activity.resources.keep")
+                                }
+                                if row.canRelease {
+                                    Button(L("Release")) { model.releaseResource(row) }
+                                        .buttonStyle(DSSecondaryButtonStyle())
+                                        .accessibilityIdentifier("activity.resources.release")
+                                }
+                            }
+                            .padding(.leading, row.kind == "process" ? DS.Space.lg : 0)
+                            .padding(.vertical, DS.Space.sm)
+                        }
+                    }.padding(DS.Space.xl)
+                }
+                .background(DS.Palette.bg)
+                .accessibilityIdentifier("activity.resources.list")
+            }
+        }
+        .overlay(alignment: .top) {
+            if model.resourcesLoading && !model.resources.isEmpty {
+                DSBusySpinner(label: L("Loading resources"), identifier: "activity.resources.busy")
+                    .padding(DS.Space.md)
+            }
+        }
+    }
+
+    @ViewBuilder
     private var list: some View {
         if model.page.items.isEmpty && !model.cursorAvailable {
             if model.loading || model.error != nil || !model.hasSuccessfulSnapshot {
@@ -1372,6 +1540,7 @@ struct ActivityRootView: View {
         case .needsYou: DSEmptyState(icon: "checkmark.circle", title: L("Nothing needs you"), subtitle: L("Approvals, questions, and runs that failed and were not retried show up here."))
         case .justFinished: DSEmptyState(icon: "checkmark.seal", title: L("You're caught up"), subtitle: L("Runs that finish show up here until you open them."))
         case .finished: DSEmptyState(icon: "tray", title: L("No results yet"), subtitle: L("Each conversation's latest finished run shows up here."))
+        case .resources: DSEmptyState(icon: "shippingbox", title: L("No resources"), subtitle: L("Processes, containers and simulators started by agents appear here."))
         }
     }
 
@@ -1646,6 +1815,7 @@ struct ActivityRootView: View {
         case .needsYou: model.page.counts.needs_you
         case .justFinished: model.page.counts.new_results
         case .finished: model.page.counts.finished
+        case .resources: model.resources.count
         }
     }
 }

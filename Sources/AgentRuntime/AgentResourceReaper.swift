@@ -9,7 +9,7 @@ import os
 public enum AgentResourceReaper {
     static let log = Logger(subsystem: "io.remotecode.agent", category: "resource-reaper")
 
-    static let threadMarkerKey = "RC_REMOTE_CODE_SUBAGENT_THREAD_ID"
+    public static let threadMarkerKey = "RC_REMOTE_CODE_SUBAGENT_THREAD_ID"
     static let userTerminalKey = "RC_REMOTE_CODE_USER_TERMINAL"
     static let envKeyPrefix = "RC_REMOTE_CODE_"
     static let extraEnvKeys: Set<String> = ["GROK_SESSION_ID", "GROK_AGENT"]
@@ -641,7 +641,7 @@ public enum AgentResourceReaper {
     }
 
     /// Best-effort cwd for the keep item; Apple platform binaries may deny it.
-    static func workingDirectory(_ pid: Int32) -> String? {
+    public static func workingDirectory(_ pid: Int32) -> String? {
         var info = proc_vnodepathinfo()
         let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
@@ -951,7 +951,7 @@ public enum AgentResourceReaper {
         return Int64(bitPattern: UInt64(info.pbi_start_tvsec))
     }
 
-    static func isAlive(_ pid: Int32) -> Bool {
+    public static func isAlive(_ pid: Int32) -> Bool {
         kill(pid, 0) == 0 || errno == EPERM
     }
 

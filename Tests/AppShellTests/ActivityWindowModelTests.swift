@@ -35,6 +35,13 @@ final class ActivityWindowModelTests: XCTestCase {
         XCTAssertNil(legacy.editing_files)
     }
 
+    private final class Recorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: [String] = []
+        func add(_ value: String) { lock.withLock { storage.append(value) } }
+        var values: [String] { lock.withLock { storage } }
+    }
+
     private func json<T: Encodable>(_ value: T) -> JSONValue {
         JSONValue.decode(from: try! JSONEncoder().encode(value))!
     }
@@ -1177,5 +1184,80 @@ final class ActivityWindowModelTests: XCTestCase {
         model.refreshAfterFrame()
         await waitUntil("target appears") { model.detail?.id == "run:late" && !model.loading }
         XCTAssertNil(model.error, "a target that now exists must not keep reporting it missing")
+    }
+
+    private func resourcesPayload() -> JSONValue {
+        .object(["items": .array([
+            .object([
+                "kind": .string("thread"),
+                "thread_id": .string("11111111-1111-1111-1111-111111111111"),
+                "items": .array([
+                    .object(["kind": .string("process"), "pid": .number(501), "command": .string("bun run dev"), "age_seconds": .number(120)]),
+                ]),
+            ]),
+            .object([
+                "kind": .string("process"), "pid": .number(900),
+                "command": .string("python http.server"), "owner": .string("unknown owner"),
+                "reason": .string("listening on a TCP port"),
+            ]),
+            .object([
+                "kind": .string("container"), "containerId": .string("abcdef123456"),
+                "reason": .string("Kept by you in MacCode"), "ownerThreadId": .string("t1"),
+            ]),
+        ])])
+    }
+
+    func testResourcesGroupProcessesAndUnknownOwnerHasNoStop() async {
+        let defaults = UserDefaults(suiteName: "activity-test-\(UUID())")!
+        let model = ActivityViewModel(service: ActivityClient(
+            list: { _ in self.page([]) }, setViewed: { _ in self.updated([]) },
+            acknowledge: { _ in .object([:]) },
+            resources: { self.resourcesPayload() }
+        ), defaults: defaults)
+        model.tab = .resources
+        model.refreshResources()
+        await waitUntil("resources") { model.resources.count == 4 }
+
+        let thread = model.resources.first { $0.id == "thread:11111111-1111-1111-1111-111111111111" }
+        XCTAssertEqual(thread?.kind, "thread")
+        let process = model.resources.first { $0.id == "process:501" }
+        XCTAssertEqual(process?.subtitle, "2m")
+        XCTAssertTrue(process?.canStop == true, "agent processes can be stopped")
+        XCTAssertTrue(process?.canKeep == true)
+        let unknown = model.resources.first { $0.id == "process:900" }
+        XCTAssertTrue(unknown?.isUnknownOwner == true)
+        XCTAssertFalse(unknown?.canStop == true, "unknown-owner rows have no Stop")
+        let kept = model.resources.first { $0.id == "container:abcdef123456" }
+        XCTAssertTrue(kept?.canRelease == true)
+        XCTAssertTrue(kept?.subtitle.contains("Kept by you") == true)
+    }
+
+    func testResourceActionsCallBackendWithRowID() async {
+        let defaults = UserDefaults(suiteName: "activity-test-\(UUID())")!
+        let stopped = Recorder()
+        let kept = Recorder()
+        let released = Recorder()
+        let model = ActivityViewModel(service: ActivityClient(
+            list: { _ in self.page([]) }, setViewed: { _ in self.updated([]) },
+            acknowledge: { _ in .object([:]) },
+            resources: { self.resourcesPayload() },
+            stopResource: { pid in stopped.add("\(pid)"); return .object([:]) },
+            keepResource: { kind, id, reason in kept.add("\(kind):\(id):\(reason)"); return .object([:]) },
+            releaseResource: { id in released.add(id); return .object([:]) }
+        ), defaults: defaults)
+        model.tab = .resources
+        model.refreshResources()
+        await waitUntil("resources") { model.resources.count == 4 }
+
+        model.stopResource(try! XCTUnwrap(model.resources.first { $0.id == "process:501" }))
+        model.keepResource(try! XCTUnwrap(model.resources.first { $0.id == "process:501" }))
+        model.releaseResource(try! XCTUnwrap(model.resources.first { $0.id == "container:abcdef123456" }))
+        model.stopResource(try! XCTUnwrap(model.resources.first { $0.id == "process:900" }))
+        await waitUntil("actions") { stopped.values.count == 1 && kept.values.count == 1 && released.values.count == 1 }
+        XCTAssertEqual(stopped.values.first, "501")
+        XCTAssertEqual(kept.values.first?.split(separator: ":").first, "process")
+        XCTAssertTrue(kept.values.first?.contains("process:501:Kept by you in MacCode") == true)
+        XCTAssertEqual(released.values.first, "abcdef123456")
+        XCTAssertEqual(stopped.values.count, 1, "the unknown-owner row must not call stop")
     }
 }
