@@ -21,12 +21,16 @@ final class AgentAppSendCatalogProbeTests: XCTestCase {
         super.tearDown()
     }
 
+    private var draftRepoForTest: AgentThreadDraftRepository?
+
     private func makeVM() throws -> AgentAppViewModel {
         let tmp = NSTemporaryDirectory() + "rc2-send-catalog-" + UUID().uuidString
         let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: tmp).run()
         let threadRepo = AgentThreadRepository(db: db)
         let messageRepo = AgentMessageRepository(db: db)
         let runRepo = AgentRunRepository(db: db)
+        let draftRepo = AgentThreadDraftRepository(db: db)
+        draftRepoForTest = draftRepo
         let coord = AgentRunCoordinator(
             runRepo: runRepo,
             messageRepo: messageRepo,
@@ -43,7 +47,7 @@ final class AgentAppSendCatalogProbeTests: XCTestCase {
             coordinator: coord,
             threadRepo: threadRepo,
             messageRepo: messageRepo,
-            draftRepo: AgentThreadDraftRepository(db: db),
+            draftRepo: draftRepo,
             attachmentStore: AgentAttachmentStore(
                 root: URL(fileURLWithPath: tmp).appendingPathComponent("agent-attachments")
             ),
@@ -142,6 +146,69 @@ final class AgentAppSendCatalogProbeTests: XCTestCase {
             1,
             "a fresh runnable catalog must not re-trigger the snapshot loader on send"
         )
+    }
+
+    // MARK: - send() thread switch while snapshots load
+
+    func test_send_isDroppedWhenUserSelectsOtherThreadWhileSnapshotsLoad() async throws {
+        // WHY: a prompt typed in one conversation must never run in another.
+        // send() awaits the snapshot load before it binds a thread; selecting
+        // thread B during that await must neither start A's turn in B nor
+        // clear B's composer or durable draft.
+        let vm = try makeVM()
+        let runnable = AgentProviderSnapshotFactory.snapshot(
+            provider: .codex,
+            models: [AgentModelDescriptor(id: "gpt-5.5", label: "GPT-5.5", provider: .codex)],
+            binaryPath: "/usr/bin/true",
+            authenticated: true,
+            modelDiscoverySource: .live
+        )
+        vm.provider = .codex
+        vm.providerInstanceId = runnable.id
+        vm.providerSnapshots = [runnable]
+        vm.createThread(title: "A")
+        let threadA = try XCTUnwrap(vm.selectedThreadId)
+        vm.createThread(title: "B")
+        let threadB = try XCTUnwrap(vm.selectedThreadId)
+        vm.prompt = "draft B"
+        vm.persistComposerDraft(for: threadB)
+        vm.selectThread(threadA)
+        let file = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("send-switch-\(UUID().uuidString).txt")
+        try Data("notes".utf8).write(to: file)
+        vm.addAttachments([file.path])
+        XCTAssertEqual(vm.attachments.count, 1)
+        vm.prompt = "hello A"
+        // Snapshots not loaded yet: send() must take the awaiting path.
+        vm.providerSnapshots = []
+
+        var pendingLoad: CheckedContinuation<[AgentProviderSnapshot], Error>?
+        vm.providerSnapshotLoader = {
+            try await withCheckedThrowingContinuation { pendingLoad = $0 }
+        }
+        let sending = Task { await vm.send() }
+        while pendingLoad == nil { await Task.yield() }
+        vm.selectThread(threadB)
+        pendingLoad?.resume(returning: [runnable])
+        await sending.value
+
+        XCTAssertEqual(vm.selectedThreadId, threadB)
+        XCTAssertEqual(vm.prompt, "draft B", "B's composer must not be cleared by A's send")
+        XCTAssertTrue(vm.queuedMessages.isEmpty, "A's prompt must not be queued into B")
+        XCTAssertEqual(
+            try draftRepoForTest?.get(threadId: threadB, providerInstanceId: runnable.id)?.text,
+            "draft B",
+            "B's durable draft must not be deleted by A's send"
+        )
+        await vm.waitForMessageHistoryLoad()
+        XCTAssertFalse(
+            vm.messages.contains { $0.content.contains("hello A") },
+            "A's prompt must not start a turn in B"
+        )
+
+        vm.selectThread(threadA)
+        XCTAssertEqual(vm.prompt, "hello A", "A's text must survive in its stashed draft")
+        XCTAssertEqual(vm.attachments.count, 1, "A's attachment must survive in its stashed draft")
     }
 
     // MARK: - verification helper isolation + TTL
