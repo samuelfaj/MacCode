@@ -222,6 +222,259 @@ public enum AgentResourceReaper {
         }
     }
 
+    /// One kept process as written by MacCode or Distill. Unknown JSON fields
+    /// and unknown item kinds survive a rewrite because the writer edits raw
+    /// JSON objects, never a decoded model.
+    public struct KeptResourceItem: Sendable, Equatable {
+        public let id: String
+        public let kind: String
+        public let pid: Int32?
+        public let startTimeSec: Int64?
+        public let command: String?
+        public let cwd: String?
+        public let reason: String
+        public let ownerThreadId: String?
+        public let ownerSessionId: String?
+        public let keptAt: String
+
+        public init(
+            id: String,
+            kind: String,
+            pid: Int32?,
+            startTimeSec: Int64?,
+            command: String?,
+            cwd: String?,
+            reason: String,
+            ownerThreadId: String?,
+            ownerSessionId: String?,
+            keptAt: String
+        ) {
+            self.id = id
+            self.kind = kind
+            self.pid = pid
+            self.startTimeSec = startTimeSec
+            self.command = command
+            self.cwd = cwd
+            self.reason = reason
+            self.ownerThreadId = ownerThreadId
+            self.ownerSessionId = ownerSessionId
+            self.keptAt = keptAt
+        }
+    }
+
+    public struct KeptProcessInfo: Sendable, Equatable {
+        public let startTimeSec: Int64
+        public let command: String
+        public let cwd: String?
+
+        public init(startTimeSec: Int64, command: String, cwd: String?) {
+            self.startTimeSec = startTimeSec
+            self.command = command
+            self.cwd = cwd
+        }
+    }
+
+    public enum KeptResourcesError: Error, Equatable {
+        case processNotFound(Int32)
+        case writeFailed(String)
+    }
+
+    /// Writer for the shared `kept-resources.json` registry. Reads and writes
+    /// raw JSON so fields another product wrote are never dropped.
+    public struct KeptResourcesStore: Sendable {
+        public let path: String
+        let now: @Sendable () -> Date
+        let processInfo: @Sendable (Int32) -> KeptProcessInfo?
+
+        public init(
+            path: String = KeptResources.defaultPath,
+            now: @escaping @Sendable () -> Date = Date.init,
+            processInfo: @escaping @Sendable (Int32) -> KeptProcessInfo? = KeptResourcesStore.liveProcessInfo
+        ) {
+            self.path = path
+            self.now = now
+            self.processInfo = processInfo
+        }
+
+        /// Real kernel start time, command line and cwd; nil when the process
+        /// is gone or unreadable.
+        public static func liveProcessInfo(_ pid: Int32) -> KeptProcessInfo? {
+            guard let start = startTimeSec(pid), let args = processArguments(pid: pid) else { return nil }
+            return KeptProcessInfo(startTimeSec: start, command: args.command, cwd: workingDirectory(pid))
+        }
+
+        /// Adds (or refreshes) a process item. Same pid and kernel start time
+        /// update the existing item in place so a repeated keep is idempotent.
+        @discardableResult
+        public func keep(
+            pid: Int32,
+            reason: String,
+            ownerThreadId: String?,
+            ownerSessionId: String? = nil
+        ) throws -> KeptResourceItem {
+            guard let info = processInfo(pid) else { throw KeptResourcesError.processNotFound(pid) }
+            let keptAt = Self.timestamp(now())
+            var root = try loadRoot()
+            var items = root["items"] as? [[String: Any]] ?? []
+            var item = items.first {
+                ($0["kind"] as? String ?? "process") == "process"
+                    && ($0["pid"] as? Int32 ?? ($0["pid"] as? Int).map(Int32.init) ?? -1) == pid
+                    && Int64($0["startTimeSec"] as? Int ?? 0) == info.startTimeSec
+            }
+            if item == nil {
+                item = [
+                    "id": UUID().uuidString.lowercased(),
+                    "kind": "process",
+                    "pid": pid,
+                    "startTimeSec": info.startTimeSec,
+                    "command": info.command,
+                    "cwd": info.cwd ?? NSNull(),
+                    "reason": reason,
+                    "ownerThreadId": ownerThreadId ?? NSNull(),
+                    "ownerSessionId": ownerSessionId ?? NSNull(),
+                    "keptAt": keptAt,
+                ]
+                items.append(item!)
+            } else {
+                item?["reason"] = reason
+                item?["ownerThreadId"] = ownerThreadId ?? NSNull()
+                item?["ownerSessionId"] = ownerSessionId ?? NSNull()
+                item?["keptAt"] = keptAt
+                item?["command"] = info.command
+                item?["cwd"] = info.cwd ?? NSNull()
+                if let index = items.firstIndex(where: {
+                    ($0["id"] as? String) == item?["id"] as? String
+                }) {
+                    items[index] = item!
+                }
+            }
+            root["items"] = items
+            try writeRoot(root)
+            return Self.item(item!)
+        }
+
+        /// Removes items whose id matches `idOrPid`, or every process item with
+        /// that pid. Returns what was removed; an absent target removes nothing.
+        @discardableResult
+        public func release(idOrPid: String) throws -> [KeptResourceItem] {
+            let target = idOrPid.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !target.isEmpty else { return [] }
+            var root = try loadRoot()
+            var items = root["items"] as? [[String: Any]] ?? []
+            let pid = Int32(target)
+            let removed = items.filter { item in
+                if let id = item["id"] as? String, id.caseInsensitiveCompare(target) == .orderedSame { return true }
+                guard let raw = item["pid"] else { return false }
+                let itemPID = (raw as? Int32) ?? (raw as? Int).map(Int32.init)
+                return pid != nil && itemPID == pid
+            }
+            guard !removed.isEmpty else { return [] }
+            let removedIDs = Set(removed.compactMap { $0["id"] as? String })
+            let removedPIDs = Set(removed.compactMap { ($0["pid"] as? Int32) ?? ($0["pid"] as? Int).map(Int32.init) })
+            items.removeAll { item in
+                if let id = item["id"] as? String, removedIDs.contains(id) { return true }
+                let itemPID = (item["pid"] as? Int32) ?? (item["pid"] as? Int).map(Int32.init)
+                return itemPID.map(removedPIDs.contains) ?? false
+            }
+            root["items"] = items
+            try writeRoot(root)
+            return removed.map(Self.item)
+        }
+
+        /// Every process item. Other kinds and corrupt files read as empty.
+        public func list() -> [KeptResourceItem] {
+            guard let root = try? loadRoot(), let items = root["items"] as? [[String: Any]] else { return [] }
+            return items.compactMap { raw in
+                guard (raw["kind"] as? String ?? "process") == "process" else { return nil }
+                return Self.item(raw)
+            }
+        }
+
+        // MARK: Raw JSON
+
+        /// Missing file is an empty root. A corrupt one is renamed to
+        /// `.corrupt-<unix ts>` before an empty root replaces it.
+        private func loadRoot() throws -> [String: Any] {
+            guard let data = FileManager.default.contents(atPath: path) else {
+                return ["version": 1, "items": [[String: Any]]()]
+            }
+            if let object = try? JSONSerialization.jsonObject(with: data),
+               let root = object as? [String: Any],
+               root["items"] == nil || root["items"] is [[String: Any]] {
+                var root = root
+                if root["version"] == nil { root["version"] = 1 }
+                if root["items"] == nil { root["items"] = [[String: Any]]() }
+                return root
+            }
+            let stamp = Int(now().timeIntervalSince1970)
+            let corrupt = "\(path).corrupt-\(stamp)"
+            try? FileManager.default.removeItem(atPath: corrupt)
+            do {
+                try FileManager.default.moveItem(atPath: path, toPath: corrupt)
+            } catch {
+                log.error("kept-resources corrupt rename failed path=\(path, privacy: .public)")
+            }
+            log.error("kept-resources unreadable path=\(path, privacy: .public) renamed=\(corrupt, privacy: .public)")
+            return ["version": 1, "items": [[String: Any]]()]
+        }
+
+        private func writeRoot(_ root: [String: Any]) throws {
+            guard JSONSerialization.isValidJSONObject(root) else {
+                throw KeptResourcesError.writeFailed("invalid JSON object")
+            }
+            let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+            let directory = URL(fileURLWithPath: path).deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: nil)
+            let temp = directory.appendingPathComponent("kept-resources.\(UUID().uuidString).tmp").path
+            guard FileManager.default.createFile(
+                atPath: temp,
+                contents: data,
+                attributes: [.posixPermissions: 0o600]
+            ) else {
+                throw KeptResourcesError.writeFailed(temp)
+            }
+            guard rename(temp, path) == 0 else {
+                let code = errno
+                try? FileManager.default.removeItem(atPath: temp)
+                throw KeptResourcesError.writeFailed("rename errno \(code)")
+            }
+        }
+
+        private static func item(_ raw: [String: Any]) -> KeptResourceItem {
+            KeptResourceItem(
+                id: raw["id"] as? String ?? "",
+                kind: raw["kind"] as? String ?? "process",
+                pid: (raw["pid"] as? Int32) ?? (raw["pid"] as? Int).map(Int32.init),
+                startTimeSec: (raw["startTimeSec"] as? Int64) ?? (raw["startTimeSec"] as? Int).map(Int64.init),
+                command: raw["command"] as? String,
+                cwd: raw["cwd"] as? String,
+                reason: raw["reason"] as? String ?? "",
+                ownerThreadId: raw["ownerThreadId"] as? String,
+                ownerSessionId: raw["ownerSessionId"] as? String,
+                keptAt: raw["keptAt"] as? String ?? ""
+            )
+        }
+
+        private static func timestamp(_ date: Date) -> String {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime]
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            return formatter.string(from: date)
+        }
+    }
+
+    /// Best-effort cwd for the keep item; Apple platform binaries may deny it.
+    static func workingDirectory(_ pid: Int32) -> String? {
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
+        return withUnsafeBytes(of: &info.pvi_cdir.vip_path) { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: CChar.self) else { return nil }
+            let path = String(cString: base)
+            return path.isEmpty ? nil : path
+        }
+    }
+
     // MARK: - Selection
 
     /// Env key naming the app instance that owns a process. MacCode sets it to

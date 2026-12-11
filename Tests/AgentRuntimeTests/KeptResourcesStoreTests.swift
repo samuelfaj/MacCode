@@ -1,0 +1,153 @@
+import Foundation
+import XCTest
+@testable import AgentRuntime
+
+/// The keep registry is a shared file: MacCode and Distill both write it.
+/// WHY: dropping a field another product wrote loses a user's keep decision;
+/// a corrupt file must never be clobbered silently; the write must be readable
+/// by the reaper under the same pid + start-time identity.
+final class KeptResourcesStoreTests: XCTestCase {
+    private var directory: URL!
+    private var path: String!
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kept-resources-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        path = directory.appendingPathComponent("kept-resources.json").path
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private func store(
+        startTime: Int64 = 1_700_000_000,
+        command: String = "bun run dev",
+        cwd: String? = "/work/demo"
+    ) -> AgentResourceReaper.KeptResourcesStore {
+        AgentResourceReaper.KeptResourcesStore(
+            path: path,
+            now: { Date(timeIntervalSince1970: 1_765_400_000) },
+            processInfo: { pid in
+                AgentResourceReaper.KeptProcessInfo(startTimeSec: startTime, command: command, cwd: cwd)
+            }
+        )
+    }
+
+    private func rawRoot() throws -> [String: Any] {
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    func test_keepWritesContractFieldsAndReadsBack() throws {
+        let item = try store().keep(pid: 4242, reason: "user asked to keep the dev server", ownerThreadId: "thread-1")
+
+        XCTAssertEqual(item.kind, "process")
+        XCTAssertEqual(item.pid, 4242)
+        XCTAssertEqual(item.startTimeSec, 1_700_000_000)
+        XCTAssertEqual(item.command, "bun run dev")
+        XCTAssertEqual(item.cwd, "/work/demo")
+        XCTAssertEqual(item.reason, "user asked to keep the dev server")
+        XCTAssertEqual(item.ownerThreadId, "thread-1")
+        XCTAssertEqual(item.keptAt, "2025-12-10T20:53:20Z")
+        XCTAssertFalse(item.id.isEmpty)
+
+        let listed = store().list()
+        XCTAssertEqual(listed.map(\.id), [item.id])
+        XCTAssertEqual(
+            AgentResourceReaper.KeptResources.load(path: path).processes.map(\.pid),
+            [4242]
+        )
+        XCTAssertEqual(try fileMode(), 0o600)
+    }
+
+    func test_rewritePreservesUnknownFieldsAndItems() throws {
+        let seeded: [String: Any] = [
+            "version": 1,
+            "writerNote": "from distill",
+            "items": [
+                [
+                    "id": "keep-distill",
+                    "kind": "process",
+                    "pid": 77,
+                    "startTimeSec": 1,
+                    "reason": "distill kept",
+                    "ownerSessionId": "session-1",
+                    "distillExtra": ["nested": true],
+                ],
+                [
+                    "id": "box-1",
+                    "kind": "container",
+                    "containerId": "abc123",
+                    "reason": "user container",
+                ],
+            ],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: seeded)
+        try data.write(to: URL(fileURLWithPath: path))
+
+        let kept = try store().keep(pid: 4242, reason: "own dev server", ownerThreadId: "thread-1")
+        XCTAssertNotNil(kept.id)
+
+        let root = try rawRoot()
+        XCTAssertEqual(root["writerNote"] as? String, "from distill")
+        let items = try XCTUnwrap(root["items"] as? [[String: Any]])
+        XCTAssertEqual(items.count, 3)
+        let distill = try XCTUnwrap(items.first { $0["id"] as? String == "keep-distill" })
+        XCTAssertEqual(distill["ownerSessionId"] as? String, "session-1")
+        let extra = try XCTUnwrap(distill["distillExtra"] as? [String: Any])
+        XCTAssertEqual(extra["nested"] as? Bool, true)
+        XCTAssertEqual(items.filter { $0["kind"] as? String == "container" }.count, 1)
+    }
+
+    func test_corruptFileIsRenamedBeforeRewrite() throws {
+        try Data("not json {".utf8).write(to: URL(fileURLWithPath: path))
+
+        XCTAssertEqual(store().list().count, 0)
+
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        let corrupt = files.filter { $0.contains(".corrupt-") }
+        XCTAssertEqual(corrupt.count, 1)
+        XCTAssertFalse(files.contains("kept-resources.json"))
+
+        try store().keep(pid: 4242, reason: "reason", ownerThreadId: "thread-1")
+        XCTAssertEqual(store().list().map(\.pid), [4242])
+    }
+
+    func test_releaseByIDAndByPID() throws {
+        let first = try store().keep(pid: 11, reason: "one", ownerThreadId: "thread-1")
+        let second = try store().keep(pid: 22, reason: "two", ownerThreadId: "thread-1")
+        XCTAssertEqual(store().list().count, 2)
+
+        XCTAssertEqual(try store().release(idOrPid: first.id).map(\.id), [first.id])
+        XCTAssertEqual(store().list().map(\.id), [second.id])
+
+        XCTAssertEqual(try store().release(idOrPid: "22").map(\.id), [second.id])
+        XCTAssertEqual(store().list().count, 0)
+    }
+
+    func test_keepRefreshesSameProcessInsteadOfDuplicating() throws {
+        let first = try store().keep(pid: 33, reason: "first", ownerThreadId: "a")
+        let second = try store().keep(pid: 33, reason: "second", ownerThreadId: "b")
+        XCTAssertEqual(first.id, second.id)
+        XCTAssertEqual(store().list().count, 1)
+        XCTAssertEqual(store().list().first?.reason, "second")
+    }
+
+    func test_keepThrowsWhenProcessCannotBeRead() {
+        let missing = AgentResourceReaper.KeptResourcesStore(
+            path: path,
+            now: Date.init,
+            processInfo: { _ in nil }
+        )
+        XCTAssertThrowsError(try missing.keep(pid: 999_999, reason: "x", ownerThreadId: nil)) { error in
+            XCTAssertEqual(error as? AgentResourceReaper.KeptResourcesError, .processNotFound(999_999))
+        }
+    }
+
+    private func fileMode() throws -> Int {
+        let attributes = try FileManager.default.attributesOfItem(atPath: path)
+        return try XCTUnwrap(attributes[.posixPermissions] as? NSNumber).intValue
+    }
+}
