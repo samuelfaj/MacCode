@@ -211,3 +211,5 @@ ts	id	event	commit	hash	note	result
 2026-12-11T06:09:59Z	activity-resources-ui	run	a3f3a8528	39d7f9f537d7cb7e	exit 0, 60 s	holds
 2026-12-11T06:44:19Z	activity-resources-ui	run	8c83e4640	4d222389f934ab6a	exit 0, 12 s	holds
 2026-12-11T06:44:35Z	activity-resources-ui	sync	8c83e4640	4d222389f934ab6a	blocking resource work moved to nonisolated statics taking a value ResourcesInputs snapshot; off-main test added; filters and build green	holds
+2026-12-11T07:44:13Z	release-kept-process-id	add	de5928c97	d7345bcea7fae442	The Activity kept section releases every kind by the registry item id, so a kept process returns to the agent section and can then be stopped; Release and Stop act on the same row identity.	unchecked
+2026-12-11T07:44:13Z	release-kept-process-id	run	de5928c97	d7345bcea7fae442	exit 0, 31.7 s	holds

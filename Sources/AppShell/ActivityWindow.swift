@@ -565,7 +565,12 @@ final class ActivityViewModel: ObservableObject {
                 if section == "unknown" {
                     rows.append(.init(id: "process:\(pid)", kind: "process", title: command, subtitle: subtitle, actionID: String(pid), isUnknownOwner: true, isKept: false, threadID: nil, section: "unknown"))
                 } else {
-                    let actionID = object["containerId"]?.stringValue ?? object["udid"]?.stringValue ?? ""
+                    // Process keeps have only the registry id; releasing by it is
+                    // the one path that works for every kind.
+                    let actionID = object["id"]?.stringValue
+                        ?? object["containerId"]?.stringValue
+                        ?? object["udid"]?.stringValue
+                        ?? ""
                     let keptReason = object["reason"]?.stringValue ?? ""
                     let label = object["name"]?.stringValue ?? object["containerId"]?.stringValue ?? object["udid"]?.stringValue ?? object["command"]?.stringValue ?? actionID
                     rows.append(.init(id: "\(kind):\(actionID)", kind: kind, title: label, subtitle: "\u{201C}\(keptReason)\u{201D}", actionID: actionID, isUnknownOwner: false, isKept: true, threadID: object["ownerThreadId"]?.stringValue, section: "kept"))

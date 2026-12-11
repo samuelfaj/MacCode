@@ -1305,4 +1305,35 @@ final class ActivityWindowModelTests: XCTestCase {
         XCTAssertEqual(rows.first { $0.kind == "thread" }?.title, "Fix the parser")
         XCTAssertEqual(rows.first { $0.kind == "thread" }?.subtitle, "Fix the parser · 11111111")
     }
+    func testKeptProcessRowReleasesByRegistryItemID() async throws {
+        let released = LockedStrings()
+        let payload: JSONValue = .object([
+            "items": .array([
+                .object([
+                    "id": .string("keep-1"), "kind": .string("process"), "section": .string("kept"),
+                    "pid": .number(501), "command": .string("bun run dev"),
+                    "reason": .string("Kept by you in MacCode"),
+                ]),
+            ]),
+        ])
+        let rows = ActivityViewModel.parseResources(payload)
+        let kept = try XCTUnwrap(rows.first { $0.isKept })
+        XCTAssertEqual(kept.actionID, "keep-1", "a kept process releases by its registry item id")
+
+        let model = ActivityViewModel(service: ActivityClient(
+            list: { _ in .object(["items": .array([])]) },
+            setViewed: { _ in .null },
+            acknowledge: { _ in .null },
+            releaseResource: { id in released.append(id); return .null }
+        ))
+        model.releaseResource(kept)
+        await waitUntil("release") { released.values == ["keep-1"] }
+    }
+}
+
+private final class LockedStrings: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String] = []
+    func append(_ value: String) { lock.withLock { storage.append(value) } }
+    var values: [String] { lock.withLock { storage } }
 }
