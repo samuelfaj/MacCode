@@ -798,11 +798,12 @@ public final class DiffPanelViewModel: ObservableObject {
         }
     }
 
-    public func newBranch(_ name: String) {
+    @discardableResult
+    public func newBranch(_ name: String) -> Bool {
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !n.isEmpty else { return }
+        guard !n.isEmpty else { return false }
         let gc = gitClient
-        runAction(eventKind: "git.branch_created", successMessage: L("Created branch %1$@", n)) { gc.createBranch(in: $0, name: n) }
+        return runAction(eventKind: "git.branch_created", successMessage: L("Created branch %1$@", n)) { gc.createBranch(in: $0, name: n) }
     }
 
     public func commit() {
@@ -866,10 +867,10 @@ public final class DiffPanelViewModel: ObservableObject {
     /// Clears the diff if the discarded file was the one on screen.
     public func discardFile(_ path: String) {
         let gc = gitClient
-        runAction(successMessage: L("Discarded changes in %1$@", path)) {
+        let accepted = runAction(successMessage: L("Discarded changes in %1$@", path)) {
             gc.restorePathToHead(in: $0, path: path)
         }
-        if selectedPath == path {
+        if accepted, selectedPath == path {
             selectFile(nil)
         }
     }
@@ -1131,11 +1132,17 @@ public final class DiffPanelViewModel: ObservableObject {
     /// Runs a mutating git op off the main thread, then re-reads summary,
     /// branches and log so the panel always reflects post-op truth.
     /// Failures surface in `lastError` — never silent (CLAUDE.md Rule 6).
+    /// Returns false when refused: a second action must not be dropped silently.
+    @discardableResult
     private func runAction(eventKind: String? = nil,
                            clearMessageOnOK: Bool = false,
                            successMessage: String? = nil,
-                           _ op: @escaping @Sendable (String) -> GitActionResult) {
-        guard !isBusy else { return }
+                           _ op: @escaping @Sendable (String) -> GitActionResult) -> Bool {
+        guard !isBusy else {
+            lastErrorRaw = nil
+            lastError = L("Another Git action is still running. Try again when it finishes.")
+            return false
+        }
         let cwd = self.cwd
         let gc = gitClient
         isBusy = true
@@ -1180,6 +1187,7 @@ public final class DiffPanelViewModel: ObservableObject {
                 }
             }
         }
+        return true
     }
 }
 
@@ -1502,7 +1510,7 @@ public struct DiffPanelView: View {
     private func confirmNewBranch() {
         let name = newBranchName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
-        vm.newBranch(name)
+        guard vm.newBranch(name) else { return }
         newBranchName = ""
         withAnimation(DS.Motion.standard) { showNewBranchField = false }
     }

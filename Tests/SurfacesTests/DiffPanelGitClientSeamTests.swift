@@ -1,6 +1,7 @@
 import XCTest
 @testable import Surfaces
 import AgentRuntime
+import CoreModel
 
 // MARK: - FakeGitClient
 
@@ -393,6 +394,34 @@ final class DiffPanelGitClientSeamTests: XCTestCase {
         release.signal()
         waitUntil("checkout settled") { !vm.isBusy }
         XCTAssertEqual(outcomes, 1, "The accepted mutation must publish its canonical outcome exactly once")
+    }
+
+    /// WHY: a discard, branch switch or new branch sent while another git action
+    /// runs is refused. It must not vanish silently: the selected file stays on
+    /// screen, no git call runs, and the banner says the user should retry.
+    func test_userActionRefusedWhileGitActionRunsKeepsStateAndSaysWhy() {
+        let fake = FakeGitClient(diff: "a-patch")
+        let vm = DiffPanelViewModel(cwd: "/fake", gitClient: fake)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        fake.checkoutProvider = {
+            release.wait()
+            return GitActionResult(ok: true, message: "switched")
+        }
+        vm.switchBranch("next")
+        waitUntil("checkout started") { fake.actionCallCount == 1 }
+        vm.selectFile("a.txt")
+
+        vm.discardFile("a.txt")
+        vm.newBranch("spike")
+        vm.switchBranch("feature")
+
+        XCTAssertEqual(fake.actionCallCount, 1, "refused actions must not reach git")
+        XCTAssertEqual(vm.branches.current, "main", "HEAD must not move for a refused switch")
+        XCTAssertEqual(vm.selectedPath, "a.txt", "a refused discard must keep the file the user selected")
+        XCTAssertEqual(vm.lastError, L("Another Git action is still running. Try again when it finishes."))
+        release.signal()
+        waitUntil("checkout settled") { !vm.isBusy }
     }
 
     func test_oldReloadCannotReplaceBranchesAfterNewerActionReadback() {
