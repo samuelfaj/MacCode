@@ -1363,8 +1363,9 @@ struct ActivityRootView: View {
                     ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: DS.Space.sm) { filterMenus } }
                 }
                 VStack(alignment: .leading, spacing: DS.Space.md) {
-                    // Narrow: wrap every tab so "Resources" is never clipped.
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: DS.Space.sm)], alignment: .leading, spacing: DS.Space.sm) { tabs }
+                    // Narrow: stack tabs vertically so every label keeps its
+                    // intrinsic width, with no clipping or overlap.
+                    VStack(alignment: .leading, spacing: DS.Space.sm) { tabs }
                     searchField.frame(maxWidth: .infinity)
                     ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: DS.Space.sm) { filterMenus } }
                 }

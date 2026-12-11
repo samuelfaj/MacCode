@@ -165,7 +165,11 @@ public enum AgentExternalResources {
         // Commands can live inside bundle paths with spaces ("Visual Studio
         // Code.app"), so never split at the first space to find the path.
         guard command.contains("/") else { return true }
-        let excluded = ["/System/", "/usr/libexec/", "/usr/sbin/", "/usr/bin/", "/bin/", "/Library/Apple/", "/sbin/"]
+        let excluded = [
+            "/System/", "/usr/libexec/", "/usr/sbin/", "/usr/bin/", "/bin/",
+            "/Library/Apple/", "/Library/Developer/", "/Library/Application Support/",
+            "/Applications/Xcode", "/sbin/",
+        ]
         if excluded.contains(where: { command.hasPrefix($0) }) { return true }
         return command.contains(".app/Contents/")
     }

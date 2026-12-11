@@ -127,6 +127,9 @@ final class AgentExternalResourcesTests: XCTestCase {
         XCTAssertTrue(AgentExternalResources.isSystemOrBundled("/Applications/Visual Studio Code.app/Contents/Frameworks/Electron Framework.framework/Electron Framework"))
         XCTAssertTrue(AgentExternalResources.isSystemOrBundled("/usr/bin/ssh-agent -l"))
         XCTAssertTrue(AgentExternalResources.isSystemOrBundled("cloudphotod"))
+        XCTAssertTrue(AgentExternalResources.isSystemOrBundled("/Library/Developer/PrivateFrameworks/CoreSimulator.framework/Resources/Simulator"))
+        XCTAssertTrue(AgentExternalResources.isSystemOrBundled("/Applications/Xcode-16.app/Contents/Developer/usr/bin/xcodebuild"))
+        XCTAssertTrue(AgentExternalResources.isSystemOrBundled("/Library/Application Support/com.apple.TCC/TCCd"))
         XCTAssertFalse(AgentExternalResources.isSystemOrBundled("/tmp/dev-server"))
         XCTAssertTrue(AgentExternalResources.isOwnHelper("/x/RemoteCodeDistillService reaper-watchdog"))
     }
