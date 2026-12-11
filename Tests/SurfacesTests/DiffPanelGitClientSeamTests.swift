@@ -24,7 +24,10 @@ final class FakeGitClient: GitClient, @unchecked Sendable {
     private var _diffCallCount = 0
     private var _actionCallCount = 0
     private var _logCallCount = 0
+    private var _prLookupMainThreadFlags: [Bool] = []
 
+    /// One entry per `pullRequestURL` call: true when git ran on the main thread.
+    var prLookupMainThreadFlags: [Bool] { lock.lock(); defer { lock.unlock() }; return _prLookupMainThreadFlags }
     var summaryCallCount: Int { lock.lock(); defer { lock.unlock() }; return _summaryCallCount }
     var diffCallCount: Int   { lock.lock(); defer { lock.unlock() }; return _diffCallCount }
     var actionCallCount: Int { lock.lock(); defer { lock.unlock() }; return _actionCallCount }
@@ -107,7 +110,10 @@ final class FakeGitClient: GitClient, @unchecked Sendable {
         lock.lock(); _actionCallCount += 1; lock.unlock()
         return stubbedActionResult
     }
-    func pullRequestURL(in cwd: String) -> String? { stubbedPRURL }
+    func pullRequestURL(in cwd: String) -> String? {
+        lock.lock(); _prLookupMainThreadFlags.append(Thread.isMainThread); lock.unlock()
+        return stubbedPRURL
+    }
     func humanizeError(_ raw: String) -> String { stubbedHumanizeError }
 }
 
@@ -433,6 +439,22 @@ final class DiffPanelGitClientSeamTests: XCTestCase {
         XCTAssertTrue(vm.isLoading, "The old reload must finish only its own loading token, not the newer history page")
         secondRelease.signal()
         waitUntil("all read owners settled") { !vm.isLoading }
+    }
+
+    // MARK: - pull request lookup off main
+
+    /// WHY: the PR URL lookup runs several blocking git processes. On main, a
+    /// slow repo freezes the UI for each click on Pull Request, so the lookup
+    /// must run off the main thread and only the open/banner step returns to it.
+    func test_openPullRequest_runsGitLookupOffMainThread() {
+        let fake = FakeGitClient(prURL: nil)
+        let vm = DiffPanelViewModel(cwd: "/fake", gitClient: fake)
+
+        vm.openPullRequest()
+        waitUntil("the PR lookup finishes and reports the missing URL") { vm.lastError != nil }
+
+        XCTAssertEqual(fake.prLookupMainThreadFlags, [false],
+            "pullRequestURL must run off the main thread so git latency never blocks the UI")
     }
 
     // MARK: - production default unchanged
