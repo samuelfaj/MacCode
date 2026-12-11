@@ -1178,6 +1178,57 @@ final class BotsWindowTests: XCTestCase {
         )
     }
 
+    func test_restoredSelectedBotReplaysDeskStreamOffMain_becauseFirstWindowMustNotWaitOnDecode() async throws {
+        // WHY: relaunch restores the selected Bot inside BotsViewModel.init. Its
+        // linked turn's stream used to decode synchronously on the MainActor
+        // before the first window could show; the replay must run detached.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        try seedLinkedTurn(context: context, bot: bot, extraReasoning: 8)
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context)
+        XCTAssertEqual(vm.selectedBotID, bot.id)
+        XCTAssertEqual(
+            vm.deskLiveReplayFetchCountForTesting,
+            vm.deskLiveReplayOffMainFetchCountForTesting,
+            "restore at launch must not replay the stream synchronously on main"
+        )
+        let deadline = Date().addingTimeInterval(3)
+        while vm.deskLiveTimeline.turns.isEmpty, Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertFalse(vm.deskLiveTimeline.turns.isEmpty, "the detached replay must still be adopted for the selected Bot")
+    }
+
+    func test_detachedLaunchReplayForPreviousBotIsNotAdoptedAfterSwitch_becauseDeskMustShowTheSelectedBot() async throws {
+        // WHY: the launch replay for Piper completes after the user switched to
+        // Quinn. Its timeline must stay in Piper's cache, never replace Quinn's Desk.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let piper = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        let quinn = try seedVM.create(name: "Quinn", title: "Reviewer", provider: .claude)
+        _ = try seedLinkedTurn(context: context, bot: piper, extraReasoning: 8)
+        let quinnTurn = try seedLinkedTurn(context: context, bot: quinn, extraReasoning: 300)
+        let quinnExpected = AgentChatLiveTurnChrome
+            .timelineByReplaying(context.coordinator.latestStreamEvents(threadId: quinnTurn.run.threadId))
+            .aggregateHotTextByteCount
+        UserDefaults.standard.set(piper.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context)
+        vm.openDesk(quinn)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(vm.selectedBotID, quinn.id)
+        XCTAssertEqual(
+            vm.deskLiveTimeline.aggregateHotTextByteCount,
+            quinnExpected,
+            "Piper's late replay must not replace Quinn's Desk timeline"
+        )
+    }
+
     func test_openStudioDoesNotRefetchDeskStream_becauseStudioMustNotWaitOnChatReplay() throws {
         // WHY: Studio dest is Profile/Brain/Desktop. Clicking Studio used to
         // force-replay the linked chat stream before the dest could paint —
