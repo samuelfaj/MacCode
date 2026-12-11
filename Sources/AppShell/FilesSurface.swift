@@ -1937,7 +1937,11 @@ final class FilesViewModel: ObservableObject {
         remoteEditConflict = false
     }
 
-    private func applyEditPayload(_ payload: [String: JSONValue], remote: Bool) {
+    /// Internal, not private: tests call this directly with a synthetic remote payload.
+    func applyEditPayload(_ payload: [String: JSONValue], remote: Bool) {
+        // Read local dirtiness before the payload's `dirty` flag overwrites `isDirty`.
+        // A remote host draft is dirty whenever it differs from disk, even with no local edits.
+        let hasUnsyncedLocalEdits = pendingDebounceText != nil || draftText != lastSyncedText
         conflictActive = false
         // A non-remote payload means a local open/save/discard -- clear any
         // stale remote-conflict notice so it does not carry over to the new file.
@@ -1964,7 +1968,7 @@ final class FilesViewModel: ObservableObject {
             lineEnding = Self.detectLineEnding(content)
             if remote {
                 let update = filesRemoteContentUpdate(
-                    localDirty: isDirty,
+                    localDirty: hasUnsyncedLocalEdits,
                     draftText: draftText,
                     renderedText: renderedText,
                     remoteText: content,
