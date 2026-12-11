@@ -9143,6 +9143,10 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         if selectedProviderSnapshot == nil {
             await loadProviderSnapshots()
             didLoadProviderSnapshotsThisSend = true
+            if selectedThreadId != sendThreadId {
+                abandonSendAfterThreadSwitch(sendThreadId, text: originalPrompt, attachments: attachedForSend)
+                return
+            }
         }
         // Canonical first-token triggers for every provider:
         // commands (`$goal`/`/goal`) → `/…`; skills (`/sam-work`/`$sam-work`) → `$…`.
@@ -9167,6 +9171,10 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                !providerSnapshotsAreFresh {
                 await loadProviderSnapshots()
                 didLoadProviderSnapshotsThisSend = true
+                if selectedThreadId != sendThreadId {
+                    abandonSendAfterThreadSwitch(sendThreadId, text: originalPrompt, attachments: attachedForSend)
+                    return
+                }
             }
             if !selectedProviderCanRun {
                 statusMessage = providerExecutionUnavailableReason ?? L("The selected provider is unavailable.")
@@ -9561,6 +9569,26 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
 
     /// Puts the draft back only when send never started a turn and the composer
     /// is still empty on the same thread (user did not type or switch away).
+    /// The user selected another thread while a send awaited snapshots: the
+    /// send's text and files go back to the thread they were typed in.
+    private func abandonSendAfterThreadSwitch(
+        _ sendThreadId: AgentThreadID?,
+        text: String,
+        attachments: [AgentAttachment]
+    ) {
+        guard let sendThreadId else {
+            // ponytail: loss ceiling: a send from no thread has no draft slot, so its text is dropped when the user selects a thread during the snapshot load.
+            return
+        }
+        guard embedding?.ownsComposerDraft != false else { return }
+        var draft = composerDraftsByThread[sendThreadId]?[providerInstanceId]
+            ?? AgentThreadDraft(threadId: sendThreadId, providerInstanceId: providerInstanceId, text: "")
+        draft.text = text
+        draft.attachments = attachments
+        cacheComposerDraft(draft)
+        persistComposerDraftToRepository(draft)
+    }
+
     private func restoreComposerPromptAfterFailedSend(
         _ original: String,
         expectedThreadId: AgentThreadID?

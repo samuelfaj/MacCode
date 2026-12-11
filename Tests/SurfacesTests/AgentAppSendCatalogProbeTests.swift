@@ -172,6 +172,8 @@ final class AgentAppSendCatalogProbeTests: XCTestCase {
         let threadB = try XCTUnwrap(vm.selectedThreadId)
         vm.prompt = "draft B"
         vm.persistComposerDraft(for: threadB)
+        // The VM re-keys drafts by its live provider instance id, so read B's row under that key.
+        let draftKeyB = vm.providerInstanceId
         vm.selectThread(threadA)
         vm.prompt = "hello A"
         // Snapshots not loaded yet: send() must take the awaiting path.
@@ -191,7 +193,7 @@ final class AgentAppSendCatalogProbeTests: XCTestCase {
         XCTAssertEqual(vm.prompt, "draft B", "B's composer must not be cleared by A's send")
         XCTAssertTrue(vm.queuedMessages.isEmpty, "A's prompt must not be queued into B")
         XCTAssertEqual(
-            try draftRepoForTest?.get(threadId: threadB, providerInstanceId: runnable.id)?.text,
+            try draftRepoForTest?.get(threadId: threadB, providerInstanceId: draftKeyB)?.text,
             "draft B",
             "B's durable draft must not be deleted by A's send"
         )
