@@ -188,6 +188,8 @@ public struct BotComputerContainerInspect: Equatable, Sendable {
     /// Docker's `.State.StartedAt`: changes whenever the container (or the
     /// engine's VM under it) starts again. Empty when Docker printed none.
     public var startedAt: String
+    /// `.HostConfig.RestartPolicy.Name`; empty when Docker printed none.
+    public var restartPolicy: String
     public init(
         running: Bool,
         imageID: String,
@@ -195,7 +197,8 @@ public struct BotComputerContainerInspect: Equatable, Sendable {
         networkNames: [String] = [],
         labels: [String: String] = [:],
         homeSource: String? = nil,
-        startedAt: String = ""
+        startedAt: String = "",
+        restartPolicy: String = ""
     ) {
         self.running = running
         self.imageID = imageID
@@ -204,6 +207,7 @@ public struct BotComputerContainerInspect: Equatable, Sendable {
         self.labels = labels
         self.homeSource = homeSource
         self.startedAt = startedAt
+        self.restartPolicy = restartPolicy
     }
 }
 
@@ -422,7 +426,7 @@ public struct BotComputerDockerCLI: BotComputerDockerClienting {
             "--name", options.name,
             "--shm-size", "\(options.shmSize)",
             "-p", "\(options.hostIP):\(options.hostPort):\(options.containerPort)",
-            "--restart", "unless-stopped",
+            "--restart", "no",
         ]
         if let memory = options.memoryBytes {
             args += ["--memory", "\(memory)", "--memory-swap", "\(memory)"]
@@ -586,7 +590,8 @@ public struct BotComputerDockerCLI: BotComputerDockerClienting {
             "-f",
             "{{.State.Running}} {{.Image}} {{with (index .NetworkSettings.Ports \"6080/tcp\")}}{{(index . 0).HostPort}}{{else}}0{{end}} {{range $k, $_ := .NetworkSettings.Networks}}{{$k}},{{end}} {{json .Config.Labels}}"
                 + "\n{{range .Mounts}}{{if eq .Destination \"\(BotComputerGuestSpec.guestUserHome)\"}}{{json .Source}}{{end}}{{end}}"
-                + "\n{{.State.StartedAt}}",
+                + "\n{{.State.StartedAt}}"
+                + "\n{{.HostConfig.RestartPolicy.Name}}",
             name,
         ])
         // Line 2: the home bind's source, JSON-quoted (it may hold spaces).
@@ -595,8 +600,10 @@ public struct BotComputerDockerCLI: BotComputerDockerClienting {
             throw BotComputerDockerError.provisioningFailed
         }
         let lines = decoded
-            .split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false)
+            .split(separator: "\n", maxSplits: 3, omittingEmptySubsequences: false)
         let startedAt = lines.count > 2 ? lines[2].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let restartPolicy = lines.count > 3
+            ? lines[3].trimmingCharacters(in: .whitespacesAndNewlines) : ""
         let text = (lines.first.map(String.init) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let homeSource = lines.dropFirst().first
@@ -630,7 +637,8 @@ public struct BotComputerDockerCLI: BotComputerDockerClienting {
             networkNames: networks,
             labels: labels,
             homeSource: homeSource,
-            startedAt: startedAt
+            startedAt: startedAt,
+            restartPolicy: restartPolicy
         )
     }
 

@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import os
+import AgentRuntime
 import CoreModel
 import Persistence
 
@@ -317,12 +318,8 @@ public final class BotComputerGuestService: @unchecked Sendable {
                currentWorkspacesLabel(existing) == BotComputerGuestSpec.workspacesLabel(workspaces),
                heldByAnotherRun(botID: botID, requestingThreadID: requestingThreadID)
                 || (!replacing && imageMatches(existing, tag: image) && runtimeIsCurrent(existing)) {
-                // Containers made before `--restart unless-stopped` keep Docker's default policy.
-                do {
-                    try docker.update(name: name, restartPolicy: "unless-stopped")
-                } catch {
-                    guestServiceLog.error("bot.guest.restart_policy_update_failed container=\(name, privacy: .public) error=\(String(describing: error), privacy: .public)")
-                }
+                // Containers made by older builds may restart with the engine.
+                enforceNoAutoRestart(name: name, inspect: existing)
                 if existing.running == false {
                     // Unproven until `readyState` has its screenshot.
                     Self.unprovenLock.withLock { _ = Self.unprovenContainers.insert(name) }
@@ -408,6 +405,7 @@ public final class BotComputerGuestService: @unchecked Sendable {
         guard let existing = try? docker.inspect(name: name), existing.running,
               existing.networkNames == [BotComputerGuestSpec.networkName(botID: botID)]
         else { return nil }
+        enforceNoAutoRestart(name: name, inspect: existing)
         if let contextualNetworkPolicy,
            contextualNetworkPolicy != (existing.labels["remotecode.context.network"] == "private-egress-v1") { return nil }
         let held = heldByAnotherRun(botID: botID, requestingThreadID: requestingThreadID)
@@ -1474,6 +1472,34 @@ public final class BotComputerGuestService: @unchecked Sendable {
     }
 
     public static let idleStopInterval: TimeInterval = 30 * 60
+
+    /// Battery stops an unused guest sooner; a container left running drains
+    /// the MacBook.
+    static func idleStopInterval(onBattery: Bool) -> TimeInterval {
+        onBattery ? 10 * 60 : idleStopInterval
+    }
+
+    /// Only this app's managed container, and only when its policy could
+    /// restart it, needs the update.
+    static func restartPolicyNeedsUpdate(labels: [String: String], restartPolicy: String) -> Bool {
+        labels["remotecode.managed"] == "1" && restartPolicy != "no"
+    }
+
+    /// Best effort: containers made by older builds carried
+    /// `--restart unless-stopped` and came back with the engine after the app
+    /// was gone. `no` is Docker's default, so only a managed container with
+    /// another policy needs one update.
+    private func enforceNoAutoRestart(name: String, inspect: BotComputerContainerInspect) {
+        guard Self.restartPolicyNeedsUpdate(labels: inspect.labels, restartPolicy: inspect.restartPolicy) else {
+            return
+        }
+        do {
+            try docker.update(name: name, restartPolicy: "no")
+        } catch {
+            guestServiceLog.error("bot.guest.restart_policy_update_failed container=\(name, privacy: .public) error=\(String(describing: error), privacy: .public)")
+        }
+    }
+
     private static var idleSince: [BotID: Date] = [:]
     private static var idleStopped: Set<BotID> = []
     private static var reportedOOMKills: [BotID: Int] = [:]
@@ -1489,7 +1515,8 @@ public final class BotComputerGuestService: @unchecked Sendable {
     /// run holds the VM. The home persists and the browser restores its tabs
     /// on the next start. Also logs each guest's memory and new OOM kills.
     @discardableResult
-    public func sweepIdleGuests(idleAfter: TimeInterval = idleStopInterval, now: Date = Date()) -> [BotID] {
+    public func sweepIdleGuests(idleAfter: TimeInterval? = nil, now: Date = Date()) -> [BotID] {
+        let idleAfter = idleAfter ?? Self.idleStopInterval(onBattery: AgentResourceReaper.isOnBattery())
         guard let running = try? docker.runningManagedBotIDs() else { return [] }
         let homeRoot = BotComputerGuestSpec.guestHomeRoot(appSupport: appSupport)
             .resolvingSymlinksInPath().standardizedFileURL.path + "/"

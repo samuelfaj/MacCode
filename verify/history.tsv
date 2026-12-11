@@ -24,3 +24,14 @@ ts	id	event	commit	hash	note	result
 2026-12-11T00:15:14Z	insomnia-battery	run	cbe237ed5	8d62e6ee204dab9b	exit 0, 30.5 s	holds
 2026-12-11T00:15:44Z	waived-sources-appshell-sidebarview-swift	waive	cbe237ed5		Only Insomnia power glue changed: two calls into InsomniaPowerManaging.setOnBattery. The decision lives in InsomniaDisplaySleepPolicy and is covered by insomnia-battery; the rest of the view is untouched.	waived
 2026-12-11T00:15:44Z	waived-sources-appshell-powersourcemonitor-swift	waive	cbe237ed5		Unchanged: the existing IOPS observer already publishes AC/battery transitions; the battery policy lives in InsomniaPowerManager.	waived
+2026-12-11T00:17:43Z	reaper-selection	run	680882c52	8d81748bbf8bec44	exit 0, 6.3 s	holds
+2026-12-11T00:17:49Z	reaper-deadlines	run	680882c52	8d81748bbf8bec44	exit 0, 10.5 s	holds
+2026-12-11T00:18:00Z	reaper-selection	sync	680882c52	8d81748bbf8bec44	Read AgentResourceReaper: added KeptResourcesStore before Selection; select() unchanged, writer only appends to registry	holds
+2026-12-11T00:18:00Z	reaper-deadlines	sync	680882c52	8d81748bbf8bec44	Read AgentResourceReaper: added KeptResourcesStore before Selection; deadline math untouched	holds
+2026-12-11T00:18:00Z	bot-container-restart	add	680882c52	9be26a9dd19a003a	Bot containers are created with --restart no so they never auto-restart; an existing managed container (label remotecode.managed=1) with another restart policy gets one best-effort docker update --restart no on ensure/start; the idle sweep uses 600 s on battery and 1800 s on AC.	unchecked
+2026-12-11T00:18:07Z	resource-keep-registry	add	680882c52	8d81748bbf8bec44	The shared kept-resources writer round-trips the contract fields, preserves unknown top-level and item fields and non-process items, writes 0600 atomically, renames a corrupt file before rewriting, and releases items by id or pid	unchecked
+2026-12-11T00:19:03Z	resource-keep-registry	run	680882c52	8d81748bbf8bec44	exit 0, 11.8 s	holds
+2026-12-11T00:19:15Z	resource-keep-registry	sync	680882c52	8d81748bbf8bec44	Added KeptResourcesStore raw-JSON writer and tests; seeded 0644 defect made the 0600 test red, restored to 0600 and green	holds
+2026-12-11T00:19:06Z	bot-container-restart	run	680882c52	9be26a9dd19a003a	exit 0, 15.9 s	holds
+2026-12-11T00:19:15Z	reaper-selection	run	680882c52	8d81748bbf8bec44	exit 0, 10.2 s	holds
+2026-12-11T00:19:25Z	reaper-selection	sync	680882c52	8d81748bbf8bec44	Writer added above Selection; select() untouched this step	holds

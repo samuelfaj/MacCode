@@ -2,9 +2,9 @@ import XCTest
 @testable import CoreModel
 
 final class BotComputerDockerClientTests: XCTestCase {
-    func test_createKeepsTheBotDesktopRestartingAcrossDockerRestarts() throws {
-        // WHY: the bot VM is always on; without this policy a Docker or Mac
-        // restart leaves the desktop stopped until the next run.
+    func test_createNeverAutoRestartsTheBotDesktop() throws {
+        // WHY: a bot VM started with `--restart unless-stopped` came back with
+        // Docker or the Mac restart and outlived the app.
         var captured: [String] = []
         let cli = BotComputerDockerCLI { args in
             captured = args
@@ -26,7 +26,7 @@ final class BotComputerDockerClientTests: XCTestCase {
         _ = try cli.create(options: options)
 
         let flag = try XCTUnwrap(captured.firstIndex(of: "--restart"))
-        XCTAssertEqual(captured[flag + 1], "unless-stopped")
+        XCTAssertEqual(captured[flag + 1], "no")
         XCTAssertEqual(captured.first, "create")
         XCTAssertEqual(captured.last, "remotecode-computer:test")
     }
@@ -1020,12 +1020,13 @@ final class BotComputerDockerClientTests: XCTestCase {
         var formats: [String] = []
         let cli = BotComputerDockerCLI { args in
             formats.append(args[2])
-            return Data("true sha256:abc 36385 net-a, {}\n\"/h\"\n2026-12-02T20:00:27.009259000Z\n".utf8)
+            return Data("true sha256:abc 36385 net-a, {}\n\"/h\"\n2026-12-02T20:00:27.009259000Z\nunless-stopped\n".utf8)
         }
         let inspect = try cli.inspect(name: "remotecode-bot-b")
         XCTAssertEqual(inspect.startedAt, "2026-12-02T20:00:27.009259000Z")
+        XCTAssertEqual(inspect.restartPolicy, "unless-stopped")
         XCTAssertEqual(inspect.homeSource, "/h")
-        XCTAssertTrue(formats.first?.hasSuffix("\n{{.State.StartedAt}}") == true)
+        XCTAssertTrue(formats.first?.hasSuffix("\n{{.HostConfig.RestartPolicy.Name}}") == true)
     }
 }
 
