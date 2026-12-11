@@ -510,8 +510,14 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
                 bytes += Int64(values.fileSize ?? 0)
                 rows += 1
             }
-            // A composer-path link with one name left is the only holder of its bytes.
-            for url in try composerPathLinks(in: attachmentRoot) where hardLinkCount(url) == 1 {
+            // Composer-path names on a live blob inode are already counted above;
+            // any other inode is counted once, however many names it has.
+            let liveIdentities = Set(try attachmentFiles(in: attachmentRoot).compactMap { fileIdentity($0) })
+            var countedIdentities = Set<FileIdentity>()
+            for url in try composerPathLinks(in: attachmentRoot) {
+                guard let identity = fileIdentity(url),
+                      !liveIdentities.contains(identity),
+                      countedIdentities.insert(identity).inserted else { continue }
                 let values = try url.resourceValues(forKeys: [.fileSizeKey])
                 bytes += Int64(values.fileSize ?? 0)
                 rows += 1
@@ -777,13 +783,19 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
                 }
                 removed += 1
             }
-            // Composer-path links share the blob inode. Once the blob is gone, a
-            // link with one name left is the only holder of its bytes.
+            // Composer-path names share the blob inode. Once no live blob has that
+            // inode, every expired unreferenced name is the only holder of the bytes.
+            let liveIdentities = Set(try attachmentFiles(in: attachmentRoot).compactMap { fileIdentity($0) })
             for url in try composerPathLinks(in: attachmentRoot) {
+                guard let identity = fileIdentity(url),
+                      !liveIdentities.contains(identity) else { continue }
                 let values = try url.resourceValues(forKeys: [.contentModificationDateKey])
                 guard let modifiedAt = values.contentModificationDate,
-                      modifiedAt < cutoffDate,
-                      hardLinkCount(url) == 1 else { continue }
+                      modifiedAt < cutoffDate else { continue }
+                let directoryName = url.deletingLastPathComponent().lastPathComponent.lowercased()
+                guard !references.paths.contains(url.standardizedFileURL.path),
+                      !protectedDigests.contains(directoryName),
+                      !references.referenceIDs.contains(directoryName) else { continue }
                 try fileManager.removeItem(at: url)
             }
             return removed
@@ -803,24 +815,37 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
         }
     }
 
+    private struct FileIdentity: Hashable {
+        let device: dev_t
+        let inode: ino_t
+    }
+
+    /// Uses lstat so a symlink is never identified as its target.
+    private func fileIdentity(_ url: URL) -> FileIdentity? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return nil }
+        return FileIdentity(device: info.st_dev, inode: info.st_ino)
+    }
+
+    /// True only for a real directory; symlinks are never followed.
+    private func isRealDirectory(_ url: URL) -> Bool {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return false }
+        return (info.st_mode & S_IFMT) == S_IFDIR
+    }
+
     private func composerPathLinks(in root: URL) throws -> [URL] {
         let linkRoot = root.appendingPathComponent("composer-paths", isDirectory: true)
-        guard fileManager.fileExists(atPath: linkRoot.path) else { return [] }
+        guard isRealDirectory(linkRoot) else { return [] }
         var links: [URL] = []
         for directory in try fileManager.contentsOfDirectory(
             at: linkRoot,
-            includingPropertiesForKeys: [.isDirectoryKey],
+            includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
-        ) where (try? directory.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+        ) where isRealDirectory(directory) {
             links += try attachmentFiles(in: directory)
         }
         return links
-    }
-
-    private func hardLinkCount(_ url: URL) -> nlink_t? {
-        var info = stat()
-        guard lstat(url.path, &info) == 0 else { return nil }
-        return info.st_nlink
     }
 
     private func managedAttachmentPath(_ rawPath: String) -> String? {
