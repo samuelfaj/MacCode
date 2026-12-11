@@ -11148,8 +11148,87 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         ])
     }
 
-    public func browserScreenshot(surface: SurfaceID, savePath: String?) throws -> String {
-        let s = try browserSurface(surface)
+    public func keepHostResource(
+        callerThread: AgentThreadID, callerRun: AgentRunID, pid: Int32, reason: String
+    ) throws -> JSONValue {
+        guard let ctx = context else {
+            throw DefiniteMutationRejection(JSONRPCError(code: -32044, message: "MacCode is unavailable."))
+        }
+        let scheduled = (try? ScheduledTaskStore(db: ctx.readDB).hasRun(forThreadID: callerThread)) ?? false
+        let delegated = ctx.coordinator.isDelegatedRun(callerRun, threadId: callerThread)
+        let callerThreadID = callerThread.value.uuidString.lowercased()
+        let check = AgentResourceReaper.KeepAuthorization.check(
+            rows: AgentResourceReaper.snapshot(),
+            pid: pid,
+            callerThread: callerThreadID,
+            appScope: ctx.appSupportDirectory.path,
+            isScheduled: scheduled,
+            isDelegated: delegated,
+            reason: reason
+        )
+        if case .failure(let rejection) = check {
+            let message: String
+            switch rejection {
+            case .emptyReason:
+                message = "Pass the user's own words asking to keep this process as reason."
+            case .scheduledRun:
+                message = "Scheduled-task runs cannot keep processes; they end immediately."
+            case .delegatedRun:
+                message = "Delegated and peer runs cannot keep processes; they end immediately."
+            case .notOwnedByCaller:
+                message = "That process does not belong to this run's thread."
+            case .foreignScope:
+                message = "That process belongs to another MacCode instance."
+            }
+            throw DefiniteMutationRejection(JSONRPCError(code: -32602, message: message))
+        }
+        let item: AgentResourceReaper.KeptResourceItem
+        do {
+            item = try AgentResourceReaper.KeptResourcesStore().keep(
+                pid: pid, reason: reason, ownerThreadId: callerThreadID
+            )
+        } catch AgentResourceReaper.KeptResourcesError.processNotFound {
+            throw DefiniteMutationRejection(JSONRPCError(
+                code: -32602, message: "That process is no longer running."
+            ))
+        } catch {
+            throw DefiniteMutationRejection(error)
+        }
+        return Self.keptResourceJSON(item)
+    }
+
+    public func releaseHostResource(idOrPid: String) throws -> JSONValue {
+        do {
+            let released = try AgentResourceReaper.KeptResourcesStore().release(idOrPid: idOrPid)
+            return .object([
+                "released": .array(released.map(Self.keptResourceJSON)),
+                "count": .number(Double(released.count)),
+            ])
+        } catch {
+            throw DefiniteMutationRejection(error)
+        }
+    }
+
+    public func listHostResources() throws -> JSONValue {
+        .object(["items": .array(AgentResourceReaper.KeptResourcesStore().list().map(Self.keptResourceJSON))])
+    }
+
+    private static func keptResourceJSON(_ item: AgentResourceReaper.KeptResourceItem) -> JSONValue {
+        .object([
+            "id": .string(item.id),
+            "kind": .string(item.kind),
+            "pid": item.pid.map { .number(Double($0)) } ?? .null,
+            "startTimeSec": item.startTimeSec.map { .number(Double($0)) } ?? .null,
+            "command": item.command.map(JSONValue.string) ?? .null,
+            "cwd": item.cwd.map(JSONValue.string) ?? .null,
+            "reason": .string(item.reason),
+            "ownerThreadId": item.ownerThreadId.map(JSONValue.string) ?? .null,
+            "ownerSessionId": item.ownerSessionId.map(JSONValue.string) ?? .null,
+            "keptAt": .string(item.keptAt),
+        ])
+    }
+
+    public func browserScreenshot(surface: SurfaceID, savePath: String?) throws -> String {        let s = try browserSurface(surface)
         guard let png = s.screenshotPNG() else { throw LayoutError.invalidLayout }
         let path = savePath ?? (NSTemporaryDirectory() + "rc2-screenshot-\(UUID().uuidString).png")
         try png.write(to: URL(fileURLWithPath: path))

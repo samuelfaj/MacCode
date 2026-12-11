@@ -26,6 +26,9 @@ final class RemoteCodeHostCatalogTests: XCTestCase {
             RemoteCodeHostCatalog.scheduleOnce,
             RemoteCodeHostCatalog.browserScreenshot,
             RemoteCodeHostCatalog.chatImage,
+            RemoteCodeHostCatalog.resourceKeep,
+            RemoteCodeHostCatalog.resourceRelease,
+            RemoteCodeHostCatalog.resourceList,
             RemoteCodeHostCatalog.genericHostCallTool,
         ])
         XCTAssertFalse(names.contains("rc_host"))

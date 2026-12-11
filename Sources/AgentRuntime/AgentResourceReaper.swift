@@ -477,6 +477,52 @@ public enum AgentResourceReaper {
 
     // MARK: - Selection
 
+    /// Thread a row inherits: its own marker, a single marked process group,
+    /// or the nearest marked ancestor. Platform binaries hide their environment,
+    /// so a child of a marked process still belongs to that thread.
+    static func inheritedThread(
+        _ row: AgentProcessRow,
+        rowsByPID: [Int32: AgentProcessRow],
+        rowsByPGID: [Int32: [AgentProcessRow]]
+    ) -> String? {
+        if let own = row.threadId { return own }
+        if row.pgid > 1,
+           let group = rowsByPGID[row.pgid] {
+            let threads = Set(group.compactMap(\.threadId))
+            if threads.count == 1 { return threads.first }
+        }
+        var seen: Set<Int32> = []
+        var ppid = row.ppid
+        while ppid > 1, seen.insert(ppid).inserted {
+            guard let parent = rowsByPID[ppid] else { return nil }
+            if let thread = parent.threadId { return thread }
+            ppid = parent.ppid
+        }
+        return nil
+    }
+
+    /// The owning app instance travels with the same inheritance rules: a
+    /// binary that hides its environment is still in its parent's scope.
+    static func inheritedScope(
+        _ row: AgentProcessRow,
+        rowsByPID: [Int32: AgentProcessRow],
+        rowsByPGID: [Int32: [AgentProcessRow]]
+    ) -> String? {
+        if let own = row.env[ownerScopeKey], !own.isEmpty { return own }
+        if row.pgid > 1, let group = rowsByPGID[row.pgid] {
+            let scopes = Set(group.compactMap { $0.env[ownerScopeKey] }.filter { !$0.isEmpty })
+            if scopes.count == 1 { return scopes.first }
+        }
+        var seen: Set<Int32> = []
+        var ppid = row.ppid
+        while ppid > 1, seen.insert(ppid).inserted {
+            guard let parent = rowsByPID[ppid] else { return nil }
+            if let scope = parent.env[ownerScopeKey], !scope.isEmpty { return scope }
+            ppid = parent.ppid
+        }
+        return nil
+    }
+
     /// Env key naming the app instance that owns a process. MacCode sets it to
     /// its Application Support directory in every provider environment.
     public static let ownerScopeKey = "RC_REMOTE_CODE_APP_SUPPORT_DIRECTORY"
@@ -499,49 +545,17 @@ public enum AgentResourceReaper {
     ) -> [ReapTarget] {
         let rowByPID = Dictionary(rows.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
         let rowsByPGID = Dictionary(grouping: rows, by: \.pgid)
-        // Platform binaries hide their environment, so a child of a marked
-        // process still belongs to that thread: inherit from the nearest marked
-        // ancestor, or from a marked process sharing the process group.
-        func inheritedThread(_ row: AgentProcessRow) -> String? {
-            if let own = row.threadId { return own }
-            if row.pgid > 1,
-               let group = rowsByPGID[row.pgid] {
-                let threads = Set(group.compactMap(\.threadId))
-                if threads.count == 1 { return threads.first }
-            }
-            var seen: Set<Int32> = []
-            var ppid = row.ppid
-            while ppid > 1, seen.insert(ppid).inserted {
-                guard let parent = rowByPID[ppid] else { return nil }
-                if let thread = parent.threadId { return thread }
-                ppid = parent.ppid
-            }
-            return nil
-        }
         let threadByPID = Dictionary(
-            rows.compactMap { row in inheritedThread(row).map { (row.pid, $0) } },
+            rows.compactMap { row in
+                inheritedThread(row, rowsByPID: rowByPID, rowsByPGID: rowsByPGID).map { (row.pid, $0) }
+            },
             uniquingKeysWith: { first, _ in first }
         )
 
-        // The owning app instance travels with the same inheritance rules: a
-        // binary that hides its environment is still in its parent's scope.
-        func inheritedScope(_ row: AgentProcessRow) -> String? {
-            if let own = row.env[ownerScopeKey], !own.isEmpty { return own }
-            if row.pgid > 1, let group = rowsByPGID[row.pgid] {
-                let scopes = Set(group.compactMap { $0.env[ownerScopeKey] }.filter { !$0.isEmpty })
-                if scopes.count == 1 { return scopes.first }
-            }
-            var seen: Set<Int32> = []
-            var ppid = row.ppid
-            while ppid > 1, seen.insert(ppid).inserted {
-                guard let parent = rowByPID[ppid] else { return nil }
-                if let scope = parent.env[ownerScopeKey], !scope.isEmpty { return scope }
-                ppid = parent.ppid
-            }
-            return nil
-        }
         let scopeByPID = Dictionary(
-            rows.compactMap { row in inheritedScope(row).map { (row.pid, $0) } },
+            rows.compactMap { row in
+                inheritedScope(row, rowsByPID: rowByPID, rowsByPGID: rowsByPGID).map { (row.pid, $0) }
+            },
             uniquingKeysWith: { first, _ in first }
         )
         let keptKeys = Set(kept.map { "\($0.pid):\($0.start)" })
@@ -729,8 +743,47 @@ public enum AgentResourceReaper {
         kill(pid, 0) == 0 || errno == EPERM
     }
 
-    // MARK: - Grace
+    /// Pure keep admission: only a process the calling interactive run started
+    /// may be kept, and only when the user asked for it in their own words.
+    /// Scheduled-task and delegated/peer runs never keep (they end at once).
+    public enum KeepAuthorization {
+        public enum Rejection: Error, Equatable {
+            case emptyReason
+            case scheduledRun
+            case delegatedRun
+            case notOwnedByCaller
+            case foreignScope
+        }
 
+        public static func check(
+            rows: [AgentProcessRow],
+            pid: Int32,
+            callerThread: String,
+            appScope: String,
+            isScheduled: Bool,
+            isDelegated: Bool,
+            reason: String
+        ) -> Result<Void, Rejection> {
+            guard !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return .failure(.emptyReason)
+            }
+            guard !isScheduled else { return .failure(.scheduledRun) }
+            guard !isDelegated else { return .failure(.delegatedRun) }
+            guard let row = rows.first(where: { $0.pid == pid }) else { return .failure(.notOwnedByCaller) }
+            let rowByPID = Dictionary(rows.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
+            let rowsByPGID = Dictionary(grouping: rows, by: \.pgid)
+            let thread = inheritedThread(row, rowsByPID: rowByPID, rowsByPGID: rowsByPGID)
+            guard thread.map({ $0.caseInsensitiveCompare(callerThread) == .orderedSame }) == true else {
+                return .failure(.notOwnedByCaller)
+            }
+            guard inheritedScope(row, rowsByPID: rowByPID, rowsByPGID: rowsByPGID) == appScope else {
+                return .failure(.foreignScope)
+            }
+            return .success(())
+        }
+    }
+
+    // MARK: - Grace
     public static func grace(onBattery: Bool, awaiting: Bool, immediate: Bool) -> TimeInterval {
         if immediate { return 0 }
         if awaiting { return 7200 }

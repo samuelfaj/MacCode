@@ -38,3 +38,16 @@ ts	id	event	commit	hash	note	result
 2026-12-11T00:19:25Z	reaper-deadlines	run	d9db4d4a6	8d81748bbf8bec44	exit 0, 3.8 s	holds
 2026-12-11T00:19:29Z	reaper-deadlines	sync	d9db4d4a6	8d81748bbf8bec44	Writer added above Selection; deadline math untouched this step	holds
 2026-12-11T00:20:25Z	bot-container-restart	run	4f24df16c	9be26a9dd19a003a	exit 0, 7.6 s	holds
+2026-12-11T00:29:13Z	resource-keep-tool	add	05ed2146d	643e6d2afa8f834e	rc_resource_keep accepts only a non-empty user reason and a pid that inherits the calling run's thread marker and this app's Application Support scope, and only when the run was started by a user message rather than a scheduled task or a delegated/peer run	unchecked
+2026-12-11T00:29:35Z	resource-keep-tool	run	05ed2146d	643e6d2afa8f834e	exit 0, 11 s	holds
+2026-12-11T00:29:46Z	resource-keep-tool	sync	05ed2146d	643e6d2afa8f834e	KeepAuthorization: extracted inheritedThread/inheritedScope from select(); checks reason, scheduled, delegated, inherited thread and scope	holds
+2026-12-11T00:29:46Z	resource-keep-registry	run	05ed2146d	643e6d2afa8f834e	exit 0, 3.3 s	holds
+2026-12-11T00:29:49Z	resource-keep-registry	sync	05ed2146d	643e6d2afa8f834e	Writer unchanged this step; inheritance helpers added above	holds
+2026-12-11T00:29:49Z	reaper-selection	run	05ed2146d	643e6d2afa8f834e	exit 0, 3.8 s	holds
+2026-12-11T00:29:53Z	reaper-selection	sync	05ed2146d	643e6d2afa8f834e	Extracted inheritedThread/inheritedScope unchanged into static funcs; only call sites changed	holds
+2026-12-11T00:29:53Z	reaper-deadlines	run	05ed2146d	643e6d2afa8f834e	exit 0, 3.8 s	holds
+2026-12-11T00:29:57Z	reaper-deadlines	sync	05ed2146d	643e6d2afa8f834e	Deadline logic untouched; inheritance extracted above Selection	holds
+2026-12-11T00:30:00Z	waived-sources-coremodel-remotecodehostcatalog-swift	waive	05ed2146d		Static tool name, RPC name, description and JSON schema table; the admission rule is KeepAuthorization and is covered by resource-keep-tool.	waived
+2026-12-11T00:30:00Z	waived-sources-socketserver-hostmutationcontract-swift	waive	05ed2146d		Syntax-only preflight rules for host.resource.keep/release; admission logic is covered by resource-keep-tool.	waived
+2026-12-11T00:30:00Z	waived-sources-socketserver-dispatcher-swift	waive	05ed2146d		Route glue: parses params and forwards to CommandRouting; receipt/idempotency uses the existing catalog path, admission is covered by resource-keep-tool.	waived
+2026-12-11T00:30:01Z	waived-sources-appshell-appcommandrouter-swift	waive	05ed2146d		Thin host glue: gathers scheduled/delegated signals and calls KeepAuthorization plus KeptResourcesStore; both covered by resource-keep-tool and resource-keep-registry.	waived

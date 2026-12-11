@@ -29,6 +29,9 @@ public enum RemoteCodeHostCatalog: Sendable {
     public static let scheduleOnce = "rc_schedule_once"
     public static let browserScreenshot = "rc_browser_screenshot"
     public static let chatImage = "rc_chat_image"
+    public static let resourceKeep = "rc_resource_keep"
+    public static let resourceRelease = "rc_resource_release"
+    public static let resourceList = "rc_resource_list"
 
     // Keep managed-provider calls on a private namespace. The owner-only socket
     // is also used by RC2CLI, whose legacy workspace/thread methods intentionally
@@ -54,6 +57,9 @@ public enum RemoteCodeHostCatalog: Sendable {
     public static let scheduleOnceMaxDelay: TimeInterval = 366 * 86_400
     public static let browserScreenshotRPC = "host.browser.screenshot"
     public static let chatImageRPC = "host.chat.image"
+    public static let resourceKeepRPC = "host.resource.keep"
+    public static let resourceReleaseRPC = "host.resource.release"
+    public static let resourceListRPC = "host.resource.list"
     /// One call shows a small gallery; more is a sign of a loop.
     public static let chatImageMaxPaths = 10
     public static let hostCallRPC = "host.call"
@@ -90,13 +96,14 @@ public enum RemoteCodeHostCatalog: Sendable {
             botCreate, botList, botOpen, botSend, botThreadCreate,
             botSkillCreate, botSkillView,
             activityList, hostHelp, hostBatch, botDelegate, scheduledTaskRunNext, scheduleOnce, browserScreenshot,
-            chatImage, genericHostCallTool,
+            chatImage, resourceKeep, resourceRelease, resourceList, genericHostCallTool,
         ]
     }
 
     public static let mutationToolNames: Set<String> = [
         workspaceCreate, threadCreate, botCreate, botOpen, botSend, botThreadCreate, botSkillCreate,
-        botDelegate, scheduledTaskRunNext, scheduleOnce, browserScreenshot, chatImage, genericHostCallTool,
+        botDelegate, scheduledTaskRunNext, scheduleOnce, browserScreenshot, chatImage,
+        resourceKeep, resourceRelease, genericHostCallTool,
     ]
 
     public static let rpcMethods: Set<String> = [
@@ -105,13 +112,14 @@ public enum RemoteCodeHostCatalog: Sendable {
         botCreateRPC, botListRPC, botOpenRPC, botSendRPC, botThreadCreateRPC,
         botSkillCreateRPC, botSkillViewRPC,
         activityListRPC, hostHelpRPC, hostBatchRPC, botDelegateRPC, scheduledTaskRunNextRPC, scheduleOnceRPC, browserScreenshotRPC,
-        chatImageRPC, hostCallRPC,
+        chatImageRPC, resourceKeepRPC, resourceReleaseRPC, resourceListRPC, hostCallRPC,
     ]
 
     public static let rpcMutationMethods: Set<String> = [
         workspaceCreateRPC, threadCreateRPC,
         botCreateRPC, botOpenRPC, botSendRPC, botThreadCreateRPC, botSkillCreateRPC,
-        botDelegateRPC, scheduledTaskRunNextRPC, scheduleOnceRPC, browserScreenshotRPC, chatImageRPC, hostCallRPC,
+        botDelegateRPC, scheduledTaskRunNextRPC, scheduleOnceRPC, browserScreenshotRPC, chatImageRPC,
+        resourceKeepRPC, resourceReleaseRPC, hostCallRPC,
     ]
 
     public static func rpcMethod(for tool: String) -> String? {
@@ -135,6 +143,9 @@ public enum RemoteCodeHostCatalog: Sendable {
         case scheduleOnce: return scheduleOnceRPC
         case browserScreenshot: return browserScreenshotRPC
         case chatImage: return chatImageRPC
+        case resourceKeep: return resourceKeepRPC
+        case resourceRelease: return resourceReleaseRPC
+        case resourceList: return resourceListRPC
         case genericHostCallTool: return hostCallRPC
         default: return nil
         }
@@ -194,6 +205,12 @@ public enum RemoteCodeHostCatalog: Sendable {
             return "Capture the RemoteCode Mac browser and add its screenshot to the authenticated calling Agent thread. Optional surface_id selects the browser surface; reason is a short explanation. Requires operation_id. For Playwright, Chrome or any other screenshot, save it to a file and use rc_chat_image."
         case chatImage:
             return "Show images in the calling chat so the user sees them on Mac and iPhone. Pass 1-10 absolute paths of local image files (screenshots, renders, diagrams); each becomes an image in one assistant message with the optional caption. Use this instead of replying with file paths. Requires operation_id."
+        case resourceKeep:
+            return "Keep one process the calling run started after its turn ends. Processes are stopped automatically a few minutes after the turn (immediately on thread delete or app quit), so call this ONLY when the user explicitly asks to keep one; reason must be the user's own words. The pid must carry this run's thread marker (or descend from a process that does) and belong to this MacCode instance. Refused for scheduled-task and delegated/peer runs. Requires operation_id."
+        case resourceRelease:
+            return "Stop keeping a resource by id or pid, so normal cleanup applies again. Requires operation_id."
+        case resourceList:
+            return "List the resources currently kept from automatic cleanup. Read-only; no operation_id."
         case genericHostCallTool:
             return "Titio only. Run a MacCode JSON-RPC method through the same host controls as the UI. Use rc_host_help for unfamiliar calls. host_id and client_request_id are filled in by the host. Requires operation_id for every call. Read-only calls work in supervised mode; mutations require Full Access. Use rc_host_batch for independent calls. Read back mutations; accepted/queued is not completion."
         default:
@@ -372,6 +389,23 @@ public enum RemoteCodeHostCatalog: Sendable {
                 ]) { _, new in new },
                 required: ["paths", operationIDKey]
             )
+        case resourceKeep:
+            return objectSchema(
+                properties: operationID.merging([
+                    "pid": ["type": "integer", "description": "Process id the calling run started."],
+                    "reason": ["type": "string", "description": "The user's own words asking to keep this process."],
+                ]) { _, new in new },
+                required: ["pid", "reason", operationIDKey]
+            )
+        case resourceRelease:
+            return objectSchema(
+                properties: operationID.merging([
+                    "id_or_pid": ["type": "string", "description": "Keep item id or process id."],
+                ]) { _, new in new },
+                required: ["id_or_pid", operationIDKey]
+            )
+        case resourceList:
+            return objectSchema(properties: [:], required: [])
         default:
             return objectSchema(properties: [:], required: [])
         }
