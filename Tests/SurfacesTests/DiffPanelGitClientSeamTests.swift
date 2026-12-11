@@ -25,6 +25,10 @@ final class FakeGitClient: GitClient, @unchecked Sendable {
     private var _actionCallCount = 0
     private var _logCallCount = 0
     private var _prLookupMainThreadFlags: [Bool] = []
+    private var _logLimits: [Int] = []
+
+    /// One entry per `log(in:limit:)` call, in call order.
+    var logLimits: [Int] { lock.lock(); defer { lock.unlock() }; return _logLimits }
 
     /// One entry per `pullRequestURL` call: true when git ran on the main thread.
     var prLookupMainThreadFlags: [Bool] { lock.lock(); defer { lock.unlock() }; return _prLookupMainThreadFlags }
@@ -68,7 +72,7 @@ final class FakeGitClient: GitClient, @unchecked Sendable {
     }
     func branches(in cwd: String) -> GitBranches { stubbedBranches }
     func log(in cwd: String, limit: Int) -> [GitCommit] {
-        lock.lock(); _logCallCount += 1; let call = _logCallCount; lock.unlock()
+        lock.lock(); _logCallCount += 1; let call = _logCallCount; _logLimits.append(limit); lock.unlock()
         return logProvider?(call) ?? stubbedLog
     }
     func diff(in cwd: String, path: String?, ignoreWhitespace: Bool) -> String {
@@ -393,6 +397,40 @@ final class DiffPanelGitClientSeamTests: XCTestCase {
         release.signal()
         waitUntil("checkout settled") { !vm.isBusy }
         XCTAssertEqual(outcomes, 1, "The accepted mutation must publish its canonical outcome exactly once")
+    }
+
+    /// WHY: "Load 100 more" raises historyLoadLimit; a refresh that re-reads history
+    /// with a fixed limit of 100 shrinks the list back and hides the Load-more footer.
+    func test_reloadAllKeepsLoadedHistoryWindow() {
+        let fake = FakeGitClient(log: Self.commits(200))
+        let vm = DiffPanelViewModel(cwd: "/fake", gitClient: fake)
+        vm.loadMoreHistory()
+        waitUntil("first page of 200 commits") { !vm.isLoading && vm.commits.count == 200 }
+
+        vm.reloadAll()
+        waitUntil("reload settled") { !vm.isLoading }
+
+        XCTAssertEqual(fake.logLimits.last, 200, "Refresh must re-read the loaded window, not the default 100")
+        XCTAssertEqual(vm.commits.count, 200)
+    }
+
+    /// WHY: same shrink on the git-action path; a checkout must not drop the
+    /// commits the user already paged in.
+    func test_gitActionKeepsLoadedHistoryWindow() {
+        let fake = FakeGitClient(log: Self.commits(200))
+        let vm = DiffPanelViewModel(cwd: "/fake", gitClient: fake)
+        vm.loadMoreHistory()
+        waitUntil("first page of 200 commits") { !vm.isLoading && vm.commits.count == 200 }
+
+        vm.switchBranch("feature")
+        waitUntil("action settled") { !vm.isBusy && !vm.isLoading }
+
+        XCTAssertEqual(fake.logLimits.last, 200, "A git action must re-read the loaded window, not the default 100")
+        XCTAssertEqual(vm.commits.count, 200)
+    }
+
+    private static func commits(_ n: Int) -> [GitCommit] {
+        (0..<n).map { GitCommit(hash: "h\($0)", shortHash: "h\($0)", author: "a", date: "d", subject: "s") }
     }
 
     func test_oldReloadCannotReplaceBranchesAfterNewerActionReadback() {
