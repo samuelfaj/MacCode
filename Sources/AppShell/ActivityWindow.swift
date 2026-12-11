@@ -559,6 +559,7 @@ final class ActivityViewModel: ObservableObject {
     }
 
     func refreshAfterFrame() {
+        if tab == .resources { refreshResources(); return }
         task?.cancel()
         generation &+= 1
         let request = generation
@@ -1254,7 +1255,6 @@ struct ActivityRootView: View {
         .onAppear {
             if let route { apply(route) }
             else { model.refreshAfterFrame() }
-            if model.tab == .resources { model.refreshResources() }
             syncConversation()
         }
         .onDisappear {
