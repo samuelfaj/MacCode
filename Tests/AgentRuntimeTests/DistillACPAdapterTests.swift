@@ -500,6 +500,12 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
         XCTAssertEqual(box.resolvedRequestsBeforeFinish.map { $0.requestId }, [request.id],
                        "the open approval is settled exactly once, before finished")
         XCTAssertEqual(box.resolvedRequestsBeforeFinish.map { $0.state }, [.cancelled])
+        // WHY: a second resolution after finished would be a duplicate row update the coordinator never expects.
+        let allResolved = box.assistantEvents.compactMap { event -> String? in
+            if case .requestResolved(let id, _) = event { return id }
+            return nil
+        }
+        XCTAssertEqual(allResolved, [request.id], "no duplicate resolution anywhere in the run")
     }
 
     func test_exitPlanModeAnswer_coversEveryTurnShape() {
