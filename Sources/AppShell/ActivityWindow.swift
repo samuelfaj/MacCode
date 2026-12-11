@@ -259,6 +259,7 @@ final class ActivityViewModel: ObservableObject {
     @Published private(set) var resources: [ActivityResourceRow] = []
     @Published private(set) var resourcesLoading = false
     @Published private(set) var resourcesError: String?
+    @Published private(set) var resourcesBadge = 0
     @Published private(set) var showingCachedResults = false
     @Published private(set) var hasSuccessfulSnapshot = false
     @Published var tab: Tab { didSet { needsInitialTabChoice = false; resetSelectionForFilterChange(); persist(); if !applyingInitialTabChoice { refreshAfterFrame() } } }
@@ -480,8 +481,10 @@ final class ActivityViewModel: ObservableObject {
         let isUnknownOwner: Bool
         let isKept: Bool
         let threadID: String?
+        let section: String
 
-        var canStop: Bool { ["process", "container", "simulator"].contains(kind) && !isUnknownOwner && !isKept }
+        var isSectionHeader: Bool { kind == "section" }
+        var canStop: Bool { ["process", "container", "simulator"].contains(kind) && !isUnknownOwner && !isKept && !isSectionHeader }
         var canKeep: Bool { canStop }
         var canRelease: Bool { isKept }
     }
@@ -497,6 +500,7 @@ final class ActivityViewModel: ObservableObject {
                 let payload = try await self.service.resources()
                 guard self.resourcesGeneration == generation else { return }
                 self.resources = Self.parseResources(payload)
+                self.resourcesBadge = Self.badgeCount(payload)
                 self.resourcesError = nil
             } catch {
                 guard self.resourcesGeneration == generation else { return }
@@ -506,32 +510,78 @@ final class ActivityViewModel: ObservableObject {
         }
     }
 
+    static let relativeFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter
+    }()
+
     static func parseResources(_ payload: JSONValue) -> [ActivityResourceRow] {
         guard let items = payload.objectValue?["items"]?.arrayValue else { return [] }
         var rows: [ActivityResourceRow] = []
+        var sawKeptHeader = false
+        var sawUnknownHeader = false
+        func header(_ id: String, _ title: String, _ subtitle: String, _ section: String) {
+            rows.append(.init(id: "section:\(id)", kind: "section", title: title, subtitle: subtitle, actionID: "", isUnknownOwner: false, isKept: false, threadID: nil, section: section))
+        }
         for item in items {
             guard let object = item.objectValue, let kind = object["kind"]?.stringValue else { continue }
-            if kind == "thread" {
+            var section = object["section"]?.stringValue ?? ""
+            if section.isEmpty {
+                section = kind == "thread" ? "agent"
+                    : (object["owner"]?.stringValue == "unknown owner" ? "unknown" : "kept")
+            }
+            if kind == "agent_thread" || kind == "thread" {
                 let thread = object["thread_id"]?.stringValue ?? ""
-                rows.append(.init(id: "thread:\(thread)", kind: "thread", title: L("Agent processes"), subtitle: thread.isEmpty ? L("No thread") : thread, actionID: "", isUnknownOwner: false, isKept: false, threadID: thread))
+                let title = object["title"]?.stringValue ?? thread
+                let subtitle = title == thread ? shortThreadID(thread) : "\(title) · \(shortThreadID(thread))"
+                header("agent", L("Agent processes"), "", "agent")
+                rows.append(.init(id: "thread:\(thread)", kind: "thread", title: title, subtitle: subtitle, actionID: "", isUnknownOwner: false, isKept: false, threadID: thread, section: "agent"))
                 for child in object["items"]?.arrayValue ?? [] {
                     guard let c = child.objectValue, let pid = c["pid"]?.intValue else { continue }
                     let command = c["command"]?.stringValue ?? ""
-                    let age = c["age_seconds"]?.intValue.map { L("%1$@m", max(1, $0 / 60)) } ?? ""
-                    rows.append(.init(id: "process:\(pid)", kind: "process", title: command, subtitle: age, actionID: String(pid), isUnknownOwner: false, isKept: false, threadID: thread))
+                    let ageSeconds = c["age_seconds"]?.intValue ?? 0
+                    let age = Self.relativeFormatter.localizedString(for: Date().addingTimeInterval(-TimeInterval(ageSeconds)), relativeTo: Date())
+                    rows.append(.init(id: "process:\(pid)", kind: "process", title: command, subtitle: age, actionID: String(pid), isUnknownOwner: false, isKept: false, threadID: thread, section: "agent"))
                 }
-            } else if kind == "process" {
+            } else if section == "kept" || section == "unknown" {
+                if section == "kept" && !sawKeptHeader {
+                    sawKeptHeader = true
+                    header("kept", L("Kept"), L("MacCode will not stop these."), "kept")
+                }
+                if section == "unknown" && !sawUnknownHeader {
+                    sawUnknownHeader = true
+                    header("unknown", L("Unknown owner"), L("MacCode did not start these and will not stop them."), "unknown")
+                }
                 let pid = object["pid"]?.intValue ?? 0
-                let unknown = object["owner"]?.stringValue == "unknown owner"
-                rows.append(.init(id: "process:\(pid)", kind: "process", title: object["command"]?.stringValue ?? "", subtitle: object["reason"]?.stringValue ?? L("Unknown owner"), actionID: String(pid), isUnknownOwner: unknown, isKept: false, threadID: nil))
-            } else {
-                let actionID = object["containerId"]?.stringValue ?? object["udid"]?.stringValue ?? ""
-                let kept = object["kind"] != nil
-                let reason = object["reason"]?.stringValue ?? ""
-                rows.append(.init(id: "\(kind):\(actionID)", kind: kind, title: actionID, subtitle: reason, actionID: actionID, isUnknownOwner: false, isKept: kept, threadID: object["ownerThreadId"]?.stringValue))
+                let command = object["command"]?.stringValue ?? ""
+                let reason = object["reason"]?.stringValue
+                let subtitle: String
+                switch reason {
+                case "listening": subtitle = L("Listening on a port")
+                case "old": subtitle = L("Running for over an hour")
+                default: subtitle = reason ?? ""
+                }
+                if section == "unknown" {
+                    rows.append(.init(id: "process:\(pid)", kind: "process", title: command, subtitle: subtitle, actionID: String(pid), isUnknownOwner: true, isKept: false, threadID: nil, section: "unknown"))
+                } else {
+                    let actionID = object["containerId"]?.stringValue ?? object["udid"]?.stringValue ?? ""
+                    let keptReason = object["reason"]?.stringValue ?? ""
+                    let label = object["name"]?.stringValue ?? object["containerId"]?.stringValue ?? object["udid"]?.stringValue ?? object["command"]?.stringValue ?? actionID
+                    rows.append(.init(id: "\(kind):\(actionID)", kind: kind, title: label, subtitle: "\u{201C}\(keptReason)\u{201D}", actionID: actionID, isUnknownOwner: false, isKept: true, threadID: object["ownerThreadId"]?.stringValue, section: "kept"))
+                }
             }
         }
         return rows
+    }
+
+    static func shortThreadID(_ thread: String) -> String {
+        String(thread.prefix(8))
+    }
+
+    static func badgeCount(_ payload: JSONValue) -> Int {
+        guard let counts = payload.objectValue?["counts"]?.objectValue else { return 0 }
+        return (counts["agent"]?.intValue ?? 0) + (counts["kept"]?.intValue ?? 0)
     }
 
     func stopResource(_ row: ActivityResourceRow) {
@@ -1297,13 +1347,19 @@ struct ActivityRootView: View {
             // Wide panes keep tabs and filters on one row; narrow ones stack them.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: DS.Space.md) {
-                    tabs
+                    ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: DS.Space.sm) { tabs } }
                     Spacer(minLength: DS.Space.lg)
                     searchField.frame(minWidth: 160, maxWidth: 260)
                     filterMenus
                 }
                 VStack(alignment: .leading, spacing: DS.Space.md) {
                     ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: DS.Space.sm) { tabs } }
+                    searchField.frame(maxWidth: .infinity)
+                    ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: DS.Space.sm) { filterMenus } }
+                }
+                VStack(alignment: .leading, spacing: DS.Space.md) {
+                    // Narrow: wrap every tab so "Resources" is never clipped.
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: DS.Space.sm)], alignment: .leading, spacing: DS.Space.sm) { tabs }
                     searchField.frame(maxWidth: .infinity)
                     ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: DS.Space.sm) { filterMenus } }
                 }
@@ -1451,7 +1507,7 @@ struct ActivityRootView: View {
                             HStack(alignment: .center, spacing: DS.Space.md) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(row.title.isEmpty ? L("Unknown") : row.title)
-                                        .font(row.kind == "thread" ? DS.Font.body.weight(.semibold) : DS.Font.body)
+                                        .font(row.isSectionHeader || row.kind == "thread" ? DS.Font.body.weight(.semibold) : DS.Font.body)
                                         .foregroundColor(DS.Palette.text)
                                         .lineLimit(1)
                                     if !row.subtitle.isEmpty {
@@ -1459,6 +1515,7 @@ struct ActivityRootView: View {
                                     }
                                 }
                                 Spacer(minLength: DS.Space.md)
+                                Group {
                                 if row.canStop {
                                     Button(L("Stop")) { model.stopResource(row) }
                                         .buttonStyle(DSSecondaryButtonStyle())
@@ -1474,8 +1531,10 @@ struct ActivityRootView: View {
                                         .buttonStyle(DSSecondaryButtonStyle())
                                         .accessibilityIdentifier("activity.resources.release")
                                 }
+                                }.fixedSize()
                             }
                             .padding(.leading, row.kind == "process" ? DS.Space.lg : 0)
+                            .padding(.top, row.isSectionHeader ? DS.Space.md : 0)
                             .padding(.vertical, DS.Space.sm)
                         }
                     }.padding(DS.Space.xl)
@@ -1815,7 +1874,7 @@ struct ActivityRootView: View {
         case .needsYou: model.page.counts.needs_you
         case .justFinished: model.page.counts.new_results
         case .finished: model.page.counts.finished
-        case .resources: model.resources.count
+        case .resources: model.resourcesBadge
         }
     }
 }

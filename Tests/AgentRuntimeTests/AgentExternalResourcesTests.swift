@@ -96,4 +96,38 @@ final class AgentExternalResourcesTests: XCTestCase {
             byThread: "bbb", appScope: scope, containerID: "c1", dockerPath: "/usr/bin/docker", runner: runner
         ))
     }
+    func test_unknownOwnersExcludeSystemBundlesAndNonOrphans() {
+        func row(_ pid: Int32, ppid: Int32 = 1, command: String, age: Int64 = 7200) -> AgentResourceReaper.AgentProcessRow {
+            .init(pid: pid, ppid: ppid, pgid: pid, startTimeSec: Int64(Date().timeIntervalSince1970) - age, command: command, env: [:])
+        }
+        let rows = [
+            row(101, command: "/tmp/orphan-server"),
+            row(102, ppid: 42, command: "/tmp/child-server"),
+            row(103, command: "/System/Library/daemon"),
+            row(104, command: "/usr/libexec/helper"),
+            row(105, command: "/Applications/Foo.app/Contents/MacOS/Foo"),
+            row(106, command: "/tmp/RemoteCodeDistillService reaper-watchdog"),
+            row(107, command: "/tmp/new-short", age: 60),
+        ]
+        let unknown = AgentExternalResources.unknownOwners(
+            rows: rows,
+            ownPID: 999,
+            now: Date(),
+            runner: { _, _, _ in AgentContainerReaper.CommandResult(status: 1, stdout: "") }
+        )
+        XCTAssertEqual(unknown.map(\.pid), [101], "only orphaned, non-system, non-helper processes qualify")
+    }
+
+    func test_unknownOwnerPathsAreRejected() {
+        XCTAssertTrue(AgentExternalResources.isSystemOrBundled("/System/Library/x"))
+        XCTAssertTrue(AgentExternalResources.isSystemOrBundled("/usr/sbin/x"))
+        XCTAssertTrue(AgentExternalResources.isSystemOrBundled("/sbin/x"))
+        XCTAssertTrue(AgentExternalResources.isSystemOrBundled("/Library/Apple/x"))
+        XCTAssertTrue(AgentExternalResources.isSystemOrBundled("/Applications/A.app/Contents/MacOS/A"))
+        XCTAssertTrue(AgentExternalResources.isSystemOrBundled("/Applications/Visual Studio Code.app/Contents/Frameworks/Electron Framework.framework/Electron Framework"))
+        XCTAssertTrue(AgentExternalResources.isSystemOrBundled("/usr/bin/ssh-agent -l"))
+        XCTAssertTrue(AgentExternalResources.isSystemOrBundled("cloudphotod"))
+        XCTAssertFalse(AgentExternalResources.isSystemOrBundled("/tmp/dev-server"))
+        XCTAssertTrue(AgentExternalResources.isOwnHelper("/x/RemoteCodeDistillService reaper-watchdog"))
+    }
 }

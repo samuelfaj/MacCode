@@ -11254,13 +11254,22 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         public let ownPID: Int32
         public let activeThreadIDs: Set<String>
         public let isThreadActive: @Sendable (String) -> Bool
+        public let threadTitles: [String: String]
 
-        public init(appScope: String, ownPID: Int32, activeThreadIDs: Set<String>, isThreadActive: @escaping @Sendable (String) -> Bool) {
+        public init(
+            appScope: String,
+            ownPID: Int32,
+            activeThreadIDs: Set<String>,
+            isThreadActive: @escaping @Sendable (String) -> Bool,
+            threadTitles: [String: String] = [:]
+        ) {
             self.appScope = appScope
             self.ownPID = ownPID
             self.activeThreadIDs = activeThreadIDs
             self.isThreadActive = isThreadActive
+            self.threadTitles = threadTitles
         }
+
     }
 
     private func resourcesInputs() throws -> ResourcesInputs {
@@ -11270,7 +11279,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             appScope: context.appSupportDirectory.path,
             ownPID: ProcessInfo.processInfo.processIdentifier,
             activeThreadIDs: Set(coordinator.activeThreadIdsSnapshot().map { $0.value.uuidString.lowercased() }),
-            isThreadActive: { coordinator.isThreadActive(threadId: $0) }
+            isThreadActive: { coordinator.isThreadActive(threadId: $0) },
+            threadTitles: (try? context.threadRepo.list())?.reduce(into: [:]) { result, thread in
+                result[thread.id.value.uuidString.lowercased()] = thread.title
+            } ?? [:]
         )
     }
 
@@ -11294,21 +11306,37 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             ])
             processesByThread[thread.lowercased(), default: []].append(entry)
         }
+        var agentCount = 0
         for (thread, entries) in processesByThread.sorted(by: { $0.key < $1.key }) {
+            agentCount += entries.count
             items.append(.object([
-                "kind": .string("thread"), "thread_id": .string(thread),
-                "title": .string(thread), "items": .array(entries),
+                "kind": .string("agent_thread"), "thread_id": .string(thread),
+                "title": .string(inputs.threadTitles[thread] ?? thread),
+                "items": .array(entries),
             ]))
         }
-        for item in kept { items.append(keptResourceJSON(item)) }
-        items.append(contentsOf: AgentExternalResources.unknownOwners(rows: rows, ownPID: inputs.ownPID).map { entry in
+        let keptItems = kept.map { item -> JSONValue in
+            var object = Self.keptResourceJSON(item).objectValue ?? [:]
+            object["section"] = .string("kept")
+            return .object(object)
+        }
+        items.append(contentsOf: keptItems)
+        let unknown = AgentExternalResources.unknownOwners(rows: rows, ownPID: inputs.ownPID).map { entry in
             JSONValue.object([
-                "kind": .string("process"), "pid": .number(Double(entry.pid)),
+                "kind": .string("process"), "section": .string("unknown"), "pid": .number(Double(entry.pid)),
                 "command": .string(entry.command), "owner": .string("unknown owner"),
                 "reason": .string(entry.reason),
             ])
-        })
-        return .object(["items": .array(items)])
+        }
+        items.append(contentsOf: unknown)
+        return .object([
+            "items": .array(items),
+            "counts": .object([
+                "agent": .number(Double(agentCount)),
+                "kept": .number(Double(keptItems.count)),
+                "unknown": .number(Double(unknown.count)),
+            ]),
+        ])
     }
 
     public func resourcesPayload() throws -> JSONValue {

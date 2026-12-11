@@ -149,12 +149,30 @@ public enum AgentExternalResources {
         }
         let nowSec = Int64(now.timeIntervalSince1970)
         return rows.compactMap { row in
-            guard row.pid != ownPID, row.env[AgentResourceReaper.threadMarkerKey] == nil else { return nil }
+            guard row.pid != ownPID, row.ppid == 1 else { return nil }
+            guard row.env[AgentResourceReaper.threadMarkerKey] == nil else { return nil }
+            guard !isSystemOrBundled(row.command) else { return nil }
+            guard !isOwnHelper(row.command) else { return nil }
             let listens = listening.contains(row.pid)
             let old = nowSec - row.startTimeSec > 3600
             guard listens || old else { return nil }
-            return UnknownOwner(pid: row.pid, command: row.command, reason: listens ? "listening on a TCP port" : "running over 1 h")
+            return UnknownOwner(pid: row.pid, command: row.command, reason: listens ? "listening" : "old")
         }
+    }
+
+    /// System daemons and code inside any app bundle are never ours to own.
+    static func isSystemOrBundled(_ command: String) -> Bool {
+        // Commands can live inside bundle paths with spaces ("Visual Studio
+        // Code.app"), so never split at the first space to find the path.
+        guard command.contains("/") else { return true }
+        let excluded = ["/System/", "/usr/libexec/", "/usr/sbin/", "/usr/bin/", "/bin/", "/Library/Apple/", "/sbin/"]
+        if excluded.contains(where: { command.hasPrefix($0) }) { return true }
+        return command.contains(".app/Contents/")
+    }
+
+    static func isOwnHelper(_ command: String) -> Bool {
+        command.contains("RemoteCodeDistillService") || command.contains("reaper-watchdog")
+            || command.contains("RemoteCodeDebug.app") || command.contains("MacCode.app")
     }
 
     /// Stops containers of recorded compose projects, never `compose down`.

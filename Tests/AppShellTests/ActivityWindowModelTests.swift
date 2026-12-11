@@ -1198,7 +1198,7 @@ final class ActivityWindowModelTests: XCTestCase {
             .object([
                 "kind": .string("process"), "pid": .number(900),
                 "command": .string("python http.server"), "owner": .string("unknown owner"),
-                "reason": .string("listening on a TCP port"),
+                "reason": .string("listening"),
             ]),
             .object([
                 "kind": .string("container"), "containerId": .string("abcdef123456"),
@@ -1216,12 +1216,12 @@ final class ActivityWindowModelTests: XCTestCase {
         ), defaults: defaults)
         model.tab = .resources
         model.refreshResources()
-        await waitUntil("resources") { model.resources.count == 4 }
+        await waitUntil("resources") { model.resources.contains { $0.id == "process:501" } && model.resources.contains { $0.id == "process:900" } && model.resources.contains { $0.id == "container:abcdef123456" } }
 
         let thread = model.resources.first { $0.id == "thread:11111111-1111-1111-1111-111111111111" }
         XCTAssertEqual(thread?.kind, "thread")
         let process = model.resources.first { $0.id == "process:501" }
-        XCTAssertEqual(process?.subtitle, "2m")
+        XCTAssertEqual(process?.subtitle, "2m ago")
         XCTAssertTrue(process?.canStop == true, "agent processes can be stopped")
         XCTAssertTrue(process?.canKeep == true)
         let unknown = model.resources.first { $0.id == "process:900" }
@@ -1230,6 +1230,8 @@ final class ActivityWindowModelTests: XCTestCase {
         let kept = model.resources.first { $0.id == "container:abcdef123456" }
         XCTAssertTrue(kept?.canRelease == true)
         XCTAssertTrue(kept?.subtitle.contains("Kept by you") == true)
+        XCTAssertTrue(model.resources.contains { $0.isSectionHeader && $0.title == "Kept" })
+        XCTAssertTrue(model.resources.contains { $0.isSectionHeader && $0.title == "Unknown owner" })
     }
 
     func testResourceActionsCallBackendWithRowID() async {
@@ -1247,7 +1249,7 @@ final class ActivityWindowModelTests: XCTestCase {
         ), defaults: defaults)
         model.tab = .resources
         model.refreshResources()
-        await waitUntil("resources") { model.resources.count == 4 }
+        await waitUntil("resources") { model.resources.contains { $0.id == "process:501" } && model.resources.contains { $0.id == "process:900" } && model.resources.contains { $0.id == "container:abcdef123456" } }
 
         model.stopResource(try! XCTUnwrap(model.resources.first { $0.id == "process:501" }))
         model.keepResource(try! XCTUnwrap(model.resources.first { $0.id == "process:501" }))
@@ -1280,5 +1282,27 @@ final class ActivityWindowModelTests: XCTestCase {
             done.fulfill()
         }
         wait(for: [done], timeout: 10)
+    }
+    func testResourcesBadgeCountsOnlyAgentAndKeptItems() {
+        let payload: JSONValue = .object([
+            "counts": .object(["agent": .number(2), "kept": .number(1), "unknown": .number(40)]),
+        ])
+        XCTAssertEqual(ActivityViewModel.badgeCount(payload), 3, "unknown-owner rows never inflate the tab badge")
+    }
+
+    func testResourcesThreadHeaderUsesTitleWithShortIDFallback() {
+        let payload: JSONValue = .object([
+            "items": .array([
+                .object([
+                    "kind": .string("agent_thread"),
+                    "thread_id": .string("11111111-1111-1111-1111-111111111111"),
+                    "title": .string("Fix the parser"),
+                    "items": .array([]),
+                ]),
+            ]),
+        ])
+        let rows = ActivityViewModel.parseResources(payload)
+        XCTAssertEqual(rows.first { $0.kind == "thread" }?.title, "Fix the parser")
+        XCTAssertEqual(rows.first { $0.kind == "thread" }?.subtitle, "Fix the parser · 11111111")
     }
 }
