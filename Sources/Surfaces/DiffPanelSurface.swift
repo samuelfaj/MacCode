@@ -844,7 +844,12 @@ public final class DiffPanelViewModel: ObservableObject {
         }
         let allPaths = summary.files.map(\.path)
         guard let paths = StagingHelper.pathArgs(selected: selectedFiles, all: allPaths) else {
-            // Empty / invalid selection: fall back to committing all.
+            // Checked files that left the change list must not widen the commit to the whole tree.
+            if !selectedFiles.isEmpty {
+                lastErrorRaw = nil
+                lastError = L("The selected files have no changes to commit.")
+                return
+            }
             commit(); return
         }
         let n = paths.count
