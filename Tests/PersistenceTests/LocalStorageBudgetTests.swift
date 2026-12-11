@@ -310,6 +310,70 @@ final class LocalStorageBudgetTests: XCTestCase {
                       "GC must resolve a durable opaque reference through host metadata before deleting its shared blob")
     }
 
+    func test_expiredBlobGCReclaimsComposerPathHardlinkAndItsBytes() throws {
+        // A composer-path hardlink shares the blob inode. Unlinking only the
+        // blob leaves the link pinning the full bytes outside GC accounting.
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(atPath: fixture.directory) }
+        let attachmentRoot = URL(fileURLWithPath: fixture.directory)
+            .appendingPathComponent("agent-attachments", isDirectory: true)
+        let source = URL(fileURLWithPath: fixture.directory).appendingPathComponent("composer.txt")
+        let contents = Data("composer hardlink owned bytes".utf8)
+        try contents.write(to: source)
+        let store = AgentAttachmentStore(root: attachmentRoot)
+        let staged = try store.stage(path: source.path)
+        let link = URL(fileURLWithPath: try store.composerInsertionPath(for: staged))
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 1)],
+            ofItemAtPath: staged.path
+        )
+        let manager = LocalStorageBudgetManager(db: fixture.db, attachmentRoot: attachmentRoot)
+        XCTAssertEqual(try classUsage(.attachmentBlobs, in: manager.snapshot()).payloadBytes,
+                       Int64(contents.count),
+                       "a composer-path link shares the blob inode and must be counted once")
+
+        let result = try manager.cleanupExpired(now: Date(timeIntervalSince1970: 4_000_000), compact: false)
+
+        XCTAssertEqual(result.removedRows[.attachmentBlobs], 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: link.path),
+                       "GC must remove the composer-path hardlink with its blob or the bytes stay on disk")
+        XCTAssertEqual(try classUsage(.attachmentBlobs, in: result.snapshot).payloadBytes, 0,
+                       "budget usage must reach zero once the shared bytes are reclaimed")
+    }
+
+    func test_expiredBlobGCKeepsComposerPathLinkWhileDraftOwnsBlob() throws {
+        // A pending draft is a durable owner. Its composer path must keep
+        // resolving until the draft drops the attachment.
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(atPath: fixture.directory) }
+        let attachmentRoot = URL(fileURLWithPath: fixture.directory)
+            .appendingPathComponent("agent-attachments", isDirectory: true)
+        let source = URL(fileURLWithPath: fixture.directory).appendingPathComponent("draft.txt")
+        try Data("draft owned bytes".utf8).write(to: source)
+        let store = AgentAttachmentStore(root: attachmentRoot)
+        let staged = try store.stage(path: source.path)
+        let link = try store.composerInsertionPath(for: staged)
+        try AgentThreadDraftRepository(db: fixture.db).upsert(AgentThreadDraft(
+            threadId: fixture.thread.id,
+            providerInstanceId: "codex-default",
+            text: "draft attachment",
+            attachments: [staged]
+        ))
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 1)],
+            ofItemAtPath: staged.path
+        )
+
+        let result = try LocalStorageBudgetManager(
+            db: fixture.db,
+            attachmentRoot: attachmentRoot
+        ).cleanupExpired(now: Date(timeIntervalSince1970: 4_000_000), compact: false)
+
+        XCTAssertEqual(result.removedRows[.attachmentBlobs], 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: link),
+                      "GC must not remove a composer path whose blob a pending draft still owns")
+    }
+
     func test_attachmentStageRefreshLeaseWinsCleanupReferenceScanRace() throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(atPath: fixture.directory) }

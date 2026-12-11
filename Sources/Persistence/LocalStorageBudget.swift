@@ -510,6 +510,12 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
                 bytes += Int64(values.fileSize ?? 0)
                 rows += 1
             }
+            // A composer-path link with one name left is the only holder of its bytes.
+            for url in try composerPathLinks(in: attachmentRoot) where hardLinkCount(url) == 1 {
+                let values = try url.resourceValues(forKeys: [.fileSizeKey])
+                bytes += Int64(values.fileSize ?? 0)
+                rows += 1
+            }
             return (bytes, rows)
         }
     }
@@ -735,7 +741,7 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
         guard let attachmentRoot,
               fileManager.fileExists(atPath: attachmentRoot.path) else { return false }
         return try AgentAttachmentStorageSynchronization.withLock(root: attachmentRoot) {
-            try attachmentFiles(in: attachmentRoot).contains { url in
+            try (attachmentFiles(in: attachmentRoot) + composerPathLinks(in: attachmentRoot)).contains { url in
                 let values = try url.resourceValues(forKeys: [.contentModificationDateKey])
                 return values.contentModificationDate.map { $0 < cutoffDate } ?? false
             }
@@ -771,6 +777,15 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
                 }
                 removed += 1
             }
+            // Composer-path links share the blob inode. Once the blob is gone, a
+            // link with one name left is the only holder of its bytes.
+            for url in try composerPathLinks(in: attachmentRoot) {
+                let values = try url.resourceValues(forKeys: [.contentModificationDateKey])
+                guard let modifiedAt = values.contentModificationDate,
+                      modifiedAt < cutoffDate,
+                      hardLinkCount(url) == 1 else { continue }
+                try fileManager.removeItem(at: url)
+            }
             return removed
         }
     }
@@ -786,6 +801,26 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
             }
             return values.isRegularFile == true && values.isSymbolicLink != true
         }
+    }
+
+    private func composerPathLinks(in root: URL) throws -> [URL] {
+        let linkRoot = root.appendingPathComponent("composer-paths", isDirectory: true)
+        guard fileManager.fileExists(atPath: linkRoot.path) else { return [] }
+        var links: [URL] = []
+        for directory in try fileManager.contentsOfDirectory(
+            at: linkRoot,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) where (try? directory.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+            links += try attachmentFiles(in: directory)
+        }
+        return links
+    }
+
+    private func hardLinkCount(_ url: URL) -> nlink_t? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return nil }
+        return info.st_nlink
     }
 
     private func managedAttachmentPath(_ rawPath: String) -> String? {
