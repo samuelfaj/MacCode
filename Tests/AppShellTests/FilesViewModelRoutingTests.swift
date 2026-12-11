@@ -352,7 +352,7 @@ final class FilesViewModelRoutingTests: XCTestCase {
             "directory entries should refresh after createFile")
     }
 
-    func test_renameOpenFileClosesSessionBeforeRenameAndReopensRenamedEntry() async {
+    func test_renameOpenFileClosesSessionAfterRenameAndReopensRenamedEntry() async {
         let router = FakeFilesRouter()
         router.listings[""] = [FakeFilesRouter.fileEntry("old.txt")]
         router.contents["old.txt"] = "old"
@@ -366,8 +366,8 @@ final class FilesViewModelRoutingTests: XCTestCase {
         router.operations.removeAll()
         await model.rename(entry, to: "new.txt")
 
-        XCTAssertEqual(Array(router.operations.prefix(2)), ["close:session-old.txt", "rename:old.txt->new.txt"],
-            "renaming the open file must close its edit session before filesystem rename")
+        XCTAssertEqual(Array(router.operations.prefix(2)), ["rename:old.txt->new.txt", "close:session-old.txt"],
+            "the open file's edit session must close only after the rename succeeds, so a refused rename keeps it")
         XCTAssertEqual(model.selectedPath, "new.txt",
             "renamed open file should be reselected")
         XCTAssertTrue(router.operations.contains("open:new.txt"),

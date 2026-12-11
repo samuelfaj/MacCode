@@ -417,6 +417,93 @@ final class FilesEditorPersistenceTests: XCTestCase {
         XCTAssertEqual(model.selectedPath, "new.swift")
     }
 
+    /// WHY: closing the host edit session drops its draft, so a rename or move must never
+    /// run while the open file has unsaved edits. Save must still persist those edits.
+    func test_renameOfDirtySelectedFileIsRefusedAndKeepsItsDraft() async throws {
+        let file = root.appendingPathComponent("old.swift")
+        try "let a = 1".write(to: file, atomically: true, encoding: .utf8)
+        let model = makeModel()
+        defer { model.close() }
+        model.loadDirectory("")
+        let entry = try XCTUnwrap(model.entries.first { $0.relativePath == "old.swift" })
+        model.select(entry)
+        model.editorChanged("let a = 2")
+
+        await model.rename(entry, to: "new.swift")
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path),
+            "rename must not move a file that has unsaved edits")
+        XCTAssertEqual(model.errorText, L("Save or discard your changes to %1$@ before renaming or moving it.", "old.swift"))
+        XCTAssertEqual(model.draftText, "let a = 2", "the refused rename must keep the draft")
+        await model.save()
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "let a = 2",
+            "the edit session must stay open so Save persists the draft")
+    }
+
+    func test_moveOfDirtySelectedFileIsRefusedAndKeepsItsDraft() async throws {
+        let file = root.appendingPathComponent("old.swift")
+        try "let a = 1".write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("sub"), withIntermediateDirectories: true)
+        let model = makeModel()
+        defer { model.close() }
+        model.loadDirectory("")
+        let entry = try XCTUnwrap(model.entries.first { $0.relativePath == "old.swift" })
+        model.select(entry)
+        model.editorChanged("let a = 2")
+
+        await model.moveEntry(entry, intoDirWithPath: "sub")
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path),
+            "move must not relocate a file that has unsaved edits")
+        XCTAssertEqual(model.draftText, "let a = 2", "the refused move must keep the draft")
+        await model.save()
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "let a = 2",
+            "the edit session must stay open so Save persists the draft")
+    }
+
+    /// WHY: a rename the host refuses must leave the open file editable and savable.
+    func test_failedRenameOfCleanSelectedFileKeepsItsEditSession() async throws {
+        let file = root.appendingPathComponent("old.swift")
+        try "let a = 1".write(to: file, atomically: true, encoding: .utf8)
+        try "taken".write(to: root.appendingPathComponent("taken.swift"), atomically: true, encoding: .utf8)
+        let model = makeModel()
+        defer { model.close() }
+        model.loadDirectory("")
+        let entry = try XCTUnwrap(model.entries.first { $0.relativePath == "old.swift" })
+        model.select(entry)
+
+        await model.rename(entry, to: "taken.swift")
+
+        XCTAssertNotNil(model.errorText, "the host refusal must be shown")
+        model.editorChanged("let a = 2")
+        XCTAssertEqual(model.draftText, "let a = 2", "edits after a failed rename must still be accepted")
+        await model.save()
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "let a = 2",
+            "Save after a failed rename must write the draft to the open file")
+    }
+
+    /// WHY: same as a failed rename: the open file must keep its session when the move is refused.
+    func test_failedMoveOfCleanSelectedFileKeepsItsEditSession() async throws {
+        let file = root.appendingPathComponent("old.swift")
+        try "let a = 1".write(to: file, atomically: true, encoding: .utf8)
+        let sub = root.appendingPathComponent("sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        try "taken".write(to: sub.appendingPathComponent("old.swift"), atomically: true, encoding: .utf8)
+        let model = makeModel()
+        defer { model.close() }
+        model.loadDirectory("")
+        let entry = try XCTUnwrap(model.entries.first { $0.relativePath == "old.swift" })
+        model.select(entry)
+
+        await model.moveEntry(entry, intoDirWithPath: "sub")
+
+        XCTAssertNotNil(model.errorText, "the host refusal must be shown")
+        model.editorChanged("let a = 2")
+        await model.save()
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "let a = 2",
+            "Save after a failed move must write the draft to the open file")
+    }
+
     func test_deleteRemovesTheFileFromDiskAndClosesTheTab() throws {
         let file = root.appendingPathComponent("gone.swift")
         try "let gone = true".write(to: file, atomically: true, encoding: .utf8)
