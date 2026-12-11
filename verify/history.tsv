@@ -51,3 +51,23 @@ ts	id	event	commit	hash	note	result
 2026-12-11T00:30:00Z	waived-sources-socketserver-hostmutationcontract-swift	waive	05ed2146d		Syntax-only preflight rules for host.resource.keep/release; admission logic is covered by resource-keep-tool.	waived
 2026-12-11T00:30:00Z	waived-sources-socketserver-dispatcher-swift	waive	05ed2146d		Route glue: parses params and forwards to CommandRouting; receipt/idempotency uses the existing catalog path, admission is covered by resource-keep-tool.	waived
 2026-12-11T00:30:01Z	waived-sources-appshell-appcommandrouter-swift	waive	05ed2146d		Thin host glue: gathers scheduled/delegated signals and calls KeepAuthorization plus KeptResourcesStore; both covered by resource-keep-tool and resource-keep-registry.	waived
+2026-12-11T00:41:31Z	container-reap	add	fa61bc224	1363d46cf4e1d0dd	Only containers labeled with an agent thread and this app scope are stopped, and only with docker stop (never rm).	unchecked
+2026-12-11T00:42:05Z	container-reap	run	fa61bc224	1363d46cf4e1d0dd	exit 0, 4.5 s	holds
+2026-12-11T00:42:10Z	reaper-selection	run	fa61bc224	295e289b964076ee	exit 0, 4.1 s	holds
+2026-12-11T00:42:14Z	reaper-deadlines	run	fa61bc224	295e289b964076ee	exit 0, 4.1 s	holds
+2026-12-11T00:42:18Z	crash-watchdog	run	fa61bc224	4164a59e1458be69	exit 0, 3.7 s	holds
+2026-12-11T00:42:22Z	resource-keep-registry	run	fa61bc224	295e289b964076ee	exit 0, 3.4 s	holds
+2026-12-11T00:42:25Z	resource-keep-tool	run	fa61bc224	295e289b964076ee	exit 0, 3.5 s	holds
+2026-12-11T00:42:33Z	container-reap	run	fa61bc224	1363d46cf4e1d0dd	exit 0, 3.6 s	holds
+2026-12-11T00:42:41Z	container-reap	sync	fa61bc224	1363d46cf4e1d0dd	Read AgentContainerReaper.swift: reap per-thread filters and reapScope format listing, both scope+thread gated, kept ids skipped, docker stop only.	holds
+2026-12-11T00:42:41Z	reaper-selection	sync	fa61bc224	295e289b964076ee	Read AgentResourceReaper.swift select unchanged; KeptResources gained a containers set parsed from kind container items, process selection untouched.	holds
+2026-12-11T00:42:41Z	reaper-deadlines	sync	fa61bc224	295e289b964076ee	Read AgentResourceReaperState unchanged; KeptResources initializer gained defaulted containers parameter, deadlines untouched.	holds
+2026-12-11T00:42:41Z	crash-watchdog	sync	fa61bc224	4164a59e1458be69	Read AgentResourceWatchdog.reapOrphansOfDeadApp: now also reapScope for the dead app scope, skipping kept container ids; process selection untouched.	holds
+2026-12-11T00:42:41Z	resource-keep-registry	sync	fa61bc224	295e289b964076ee	Read KeptResources.load: container kind items now read into containers set; processes and corrupt-file tolerance unchanged.	holds
+2026-12-11T00:42:41Z	resource-keep-tool	sync	fa61bc224	295e289b964076ee	Read KeepAuthorization and KeptResourcesStore unchanged; only KeptResources gained a defaulted containers field.	holds
+2026-12-11T00:42:51Z	waived-sources-appshell-appdelegate-swift	retire	fa61bc224		waive reason no longer describes the sweep call sites	retired
+2026-12-11T00:42:51Z	waived-sources-appshell-appdelegate-swift	waive	fa61bc224		Glue only: schedule launch/deadline/quit sweeps and start/stop the watchdog; the sweep forwards labeled-container stops to AgentContainerReaper, whose rule is container-reap.	waived
+2026-12-11T00:43:10Z	container-shim	add	fa61bc224	4ee7bfa8c7b6ef22	The managed docker shim rewrites run/create with thread and scope labels, passes other commands untouched, and install never overwrites a user file.	unchecked
+2026-12-11T00:43:10Z	container-shim	run	fa61bc224	4ee7bfa8c7b6ef22	exit 0, 6.9 s	holds
+2026-12-11T00:43:36Z	container-shim	run	fa61bc224	4ee7bfa8c7b6ef22	exit 0, 14.5 s	holds
+2026-12-11T00:43:54Z	waived-sources-appshell-appcontext-swift	waive	fa61bc224		One glue call in installAlwaysOnRouting: installer.installDockerShim() inside the existing production-reconcile gate; the shim behavior and install safety are covered by container-shim.	waived

@@ -1203,12 +1203,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         let state = context.resourceReaperState
         let ownerScope = context.appSupportDirectory.path
         let threadRepo = context.threadRepo
+        let containerThreads = Set(dueIDs)
         Task.detached(priority: .utility) {
             Self.performAgentResourceSweep(
                 endedAt: inputs.endedAt,
                 graceByThread: inputs.grace,
                 threadsInUse: occupied,
                 knownThreadIDs: Self.knownThreadIDs(threadRepo),
+                containerThreadIDs: containerThreads,
+                containerScopeReapExcluding: nil,
                 ownerScope: ownerScope,
                 protectedPIDs: protected,
                 termWait: 10,
@@ -1235,6 +1238,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
                 graceByThread: inputs.grace,
                 threadsInUse: occupied,
                 knownThreadIDs: Self.knownThreadIDs(threadRepo),
+                containerThreadIDs: [],
+                containerScopeReapExcluding: occupied,
                 ownerScope: ownerScope,
                 protectedPIDs: protected,
                 termWait: 2,
@@ -1254,6 +1259,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             graceByThread: [:],
             threadsInUse: [],
             knownThreadIDs: Self.knownThreadIDs(context.threadRepo),
+            containerThreadIDs: [],
+            containerScopeReapExcluding: [],
             ownerScope: context.appSupportDirectory.path,
             protectedPIDs: protected,
             termWait: 3,
@@ -1273,6 +1280,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         graceByThread: [String: TimeInterval],
         threadsInUse: Set<String>,
         knownThreadIDs: Set<String>,
+        containerThreadIDs: Set<String>,
+        containerScopeReapExcluding: Set<String>?,
         ownerScope: String,
         protectedPIDs: Set<Int32>,
         termWait: TimeInterval,
@@ -1280,7 +1289,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         reason: String
     ) {
         let rows = AgentResourceReaper.snapshot()
-        let kept = AgentResourceReaper.KeptResources.load().processes.map { (pid: $0.pid, start: $0.startTimeSec) }
+        let keptResources = AgentResourceReaper.KeptResources.load()
+        let kept = keptResources.processes.map { (pid: $0.pid, start: $0.startTimeSec) }
         let targets = rows.isEmpty ? [] : AgentResourceReaper.select(
             rows: rows,
             ownerScope: ownerScope,
@@ -1301,7 +1311,38 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
                 totalWait: totalWait
             )
         }
-        appLifecycleLog.info("resource.reap reason=\(reason, privacy: .public) rows=\(rows.count, privacy: .public) targets=\(targets.count, privacy: .public) processes=\(processes, privacy: .public) threads=\(Set(targets.map(\.threadId)).count, privacy: .public)")
+        let stoppedContainers = Self.reapAgentContainers(
+            threadIDs: containerThreadIDs,
+            scopeReapExcluding: containerScopeReapExcluding,
+            keptContainerIDs: keptResources.containers,
+            ownerScope: ownerScope
+        )
+        appLifecycleLog.info("resource.reap reason=\(reason, privacy: .public) rows=\(rows.count, privacy: .public) targets=\(targets.count, privacy: .public) processes=\(processes, privacy: .public) threads=\(Set(targets.map(\.threadId)).count, privacy: .public) containers=\(stoppedContainers, privacy: .public)")
+    }
+
+    /// Deadline reaps named threads; launch and quit list the whole app scope
+    /// and stop containers of threads no active run holds.
+    nonisolated private static func reapAgentContainers(
+        threadIDs: Set<String>,
+        scopeReapExcluding: Set<String>?,
+        keptContainerIDs: Set<String>,
+        ownerScope: String
+    ) -> Int {
+        let dockerPath = AgentContainerReaper.dockerPath()
+        if let excluding = scopeReapExcluding {
+            return AgentContainerReaper.reapScope(
+                appScope: ownerScope,
+                excludingThreads: excluding,
+                keptContainerIDs: keptContainerIDs,
+                dockerPath: dockerPath
+            ).count
+        }
+        return AgentContainerReaper.reap(
+            threadIds: Array(threadIDs),
+            appScope: ownerScope,
+            keptContainerIDs: keptContainerIDs,
+            dockerPath: dockerPath
+        ).count
     }
 
     /// S-F6: the scan, the DB writes and the process teardown run on the

@@ -181,13 +181,21 @@ public enum AgentResourceReaper {
     /// empty so one bad write can never reap-guard nothing nor crash a sweep.
     public struct KeptResources: Sendable, Equatable {
         public let processes: [(pid: Int32, startTimeSec: Int64)]
+        /// Container ids from `kind: "container"` items; the container reaper
+        /// never stops one of these.
+        public let containers: Set<String>
 
-        public init(processes: [(pid: Int32, startTimeSec: Int64)]) {
+        public init(
+            processes: [(pid: Int32, startTimeSec: Int64)],
+            containers: Set<String> = []
+        ) {
             self.processes = processes
+            self.containers = containers
         }
 
         public static func == (lhs: KeptResources, rhs: KeptResources) -> Bool {
-            lhs.processes.count == rhs.processes.count
+            lhs.containers == rhs.containers
+                && lhs.processes.count == rhs.processes.count
                 && zip(lhs.processes, rhs.processes).allSatisfy { $0.pid == $1.pid && $0.startTimeSec == $1.startTimeSec }
         }
 
@@ -208,17 +216,23 @@ public enum AgentResourceReaper {
                 let kind: String?
                 let pid: Int32?
                 let startTimeSec: Int64?
+                let containerId: String?
             }
             guard let file = try? JSONDecoder().decode(File.self, from: data) else {
                 log.error("kept-resources unreadable path=\(path, privacy: .public)")
                 return KeptResources(processes: [])
             }
-            let processes = (file.items ?? []).compactMap { item -> (pid: Int32, startTimeSec: Int64)? in
+            let items = file.items ?? []
+            let processes = items.compactMap { item -> (pid: Int32, startTimeSec: Int64)? in
                 guard item.kind == nil || item.kind == "process",
                       let pid = item.pid, let start = item.startTimeSec else { return nil }
                 return (pid, start)
             }
-            return KeptResources(processes: processes)
+            let containers = Set(items.compactMap { item -> String? in
+                guard item.kind == "container", let id = item.containerId, !id.isEmpty else { return nil }
+                return id
+            })
+            return KeptResources(processes: processes, containers: containers)
         }
     }
 

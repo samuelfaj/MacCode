@@ -66,16 +66,25 @@ public enum AgentResourceWatchdog {
     public static func reapOrphansOfDeadApp(ownerScope: String, termWait: TimeInterval) {
         guard !ownerScope.isEmpty else { return }
         let rows = AgentResourceReaper.snapshot()
-        guard !rows.isEmpty else { return }
-        let kept = AgentResourceReaper.KeptResources.load().processes.map {
+        let keptResources = AgentResourceReaper.KeptResources.load()
+        let kept = keptResources.processes.map {
             (pid: $0.pid, start: $0.startTimeSec)
         }
         let targets = selectOrphans(rows: rows, ownerScope: ownerScope, kept: kept, now: Date())
-        guard !targets.isEmpty else { return }
-        AgentResourceReaper.execute(
-            targets,
-            identity: AgentResourceReaper.identityMap(rows),
-            termWait: termWait
+        if !targets.isEmpty {
+            AgentResourceReaper.execute(
+                targets,
+                identity: AgentResourceReaper.identityMap(rows),
+                termWait: termWait
+            )
+        }
+        // The app is gone, so no thread has an active run: stop every labeled
+        // container of this scope, still skipping kept ids.
+        AgentContainerReaper.reapScope(
+            appScope: ownerScope,
+            excludingThreads: [],
+            keptContainerIDs: keptResources.containers,
+            dockerPath: AgentContainerReaper.dockerPath()
         )
     }
 

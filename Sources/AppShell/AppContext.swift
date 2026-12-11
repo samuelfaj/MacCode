@@ -2308,6 +2308,11 @@ public final class AppContext {
             NSLog("RemoteCode Agent App middleware install failed: \(error)")
         }
         do {
+            _ = try installer.installDockerShim()
+        } catch {
+            NSLog("RemoteCode docker shim install failed: \(error)")
+        }
+        do {
             _ = try installer.installProviderShellBridge()
         } catch {
             NSLog("RemoteCode provider shell bridge install failed: \(error)")

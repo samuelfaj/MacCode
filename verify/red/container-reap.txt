@@ -1,0 +1,25 @@
+# container-reap — seeded defect, typed by hand
+# command: scripts/isolated-sandbox.sh test --filter AgentContainerReaperTests
+# defect: reap() lost the kept-container skip, so docker stop received a kept id.
+# test_reapSkipsKeptContainer failed. the file was restored; the run below is the failing output.
+Test Case '-[AgentRuntimeTests.AgentContainerReaperTests test_reapScopeGroupsByThreadAndExcludesActiveAndUnlabeled]' started.
+Test Case '-[AgentRuntimeTests.AgentContainerReaperTests test_reapScopeGroupsByThreadAndExcludesActiveAndUnlabeled]' passed (0.000 seconds).
+Test Case '-[AgentRuntimeTests.AgentContainerReaperTests test_reapScopeSkipsKeptContainer]' started.
+Test Case '-[AgentRuntimeTests.AgentContainerReaperTests test_reapScopeSkipsKeptContainer]' passed (0.000 seconds).
+Test Case '-[AgentRuntimeTests.AgentContainerReaperTests test_reapSkipsKeptContainer]' started.
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentContainerReaperTests.swift:72: error: -[AgentRuntimeTests.AgentContainerReaperTests test_reapSkipsKeptContainer] : XCTAssertEqual failed: ("["abc", "def"]") is not equal to ("["abc"]")
+/Users/samuelfajreldines/dev/remote-code/macos-app/.sandbox-worktrees/20261210T230605Z/Tests/AgentRuntimeTests/AgentContainerReaperTests.swift:73: error: -[AgentRuntimeTests.AgentContainerReaperTests test_reapSkipsKeptContainer] : XCTAssertEqual failed: ("Optional(["stop", "abc", "def"])") is not equal to ("Optional(["stop", "abc"])")
+Test Case '-[AgentRuntimeTests.AgentContainerReaperTests test_reapSkipsKeptContainer]' failed (0.591 seconds).
+Test Case '-[AgentRuntimeTests.AgentContainerReaperTests test_reapUsesThreadAndScopeFiltersAndStopsListedIDs]' started.
+Test Case '-[AgentRuntimeTests.AgentContainerReaperTests test_reapUsesThreadAndScopeFiltersAndStopsListedIDs]' passed (0.000 seconds).
+Test Case '-[AgentRuntimeTests.AgentContainerReaperTests test_reapWithoutDockerPathDoesNothing]' started.
+Test Case '-[AgentRuntimeTests.AgentContainerReaperTests test_reapWithoutDockerPathDoesNothing]' passed (0.000 seconds).
+Test Suite 'AgentContainerReaperTests' failed at 2026-12-10 21:41:45.462.
+	 Executed 7 tests, with 2 failures (0 unexpected) in 0.592 (0.593) seconds
+Test Suite 'AgentRuntimeTests.xctest' failed at 2026-12-10 21:41:45.462.
+	 Executed 7 tests, with 2 failures (0 unexpected) in 0.592 (0.593) seconds
+Test Suite 'Selected tests' failed at 2026-12-10 21:41:45.462.
+	 Executed 7 tests, with 2 failures (0 unexpected) in 0.592 (0.594) seconds
+Note: Some test targets reported failures:
+  - AgentRuntimeTests (XCTest)
+FAIL AgentContainerReaperTests exit 1 (1 failure shown, 2 test failures, seeded defect above)
