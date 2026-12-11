@@ -6599,7 +6599,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             modelId: t.model,
             customModelId: persistedCustomModel,
             reasoningEffort: t.reasoningEffort,
-            serviceTier: t.serviceTier
+            serviceTier: t.serviceTier,
+            distillMainEffortSelection: t.modelSelection.distillMainEffortSelection,
+            distillReasoningEffortSelection: t.modelSelection.distillReasoningEffortSelection,
+            distillExecutionMode: t.modelSelection.distillExecutionMode
         )
         // Picker/permission/run-as-user only. A leftover full-row `upsert`
         // hitchs every send and rewrites routing JSON even when nothing
