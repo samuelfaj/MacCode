@@ -1109,13 +1109,23 @@ public final class DiffPanelViewModel: ObservableObject {
     }
 
     /// D2: open a PR/MR page for the current branch in the browser.
+    /// The URL lookup runs several git processes, so it runs off main like
+    /// runAction; the open and the error banner stay on main.
     public func openPullRequest() {
-        guard let url = gitClient.pullRequestURL(in: cwd), let u = URL(string: url) else {
-            lastErrorRaw = nil
-            lastError = L("No remote 'origin' / branch to open a pull request for.")
-            return
+        let cwd = self.cwd
+        let gc = gitClient
+        DispatchQueue.global().async { [weak self] in
+            let url = gc.pullRequestURL(in: cwd)
+            DispatchQueue.main.async {
+                guard let self, self.cwd == cwd else { return }
+                guard let url, let u = URL(string: url) else {
+                    self.lastErrorRaw = nil
+                    self.lastError = L("No remote 'origin' / branch to open a pull request for.")
+                    return
+                }
+                NSWorkspace.shared.open(u)
+            }
         }
-        NSWorkspace.shared.open(u)
     }
 
     /// Runs a mutating git op off the main thread, then re-reads summary,
