@@ -1178,6 +1178,176 @@ final class BotsWindowTests: XCTestCase {
         )
     }
 
+    func test_restoredSelectedBotReplaysDeskStreamOffMain_becauseFirstWindowMustNotWaitOnDecode() async throws {
+        // WHY: relaunch restores the selected Bot inside BotsViewModel.init. Its
+        // linked turn's stream used to decode synchronously on the MainActor
+        // before the first window could show; the replay must run detached.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        try seedLinkedTurn(context: context, bot: bot, extraReasoning: 8)
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context)
+        XCTAssertEqual(vm.selectedBotID, bot.id)
+        XCTAssertEqual(
+            vm.deskLiveReplayFetchCountForTesting,
+            vm.deskLiveReplayOffMainFetchCountForTesting,
+            "restore at launch must not replay the stream synchronously on main"
+        )
+        let deadline = Date().addingTimeInterval(3)
+        while vm.deskLiveTimeline.turns.isEmpty, Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertFalse(vm.deskLiveTimeline.turns.isEmpty, "the detached replay must still be adopted for the selected Bot")
+    }
+
+    func test_detachedLaunchReplayForPreviousBotIsNotAdoptedAfterSwitch_becauseDeskMustShowTheSelectedBot() async throws {
+        // WHY: the launch replay for Piper completes after the user switched to
+        // Quinn. Its timeline must stay in Piper's cache, never replace Quinn's Desk.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let piper = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        let quinn = try seedVM.create(name: "Quinn", title: "Reviewer", provider: .claude)
+        _ = try seedLinkedTurn(context: context, bot: piper, extraReasoning: 8)
+        let quinnTurn = try seedLinkedTurn(context: context, bot: quinn, extraReasoning: 300)
+        let quinnExpected = AgentChatLiveTurnChrome
+            .timelineByReplaying(context.coordinator.latestStreamEvents(threadId: quinnTurn.run.threadId))
+            .aggregateHotTextByteCount
+        UserDefaults.standard.set(piper.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context)
+        vm.openDesk(quinn)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(vm.selectedBotID, quinn.id)
+        XCTAssertEqual(
+            vm.deskLiveTimeline.aggregateHotTextByteCount,
+            quinnExpected,
+            "Piper's late replay must not replace Quinn's Desk timeline"
+        )
+    }
+
+    private final class DeskReplayGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isOpen = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+
+        func wait() async {
+            await withCheckedContinuation { continuation in
+                lock.lock()
+                if isOpen {
+                    lock.unlock()
+                    continuation.resume()
+                    return
+                }
+                waiters.append(continuation)
+                lock.unlock()
+            }
+        }
+
+        func open() {
+            lock.lock()
+            isOpen = true
+            let pending = waiters
+            waiters = []
+            lock.unlock()
+            pending.forEach { $0.resume() }
+        }
+    }
+
+    func test_detachedReplayForPreviousConversationIsDroppedAfterSwitch_becauseDeskMustShowTheSelectedThread() async throws {
+        // WHY: a detached replay of conversation A that lands after the user
+        // switched to conversation B of the same Bot must not publish A's
+        // timeline into B's Desk.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        let turnA = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 8)
+        let turnB = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 300)
+        let conversations = try context.botStore.listConversations(botID: bot.id)
+        let conversationA = try XCTUnwrap(conversations.first { $0.linkedAgentThreadID == turnA.run.threadId })
+        let conversationB = try XCTUnwrap(conversations.first { $0.linkedAgentThreadID == turnB.run.threadId })
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context)
+        vm.selectDeskThread(conversationA.id)
+        try persistStreamEvents(
+            context: context,
+            run: turnA.run,
+            events: [.itemDelta(itemId: "r-desk", bodyAppend: " late", outputAppend: nil, summary: nil)],
+            startSeq: turnA.eventCount + 1
+        )
+        let gate = DeskReplayGate()
+        defer { gate.open() }
+        vm.deskLiveReplayFetchGateForTesting = { await gate.wait() }
+        let offMainBefore = vm.deskLiveReplayOffMainFetchCountForTesting
+        vm.reload()
+        XCTAssertEqual(
+            vm.deskLiveReplayOffMainFetchCountForTesting,
+            offMainBefore + 1,
+            "reload must launch the detached replay this test holds"
+        )
+
+        vm.selectDeskThread(conversationB.id)
+        gate.open()
+        try await Task.sleep(nanoseconds: 500_000_000)
+
+        let expectedB = AgentChatLiveTurnChrome
+            .timelineByReplaying(context.coordinator.latestStreamEvents(threadId: turnB.run.threadId))
+            .aggregateHotTextByteCount
+        XCTAssertEqual(vm.selectedConversation?.id, conversationB.id)
+        XCTAssertEqual(
+            vm.deskLiveTimeline.aggregateHotTextByteCount,
+            expectedB,
+            "a late detached replay of A must not replace B's Desk timeline"
+        )
+    }
+
+    func test_olderDetachedReplayIsDroppedAfterNewerSyncReplayOfSameThread_becauseCursorMustNotRegress() async throws {
+        // WHY: an older detached replay carries an older stream cursor. Adopting it
+        // after a newer synchronous replay of the same thread regresses the cursor
+        // and the Desk's event count until the next refresh replays again.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        let turn = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 8)
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context)
+        try persistStreamEvents(
+            context: context,
+            run: turn.run,
+            events: [.itemDelta(itemId: "r-desk", bodyAppend: " first", outputAppend: nil, summary: nil)],
+            startSeq: turn.eventCount + 1
+        )
+        let gate = DeskReplayGate()
+        defer { gate.open() }
+        vm.deskLiveReplayFetchGateForTesting = { await gate.wait() }
+        vm.reload()
+        try persistStreamEvents(
+            context: context,
+            run: turn.run,
+            events: [.itemDelta(itemId: "r-desk", bodyAppend: " second", outputAppend: nil, summary: nil)],
+            startSeq: turn.eventCount + 2
+        )
+        vm.refreshDeskLiveTurn()
+        let newestCount = context.coordinator.latestStreamEvents(threadId: turn.run.threadId).count
+        XCTAssertEqual(vm.deskStreamEventCount, newestCount)
+
+        gate.open()
+        try await Task.sleep(nanoseconds: 500_000_000)
+
+        XCTAssertEqual(
+            vm.deskStreamEventCount,
+            newestCount,
+            "the older detached replay must not roll the Desk back to an older cursor"
+        )
+    }
+
     func test_openStudioDoesNotRefetchDeskStream_becauseStudioMustNotWaitOnChatReplay() throws {
         // WHY: Studio dest is Profile/Brain/Desktop. Clicking Studio used to
         // force-replay the linked chat stream before the dest could paint —
