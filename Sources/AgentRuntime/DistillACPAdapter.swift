@@ -1080,12 +1080,11 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         }
         session.isLive = false
         session.promptWritePermit.invalidate()
-        let pending = Array(session.pendingPermissions.values)
+        let pending = session.pendingPermissions
         session.pendingPermissions.removeAll()
         lock.unlock()
-        for request in pending {
-            request.continuation.resume(throwing: AgentProviderAdapterError.sessionNotFound(threadId))
-        }
+        // Stop does not claim the terminal, so a finisher may claim it before this emit.
+        settleDrainedPermissions(pending, session: session, error: AgentProviderAdapterError.sessionNotFound(threadId))
         // Before the client stops: its exit would otherwise finish the run first.
         session.guestPlan?.finish(.cancelled)
         // Hard teardown must never queue behind the cooperative cancel write.
@@ -2785,6 +2784,16 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         ))
     }
 
+    /// Ends drained permission requests as cancelled so their approval rows are not left
+    /// actionable. Caller drains under `lock`; emit bypasses the terminal drop because the
+    /// drain is owned by one caller (the finisher that claimed the terminal, or Stop).
+    private func settleDrainedPermissions(_ pending: [String: PendingPermission], session: Session, error: Error) {
+        for (requestId, request) in pending {
+            emit(.requestResolved(requestId: requestId, state: .cancelled), session: session, afterTerminalClaim: true)
+            request.continuation.resume(throwing: error)
+        }
+    }
+
     private func finishTurn(session: Session, status: AgentRunStatus) {
         lock.lock()
         guard sessions[session.threadId] === session || !session.isLive else {
@@ -2792,6 +2801,10 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
             return
         }
         guard !session.turnTerminalEmitted else { lock.unlock(); return }
+        // Drain and claim in one critical section: a second finisher must not see an
+        // empty drain and claim the terminal before these requests are settled.
+        let pending = session.pendingPermissions
+        session.pendingPermissions.removeAll()
         session.turnTerminalEmitted = true
         session.turnWatchdogSynthesisInProgress = false
         session.inFlight = false
@@ -2822,12 +2835,8 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         let callback = session.onEvent
         let final = session.mapper.finalAssistantMessage
         let providerThreadId = session.providerThreadId
-        let pending = Array(session.pendingPermissions.values)
-        session.pendingPermissions.removeAll()
         lock.unlock()
-        for request in pending {
-            request.continuation.resume(throwing: AgentProviderAdapterError.unsupported("Distill ACP turn ended before permission response"))
-        }
+        settleDrainedPermissions(pending, session: session, error: AgentProviderAdapterError.unsupported("Distill ACP turn ended before permission response"))
         // Started before the client stops, so this status (not the docker
         // client's exit) is the run's; teardown runs in the background under
         // the bot's lease, and the callbacks below are not delayed by it.
@@ -2980,12 +2989,13 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
     /// Distill's notice that Auto picked a mode (`{sessionId, mode, choice, reason}`).
     static let executionModeChangedMethod = "x.ai/session/execution_mode/changed"
 
-    private func emit(_ event: AssistantEvent, session: Session) {
+    private func emit(_ event: AssistantEvent, session: Session, afterTerminalClaim: Bool = false) {
         lock.lock()
         // Drop late ACP noise after the turn terminal was published. Post-finish
         // events were re-entering the coordinator with a cleared seq counter and
         // colliding on durable seq 1 (servers_updated vs turnStarted).
-        if session.turnTerminalEmitted {
+        // `afterTerminalClaim` is only for drained approval settles, owned by one caller.
+        if session.turnTerminalEmitted && !afterTerminalClaim {
             lock.unlock()
             return
         }
