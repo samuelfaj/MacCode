@@ -806,9 +806,11 @@ public final class DiffPanelViewModel: ObservableObject {
         return runAction(eventKind: "git.branch_created", successMessage: L("Created branch %1$@", n)) { gc.createBranch(in: $0, name: n) }
     }
 
-    public func commit() {
+    /// Returns false when the commit was not started (blank message or another git action running).
+    @discardableResult
+    public func commit() -> Bool {
         let msg = commitMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !msg.isEmpty else { return }
+        guard !msg.isEmpty else { return false }
         // `git add -A` commits the entire working tree — there is no
         // staging model, so the success copy says "all changes" to match
         // what actually happens (UX-005). Clear selection so the panel
@@ -817,11 +819,13 @@ public final class DiffPanelViewModel: ObservableObject {
         let amend = amendLastCommit
         let argv = Self.commitArgv(message: msg, amend: amend)
         let label = amend ? L("Amended last commit") : (n == 1 ? L("Committed all changes (%1$@ file)", n) : L("Committed all changes (%1$@ files)", n))
-        runAction(eventKind: "git.commit", clearMessageOnOK: true, successMessage: label) { cwd in
+        let accepted = runAction(eventKind: "git.commit", clearMessageOnOK: true, successMessage: label) { cwd in
             Self.runGitCommit(cwd: cwd, argv: argv)
         }
+        guard accepted else { return false }
         if amend { amendLastCommit = false }
         selectFile(nil)
+        return true
     }
 
     /// Stages and commits only the files in `selectedFiles`.
@@ -835,9 +839,10 @@ public final class DiffPanelViewModel: ObservableObject {
         // Amend path: stage everything and amend.
         if amend {
             let argv = Self.commitArgv(message: msg, amend: true)
-            runAction(eventKind: "git.commit", clearMessageOnOK: true, successMessage: L("Amended last commit")) { cwd in
+            let accepted = runAction(eventKind: "git.commit", clearMessageOnOK: true, successMessage: L("Amended last commit")) { cwd in
                 Self.runGitCommit(cwd: cwd, argv: argv)
             }
+            guard accepted else { return }
             amendLastCommit = false
             selectedFiles = []
             selectFile(nil)
@@ -855,10 +860,11 @@ public final class DiffPanelViewModel: ObservableObject {
         }
         let n = paths.count
         let gc = gitClient
-        runAction(eventKind: "git.commit", clearMessageOnOK: true,
+        let accepted = runAction(eventKind: "git.commit", clearMessageOnOK: true,
                   successMessage: (n == 1 ? L("Committed %1$@ selected file", n) : L("Committed %1$@ selected files", n))) {
             gc.commitPaths(in: $0, message: msg, paths: paths)
         }
+        guard accepted else { return }
         selectedFiles = []
         selectFile(nil)
     }
