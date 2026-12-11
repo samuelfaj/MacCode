@@ -409,6 +409,99 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
         XCTAssertEqual(reply["feedback"] as? String, DistillACPAdapter.planReviewTurnFeedback)
     }
 
+    /// Fake Distill that asks MacCode for a tool approval on every prompt and waits for the
+    /// answer. `session/cancel` ends the prompt as `cancelled`, as Distill does on a cooperative stop.
+    private func writePermissionRequestHarness(root: URL) throws -> URL {
+        let harnessURL = root.appendingPathComponent("distill-agent")
+        let modes = #"{"currentModeId":"bypassPermissions","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan"},{"id":"bypassPermissions","name":"Full access"}]}"#
+        let harness = """
+        #!/usr/bin/env python3
+        import json, sys
+        modes = json.loads(\(String(reflecting: modes)))
+        prompt_id = None
+        def send(value): print(json.dumps(value), flush=True)
+        for line in sys.stdin:
+            message = json.loads(line)
+            method = message.get("method")
+            params = message.get("params", {})
+            if method is None:
+                continue
+            if method == "initialize":
+                send({"jsonrpc":"2.0", "id":message["id"], "result":{"protocolVersion":1,"agentCapabilities":{}}})
+            elif method in ("session/new", "session/load"):
+                send({"jsonrpc":"2.0", "id":message["id"], "result":{"sessionId":"permission-session","models":{"currentModelId":"main"},"modes":modes}})
+            elif method == "session/set_model":
+                send({"jsonrpc":"2.0", "id":message["id"], "result":{"_meta":{"model":params.get("modelId"),"contextWindow":1000}}})
+            elif method == "_x.ai/session/ultracode/set":
+                send({"jsonrpc":"2.0", "id":message["id"], "result":{"enabled":params.get("enabled")}})
+            elif method == "_x.ai/session/execution_mode/set":
+                send({"jsonrpc":"2.0", "id":message["id"], "result":{"mode":params.get("mode")}})
+            elif method == "session/prompt":
+                prompt_id = message["id"]
+                send({"jsonrpc":"2.0", "id":900, "method":"session/request_permission", "params":{"sessionId":"permission-session","toolCall":{"toolCallId":"call-1","title":"Run command","rawInput":{"command":"echo hi"}},"options":[{"optionId":"allow-once","name":"Yes","kind":"allow_once"},{"optionId":"reject-once","name":"No","kind":"reject_once"}]}})
+            elif method == "session/cancel":
+                send({"jsonrpc":"2.0", "id":prompt_id, "result":{"stopReason":"cancelled"}})
+            elif "id" in message:
+                send({"jsonrpc":"2.0", "id":message["id"], "result":{}})
+        """
+        try harness.write(to: harnessURL, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: harnessURL.path)
+        return harnessURL
+    }
+
+    func test_stopSettlesAnOpenApprovalSoItIsNotLeftClickable() async throws {
+        // WHY: Stop ends the run while its tool approval is still open. Without a
+        // requestResolved the approval row stays Approve/Decline-able after the run
+        // ended, and answering it fails with sessionNotFound.
+        let root = try makeTempRoot("distill-acp-stop-open-approval")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let harness = try writePermissionRequestHarness(root: root)
+        let adapter = DistillACPAdapter(binaryNameOverride: harness.path)
+        defer { adapter.stopAll() }
+        let threadID = AgentThreadID()
+        let box = DistillACPAdapterEventBox()
+        _ = try await adapter.startSession(AgentRunRequest(
+            threadId: threadID, provider: .distill, model: "grok-4.6", cwd: root.path, prompt: "Run it",
+            permissionMode: .supervised
+        )) { box.append($0) }
+
+        let request = try await box.waitForOpenedRequest()
+        try adapter.stopSession(threadId: threadID)
+
+        XCTAssertEqual(box.resolvedRequestsBeforeFinish.map { $0.requestId }, [request.id],
+                       "Stop settles the open approval exactly once")
+        XCTAssertEqual(box.resolvedRequestsBeforeFinish.map { $0.state }, [.cancelled])
+        var timeline = AssistantTimelineState()
+        for event in box.assistantEvents { timeline.apply(event) }
+        XCTAssertFalse(timeline.pendingRequests.contains { $0.state == .pending },
+                       "no approval row stays actionable after its run ended")
+    }
+
+    func test_interruptSettlesAnOpenApprovalBeforeTheTurnFinishes() async throws {
+        // WHY: a cooperative interrupt ends the turn through its prompt response. The
+        // approval must be settled before the run's terminal event, or the row outlives the run.
+        let root = try makeTempRoot("distill-acp-interrupt-open-approval")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let harness = try writePermissionRequestHarness(root: root)
+        let adapter = DistillACPAdapter(binaryNameOverride: harness.path)
+        defer { adapter.stopAll() }
+        let threadID = AgentThreadID()
+        let box = DistillACPAdapterEventBox()
+        _ = try await adapter.startSession(AgentRunRequest(
+            threadId: threadID, provider: .distill, model: "grok-4.6", cwd: root.path, prompt: "Run it",
+            permissionMode: .supervised
+        )) { box.append($0) }
+
+        let request = try await box.waitForOpenedRequest()
+        try adapter.interruptTurn(threadId: threadID)
+
+        let finished = try await box.waitForFinish()
+        XCTAssertEqual(finished.status, .cancelled)
+        XCTAssertEqual(box.resolvedRequestsBeforeFinish.map { $0.requestId }, [request.id],
+                       "the open approval is settled exactly once, before finished")
+        XCTAssertEqual(box.resolvedRequestsBeforeFinish.map { $0.state }, [.cancelled])
+    }
+
     func test_exitPlanModeAnswer_coversEveryTurnShape() {
         // WHY: an approval Distill re-issues after a reconnect has no turn; approving it
         // would start an implement turn no run owns, so it is abandoned (plan mode off only).
@@ -2361,6 +2454,27 @@ private final class DistillACPAdapterEventBox: @unchecked Sendable {
             guard case .event(.requestOpened(let request)) = event else { return nil }
             return request
         }
+    }
+
+    var assistantEvents: [AssistantEvent] {
+        lock.lock(); defer { lock.unlock() }
+        return values.compactMap { event in
+            guard case .event(let assistant) = event else { return nil }
+            return assistant
+        }
+    }
+
+    /// `requestResolved` events delivered before `finished`, in arrival order.
+    var resolvedRequestsBeforeFinish: [(requestId: String, state: AssistantRequestState)] {
+        lock.lock(); defer { lock.unlock() }
+        var resolved: [(requestId: String, state: AssistantRequestState)] = []
+        for value in values {
+            if case .finished = value { break }
+            if case .event(.requestResolved(let requestId, let state)) = value {
+                resolved.append((requestId, state))
+            }
+        }
+        return resolved
     }
 
     func waitForOpenedRequest(timeout: TimeInterval = 5) async throws -> AssistantPendingRequest {

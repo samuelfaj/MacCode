@@ -1080,12 +1080,8 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         }
         session.isLive = false
         session.promptWritePermit.invalidate()
-        let pending = Array(session.pendingPermissions.values)
-        session.pendingPermissions.removeAll()
         lock.unlock()
-        for request in pending {
-            request.continuation.resume(throwing: AgentProviderAdapterError.sessionNotFound(threadId))
-        }
+        settlePendingPermissions(session: session, error: AgentProviderAdapterError.sessionNotFound(threadId))
         // Before the client stops: its exit would otherwise finish the run first.
         session.guestPlan?.finish(.cancelled)
         // Hard teardown must never queue behind the cooperative cancel write.
@@ -2785,6 +2781,20 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         ))
     }
 
+    /// Ends every open permission request as cancelled, so its approval row is not left
+    /// actionable after the run ended. Runs before `turnTerminalEmitted` is set: `emit`
+    /// drops events once the turn is terminal.
+    private func settlePendingPermissions(session: Session, error: Error) {
+        lock.lock()
+        let pending = session.pendingPermissions
+        session.pendingPermissions.removeAll()
+        lock.unlock()
+        for (requestId, request) in pending {
+            emit(.requestResolved(requestId: requestId, state: .cancelled), session: session)
+            request.continuation.resume(throwing: error)
+        }
+    }
+
     private func finishTurn(session: Session, status: AgentRunStatus) {
         lock.lock()
         guard sessions[session.threadId] === session || !session.isLive else {
@@ -2792,6 +2802,14 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
             return
         }
         guard !session.turnTerminalEmitted else { lock.unlock(); return }
+        lock.unlock()
+        settlePendingPermissions(session: session, error: AgentProviderAdapterError.unsupported("Distill ACP turn ended before permission response"))
+        // Re-check: the unlocked settle lets another finisher or a session swap run first.
+        lock.lock()
+        guard sessions[session.threadId] === session || !session.isLive, !session.turnTerminalEmitted else {
+            lock.unlock()
+            return
+        }
         session.turnTerminalEmitted = true
         session.turnWatchdogSynthesisInProgress = false
         session.inFlight = false
@@ -2822,12 +2840,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         let callback = session.onEvent
         let final = session.mapper.finalAssistantMessage
         let providerThreadId = session.providerThreadId
-        let pending = Array(session.pendingPermissions.values)
-        session.pendingPermissions.removeAll()
         lock.unlock()
-        for request in pending {
-            request.continuation.resume(throwing: AgentProviderAdapterError.unsupported("Distill ACP turn ended before permission response"))
-        }
         // Started before the client stops, so this status (not the docker
         // client's exit) is the run's; teardown runs in the background under
         // the bot's lease, and the callbacks below are not delayed by it.
