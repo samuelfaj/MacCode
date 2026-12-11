@@ -1260,4 +1260,25 @@ final class ActivityWindowModelTests: XCTestCase {
         XCTAssertEqual(released.values.first, "abcdef123456")
         XCTAssertEqual(stopped.values.count, 1, "the unknown-owner row must not call stop")
     }
+
+    func testResourcesPayloadRunsOffMainFromCapturedInputs() {
+        let done = expectation(description: "payload")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let inputs = AppCommandRouter.ResourcesInputs(
+                appScope: "/nonexistent-scope-\(UUID())",
+                ownPID: 1,
+                activeThreadIDs: ["11111111-1111-1111-1111-111111111111"],
+                isThreadActive: { _ in false }
+            )
+            let payload = try? AppCommandRouter.buildResourcesPayload(inputs: inputs)
+            if case .object(let object) = payload, case .array = object["items"] {
+                XCTAssertTrue(inputs.activeThreadIDs.contains("11111111-1111-1111-1111-111111111111"),
+                              "main-actor inputs are a value snapshot")
+            } else {
+                XCTFail("payload must build off the main actor")
+            }
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 10)
+    }
 }

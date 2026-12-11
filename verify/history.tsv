@@ -209,3 +209,5 @@ ts	id	event	commit	hash	note	result
 2026-12-11T05:10:49Z	docker-pipe-drain	sync	d7b2afdb9	f943cb2516860f31	external resource kinds, compose/simulator reaping and unknown-owner listing added; regression suite green	holds
 2026-12-11T06:09:59Z	activity-resources-ui	add	a3f3a8528	39d7f9f537d7cb7e	The Activity Resources section groups agent processes by thread, lists kept and unknown-owner items, offers Stop/Keep only on agent items, and unknown-owner rows never call stop; actions call the shared backend with the row ids and reload latest-wins.	unchecked
 2026-12-11T06:09:59Z	activity-resources-ui	run	a3f3a8528	39d7f9f537d7cb7e	exit 0, 60 s	holds
+2026-12-11T06:44:19Z	activity-resources-ui	run	8c83e4640	4d222389f934ab6a	exit 0, 12 s	holds
+2026-12-11T06:44:35Z	activity-resources-ui	sync	8c83e4640	4d222389f934ab6a	blocking resource work moved to nonisolated statics taking a value ResourcesInputs snapshot; off-main test added; filters and build green	holds
