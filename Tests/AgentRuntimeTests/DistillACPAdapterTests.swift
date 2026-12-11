@@ -338,6 +338,53 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
                        "quit after stopSession must SIGKILL a TERM-ignoring Distill root before the 2 s escalation")
     }
 
+    func test_discoveryClientStoppedByDeferIsStillKilledAtAppTermination() async throws {
+        // WHY: discovery stops its own short-lived client in a defer, never
+        // mapping it in `sessions`. If quit cannot reach it, a TERM-ignoring
+        // root survives: its 2 s SIGKILL escalation never runs.
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("distill-discovery-quit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pidURL = root.appendingPathComponent("pid")
+        let harness = root.appendingPathComponent("distill-agent")
+        try #"""
+        #!/usr/bin/env python3
+        import json, os, pathlib, signal, sys
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        pathlib.Path("PID_PATH").write_text(str(os.getpid()))
+        for line in sys.stdin:
+            message = json.loads(line)
+            if message.get("method") == "initialize":
+                result = {"protocolVersion": 1, "agentCapabilities": {}}
+            elif "id" in message:
+                result = None
+            else:
+                continue
+            if result is None:
+                print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000, "message": "no session"}}), flush=True)
+            else:
+                print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+        """#.replacingOccurrences(of: "PID_PATH", with: pidURL.path)
+            .write(to: harness, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: harness.path)
+
+        let adapter = DistillACPAdapter(binaryNameOverride: harness.path, discoveryCwd: root.path)
+        _ = await adapter.discoveryResult()
+        // Immediate: the escalation fires 2 s after the defer's stop().
+        let pid = try XCTUnwrap(Int32(String(contentsOf: pidURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)))
+        defer { if kill(pid, 0) == 0 { kill(pid, SIGKILL) } }
+        adapter.stopAllForAppTermination()
+
+        let deadline = Date().addingTimeInterval(1)
+        while kill(pid, 0) == 0, Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertNotEqual(kill(pid, 0), 0,
+                          "discovery's defer-stopped Distill root must be SIGKILLed at quit, not left to the 2 s escalation")
+    }
+
     // MARK: - Agent plan approval (`x.ai/exit_plan_mode`)
 
     /// Fake Distill that, on every prompt, asks MacCode to approve leaving plan mode

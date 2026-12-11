@@ -488,7 +488,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                 runAsUser: discoveryRunAsUser,
                 tagProcess: Self.discoveryProcessOwnershipTaggingEnabled
             )
-            defer { client.stop() }
+            defer { client.stop(); synchronized { retainStoppedClientLocked(client) } }
             let initialized = try await client.initialize()
             // The model-less session only adds its catalog and mode ids. Distill
             // can refuse it (auth_required when no account is routable); that
@@ -1250,7 +1250,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
             binary: binaryNameOverride ?? DistillProvisioner.binaryName,
             cwd: sourceCwd
         )
-        defer { client.stop() }
+        defer { client.stop(); synchronized { retainStoppedClientLocked(client) } }
         _ = try await client.initialize()
         return try await Self.rejectingFork {
             try await client.forkSession(
@@ -1289,7 +1289,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
             binary: binaryNameOverride ?? DistillProvisioner.binaryName,
             cwd: cwd
         )
-        defer { client.stop() }
+        defer { client.stop(); synchronized { retainStoppedClientLocked(client) } }
         _ = try await client.initialize()
         try await client.deleteSession(sessionId: providerChildThreadId, cwd: cwd)
     }

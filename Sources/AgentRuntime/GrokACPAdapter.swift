@@ -337,7 +337,7 @@ public final class GrokACPAdapter: AgentProviderAdapter, @unchecked Sendable {
                 runAsUser: discoveryRunAsUser,
                 tagProcess: Self.discoveryProcessOwnershipTaggingEnabled
             )
-            defer { client.stop() }
+            defer { client.stop(); synchronized { retainStoppedClientLocked(client) } }
             let initialized = try await client.initialize()
             let opened = try await client.newSession(cwd: discoveryCwd)
             let discovered = Self.mergeModelCatalogs(initialized.models, opened.models)
