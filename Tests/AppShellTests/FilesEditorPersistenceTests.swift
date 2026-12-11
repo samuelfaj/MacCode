@@ -256,6 +256,53 @@ final class FilesEditorPersistenceTests: XCTestCase {
         XCTAssertFalse(model.isDirty)
     }
 
+    func test_remotePatchOnCleanEditorAppliesWithoutConflict() throws {
+        // WHY: another device's patch arrives with dirty=true because the host draft differs from disk.
+        // A Mac editor with no unsynced local edits must take the remote text silently. Reading the
+        // host dirty flag as local dirtiness raised the conflict banner and kept the stale text.
+        try "base".write(to: root.appendingPathComponent("a.swift"), atomically: true, encoding: .utf8)
+        let router = DiskRouter(root: root, service: service)
+        self.router = router
+        let model = FilesViewModel(surfaceID: SurfaceID(), workspaceID: WorkspaceID(), root: root.path, router: router)
+        defer { model.close() }
+        model.loadDirectory("")
+        model.select(try XCTUnwrap(model.entries.first { $0.relativePath == "a.swift" }))
+        XCTAssertEqual(model.draftText, "base")
+
+        model.applyEditPayload([
+            "draft_revision": .number(2),
+            "dirty": .bool(true),
+            "path": .string("a.swift"),
+            "content": .string("NEW base"),
+        ], remote: true)
+
+        XCTAssertFalse(model.remoteEditConflict, "a remote dirty flag on a clean editor must not raise the conflict banner")
+        XCTAssertEqual(model.draftText, "NEW base", "the remote text must replace the clean editor")
+    }
+
+    func test_remotePatchOnGenuinelyDirtyEditorStillRaisesConflict() throws {
+        // WHY: the data-loss guard. The clean-editor fix must not let a remote version overwrite
+        // typing the user has not synced yet; that text must stay and the remote copy must be parked.
+        try "base".write(to: root.appendingPathComponent("a.swift"), atomically: true, encoding: .utf8)
+        let router = DiskRouter(root: root, service: service)
+        self.router = router
+        let model = FilesViewModel(surfaceID: SurfaceID(), workspaceID: WorkspaceID(), root: root.path, router: router)
+        defer { model.close() }
+        model.loadDirectory("")
+        model.select(try XCTUnwrap(model.entries.first { $0.relativePath == "a.swift" }))
+        model.editorChanged("local typed")
+
+        model.applyEditPayload([
+            "draft_revision": .number(2),
+            "dirty": .bool(true),
+            "path": .string("a.swift"),
+            "content": .string("remote version"),
+        ], remote: true)
+
+        XCTAssertTrue(model.remoteEditConflict, "unsynced local typing must keep the conflict banner")
+        XCTAssertEqual(model.draftText, "local typed", "unsynced local typing must not be replaced by the remote text")
+    }
+
     func test_switchingFilesWithinTypingDebounceKeepsEachDraftInItsOwnSession() async throws {
         try "first".write(to: root.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         try "second".write(to: root.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
