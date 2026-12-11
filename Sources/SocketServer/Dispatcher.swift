@@ -417,7 +417,7 @@ public protocol CommandRouting: AnyObject {
     func surfaceMove(workspace: WorkspaceID, surface: SurfaceID, targetPane: PaneID) throws
     func surfaceReorder(workspace: WorkspaceID, surface: SurfaceID, toPane: PaneID, position: Int) throws
     // notifications
-    func notificationCreate(workspaceId: WorkspaceID?, surfaceId: SurfaceID?, title: String, body: String?, category: String?) throws -> String
+    func notificationCreate(workspaceId: WorkspaceID?, surfaceId: SurfaceID?, title: String, body: String?, category: String?) async throws -> String
     func notificationList(workspaceId: WorkspaceID?, unreadOnly: Bool) async throws -> [[String: JSONValue]]
     func notificationMarkRead(id: String) throws
     func notificationDismiss(id: String) throws
@@ -5803,7 +5803,7 @@ public final class JSONRPCDispatcher {
                 let title = params["title"]?.stringValue ?? "Notification"
                 let body = params["body"]?.stringValue
                 let category = params["category"]?.stringValue
-                let nid = try router.notificationCreate(
+                let nid = try await router.notificationCreate(
                     workspaceId: wid,
                     surfaceId: surfaceID,
                     title: title,
