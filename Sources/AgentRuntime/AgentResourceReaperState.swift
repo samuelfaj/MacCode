@@ -83,6 +83,7 @@ public final class AgentResourceReaperState {
     /// Archive/delete: stop the thread's processes without waiting for a grace.
     public func noteThreadRemoved(threadId: AgentThreadID) {
         lastGeneration += 1
+        retryAt.removeValue(forKey: threadId)
         endedThreads[threadId] = Entry(
             end: AgentResourceThreadEnd(endedAt: .distantPast, awaiting: false, immediate: true),
             generation: lastGeneration
