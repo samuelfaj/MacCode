@@ -1630,6 +1630,43 @@ final class BotRemoteControlAuthorityTests: XCTestCase {
         XCTAssertEqual(sendCalls, 1, "failed batch validation must leave every grant intact")
     }
 
+    func test_attachmentOnlySendIsAcceptedBecauseIOSSendsPhotoOnlyMessages() throws {
+        let target = try createBotConversation(prefix: "attachment-only")
+        let grantID = try stageAttachment(
+            prefix: "attachment-only",
+            botID: target.botID,
+            conversationID: target.conversationID
+        )
+        var sentAttachments: [String] = []
+        authority.onSend = { _, _, _, attachments, _, _ in
+            sentAttachments = attachments.compactMap(\.id)
+            return [
+                "bot_id": target.botID,
+                "conversation_id": target.conversationID,
+                "thread_id": UUID().uuidString.lowercased(),
+                "run_id": UUID().uuidString.lowercased(),
+                "queued_follow_up": false,
+            ]
+        }
+        _ = try authority.dispatch(method: "bot.send", params: [
+            "client_request_id": "attachment-only-send",
+            "bot_id": target.botID,
+            "conversation_id": target.conversationID,
+            "text": "",
+            "attachment_ids": [grantID],
+        ])
+        XCTAssertEqual(sentAttachments, ["rcatt1_\(String(repeating: "a", count: 32))"])
+
+        XCTAssertThrowsError(try authority.dispatch(method: "bot.send", params: [
+            "client_request_id": "attachment-only-empty",
+            "bot_id": target.botID,
+            "conversation_id": target.conversationID,
+            "text": "",
+        ])) { error in
+            XCTAssertEqual(error as? BotRemoteControlAuthority.Error, .invalidParams)
+        }
+    }
+
     func test_attachmentAdmissionFailureLeavesGrantRetryableAndSuccessfulAdmissionConsumesIt() throws {
         let target = try createBotConversation(prefix: "admission-attachment")
         let grantID = try stageAttachment(

@@ -2292,7 +2292,6 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         try requireControlPlane()
         let bot = try requireBot(params)
         let text = string(params, "text")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !text.isEmpty else { throw Error.invalidParams }
         let botID = id(bot)
         let hostID = string(params, "host_id") ?? ""
         let requestedConversationID = string(params, "conversation_id")
@@ -2326,6 +2325,7 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         // validates via BotsWindow.enqueueHostMessage's targetConversationID.
         let effectiveConversationID = targetConversationID
         let attachmentIDs = stringArray(params, "attachment_ids")
+        guard !text.isEmpty || !attachmentIDs.isEmpty else { throw Error.invalidParams }
         guard Set(attachmentIDs).count == attachmentIDs.count else { throw Error.invalidParams }
         guard attachmentIDs.isEmpty || requestedConversationID != nil else {
             throw Error.crossTarget

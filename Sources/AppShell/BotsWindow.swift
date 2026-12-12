@@ -7452,7 +7452,9 @@ public final class BotsViewModel: ObservableObject {
             throw BotStoreError.notFound
         }
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !message.isEmpty else { throw BotStoreError.invalidRow(L("message is empty")) }
+        guard !message.isEmpty || !attachments.isEmpty else {
+            throw BotStoreError.invalidRow(L("message is empty"))
+        }
         guard resolvedRouter() != nil, try currentRevision(for: bot) != nil else {
             throw BotStoreError.invalidRow(L("Bot runtime is unavailable"))
         }
