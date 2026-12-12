@@ -546,6 +546,29 @@ final class AgentResourceReaperTests: XCTestCase {
         XCTAssertEqual(state.endedAtByThread().count, 0)
     }
 
+    /// Archive/delete promises to stop the thread's processes without waiting;
+    /// a pending retry from an earlier failed sweep must not delay that.
+    @MainActor
+    func test_removingAThreadInCleanupBackoffReapsItNow() throws {
+        let state = AgentResourceReaperState()
+        let thread = AgentThreadID(UUID())
+        let key = thread.value.uuidString.lowercased()
+        state.noteRunEnded(threadId: thread, finalMessage: nil, immediate: true)
+        let now = Date()
+        let first = try XCTUnwrap(state.dueEntries(now: now, onBattery: false).first)
+        state.completeReap([key], generations: [key: first.generation], succeeded: false, cause: "survivors", now: now)
+        XCTAssertEqual(state.dueThreadIDs(now: now.addingTimeInterval(1), onBattery: false), [], "backoff active")
+
+        state.noteThreadRemoved(threadId: thread)
+        XCTAssertEqual(state.dueThreadIDs(now: now.addingTimeInterval(1), onBattery: false), [thread])
+
+        // Retry count survives removal, so a second failure doubles to 120 s.
+        let second = try XCTUnwrap(state.dueEntries(now: now.addingTimeInterval(1), onBattery: false).first)
+        state.completeReap([key], generations: [key: second.generation], succeeded: false, cause: "survivors", now: now.addingTimeInterval(1))
+        XCTAssertEqual(state.dueThreadIDs(now: now.addingTimeInterval(1 + 119), onBattery: false), [], "attempt 2 waits 120s")
+        XCTAssertEqual(state.dueThreadIDs(now: now.addingTimeInterval(1 + 121), onBattery: false), [thread])
+    }
+
     @MainActor
     func test_consumeReapedDropsOnlyMatchingThreads() {
         let state = AgentResourceReaperState()
