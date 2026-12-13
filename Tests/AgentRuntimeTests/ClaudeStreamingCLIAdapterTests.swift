@@ -1151,6 +1151,8 @@ final class ClaudeStreamingCLIAdapterTests: ProviderProcessTestCase {
                           "rc_configure must send a system prompt")
             XCTAssertTrue(configure.contains("Background-await protocol"),
                           "the system prompt must always carry the background-await self-declaration rule")
+            XCTAssertTrue(configure.contains("Progress narration"),
+                          "the system prompt must always carry the live progress narration rule")
             XCTAssertFalse(configure.contains("| distill"),
                            "no Distill pipe rule may reach the SDK (legacy hint: \(legacyHint))")
             XCTAssertFalse(configure.contains("MANDATORY default-pipe:"))

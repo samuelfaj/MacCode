@@ -143,3 +143,51 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(AppLanguage.device(preferredLanguages: ["de-DE"]), .en)
     }
 }
+
+/// First-message titles are user-visible rail identity. Composer attachment
+/// references must never become the title.
+final class AgentThreadTitleFirstMessageTests: XCTestCase {
+    func test_pathOnlyFirstMessage_fallsBackToDefault() {
+        XCTAssertEqual(
+            AgentThreadTitle.titleFromFirstMessage(
+                "/Users/x/Library/Application Support/RemoteCode/agent-attachments/a/photo-1.png"
+            ),
+            AgentThreadTitle.defaultTitle
+        )
+        XCTAssertEqual(AgentThreadTitle.titleFromFirstMessage("~/Documents/plan.md"), AgentThreadTitle.defaultTitle)
+        XCTAssertEqual(AgentThreadTitle.titleFromFirstMessage("file:///Users/x/a.png"), AgentThreadTitle.defaultTitle)
+    }
+
+    func test_leadingAttachmentPath_isSkipped() {
+        // Trailing dots are stripped by the existing title trim set.
+        XCTAssertEqual(
+            AgentThreadTitle.titleFromFirstMessage(
+                "/Users/x/Library/Application Support/RemoteCode/agent-attachments/a/photo-1.png nessa tela no mobile eu quero..."
+            ),
+            "nessa tela no mobile eu quero"
+        )
+        XCTAssertEqual(
+            AgentThreadTitle.titleFromFirstMessage("~/Documents/plan.md rewrite this"),
+            "rewrite this"
+        )
+    }
+
+    func test_normalTextUnchanged() {
+        XCTAssertEqual(AgentThreadTitle.titleFromFirstMessage("Fix the login flow"), "Fix the login flow")
+        XCTAssertEqual(AgentThreadTitle.titleFromFirstMessage("  # Fix login  "), "Fix login")
+    }
+
+    func test_pathInMiddleUnchanged() {
+        XCTAssertEqual(
+            AgentThreadTitle.titleFromFirstMessage("Check /Users/x/foo.png please"),
+            "Check /Users/x/foo.png please"
+        )
+    }
+
+    func test_attachmentLineBeforeRealText_isSkipped() {
+        XCTAssertEqual(
+            AgentThreadTitle.titleFromFirstMessage("/Users/x/a.png\nessa tela no mobile"),
+            "essa tela no mobile"
+        )
+    }
+}

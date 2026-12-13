@@ -1810,10 +1810,41 @@ public enum AgentThreadTitle {
     // title derivation (composer send + host repair paths). Share one set.
     private static let firstMessageTitleTrimSet = CharacterSet(charactersIn: " \t.-:#*")
 
+    /// Leading composer attachment references. Absolute paths may contain spaces
+    /// (`Application Support`), so each pattern consumes the whole path up to the
+    /// next prose token instead of splitting on whitespace.
+    private static let leadingFileReferencePatterns: [NSRegularExpression] = [
+        #"^file://\S+"#,
+        #"^\S[^\n]*?/agent-attachments/\S*"#,
+        #"^(?:~|/)[^\n]*?\.[A-Za-z0-9]{1,8}(?=\s|$)"#,
+        #"^(?:~|/)\S+"#
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
+    private static func strippingLeadingFileReferences(_ line: String) -> String {
+        var rest = line
+        while true {
+            let ns = rest as NSString
+            let range = NSRange(location: 0, length: ns.length)
+            guard let match = leadingFileReferencePatterns
+                .lazy
+                .compactMap({ $0.firstMatch(in: rest, range: range) })
+                .first,
+                match.range.length > 0
+            else { return rest }
+            rest = ns.substring(from: match.range.length).trimmingCharacters(in: .whitespaces)
+        }
+    }
+
     public static func titleFromFirstMessage(_ text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let stripped = trimmed.trimmingCharacters(in: firstMessageTitleTrimSet)
-        return stripped.isEmpty ? defaultTitle : stripped
+        // A dropped attachment line leaves the next line as the real title.
+        for line in trimmed.split(separator: "\n", omittingEmptySubsequences: false) {
+            let candidate = strippingLeadingFileReferences(String(line))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: firstMessageTitleTrimSet)
+            if !candidate.isEmpty { return candidate }
+        }
+        return defaultTitle
     }
 
     public static func display(_ title: String, limit: Int = displayLimit) -> String {

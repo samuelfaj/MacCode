@@ -126,6 +126,7 @@ final class DistillACPClientSessionParamsTests: XCTestCase {
         XCTAssertTrue(text.contains(original))
         XCTAssertTrue(text.contains(botContext))
         XCTAssertTrue(text.contains(BackgroundAwaitContinuation.awaitingMarker))
+        XCTAssertTrue(text.contains("Progress narration"))
         XCTAssertTrue(text.contains(BotPeerDelegation.providerDirective))
         XCTAssertFalse(text.contains("Default mode."))
         XCTAssertFalse(text.contains("Plan mode."))

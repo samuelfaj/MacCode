@@ -1017,6 +1017,7 @@ public final class GrokACPClient: @unchecked Sendable {
         // are Claude-CLI-specific).
         let alwaysOn = BotPeerDelegation.appendingTurnContext(
             to: BackgroundAwaitContinuation.systemPromptDirective
+                + "\n\n" + BackgroundAwaitContinuation.progressNarrationDirective
                 + "\n\n" + BotPeerDelegation.providerDirective,
             environment: request.environment
         )

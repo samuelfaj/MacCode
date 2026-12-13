@@ -10856,17 +10856,32 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     nonisolated static func persistFinalAssistantPayloadOffMain(
         repository: AgentMessageRepository,
         threadId: AgentThreadID,
+        runId: AgentRunID,
         text: String,
         shouldReload: Bool
     ) async -> PersistFinalAssistantOffMainResult {
         await Task.detached(priority: .userInitiated) {
+            // The coordinator owns one deterministic row per run. If it already
+            // landed, appending here would render the final answer twice.
+            if let owned = try? repository.get(
+                id: AgentRunCoordinator.terminalAssistantMessageId(runId: runId)
+            ), owned.threadId == threadId, owned.role == .assistant {
+                return PersistFinalAssistantOffMainResult.alreadyPresent
+            }
             if shouldReload {
                 // Only scan the retained window for duplicate finals.
                 let existing = (try? repository.listRecent(
                     threadId: threadId,
                     limit: AgentMessageRepository.maxMessagesPerThread
                 )) ?? []
-                if existing.contains(where: { $0.role == .assistant && $0.content == text }) {
+                // Compare after the coordinator's normalization: a sanitized row
+                // and the raw provider text are the same final answer.
+                let normalized = AgentRunCoordinator.normalizedFinalAssistantText(text)
+                if existing.contains(where: {
+                    $0.role == .assistant
+                        && ($0.content == text
+                            || AgentRunCoordinator.normalizedFinalAssistantText($0.content) == normalized)
+                }) {
                     return PersistFinalAssistantOffMainResult.alreadyPresent
                 }
             }
@@ -10876,7 +10891,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         }.value
     }
 
-    private func persistFinalAssistantIfMissing(_ text: String, threadId: AgentThreadID) async {
+    private func persistFinalAssistantIfMissing(_ text: String, threadId: AgentThreadID, runId: AgentRunID) async {
         let text = AssistantTimelineState.cappedText(text)
         // Fast path: same text already persisted this session — nothing to do.
         if lastPersistedAssistantContentByThread[threadId] == text { return }
@@ -10896,6 +10911,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         let outcome = await Self.persistFinalAssistantPayloadOffMain(
             repository: repository,
             threadId: threadId,
+            runId: runId,
             text: text,
             shouldReload: shouldReload
         )
@@ -11616,7 +11632,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 // The coordinator is normally the persistence owner, but
                 // live provider completions can arrive after stream drain on
                 // a background handler. Keep the restart contract here too.
-                await self.persistFinalAssistantIfMissing(msg, threadId: finishedTid)
+                await self.persistFinalAssistantIfMissing(msg, threadId: finishedTid, runId: runId)
                 if finishedTid == self.selectedThreadId {
                     self.loadAllMessages(finishedTid)
                     self.suppressPersistedFinalDuplicatedByTimeline()

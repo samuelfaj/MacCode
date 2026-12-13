@@ -1782,6 +1782,7 @@ public final class DistillACPClient: @unchecked Sendable {
         // are Claude-CLI-specific).
         let alwaysOn = BotPeerDelegation.appendingTurnContext(
             to: BackgroundAwaitContinuation.systemPromptDirective
+                + "\n\n" + BackgroundAwaitContinuation.progressNarrationDirective
                 + "\n\n" + (guest ? BotPeerDelegation.peerDirective : BotPeerDelegation.providerDirective),
             environment: request.environment
         )

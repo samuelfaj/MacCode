@@ -5846,6 +5846,12 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     }
 
     private func sanitizeFinalAssistantText(_ text: String) -> String {
+        Self.normalizedFinalAssistantText(text)
+    }
+
+    /// Shared final-text normalization: the coordinator persists this form, so
+    /// any second persister must normalize before comparing row content.
+    public static func normalizedFinalAssistantText(_ text: String) -> String {
         // Shared provider-agnostic choke point for final assistant text: strip
         // leaked model control tokens (e.g. Grok `<|eos|>`), unresolved CCR
         // handles, then raw tool-invocation markup (leaving the uncalled-tool
@@ -5864,7 +5870,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     /// Stable identity for a final message synthesized from a provider terminal
     /// payload. The transform is one-to-one for run UUIDs and cannot equal the
     /// same run's deterministic user-message ID.
-    private static func terminalAssistantMessageId(runId: AgentRunID) -> AgentMessageID {
+    public static func terminalAssistantMessageId(runId: AgentRunID) -> AgentMessageID {
         var bytes = runId.value.uuid
         bytes.0 ^= 0xA5
         return AgentMessageID(UUID(uuid: bytes))

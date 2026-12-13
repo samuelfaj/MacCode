@@ -89,11 +89,18 @@ public enum BackgroundAwaitContinuation {
     MCP connection timing: remote MCP servers finish connecting a few seconds into a session, so early on their tools may not be loaded yet and a reminder may say a server is "still connecting". When your task needs such a tool — or the user asks whether an MCP server or its tools are active — do NOT answer that it is unavailable or still connecting. Wait for it: call the RefreshMcpTools tool (after a brief shell `sleep` of a few seconds if its tools are not loaded yet) and retry until the server's tools appear, which normally happens within ~20 seconds, then use them. Report a server as unavailable only after its tools stay absent despite waiting and refreshing.
     """
 
+    /// Live progress rule injected for every provider. English on purpose:
+    /// providers read English and the directive itself asks for the user's language.
+    public static let progressNarrationDirective = """
+    Progress narration: while you work on a multi-step task, write a short plain-language update for the user (1–2 sentences, in the user's language) when you start each major step and when you finish it: what you did, what you found, and what comes next. Keep it friendly and concrete, no tool names, ids or JSON. Do not narrate trivial single actions.
+    """
+
     /// The always-on Claude system-prompt rules, injected on every Claude run via
     /// both live routes (CLI `buildStreamingArgs` and the SDK `claudeSystemPrompt`).
     /// Single source of truth so the two routes never drift: edit the directives
     /// above, not the call sites.
     public static let alwaysOnClaudeDirectives = systemPromptDirective
+        + "\n\n" + progressNarrationDirective
         + "\n\n" + mcpToolAvailabilityDirective
         + "\n\n" + mcpConnectWaitDirective
         + "\n\n" + BotPeerDelegation.providerDirective

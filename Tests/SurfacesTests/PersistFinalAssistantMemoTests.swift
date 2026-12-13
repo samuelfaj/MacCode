@@ -207,6 +207,66 @@ final class PersistFinalAssistantMemoTests: XCTestCase {
                       "a new final answer after the ID memo is set must still be persisted — skipping reload must not silently discard the message")
     }
 
+    /// A final the coordinator already persisted under its deterministic row id
+    /// must not be appended again by the surface path.
+    /// WHY: with a session ID memo present (`shouldReload == false`) the old path
+    /// appended unconditionally, so one run rendered two final-answer rows.
+    @MainActor
+    func test_coordinatorFinalRow_notDuplicatedBySurfacePersist() async throws {
+        let (vm, messageRepo) = try makeVM()
+        vm.createThread(title: "t4")
+        let tid = try XCTUnwrap(vm.selectedThreadId)
+
+        vm.runCoordinator(vm.coordinator, didFinish: AgentRunID(), threadId: tid,
+                          status: .completed, finalMessage: "Answer E",
+                          providerThreadId: nil)
+        let deadline = Date().addingTimeInterval(4)
+        while (try? messageRepo.list(threadId: tid))?.contains(where: {
+            $0.role == .assistant && $0.content == "Answer E"
+        }) != true && Date() < deadline {
+            await Task.yield()
+        }
+
+        let runId = AgentRunID()
+        try messageRepo.append(AgentMessage(
+            id: AgentRunCoordinator.terminalAssistantMessageId(runId: runId),
+            threadId: tid,
+            role: .assistant,
+            content: "Answer F"
+        ))
+        vm.runCoordinator(vm.coordinator, didFinish: runId, threadId: tid,
+                          status: .completed, finalMessage: "Answer F",
+                          providerThreadId: nil)
+        await Task.yield()
+        await Task.yield()
+
+        let matches = try messageRepo.list(threadId: tid)
+            .filter { $0.role == .assistant && $0.content == "Answer F" }
+        XCTAssertEqual(matches.count, 1,
+                       "the run's final answer must exist once; a coordinator row plus a surface row render twice")
+    }
+
+    /// Sanitized coordinator row and raw provider text are the same final answer.
+    /// WHY: exact equality alone let a control-token suffix survive as a second row.
+    func test_sanitizedCoordinatorRow_notDuplicatedByRawText() async throws {
+        let (vm, messageRepo) = try makeVM()
+        vm.createThread(title: "t5")
+        let tid = try XCTUnwrap(vm.selectedThreadId)
+        try messageRepo.append(AgentMessage(threadId: tid, role: .assistant, content: "Answer G"))
+
+        let outcome = await AgentAppViewModel.persistFinalAssistantPayloadOffMain(
+            repository: messageRepo,
+            threadId: tid,
+            runId: AgentRunID(),
+            text: "Answer G <|eos|>",
+            shouldReload: true
+        )
+        guard case .alreadyPresent = outcome else {
+            XCTFail("normalized row content must suppress the duplicate append")
+            return
+        }
+    }
+
     /// First-completion list+append must hop off MainActor like open-bundle.
     /// WHY: AgentAppViewModel is @MainActor; a 100-row listRecent on finish
     /// used to hitch the UI actor. The payload helper is the off-main seam.
@@ -218,6 +278,7 @@ final class PersistFinalAssistantMemoTests: XCTestCase {
         let first = await AgentAppViewModel.persistFinalAssistantPayloadOffMain(
             repository: messageRepo,
             threadId: tid,
+            runId: AgentRunID(),
             text: "Off-main answer",
             shouldReload: true
         )
@@ -228,6 +289,7 @@ final class PersistFinalAssistantMemoTests: XCTestCase {
         let second = await AgentAppViewModel.persistFinalAssistantPayloadOffMain(
             repository: messageRepo,
             threadId: tid,
+            runId: AgentRunID(),
             text: "Off-main answer",
             shouldReload: true
         )
@@ -261,7 +323,7 @@ final class PersistFinalAssistantMemoTests: XCTestCase {
             "listRecent must not remain on the MainActor persist path"
         )
         let hopRange = try XCTUnwrap(source.range(of: "func persistFinalAssistantPayloadOffMain"))
-        let hopBody = String(source[hopRange.lowerBound...].prefix(1_200))
+        let hopBody = String(source[hopRange.lowerBound...].prefix(1_800))
         XCTAssertTrue(hopBody.contains("Task.detached"))
         XCTAssertTrue(hopBody.contains("repository.listRecent"))
         XCTAssertTrue(hopBody.contains("repository.append"))

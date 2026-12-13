@@ -1252,6 +1252,7 @@ public final class CodexAppServerClient: @unchecked Sendable {
         // those carry Claude-CLI-only MCP rules).
         let alwaysOn = BotPeerDelegation.appendingTurnContext(
             to: BackgroundAwaitContinuation.systemPromptDirective
+                + "\n\n" + BackgroundAwaitContinuation.progressNarrationDirective
                 + "\n\n" + BotPeerDelegation.providerDirective,
             environment: environment
         )

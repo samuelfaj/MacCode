@@ -699,6 +699,10 @@ final class GrokACPProtocolTests: XCTestCase {
             "Grok must receive systemPromptDirective"
         )
         XCTAssertTrue(
+            prompt.contains("Progress narration"),
+            "Grok must receive the live progress narration directive"
+        )
+        XCTAssertTrue(
             prompt.contains(BotPeerDelegation.providerDirective),
             "Grok must receive the AI-authored Bot delegation contract"
         )

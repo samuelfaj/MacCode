@@ -922,6 +922,10 @@ final class CodexAppServerClientTests: ProviderProcessTestCase {
             "Codex must receive systemPromptDirective"
         )
         XCTAssertTrue(
+            instructions.contains("Progress narration"),
+            "Codex must receive the live progress narration directive"
+        )
+        XCTAssertTrue(
             instructions.contains(BotPeerDelegation.providerDirective),
             "Codex must receive the AI-authored Bot delegation contract"
         )
