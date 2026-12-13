@@ -60,19 +60,47 @@ final class DistillLiveStatusTests: XCTestCase {
         let progress = status.operation?.lastProgressAt
         try apply("first", 2, 0, start.addingTimeInterval(5))
         XCTAssertEqual(status.operation?.lastProgressAt, progress, "a heartbeat cannot move the last real progress forward")
-        XCTAssertEqual(status.operationHeadline(now: start.addingTimeInterval(5)), "Running tool · updated 7s ago")
+        XCTAssertEqual(status.operationHeadline(now: start.addingTimeInterval(5)), "Running tool · updated 7 s ago")
         try apply("second", 3, 700_000, start.addingTimeInterval(6), stalled: true)
         try apply("first", 2, 0, start.addingTimeInterval(7))
         XCTAssertEqual(status.operation?.id, "second", "an older operation cannot replace the current one")
-        XCTAssertEqual(status.operationHeadline(now: start.addingTimeInterval(7)), "Running tool · no output for 11m 41s")
+        XCTAssertEqual(status.operationHeadline(now: start.addingTimeInterval(7)), "Running tool · no output for 11 min")
         // WHY: a tool that only waits on a background task is silent by design; "no output" there reads as a hang.
         XCTAssertEqual(status.operationHeadline(now: start.addingTimeInterval(7), waitingOnBackground: true),
-                       "Waiting for background task · 11m 41s")
+                       "Waiting for background task · 11 min")
         // WHY: while subagents work the main agent is quiet on purpose; say who it waits on, not "no output".
         XCTAssertEqual(status.operationHeadline(now: start.addingTimeInterval(7), waitingOnBackground: true, activeSubagents: 1),
-                       "Waiting on 1 subagent · 11m 41s")
+                       "Waiting on 1 subagent · 11 min")
         XCTAssertEqual(status.operationHeadline(now: start.addingTimeInterval(7), activeSubagents: 3),
-                       "Waiting on 3 subagents · 11m 41s")
+                       "Waiting on 3 subagents · 11 min")
+    }
+
+    /// A stalled operation that is really waiting must stay calm: no "no output"
+    /// text and no red warning styling.
+    func test_stalledOperationWhileWaiting_readsCalm() throws {
+        var status = DistillLiveStatus()
+        let start = Date(timeIntervalSince1970: 1_000)
+        let payload: [String: Any] = [
+            "operationId": "think", "sequence": 1, "revision": 1,
+            "phase": "waiting_model", "lastProgressAgeMs": 300_000,
+            "phaseElapsedMs": 300_000, "stalled": true,
+        ]
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        status.apply(method: "_remotecode/operation",
+                     payloadJSON: String(decoding: data, as: UTF8.self),
+                     receivedAt: start)
+
+        XCTAssertEqual(status.operationHeadline(now: start.addingTimeInterval(300)),
+                       "Waiting for model · no output for 10 min")
+        XCTAssertTrue(status.showsStalledWarning())
+
+        XCTAssertEqual(status.operationHeadline(now: start.addingTimeInterval(300), activeSubagents: 1),
+                       "Waiting for model · updated 10 min ago",
+                       "a stall while waiting on a subagent must not read as a hang")
+        XCTAssertFalse(status.showsStalledWarning(activeSubagents: 1))
+        XCTAssertEqual(status.operationHeadline(now: start.addingTimeInterval(300), waitingOnBackground: true),
+                       "Waiting for model · updated 10 min ago")
+        XCTAssertFalse(status.showsStalledWarning(waitingOnBackground: true))
     }
     private let method = "x.ai/session_notification"
 

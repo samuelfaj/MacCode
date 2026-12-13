@@ -256,6 +256,7 @@ final class SettingsPaletteGapTests: XCTestCase {
             "botsAutonomyEnabled",
             "botsChannelsEnabled",
             "distillHighParallelism",
+            "showsAutomaticProgressSummary",
             "concurrentLeaseMode",
             "localRunConflictPolicy",
         ]

@@ -92,6 +92,10 @@ public struct AppSettings: Codable, Sendable, Equatable {
     /// start its own subagents. Off keeps the configured default depth.
     public var distillHighParallelism: Bool
 
+    /// A quiet live run shows a deterministic progress sentence under its latest
+    /// reply. Default on; no model call, only timeline counts.
+    public var showsAutomaticProgressSummary: Bool
+
     /// A pre-edit file lease held by another run: `warn` (default) lets the edit through and tells the agent,
     /// `block` refuses it. Stale-write refusal in Distill always applies.
     public var concurrentLeaseMode: FileLeaseMode
@@ -149,6 +153,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
                 botsDesktopRemoteEnabled: Bool = false,
                 botsChannelsEnabled: Bool = false,
                 distillHighParallelism: Bool = false,
+                showsAutomaticProgressSummary: Bool = true,
                 concurrentLeaseMode: FileLeaseMode = .warn,
                 localRunConflictPolicy: LocalRunConflictPolicy = .warn) {
         self.diffWordWrap = diffWordWrap
@@ -182,6 +187,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.botsDesktopRemoteEnabled = botsDesktopRemoteEnabled
         self.botsChannelsEnabled = botsChannelsEnabled
         self.distillHighParallelism = distillHighParallelism
+        self.showsAutomaticProgressSummary = showsAutomaticProgressSummary
         self.concurrentLeaseMode = concurrentLeaseMode
         self.localRunConflictPolicy = localRunConflictPolicy
     }
@@ -218,6 +224,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         case botsDesktopRemoteEnabled
         case botsChannelsEnabled
         case distillHighParallelism
+        case showsAutomaticProgressSummary
         case concurrentLeaseMode
         case localRunConflictPolicy
     }
@@ -258,6 +265,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         botsDesktopRemoteEnabled = try c.decodeIfPresent(Bool.self, forKey: .botsDesktopRemoteEnabled) ?? false
         botsChannelsEnabled = try c.decodeIfPresent(Bool.self, forKey: .botsChannelsEnabled) ?? false
         distillHighParallelism = try c.decodeIfPresent(Bool.self, forKey: .distillHighParallelism) ?? false
+        showsAutomaticProgressSummary = try c.decodeIfPresent(Bool.self, forKey: .showsAutomaticProgressSummary) ?? true
         // An unknown value degrades to the safe default (warn), never to a stricter mode.
         concurrentLeaseMode = (try? c.decodeIfPresent(FileLeaseMode.self, forKey: .concurrentLeaseMode)) ?? .warn
         localRunConflictPolicy = (try? c.decodeIfPresent(LocalRunConflictPolicy.self, forKey: .localRunConflictPolicy)) ?? .warn

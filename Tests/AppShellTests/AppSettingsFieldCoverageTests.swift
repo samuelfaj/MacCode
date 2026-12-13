@@ -53,6 +53,7 @@ final class AppSettingsFieldCoverageTests: XCTestCase {
             "botsAutonomyEnabled",
             "botsChannelsEnabled",
             "distillHighParallelism",
+            "showsAutomaticProgressSummary",
             "concurrentLeaseMode",
             "localRunConflictPolicy",
         ]

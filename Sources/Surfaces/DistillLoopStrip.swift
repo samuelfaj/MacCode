@@ -22,9 +22,13 @@ public enum DistillLoopPresentation {
 
     public static func compactDuration(_ seconds: Int) -> String {
         let s = max(0, seconds)
-        if s >= 3600 { return String(format: "%dh %02dm", s / 3600, (s % 3600) / 60) }
-        if s >= 60 { return String(format: "%dm %02ds", s / 60, s % 60) }
-        return "\(s)s"
+        if s >= 3600 {
+            let hours = s / 3600
+            let minutes = (s % 3600) / 60
+            return minutes == 0 ? L("%1$@ h", hours) : L("%1$@ h %2$@ min", hours, minutes)
+        }
+        if s >= 60 { return L("%1$@ min", s / 60) }
+        return L("%1$@ s", s)
     }
 
     public static func runsText(_ loop: DistillLoopState) -> String? {

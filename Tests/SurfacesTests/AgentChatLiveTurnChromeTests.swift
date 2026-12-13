@@ -195,13 +195,30 @@ final class AgentChatLiveTurnChromeTests: XCTestCase {
         )
 
         let composition = AgentChatLiveTurnChrome.compose(turn)
-        let renderedIDs = (composition.activity + composition.outside).map(\.id)
+        XCTAssertEqual(composition.activity.map(\.id), ["r1", "tool1", "r2"],
+                       "tools and reasoning stay in one ordered activity block")
+        XCTAssertEqual(composition.outside.map(\.id), ["progress1"],
+                       "live prose stays in the chat feed instead of the activity block")
+    }
 
-        XCTAssertEqual(
-            renderedIDs,
-            turn.items.map(\.id),
-            "live activity must render in append order instead of hoisting every Thought"
+    /// While a turn runs, every assistant message it already wrote is a real
+    /// chat row in provider order; only tools and reasoning fold into activity.
+    func test_liveCompositionKeepsEveryAssistantMessageOutsideInOrder() {
+        let turn = AssistantTurnSnapshot(
+            turnId: "t-live-prose",
+            items: [
+                AssistantItem(id: "p1", turnId: "t-live-prose", type: .assistantMessage, state: .completed, body: "Starting.", startedAtMs: 1),
+                AssistantItem(id: "t1", turnId: "t-live-prose", type: .commandExecution, state: .completed, startedAtMs: 2),
+                AssistantItem(id: "p2", turnId: "t-live-prose", type: .assistantMessage, state: .streaming, body: "Checking auth now.", startedAtMs: 3),
+                AssistantItem(id: "blank", turnId: "t-live-prose", type: .assistantMessage, state: .streaming, body: "  ", startedAtMs: 4),
+                AssistantItem(id: "r1", turnId: "t-live-prose", type: .reasoning, state: .streaming, body: "hm", startedAtMs: 5),
+            ],
+            finished: false
         )
+        let composition = AgentChatLiveTurnChrome.compose(turn)
+        XCTAssertEqual(composition.outside.map(\.id), ["p1", "p2"])
+        XCTAssertEqual(composition.activity.map(\.id), ["t1", "blank", "r1"])
+        XCTAssertFalse(AgentChatLiveTurnChrome.shouldRenderFinalMessage(turn))
     }
 
     func test_finalStaysOutsideWork_becauseTheAnswerIsTheChat() {

@@ -192,7 +192,16 @@ public enum AgentChatLiveTurnChrome {
     }
 
     public static func splitTurn(_ turn: AssistantTurnSnapshot) -> (activity: [AssistantItem], outside: [AssistantItem]) {
-        guard turn.finished else { return (turn.items, []) }
+        guard turn.finished else {
+            // Progressive replies stay in the chat feed while tools and reasoning
+            // collect in the activity block; prose keeps provider order.
+            let outside = turn.items.filter {
+                $0.type == .assistantMessage
+                    && !$0.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            let outsideIds = Set(outside.map(\.id))
+            return (turn.items.filter { !outsideIds.contains($0.id) }, outside)
+        }
 
         let final = turn.finalAssistantMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !final.isEmpty {
@@ -997,8 +1006,15 @@ public struct AgentChatLiveTurnView: View, Equatable {
     public var showsWorkHeader: Bool
     /// Simple verbosity hides work rows but keeps available live status.
     public var hidesWork: Bool
+    /// Subagents still working; a quiet main agent may be waiting on them.
+    public var activeSubagents: Int
     public var renderFinal: ((String) -> AnyView)?
     public var afterWork: AnyView?
+
+    /// Shared with Settings, so the toggle reaches open and new windows.
+    public static let autoSummaryDefaultsKey = "agent.liveProgress.autoSummary.v1"
+
+    @AppStorage(AgentChatLiveTurnView.autoSummaryDefaultsKey) private var showsAutomaticProgressSummary = true
 
     @State private var expandedReasoning: Set<String> = []
     @State private var expandedTools: Set<String> = []
@@ -1012,6 +1028,7 @@ public struct AgentChatLiveTurnView: View, Equatable {
         hideAssistantOutput: Bool = false,
         showsWorkHeader: Bool = true,
         hidesWork: Bool = false,
+        activeSubagents: Int = 0,
         renderFinal: ((String) -> AnyView)? = nil,
         afterWork: AnyView? = nil
     ) {
@@ -1020,6 +1037,7 @@ public struct AgentChatLiveTurnView: View, Equatable {
         self.hideAssistantOutput = hideAssistantOutput
         self.showsWorkHeader = showsWorkHeader
         self.hidesWork = hidesWork
+        self.activeSubagents = activeSubagents
         self.renderFinal = renderFinal
         self.afterWork = afterWork
     }
@@ -1030,6 +1048,7 @@ public struct AgentChatLiveTurnView: View, Equatable {
             && lhs.hideAssistantOutput == rhs.hideAssistantOutput
             && lhs.showsWorkHeader == rhs.showsWorkHeader
             && lhs.hidesWork == rhs.hidesWork
+            && lhs.activeSubagents == rhs.activeSubagents
             && lhs.turn.finished == rhs.turn.finished
             && lhs.turn.items.count == rhs.turn.items.count
             && lhs.turn.finalAssistantMessage == rhs.turn.finalAssistantMessage
@@ -1121,6 +1140,21 @@ public struct AgentChatLiveTurnView: View, Equatable {
                         renderFinal(final)
                     } else {
                         AgentChatAssistantReply(text: final, showsImages: turn.finished)
+                    }
+                }
+            }
+            if live, showsAutomaticProgressSummary {
+                TimelineView(.periodic(from: .now, by: 5)) { tick in
+                    if let summary = AgentProgressSummary.make(
+                        items: turn.items,
+                        now: tick.date,
+                        activeSubagents: activeSubagents
+                    ) {
+                        Text(summary)
+                            .font(DS.Font.caption)
+                            .foregroundColor(DS.Palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("agent.liveProgress.autoSummary.\(turn.turnId)")
                     }
                 }
             }
@@ -1339,7 +1373,7 @@ public struct AgentChatWorkingStatusStrip: View {
                     Button(isStopping ? L("Stopping… (click to force)") : L("Stop"), action: onStop)
                         .buttonStyle(.plain)
                         .font(DS.Font.body.weight(.medium))
-                        .foregroundColor(DS.Palette.danger)
+                        .foregroundColor(stopTint)
                         .help(stopHelp(showingHold: showingHold))
                         .accessibilityIdentifier("agent.working.stop")
                 }
@@ -1416,6 +1450,14 @@ public struct AgentChatWorkingStatusStrip: View {
 
     private var waitingOnBackground: Bool {
         !runningTools.isEmpty && runningTools.allSatisfy(AgentTimelineItemPresentation.isTaskWaitTool(for:))
+    }
+
+    /// A calm wait keeps Stop quiet; red only warns about a real stall.
+    private var stopTint: Color {
+        distill?.showsStalledWarning(
+            waitingOnBackground: waitingOnBackground,
+            activeSubagents: activeSubagents.count
+        ) == true ? DS.Palette.danger : DS.Palette.textSecondary
     }
 
     private func statusLine(seconds: Int, seed: UInt64, now: Date) -> Text {

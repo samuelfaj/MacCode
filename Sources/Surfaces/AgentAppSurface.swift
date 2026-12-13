@@ -18203,6 +18203,7 @@ public struct AgentAppView: View {
                 : false,
             showsWorkHeader: AgentChatLiveTurnChrome.showsWorkHeader(for: segment),
             hidesWork: vm.hidesToolActivity,
+            activeSubagents: vm.subagentActivity.activeCount,
             renderFinal: segment.isLast
                 ? { final in
                     AnyView(agentTurnFinal(final, turn: turn))
@@ -18273,6 +18274,7 @@ public struct AgentAppView: View {
             live: !turn.finished,
             hideAssistantOutput: hideAssistantOutput,
             hidesWork: vm.hidesToolActivity,
+            activeSubagents: vm.subagentActivity.activeCount,
             renderFinal: { final in
                 AnyView(agentTurnFinal(final, turn: turn))
             },

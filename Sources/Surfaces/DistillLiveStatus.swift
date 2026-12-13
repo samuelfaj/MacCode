@@ -117,6 +117,7 @@ public struct DistillLiveStatus: Equatable, Sendable {
     /// `activeSubagents`: subagents still working; the main agent's silent tool is waiting on them.
     public func operationHeadline(now: Date, waitingOnBackground: Bool = false, activeSubagents: Int = 0) -> String? {
         guard guestRecoveryText == nil, let operation else { return nil }
+        let waiting = waitingOnBackground || activeSubagents > 0
         let waited = DistillLoopPresentation.compactDuration(max(0, Int(now.timeIntervalSince(operation.phaseStartedAt))))
         if activeSubagents > 0, operation.label == "Running tool" {
             return L("Waiting on %1$@ %2$@ · %3$@", activeSubagents, activeSubagents == 1 ? "subagent" : "subagents", waited)
@@ -125,8 +126,17 @@ public struct DistillLiveStatus: Equatable, Sendable {
             return L("Waiting for background task · %1$@", waited)
         }
         let quiet = DistillLoopPresentation.compactDuration(max(0, Int(now.timeIntervalSince(operation.lastProgressAt))))
-        if operation.stalled { return L("%1$@ · no output for %2$@", operation.label, quiet) }
+        // Silence while waiting on background work or subagents is expected,
+        // so it must not read as a stall.
+        if operation.stalled, !waiting { return L("%1$@ · no output for %2$@", operation.label, quiet) }
         return L("%1$@ · updated %2$@ ago", operation.label, quiet)
+    }
+
+    /// True only for a stalled operation that is not silently waiting on
+    /// background work or subagents; a expected wait must stay calm.
+    public func showsStalledWarning(waitingOnBackground: Bool = false, activeSubagents: Int = 0) -> Bool {
+        guard let operation, operation.stalled else { return false }
+        return !(waitingOnBackground || activeSubagents > 0)
     }
 
     public static let maxSubagents = 50

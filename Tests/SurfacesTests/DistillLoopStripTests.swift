@@ -23,11 +23,20 @@ final class DistillLoopStripTests: XCTestCase {
     }
 
     func testCountdownFormatsMinutesSecondsAndDueNow() {
-        XCTAssertEqual(DistillLoopPresentation.countdownText(nextFireAt: now.addingTimeInterval(125), now: now), "next in 2m 05s")
-        XCTAssertEqual(DistillLoopPresentation.countdownText(nextFireAt: now.addingTimeInterval(9), now: now), "next in 9s")
+        XCTAssertEqual(DistillLoopPresentation.countdownText(nextFireAt: now.addingTimeInterval(125), now: now), "next in 2 min")
+        XCTAssertEqual(DistillLoopPresentation.countdownText(nextFireAt: now.addingTimeInterval(9), now: now), "next in 9 s")
         XCTAssertEqual(DistillLoopPresentation.countdownText(nextFireAt: now, now: now), "due now")
         XCTAssertEqual(DistillLoopPresentation.countdownText(nextFireAt: now.addingTimeInterval(-30), now: now), "due now")
         XCTAssertNil(DistillLoopPresentation.countdownText(nextFireAt: nil, now: now))
+    }
+
+    /// Durations read as human units, not clock digits.
+    func testCompactDurationUsesSpacedUnits() {
+        XCTAssertEqual(DistillLoopPresentation.compactDuration(45), "45 s")
+        XCTAssertEqual(DistillLoopPresentation.compactDuration(6 * 60), "6 min")
+        XCTAssertEqual(DistillLoopPresentation.compactDuration(70 * 60), "1 h 10 min")
+        XCTAssertEqual(DistillLoopPresentation.compactDuration(2 * 3600), "2 h")
+        XCTAssertEqual(DistillLoopPresentation.compactDuration(-5), "0 s")
     }
 
     func testTitleRunsAndRunningText() {

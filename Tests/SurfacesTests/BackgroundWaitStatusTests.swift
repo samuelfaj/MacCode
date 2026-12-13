@@ -60,17 +60,17 @@ final class BackgroundWaitStatusTests: XCTestCase {
         let now = start.addingTimeInterval(5_040)
         let fresh = BackgroundTaskOutputSnapshot(lastWriteAt: now.addingTimeInterval(-12), lastLine: "VISTA 3", path: "/l")
         let fine = BackgroundWaitPresentation.status(task, output: fresh, outputReadable: true, now: now)
-        XCTAssertEqual(fine.text, "Running 1h 24m · last output 12s ago")
+        XCTAssertEqual(fine.text, "Running 1 h 24 min · last output 12 s ago")
         XCTAssertFalse(fine.quiet)
 
         let stale = BackgroundTaskOutputSnapshot(lastWriteAt: now.addingTimeInterval(-1_800), lastLine: nil, path: "/l")
         let quiet = BackgroundWaitPresentation.status(task, output: stale, outputReadable: true, now: now)
-        XCTAssertEqual(quiet.text, "Running 1h 24m · no new output for 30m 00s")
+        XCTAssertEqual(quiet.text, "Running 1 h 24 min · no new output for 30 min")
         XCTAssertTrue(quiet.quiet)
 
         XCTAssertTrue(BackgroundWaitPresentation.status(task, output: nil, outputReadable: true, now: now).quiet)
         XCTAssertEqual(BackgroundWaitPresentation.status(task, output: nil, outputReadable: false, now: now).text,
-                       "Running 1h 24m", "a task on another host claims nothing about its output")
+                       "Running 1 h 24 min", "a task on another host claims nothing about its output")
         let failed = DistillLiveStatus.BackgroundTask(id: "t", status: "failed", exitCode: 2, startedAt: start)
         XCTAssertEqual(BackgroundWaitPresentation.status(failed, output: nil, outputReadable: true, now: now).text,
                        "Failed · exit 2")

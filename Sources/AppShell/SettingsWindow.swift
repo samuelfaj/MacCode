@@ -53,6 +53,7 @@ public struct AppSettingsKeys {
         "botsAutonomyEnabled",
         "botsChannelsEnabled",
         "distillHighParallelism",
+        "showsAutomaticProgressSummary",
         "concurrentLeaseMode",
         "localRunConflictPolicy",
     ]
@@ -706,6 +707,10 @@ public final class SettingsViewModel: ObservableObject {
             serverStartupFailures = delegate.serverStartupFailures
         }
         appSettings = settingsStore.reload()
+        UserDefaults.standard.set(
+            appSettings.showsAutomaticProgressSummary,
+            forKey: AgentChatLiveTurnView.autoSummaryDefaultsKey
+        )
         codexPath = cliPath(key: "cli.codex.path", fallback: "codex")
         claudePath = cliPath(key: "cli.claude.path", fallback: "claude")
         grokPath = cliPath(key: "cli.grok.path", fallback: "grok")
@@ -955,6 +960,13 @@ public final class SettingsViewModel: ObservableObject {
     public func setDistillHighParallelism(_ on: Bool) {
         appSettings.distillHighParallelism = on
         settingsStore.update { $0.distillHighParallelism = on }
+    }
+
+    public func setShowsAutomaticProgressSummary(_ on: Bool) {
+        appSettings.showsAutomaticProgressSummary = on
+        settingsStore.update { $0.showsAutomaticProgressSummary = on }
+        // Open chat views read the same key through @AppStorage.
+        UserDefaults.standard.set(on, forKey: AgentChatLiveTurnView.autoSummaryDefaultsKey)
     }
 
     public func setConcurrentLeaseMode(_ mode: FileLeaseMode) {
@@ -2703,6 +2715,20 @@ extension SettingsView {
                 .accessibilityIdentifier("settings.general.language.subtitle")
             Button(L("Relaunch MacCode")) { vm.relaunch() }
                 .accessibilityIdentifier("settings.general.language.relaunch")
+            Divider()
+            settingRow(L("Show automatic progress summary")) {
+                Toggle("", isOn: Binding(
+                    get: { vm.appSettings.showsAutomaticProgressSummary },
+                    set: { vm.setShowsAutomaticProgressSummary($0) }
+                ))
+                .labelsHidden()
+                .accessibilityIdentifier("settings.general.autoProgressSummary.toggle")
+            }
+            Text(L("Shows a short status line under the latest reply when the agent is quiet for two minutes."))
+                .font(DS.Font.caption)
+                .foregroundColor(DS.Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("settings.general.autoProgressSummary.subtitle")
         }
     }
 
