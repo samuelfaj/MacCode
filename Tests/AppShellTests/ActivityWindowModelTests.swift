@@ -1207,6 +1207,34 @@ final class ActivityWindowModelTests: XCTestCase {
         ])])
     }
 
+    func testSwitchingToResourcesCancelsInFlightListRefresh() async {
+        // WHY: Resources shows only its own rows. A Running refresh left in flight by the tab switch must not keep
+        // the header busy spinner on, nor surface its failure as an "Update failed" banner on that tab.
+        let defaults = UserDefaults(suiteName: "activity-test-\(UUID())")!
+        let gate = SuspendedCall()
+        var calls = 0
+        let model = ActivityViewModel(service: ActivityClient(
+            list: { _ in
+                calls += 1
+                if calls == 1 { return self.page([self.item("run-1", state: "running")], counts: ActivityWireCounts(running: 1)) }
+                await gate.suspend()
+                throw NSError(domain: "offline", code: 2)
+            },
+            setViewed: { _ in self.updated([]) }, acknowledge: { _ in .object([:]) },
+            resources: { self.resourcesPayload() }
+        ), defaults: defaults)
+        model.tab = .running
+        await waitUntil("initial running result") { calls == 1 && !model.loading }
+        model.refreshAfterFrame()
+        await waitUntil("running refresh in flight") { gate.isSuspended }
+        model.tab = .resources
+        XCTAssertFalse(model.loading, "Resources must not show the busy spinner of a Running refresh")
+        gate.resume()
+        await waitUntil("stale running refresh settled") { gate.isFinished }
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(model.error, "a Running refresh failure must not surface on Resources")
+    }
+
     func testResourcesGroupProcessesAndUnknownOwnerHasNoStop() async {
         let defaults = UserDefaults(suiteName: "activity-test-\(UUID())")!
         let model = ActivityViewModel(service: ActivityClient(
@@ -1329,6 +1357,20 @@ final class ActivityWindowModelTests: XCTestCase {
         model.releaseResource(kept)
         await waitUntil("release") { released.values == ["keep-1"] }
     }
+}
+
+private final class SuspendedCall: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var suspended = false
+    private var finished = false
+    var isSuspended: Bool { lock.withLock { suspended } }
+    var isFinished: Bool { lock.withLock { finished } }
+    func suspend() async {
+        await withCheckedContinuation { continuation in lock.withLock { self.continuation = continuation; suspended = true } }
+        lock.withLock { finished = true }
+    }
+    func resume() { lock.withLock { continuation?.resume(); continuation = nil } }
 }
 
 private final class LockedStrings: @unchecked Sendable {

@@ -614,9 +614,9 @@ final class ActivityViewModel: ObservableObject {
     }
 
     func refreshAfterFrame() {
-        if tab == .resources { refreshResources(); return }
         task?.cancel()
         generation &+= 1
+        if tab == .resources { loading = false; refreshResources(); return }
         let request = generation
         task = Task { @MainActor [weak self] in
             await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
