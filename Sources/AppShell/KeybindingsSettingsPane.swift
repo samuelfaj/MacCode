@@ -234,8 +234,9 @@ struct ShortcutRecorder: View {
 // MARK: - Live-reload file watcher
 
 /// Watches ~/.remotecode/keybindings.json for changes and fires `onChange` on
-/// the main actor. Guards against the file not existing (opens lazily; if absent
-/// no source is created). Torn down on `stop()`.
+/// the main actor. If the file is absent, watches its parent directory until it
+/// appears. Atomic saves replace the inode, so the watch is re-armed on delete/rename.
+/// Torn down on `stop()`.
 @MainActor
 final class KeybindingsFileWatcher {
     private var source: DispatchSourceFileSystemObject?
@@ -243,17 +244,41 @@ final class KeybindingsFileWatcher {
 
     func start(path: String, onChange: @escaping @MainActor () -> Void) {
         stop()
-        guard FileManager.default.fileExists(atPath: path) else { return }
-        let descriptor = open(path, O_EVTONLY)
+        guard FileManager.default.fileExists(atPath: path) else {
+            // ponytail: a missing parent directory is not watched; reopening Settings retries.
+            let appeared: @MainActor () -> Void = { [weak self] in
+                guard FileManager.default.fileExists(atPath: path) else { return }
+                self?.start(path: path, onChange: onChange)
+                onChange()
+            }
+            watch(URL(fileURLWithPath: path).deletingLastPathComponent().path, mask: .write) { _ in appeared() }
+            // The file may have been created before the directory watch registered.
+            appeared()
+            return
+        }
+        watch(path, mask: [.write, .delete, .rename, .extend]) { [weak self] events in
+            if !events.isDisjoint(with: [.delete, .rename]) {
+                self?.start(path: path, onChange: onChange)
+            }
+            onChange()
+        }
+    }
+
+    private func watch(
+        _ target: String,
+        mask: DispatchSource.FileSystemEvent,
+        handler: @escaping @MainActor (DispatchSource.FileSystemEvent) -> Void
+    ) {
+        let descriptor = open(target, O_EVTONLY)
         guard descriptor >= 0 else { return }
         fd = descriptor
         let src = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: descriptor,
-            eventMask: [.write, .delete, .rename, .extend],
+            eventMask: mask,
             queue: .main
         )
-        src.setEventHandler {
-            MainActor.assumeIsolated { onChange() }
+        src.setEventHandler { [weak src] in
+            MainActor.assumeIsolated { handler(src?.data ?? []) }
         }
         // Close the descriptor this source owns; `self.fd` may already belong to a newer watcher.
         src.setCancelHandler { [weak self] in
