@@ -6950,57 +6950,60 @@ public final class AgentRunRepository: @unchecked Sendable {
         maxPayloadBytes: Int64? = nil,
         strictDecoding: Bool = false
     ) throws -> [AssistantEvent] {
-        let sql: String
-        if maxPayloadBytes != nil {
-            sql = """
-            WITH ranked AS (
-                SELECT payload_json, started_at, seq, ordering_id, id,
-                       ROW_NUMBER() OVER (
-                           ORDER BY started_at DESC, seq DESC, ordering_id DESC
-                       ) AS row_number,
-                       SUM(LENGTH(CAST(payload_json AS BLOB))) OVER (
-                           ORDER BY started_at DESC, seq DESC, ordering_id DESC
-                           ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-                       ) AS running_bytes
-                FROM agent_replay_stream_events
-                WHERE thread_id = ?
-            )
-            SELECT payload_json, id
-            FROM (
-                SELECT payload_json, started_at, seq, ordering_id, id
-                FROM ranked
-                WHERE row_number <= ? AND (row_number = 1 OR running_bytes <= ?)
-            )
-            ORDER BY started_at ASC, seq ASC, ordering_id ASC;
-            """
-        } else {
-            sql = """
-            SELECT payload_json, id
-            FROM (
-                SELECT payload_json, started_at, seq, ordering_id, id
-                FROM agent_replay_stream_events
-                WHERE thread_id = ?
-                ORDER BY started_at DESC, seq DESC, ordering_id DESC
-                LIMIT ?
-            )
-            ORDER BY started_at ASC, seq ASC, ordering_id ASC;
-            """
-        }
+        // Window sorts keys only: sorting payload_json spilled ~9 MB of temp files
+        // per read on large threads. Payloads are fetched by id after the window;
+        // host attestations use id = -rowid, mirroring agent_replay_stream_events.
+        let sql = """
+        WITH ranked AS (
+            SELECT id, started_at, seq, ordering_id,
+                   ROW_NUMBER() OVER w AS row_number,
+                   SUM(LENGTH(CAST(payload_json AS BLOB))) OVER (
+                       w ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                   ) AS running_bytes
+            FROM agent_replay_stream_events
+            WHERE thread_id = ?
+            WINDOW w AS (ORDER BY started_at DESC, seq DESC, ordering_id DESC)
+        ), kept AS (
+            SELECT id, started_at, seq, ordering_id FROM ranked
+            WHERE row_number <= ? AND (row_number = 1 OR running_bytes <= ?)
+        )
+        SELECT CASE WHEN k.id > 0
+                    THEN (SELECT payload_json FROM agent_stream_events WHERE id = k.id)
+                    ELSE (SELECT payload_json FROM agent_item_host_attestations WHERE rowid = -k.id)
+               END, k.id, k.started_at, k.seq, k.ordering_id
+        FROM kept k;
+        """
         let st = try db.prepare(sql)
         try st.bind(1, threadId.value.uuidString)
         try st.bind(2, Int64(limit))
-        if let maxPayloadBytes { try st.bind(3, max(1, maxPayloadBytes)) }
-        var payloads: [(eventId: Int64, data: Data)] = []
+        try st.bind(3, maxPayloadBytes.map { max(1, $0) } ?? Int64.max)
+        var keyed: [(id: Int64, startedAt: String, seq: Int64, ordering: Int64, json: String?)] = []
         while try st.step() {
-            let eventId = st.columnInt64(1)
-            guard let json = st.columnText(0),
+            keyed.append((
+                st.columnInt64(1),
+                st.columnText(2) ?? "",
+                st.columnInt64(3),
+                st.columnInt64(4),
+                st.columnText(0)
+            ))
+        }
+        keyed.sort { lhs, rhs in
+            if lhs.startedAt != rhs.startedAt {
+                return lhs.startedAt.utf8.lexicographicallyPrecedes(rhs.startedAt.utf8)
+            }
+            if lhs.seq != rhs.seq { return lhs.seq < rhs.seq }
+            return lhs.ordering < rhs.ordering
+        }
+        var payloads: [(eventId: Int64, data: Data)] = []
+        for row in keyed {
+            guard let json = row.json,
                   let data = json.data(using: .utf8) else {
                 if strictDecoding {
-                    throw PersistenceDataError.corruptStreamEvent("row \(eventId) has no UTF-8 payload")
+                    throw PersistenceDataError.corruptStreamEvent("row \(row.id) has no UTF-8 payload")
                 }
                 continue
             }
-            payloads.append((eventId, data))
+            payloads.append((row.id, data))
         }
         // When a byte budget is set, re-admit using original sizes so rehydrate
         // cannot expand past the hot-replay ceiling.
