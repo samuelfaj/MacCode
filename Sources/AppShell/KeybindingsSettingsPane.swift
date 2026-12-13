@@ -246,11 +246,14 @@ final class KeybindingsFileWatcher {
         stop()
         guard FileManager.default.fileExists(atPath: path) else {
             // ponytail: a missing parent directory is not watched; reopening Settings retries.
-            watch(URL(fileURLWithPath: path).deletingLastPathComponent().path, mask: .write) { [weak self] _ in
+            let appeared: @MainActor () -> Void = { [weak self] in
                 guard FileManager.default.fileExists(atPath: path) else { return }
                 self?.start(path: path, onChange: onChange)
                 onChange()
             }
+            watch(URL(fileURLWithPath: path).deletingLastPathComponent().path, mask: .write) { _ in appeared() }
+            // The file may have been created before the directory watch registered.
+            appeared()
             return
         }
         watch(path, mask: [.write, .delete, .rename, .extend]) { [weak self] events in
