@@ -13514,9 +13514,18 @@ public final class BotsViewModel: ObservableObject {
             } catch { errorMessage = String(describing: error) }
             return
         }
+        // The queued line is sent through the composer, so the user's saved
+        // draft is put back after the send, on success and on failure alike.
+        let draftText = composerText
+        let draftCursor = composerCursorOffset
+        let draftAttachments = attachments
         composerText = next.text
         attachments = next.attachments
-        guard send() else { return }
+        let sent = send()
+        composerText = draftText
+        composerCursorOffset = draftCursor
+        attachments = draftAttachments
+        guard sent else { return }
         queuedFollowUpsByBot[bot.id]?.removeAll { $0.id == next.id }
         if queuedFollowUpsByBot[bot.id]?.isEmpty == true {
             queuedFollowUpsByBot[bot.id] = nil

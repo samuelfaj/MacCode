@@ -14940,6 +14940,101 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertEqual(vm.selectedBotID, piper.id)
     }
 
+    /// Piper has one queued follow-up and a saved draft, and Piper's run has
+    /// ended while the user is on Quinn's Desk.
+    private func makeQueuedFollowUpBehindSavedDraft() throws -> (context: AppContext, vm: BotsViewModel, piper: BotDefinition, png: String) {
+        let context = try makeContext()
+        let vm = BotsViewModel(context: context)
+        let piper = try vm.create(name: "Piper", title: "Scout", provider: .claude)
+        let quinn = try vm.create(name: "Quinn", title: "Reviewer", provider: .claude)
+        let thread = AgentThread(title: "From Piper", provider: .claude, model: "opus")
+        try context.threadRepo.upsert(thread)
+        let piperRun = AgentRun(
+            threadId: thread.id,
+            provider: .claude,
+            model: "opus",
+            status: .running,
+            startedAt: Date()
+        )
+        try context.runRepo.upsert(piperRun)
+        let piperConversation = BotConversation(
+            botID: piper.id,
+            title: "From Piper",
+            linkedAgentThreadID: thread.id
+        )
+        try context.botStore.upsertConversation(piperConversation)
+        vm.openDesk(piper)
+        XCTAssertTrue(vm.deskRunIsLive)
+        vm.composerText = "queued words"
+        XCTAssertTrue(vm.send())
+        XCTAssertEqual(vm.queuedFollowUps.map(\.text), ["queued words"])
+
+        let png = (directory as NSString).appendingPathComponent("draft.png")
+        FileManager.default.createFile(atPath: png, contents: Data([0x89, 0x50, 0x4E, 0x47]))
+        vm.composerText = "saved draft"
+        vm.attachments = [AgentAttachment(path: png, displayName: "draft.png", kind: .image, mimeType: "image/png")]
+        vm.openDesk(quinn)
+        var finished = piperRun
+        finished.status = .completed
+        finished.finishedAt = Date()
+        try context.runRepo.upsert(finished)
+        vm.applyFollowThroughForTests(bot: piper, conversation: piperConversation, status: .completed)
+        XCTAssertEqual(vm.queuedFollowUps.map(\.text), [], "fixture: the queue is per Desk, Quinn sees none")
+        return (context, vm, piper, png)
+    }
+
+    /// Reopens Piper's Desk in a fresh model, as after a relaunch. Only the
+    /// stored draft can explain what it shows, so this proves persistence.
+    private func reopenPiperDesk(context: AppContext, piper: BotDefinition, dockerGuestReady: Bool) -> BotsViewModel {
+        NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
+        let reopened = BotsViewModel(context: context)
+        reopened.desktopKindOverrideForTesting = .dockerDesktop
+        reopened.dockerGuestReadyOverrideForTesting = dockerGuestReady
+        reopened.openDesk(piper)
+        return reopened
+    }
+
+    func test_drainingQueuedFollowUpKeepsSavedDraft_becauseUnsentWordsMustNotBeDiscarded() throws {
+        // WHY: draining sends the queued line from the composer. Returning to
+        // Piper used to overwrite the saved draft (text and attachments) and
+        // then consume it, so the user's unsent words vanished. The queued
+        // line must go exactly once and the draft must stay.
+        let (context, vm, piper, png) = try makeQueuedFollowUpBehindSavedDraft()
+
+        vm.openDesk(piper)
+        XCTAssertEqual(
+            vm.deskMessages.filter { $0.text == "queued words" }.count,
+            1,
+            "the queued line is sent exactly once"
+        )
+        XCTAssertTrue(vm.queuedFollowUps.isEmpty)
+        XCTAssertEqual(vm.composerText, "saved draft", "draining must not overwrite or consume the saved draft")
+        XCTAssertEqual(vm.attachments.map(\.path), [png], "draining must not replace the saved draft's attachments")
+
+        let reopened = reopenPiperDesk(context: context, piper: piper, dockerGuestReady: true)
+        XCTAssertEqual(reopened.composerText, "saved draft", "the restored draft must be the stored draft, not only in memory")
+        XCTAssertEqual(reopened.attachments.map(\.path), [png], "the stored draft must keep its attachments")
+    }
+
+    func test_failedQueuedDrainKeepsSavedDraftAndQueue_becauseARefusedSendMustNotCostTheWords() throws {
+        // WHY: when the drain's send is refused (guest desktop not ready), the
+        // queued line must stay queued for the next attempt and the user's
+        // draft must still be in the composer, not replaced by the queued line.
+        let (context, vm, piper, png) = try makeQueuedFollowUpBehindSavedDraft()
+
+        vm.desktopKindOverrideForTesting = .dockerDesktop
+        vm.dockerGuestReadyOverrideForTesting = false
+        vm.openDesk(piper)
+        XCTAssertEqual(vm.queuedFollowUps.map(\.text), ["queued words"], "a refused send keeps the item queued")
+        XCTAssertFalse(vm.deskMessages.contains { $0.text == "queued words" }, "a refused send is not a sent bubble")
+        XCTAssertEqual(vm.composerText, "saved draft", "a refused send must not leave the queued line over the draft")
+        XCTAssertEqual(vm.attachments.map(\.path), [png], "a refused send must not replace the saved draft's attachments")
+
+        let reopened = reopenPiperDesk(context: context, piper: piper, dockerGuestReady: false)
+        XCTAssertEqual(reopened.composerText, "saved draft", "the stored draft must survive a refused drain")
+        XCTAssertEqual(reopened.attachments.map(\.path), [png], "the stored draft must keep its attachments after a refused drain")
+    }
+
     func test_queuedFollowUpCanBeRemoved_becauseAHiddenQueueIsNotASend() throws {
         let context = try makeContext()
         let vm = BotsViewModel(context: context)
