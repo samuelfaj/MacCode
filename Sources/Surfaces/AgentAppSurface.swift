@@ -12584,6 +12584,8 @@ public struct AgentTimelineItemPresentation: Equatable, Sendable {
         // summary, expanded command) and each call re-parsed the input JSON.
         // `toolInputObject` already memoizes the parse per body string.
         if let obj = toolInputObject(for: item) {
+            // A human description reads better than the raw shell pipeline.
+            if let description = cappedToolInputDescription(obj) { return description }
             // Most-informative field per tool family, in priority order.
             for key in ["command", "cmd", "script", "query", "pattern", "skill", "file_path", "path", "url", "prompt", "name"] {
                 if let value = (obj[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
@@ -12672,7 +12674,24 @@ public struct AgentTimelineItemPresentation: Equatable, Sendable {
     /// Collapsed L2 summary: meaningful last command, no distill pipe, short paths.
     /// Full command remains available via `toolCommandPreview` when expanded.
     /// When stages are elided, appends `· +N more` so density never silently drops intent.
+    /// The shell tool's human `description` argument, when it sent one.
+    private static func cappedToolInputDescription(_ obj: [String: Any]) -> String? {
+        guard let value = (obj["description"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !value.isEmpty else { return nil }
+        return AgentAppView.cappedVisibleText(
+            value,
+            limit: AgentAppView.commandPreviewCharacterLimit,
+            truncatedLabel: L("hidden from preview")
+        )
+    }
+
     static func toolCommandSummary(for item: AssistantItem) -> String? {
+        // Keep the shell command's own human description; the raw command stays
+        // in the expanded row via `rawShellCommand`.
+        if let obj = toolInputObject(for: item), let description = cappedToolInputDescription(obj) {
+            return description
+        }
         guard let full = toolCommandPreview(for: item) else { return nil }
         // Structured human previews are already short — keep them.
         if full.contains(" · ") || full.hasPrefix("timeout ") || full.hasSuffix(" task") || full.hasSuffix(" tasks") {
@@ -16828,6 +16847,12 @@ public struct AgentAppView: View {
                                     runningTools: AgentChatLiveTurnChrome.runningTools(in: vm.timeline.turns, since: vm.runStartedAt),
                                     activeSubagents: vm.subagentActivity.active,
                                     subagentActivity: vm.provider == .distill ? vm.distillLive?.activityByChildRun ?? [:] : [:],
+                                    activePlan: Self.shouldRenderActivePlan(
+                                        plan: vm.activePlan,
+                                        status: vm.status,
+                                        runStartedAt: vm.runStartedAt,
+                                        newestUserMessageAt: vm.messages.last(where: { $0.role == .user })?.createdAt
+                                    ) ? vm.activePlan : nil,
                                     onStop: { vm.stop() }
                                 )
                                 .id("agent.workingStatus")

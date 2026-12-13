@@ -47,7 +47,7 @@ final class AgentProgressSummaryTests: XCTestCase {
         ]
         XCTAssertEqual(
             AgentProgressSummary.make(items: items, now: now, activeSubagents: 1),
-            "Automatic summary: in the last 5 min, ran 2 commands, read 2 files, is waiting on 1 subagent."
+            "Automatic summary: in the last 5 min, ran 2 commands, edited 1 file, read 1 file, is waiting on 1 subagent."
         )
     }
 
@@ -60,7 +60,7 @@ final class AgentProgressSummaryTests: XCTestCase {
         ]
         XCTAssertEqual(
             AgentProgressSummary.make(items: items, now: now, activeSubagents: 0),
-            "Automatic summary: in the last 5 min, ran 1 command, read 1 file."
+            "Automatic summary: in the last 5 min, ran 1 command, edited 1 file."
         )
     }
 
@@ -70,5 +70,73 @@ final class AgentProgressSummaryTests: XCTestCase {
             AgentProgressSummary.make(items: items, now: now, activeSubagents: 2),
             "Automatic summary: in the last 2 min, is waiting on 2 subagents."
         )
+    }
+}
+
+/// Edits and reads are different work: a file change must never read as a read.
+final class AgentProgressSummaryFileKindsTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_000_000)
+    private func item(_ id: String, _ type: AssistantItemType, summary: String? = nil, body: String = "") -> AssistantItem {
+        AssistantItem(id: id, turnId: "t", type: type, state: .streaming,
+                      summary: summary, body: body, startedAtMs: 999_880_000)
+    }
+
+    func test_fileChangeCountsAsEditNotRead() {
+        let items = [
+            item("p", .assistantMessage, body: "Editing."),
+            item("e", .fileChange, summary: "Edit", body: #"{"file_path":"/a.swift"}"#),
+        ]
+        XCTAssertEqual(
+            AgentProgressSummary.make(items: items, now: now, activeSubagents: 0),
+            "Automatic summary: in the last 2 min, edited 1 file."
+        )
+    }
+
+    func test_readToolNamesCountAsReads() {
+        let items = [
+            item("p", .assistantMessage, body: "Reading."),
+            item("r1", .tool, summary: "Read", body: #"{"file_path":"/a.swift"}"#),
+            item("r2", .tool, summary: "read_file: /b.swift", body: "{}"),
+            item("r3", .tool, summary: "view", body: #"{"path":"/c.swift"}"#),
+            item("r4", .tool, summary: "Write", body: #"{"file_path":"/d.swift"}"#),
+        ]
+        XCTAssertEqual(
+            AgentProgressSummary.make(items: items, now: now, activeSubagents: 0),
+            "Automatic summary: in the last 2 min, read 3 files."
+        )
+    }
+}
+
+/// The strip's step line names the step actually in progress.
+final class AgentPlanProgressTests: XCTestCase {
+    private func step(_ id: String, _ title: String, _ status: AssistantPlanStepStatus) -> AssistantPlanStep {
+        AssistantPlanStep(id: id, title: title, status: status)
+    }
+
+    func test_namesTheInProgressStep() {
+        let plan = AssistantActivePlan(steps: [
+            step("1", "Add parser", .completed),
+            step("2", "Wire the view", .completed),
+            step("3", "Run tests", .inProgress),
+            step("4", "Ship", .pending),
+            step("5", "Write notes", .pending),
+        ], updatedAtMs: 1)
+        XCTAssertEqual(AgentPlanProgress.line(plan), "Step 3 of 5 · Run tests")
+    }
+
+    func test_beforeProgressNamesTheFirstPendingStep() {
+        let plan = AssistantActivePlan(steps: [
+            step("1", "Add parser", .pending),
+            step("2", "Wire the view", .pending),
+        ], updatedAtMs: 1)
+        XCTAssertEqual(AgentPlanProgress.line(plan), "Step 1 of 2 · Add parser")
+    }
+
+    func test_noPlanOrAllDoneHasNoLine() {
+        XCTAssertNil(AgentPlanProgress.line(nil))
+        XCTAssertNil(AgentPlanProgress.line(AssistantActivePlan(steps: [], updatedAtMs: 1)))
+        XCTAssertNil(AgentPlanProgress.line(AssistantActivePlan(steps: [
+            step("1", "Add parser", .completed),
+        ], updatedAtMs: 1)))
     }
 }

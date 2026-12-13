@@ -57,6 +57,31 @@ final class AgentChatLiveTurnChromeTests: XCTestCase {
         XCTAssertTrue(AgentChatLiveTurnChrome.runningTools(in: [.init(turnId: "t", items: [updated])], since: start).isEmpty)
     }
 
+    /// A quiet main agent reads as delegating: up to three workers inline.
+    func test_subagentLineShowsUpToThreeWorkersWithStatusAndElapsed() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        func worker(_ name: String, _ phase: SubagentActivityPhase, _ secondsAgo: TimeInterval) -> SubagentActivityItem {
+            SubagentActivityItem(
+                id: UUID(), runId: nil, threadId: AgentThreadID(), nodeId: "n.\\(name)",
+                displayName: name, provider: .distill, model: nil, phase: phase,
+                lifecycleStatus: .accepted, finalRunStatus: nil,
+                admittedAt: now.addingTimeInterval(-secondsAgo), finalizedAt: nil,
+                lifecycleUpdatedAt: now, isActive: true
+            )
+        }
+        let line = AgentChatWorkingStatusStrip.subagentLine([
+            worker("Alpha", .working, 360),
+            worker("Beta", .completed, 120),
+        ], now: now)
+        XCTAssertEqual(line, "Alpha · Working · 6 min · Beta · Done · 2 min")
+
+        let four = AgentChatWorkingStatusStrip.subagentLine([
+            worker("A", .working, 10), worker("B", .working, 9),
+            worker("C", .working, 8), worker("D", .working, 7),
+        ], now: now)
+        XCTAssertEqual(four, "A · Working · 10 s · B · Working · 9 s · C · Working · 8 s · +1 more")
+    }
+
     func test_liveTurnPaintsANewestWindowOfWorkBlocksWithEarlierStepsBehindAReveal() throws {
         // WHY (AA-23): a turn with hundreds of tool groups mounted every block as
         // an eager row and, while live, re-diffed all of them on every paint

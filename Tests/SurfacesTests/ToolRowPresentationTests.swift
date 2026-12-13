@@ -31,6 +31,17 @@ final class ToolRowPresentationTests: XCTestCase {
         XCTAssertEqual(AgentTimelineItemPresentation.rawShellCommand(for: item), command)
     }
 
+    /// The shell tool's own description is the row title; the raw command
+    /// stays available for the expanded row.
+    func test_toolCommandPreview_prefersDescriptionButKeepsRawCommand() {
+        let item = toolItem(
+            body: #"{"command":"git status --short","description":"Check pending changes"}"#
+        )
+        XCTAssertEqual(AgentTimelineItemPresentation.toolCommandPreview(for: item), "Check pending changes")
+        XCTAssertEqual(AgentTimelineItemPresentation.toolCommandSummary(for: item), "Check pending changes")
+        XCTAssertEqual(AgentTimelineItemPresentation.rawShellCommand(for: item), "git status --short")
+    }
+
     func test_toolCommandPreview_aloneParsesThroughToolInputObjectCache() {
         // WHY: preview used to JSONSerialization item.body on every call and
         // never incremented the toolInputObject compute seam. Routing through
@@ -51,8 +62,10 @@ final class ToolRowPresentationTests: XCTestCase {
 
     func test_extractsBashCommandFromJSONBody() {
         let item = toolItem(body: #"{"command":"swift build && swift test","description":"build"}"#)
-        XCTAssertEqual(AgentTimelineItemPresentation.toolCommandPreview(for: item), "swift build && swift test",
-                       "the bash command (the info that was missing under 'Ran Bash') must be surfaced")
+        XCTAssertEqual(AgentTimelineItemPresentation.toolCommandPreview(for: item), "build",
+                       "a shell description is the row preview")
+        XCTAssertEqual(AgentTimelineItemPresentation.rawShellCommand(for: item), "swift build && swift test",
+                       "the raw command must stay available for the expanded row")
     }
 
     func test_extractsFilePathForReadEdit() {

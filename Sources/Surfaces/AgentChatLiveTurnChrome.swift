@@ -1290,6 +1290,9 @@ public struct AgentChatWorkingStatusStrip: View {
     public let activeSubagents: [SubagentActivityItem]
     /// Latest tool call per running subagent run (`DistillLiveStatus.activityByChildRun`).
     public let subagentActivity: [AgentRunID: String]
+    /// Compact step line for the running turn's active plan. The full checklist
+    /// card still renders below the chat.
+    public let activePlan: AssistantActivePlan?
     public let onStop: () -> Void
     @State private var toolsExpanded = true
     @State private var expandedToolIDs: Set<String> = []
@@ -1304,10 +1307,12 @@ public struct AgentChatWorkingStatusStrip: View {
         runningTools: [AssistantItem] = [],
         activeSubagents: [SubagentActivityItem] = [],
         subagentActivity: [AgentRunID: String] = [:],
+        activePlan: AssistantActivePlan? = nil,
         onStop: @escaping () -> Void
     ) {
         self.activeSubagents = activeSubagents
         self.subagentActivity = subagentActivity
+        self.activePlan = activePlan
         self.distill = distill
         self.contextTokens = contextTokens
         self.runningTools = runningTools
@@ -1340,6 +1345,14 @@ public struct AgentChatWorkingStatusStrip: View {
                             hold: hold
                         ))
                         .accessibilityIdentifier("agent.workingStatus")
+                        if let planLine = AgentPlanProgress.line(activePlan) {
+                            Text(planLine)
+                                .font(DS.Font.caption)
+                                .foregroundColor(DS.Palette.textTertiary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .accessibilityIdentifier("agent.workingStatus.planStep")
+                        }
                         if let line = subagentLine(now: timeline.date) {
                             Text(line)
                                 .font(DS.Font.caption)
@@ -1428,24 +1441,23 @@ public struct AgentChatWorkingStatusStrip: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// "<newest active subagent> · <its latest tool call> · +N more", so a quiet main agent reads as delegating.
-    /// The newest subagent, like the Distill TUI's worker row:
-    /// "General · updated 1s ago · deepseek-v4.1-flash-eco (max) · auto → ultracode · Read file".
-    private func subagentLine(now: Date) -> String? {
-        guard let newest = activeSubagents.max(by: { $0.admittedAt < $1.admittedAt }) else { return nil }
-        var parts = [newest.displayName]
-        let live = newest.runId.flatMap { run in
-            distill?.subagents.last { $0.isActive && UUID(uuidString: $0.childSessionId ?? $0.id) == run.value }
+    /// Up to three active subagents inline — "description · status · elapsed" —
+    /// then "+N more", so a quiet main agent reads as delegating.
+    static func subagentLine(_ items: [SubagentActivityItem], now: Date) -> String? {
+        let ordered = items.sorted { $0.admittedAt < $1.admittedAt }
+        guard !ordered.isEmpty else { return nil }
+        var parts = ordered.prefix(3).map { item -> String in
+            let elapsed = DistillLoopPresentation.compactDuration(
+                max(0, Int(now.timeIntervalSince(item.admittedAt)))
+            )
+            return [item.displayName, item.statusLabel, elapsed].joined(separator: " · ")
         }
-        if let live {
-            let quiet = DistillLoopPresentation.compactDuration(max(0, Int(now.timeIntervalSince(live.receivedAt))))
-            parts.append(L("updated %1$@ ago", quiet))
-            if let model = DistillLiveStatus.modelEffortLabel(model: live.model, effort: live.effort) { parts.append(model) }
-        }
-        if let mode = distill?.executionModeText { parts.append(mode) }
-        if let tool = newest.runId.flatMap({ subagentActivity[$0] }) { parts.append(tool) }
-        if activeSubagents.count > 1 { parts.append(L("+%1$@ more", activeSubagents.count - 1)) }
+        if ordered.count > 3 { parts.append(L("+%1$@ more", ordered.count - 3)) }
         return parts.joined(separator: " · ")
+    }
+
+    private func subagentLine(now: Date) -> String? {
+        Self.subagentLine(activeSubagents, now: now)
     }
 
     private var waitingOnBackground: Bool {
