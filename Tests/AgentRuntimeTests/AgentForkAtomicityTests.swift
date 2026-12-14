@@ -24,6 +24,8 @@ final class AgentForkAtomicityTests: XCTestCase {
         private var _rejectForkCount = 0
         private var _failCompensationCount = 0
         private var _onFork: (() throws -> Void)?
+        private var _sendTurnGate: DispatchSemaphore?
+        private var _sendTurnEntered: (() -> Void)?
 
         init(
             provider: AgentProvider = .codex,
@@ -42,6 +44,13 @@ final class AgentForkAtomicityTests: XCTestCase {
         func rejectNextForks(_ count: Int) { withLock { _rejectForkCount = count } }
         func failNextCompensations(_ count: Int) { withLock { _failCompensationCount = count } }
         func onFork(_ action: @escaping () throws -> Void) { withLock { _onFork = action } }
+
+        func holdSendTurn(gate: DispatchSemaphore, entered: @escaping () -> Void) {
+            withLock {
+                _sendTurnGate = gate
+                _sendTurnEntered = entered
+            }
+        }
 
         func forkThread(_ request: AgentProviderForkRequest) async throws -> String {
             let result: (String, (() throws -> Void)?) = try withLock {
@@ -88,7 +97,15 @@ final class AgentForkAtomicityTests: XCTestCase {
             AgentRunHandle(runId: request.runId, process: nil, cancel: {})
         }
         func sendTurn(_ request: AgentRunRequest, onEvent: @escaping @Sendable (AgentRunEvent) -> Void) async throws -> AgentRunHandle {
-            AgentRunHandle(runId: request.runId, process: nil, cancel: {})
+            let gate: (DispatchSemaphore, (() -> Void)?)? = withLock {
+                guard let gate = _sendTurnGate else { return nil }
+                return (gate, _sendTurnEntered)
+            }
+            if let gate {
+                gate.1?()
+                gate.0.wait()
+            }
+            return AgentRunHandle(runId: request.runId, process: nil, cancel: {})
         }
         func interruptTurn(threadId: AgentThreadID) throws {}
         func respondToRequest(threadId: AgentThreadID, requestId: String, response: AgentProviderRequestResponse) async throws {}
@@ -1010,6 +1027,74 @@ final class AgentForkAtomicityTests: XCTestCase {
         let forked = try await coordinator.forkThread(sourceThreadId: harness.parent.id, childThread: side)
         XCTAssertEqual(forked.id, side.id)
         XCTAssertEqual(adapter.forkRequests.last?.isSide, true)
+    }
+
+    /// Opening a side chat while the parent run is still starting must wait out
+    /// the short `provider run start` mutation, then fork normally.
+    func test_sideChatWaitsForRunStartMutationThenForks() async throws {
+        let harness = try makeHarness()
+        let adapter = KeyedForkAdapter()
+        let coordinator = harness.coordinator(adapter: adapter)
+        let release = DispatchSemaphore(value: 0)
+        let entered = expectation(description: "provider run start entered sendTurn")
+        adapter.holdSendTurn(gate: release) { entered.fulfill() }
+
+        let runTask = Task {
+            try await coordinator.startRun(AgentRunRequest(
+                threadId: harness.parent.id, provider: .codex, model: "model",
+                cwd: harness.root, prompt: "long work"
+            ))
+        }
+        await fulfillment(of: [entered], timeout: 3)
+
+        coordinator.sideForkMutationWaitTimeout = 5
+        let side = AgentThread(
+            workspaceId: harness.parent.workspaceId, title: "side", provider: harness.parent.provider,
+            model: harness.parent.model, status: .completed, worktreePath: harness.root, isEphemeral: true
+        )
+        let forkTask = Task {
+            try await coordinator.forkThread(sourceThreadId: harness.parent.id, childThread: side)
+        }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        release.signal()
+
+        let forked = try await forkTask.value
+        _ = try? await runTask.value
+        XCTAssertEqual(forked.id, side.id)
+        XCTAssertEqual(adapter.forkRequests.last?.isSide, true)
+    }
+
+    /// If the mutation never releases, the side chat still fails with the
+    /// existing busy error after the bounded wait.
+    func test_sideChatFailsAfterBoundWhenRunStartNeverReleases() async throws {
+        let harness = try makeHarness()
+        let adapter = KeyedForkAdapter()
+        let coordinator = harness.coordinator(adapter: adapter)
+        let release = DispatchSemaphore(value: 0)
+        let entered = expectation(description: "provider run start entered sendTurn")
+        adapter.holdSendTurn(gate: release) { entered.fulfill() }
+
+        let runTask = Task {
+            try await coordinator.startRun(AgentRunRequest(
+                threadId: harness.parent.id, provider: .codex, model: "model",
+                cwd: harness.root, prompt: "long work"
+            ))
+        }
+        await fulfillment(of: [entered], timeout: 3)
+
+        coordinator.sideForkMutationWaitTimeout = 0.3
+        let side = AgentThread(
+            workspaceId: harness.parent.workspaceId, title: "side", provider: harness.parent.provider,
+            model: harness.parent.model, status: .completed, worktreePath: harness.root, isEphemeral: true
+        )
+        do {
+            _ = try await coordinator.forkThread(sourceThreadId: harness.parent.id, childThread: side)
+            XCTFail("an unreleased mutation must still fail the side fork")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("another provider mutation is active"))
+        }
+        release.signal()
+        _ = try? await runTask.value
     }
 
     func test_runStartCannotOvertakeForkSnapshotBoundary() async throws {

@@ -4481,8 +4481,18 @@ public final class AgentRunCoordinator: @unchecked Sendable {
                 excludedVictimIDs: [sourceThreadId]
             )
         }
-        // A side chat is opened while the source is still working; a branch waits for it to be idle.
-        try beginExclusiveThreadMutation(sourceThreadId, operation: "provider fork", requiresIdleThread: !childThread.isEphemeral)
+        // A side chat is opened while the source is still working, possibly mid
+        // `provider run start`; it waits out that short mutation instead of
+        // failing. A branch still waits for it to be idle.
+        if childThread.isEphemeral {
+            try await acquireExclusiveThreadMutationWaiting(
+                sourceThreadId,
+                operation: "provider fork",
+                timeout: sideForkMutationWaitTimeout
+            )
+        } else {
+            try beginExclusiveThreadMutation(sourceThreadId, operation: "provider fork", requiresIdleThread: true)
+        }
         defer { endExclusiveThreadMutation(sourceThreadId) }
         try await recoverAdapterSessionIfNeeded(threadId: sourceThreadId, adapter: adapter)
         guard (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: sourceThreadId) }).supportsDurableFork else {
@@ -4648,18 +4658,49 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         }
     }
 
+    /// Bound for a side chat waiting out another thread mutation (usually the
+    /// provider run start it overlaps). Injectable for tests.
+    var sideForkMutationWaitTimeout: TimeInterval = 15
+
     private func beginExclusiveThreadMutation(
         _ threadId: AgentThreadID,
         operation: String,
         requiresIdleThread: Bool = false
-    ) throws {        lock.lock(); defer { lock.unlock() }
-        guard !exclusiveThreadMutations.contains(threadId),
-              !requiresIdleThread || activeThreads[threadId] == nil else {
+    ) throws {
+        guard acquireExclusiveThreadMutation(threadId, requiresIdleThread: requiresIdleThread) else {
             throw AgentProviderAdapterError.unsupported(
                 "\(operation) cannot begin while another provider mutation is active for this thread"
             )
         }
+    }
+
+    private func acquireExclusiveThreadMutation(
+        _ threadId: AgentThreadID,
+        requiresIdleThread: Bool
+    ) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !exclusiveThreadMutations.contains(threadId),
+              !requiresIdleThread || activeThreads[threadId] == nil else { return false }
         exclusiveThreadMutations.insert(threadId)
+        return true
+    }
+
+    private func acquireExclusiveThreadMutationWaiting(
+        _ threadId: AgentThreadID,
+        operation: String,
+        timeout: TimeInterval
+    ) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            if acquireExclusiveThreadMutation(threadId, requiresIdleThread: false) { return }
+            guard Date() < deadline else {
+                throw AgentProviderAdapterError.unsupported(
+                    "\(operation) cannot begin while another provider mutation is active for this thread"
+                )
+            }
+            // Suspends off the lock, so the holder can release it.
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
     }
 
     private func endExclusiveThreadMutation(_ threadId: AgentThreadID) {
