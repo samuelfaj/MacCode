@@ -1022,6 +1022,8 @@ public struct AgentChatLiveTurnView: View, Equatable {
     public var hidesWork: Bool
     /// Subagents still working; a quiet main agent may be waiting on them.
     public var activeSubagents: Int
+    /// Latest host-generated progress sentence, when one exists for this run.
+    public var progressSummary: String?
     public var renderFinal: ((String) -> AnyView)?
     public var afterWork: AnyView?
 
@@ -1043,6 +1045,7 @@ public struct AgentChatLiveTurnView: View, Equatable {
         showsWorkHeader: Bool = true,
         hidesWork: Bool = false,
         activeSubagents: Int = 0,
+        progressSummary: String? = nil,
         renderFinal: ((String) -> AnyView)? = nil,
         afterWork: AnyView? = nil
     ) {
@@ -1052,6 +1055,7 @@ public struct AgentChatLiveTurnView: View, Equatable {
         self.showsWorkHeader = showsWorkHeader
         self.hidesWork = hidesWork
         self.activeSubagents = activeSubagents
+        self.progressSummary = progressSummary
         self.renderFinal = renderFinal
         self.afterWork = afterWork
     }
@@ -1063,6 +1067,7 @@ public struct AgentChatLiveTurnView: View, Equatable {
             && lhs.showsWorkHeader == rhs.showsWorkHeader
             && lhs.hidesWork == rhs.hidesWork
             && lhs.activeSubagents == rhs.activeSubagents
+            && lhs.progressSummary == rhs.progressSummary
             && lhs.turn.finished == rhs.turn.finished
             && lhs.turn.items.count == rhs.turn.items.count
             && lhs.turn.finalAssistantMessage == rhs.turn.finalAssistantMessage
@@ -1159,19 +1164,31 @@ public struct AgentChatLiveTurnView: View, Equatable {
             }
             if live, showsAutomaticProgressSummary {
                 TimelineView(.periodic(from: .now, by: 5)) { tick in
-                    if let summary = AgentProgressSummary.make(
-                        items: turn.items,
-                        now: tick.date,
-                        activeSubagents: activeSubagents,
-                        runStartedAt: turn.startedAtMs.map {
-                            Date(timeIntervalSince1970: TimeInterval($0) / 1_000)
+                    let modelSummary = progressSummary?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let summary: String? = {
+                        guard let modelSummary, !modelSummary.isEmpty else {
+                            return AgentProgressSummary.make(
+                                items: turn.items,
+                                now: tick.date,
+                                activeSubagents: activeSubagents,
+                                runStartedAt: turn.startedAtMs.map {
+                                    Date(timeIntervalSince1970: TimeInterval($0) / 1_000)
+                                }
+                            )
                         }
-                    ) {
-                        Text(summary)
-                            .font(DS.Font.caption)
-                            .foregroundColor(DS.Palette.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("agent.liveProgress.autoSummary.\(turn.turnId)")
+                        return modelSummary
+                    }()
+                    if let summary {
+                        VStack(alignment: .leading, spacing: DS.Space.xs) {
+                            Text(L("Automatic summary"))
+                                .font(DS.Font.caption2.weight(.semibold))
+                                .foregroundColor(DS.Palette.textTertiary)
+                            Text(summary)
+                                .font(DS.Font.caption)
+                                .foregroundColor(DS.Palette.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityIdentifier("agent.liveProgress.autoSummary.\(turn.turnId)")
                     }
                 }
             }

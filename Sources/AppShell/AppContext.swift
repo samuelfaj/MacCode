@@ -869,6 +869,10 @@ public final class AppContext {
             },
             providerAdapters: [.codex: codex, .claude: claude, .grok: grok, .distill: distill]
         )
+        let progressSummaryDB = db
+        self.coordinator.isAutomaticProgressSummaryEnabled = {
+            SettingsStore(db: progressSummaryDB).load().showsAutomaticProgressSummary
+        }
         let contextualBotStore = self.botStore
         let contextualAdmissions = self.contextualRunAdmissions
         // Only the internal isolated path scrubs the environment; a pinned thread otherwise runs like a normal bot thread.

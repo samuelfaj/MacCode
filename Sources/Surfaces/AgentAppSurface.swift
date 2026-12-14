@@ -3132,6 +3132,13 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 distillLive = next
             }
         }
+        if let latest = opened.providerRuntimeEvents.last(where: {
+            $0.method == "_remotecode/progress_summary"
+        }) {
+            var next = distillLive ?? DistillLiveStatus()
+            next.apply(method: latest.method, payloadJSON: latest.payloadJSON)
+            distillLive = next
+        }
         // The replay read predates anything painted while it was in flight, so a
         // live error that landed during the open is strictly newer than the
         // bundle's error field (nil here when the replay window carries none).
@@ -18235,6 +18242,7 @@ public struct AgentAppView: View {
             showsWorkHeader: AgentChatLiveTurnChrome.showsWorkHeader(for: segment),
             hidesWork: vm.hidesToolActivity,
             activeSubagents: vm.subagentActivity.activeCount,
+            progressSummary: vm.distillLive?.progressSummary?.text,
             renderFinal: segment.isLast
                 ? { final in
                     AnyView(agentTurnFinal(final, turn: turn))
@@ -18306,6 +18314,7 @@ public struct AgentAppView: View {
             hideAssistantOutput: hideAssistantOutput,
             hidesWork: vm.hidesToolActivity,
             activeSubagents: vm.subagentActivity.activeCount,
+            progressSummary: vm.distillLive?.progressSummary?.text,
             renderFinal: { final in
                 AnyView(agentTurnFinal(final, turn: turn))
             },

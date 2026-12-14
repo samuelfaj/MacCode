@@ -778,7 +778,8 @@ public struct ProviderRuntimeEvent: Codable, Sendable, Equatable, Identifiable {
     /// stage, subagents, compaction, goal, model). Paired devices fold the same
     /// events, so these must reach them live, not only on the next thread read.
     public static func isLiveStatusCarrier(method: String) -> Bool {
-        method == "_remotecode/operation" || method == "remotecode/guest_stage"
+        method == "_remotecode/operation" || method == "_remotecode/progress_summary"
+            || method == "remotecode/guest_stage"
             || method == "x.ai/session_notification" || method == "x.ai/session/update"
             || method == "x.ai/session/execution_mode/changed" || method == "_x.ai/session/execution_mode/changed"
             || method == "_x.ai/session_notification" || method == "_x.ai/session/update"

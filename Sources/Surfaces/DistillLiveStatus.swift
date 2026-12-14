@@ -196,6 +196,20 @@ public struct DistillLiveStatus: Equatable, Sendable {
     /// Guest run startup ("Starting Linux agent…") until its agent is up.
     public var guestStage: DistillGuestStage?
     public var guestStageSince: Date?
+    /// Latest automatic progress sentence from the host, model or event-count fallback.
+    public var progressSummary: ProgressSummary?
+
+    public struct ProgressSummary: Equatable, Sendable {
+        public var text: String
+        public var generatedAt: Date
+        public var source: String
+
+        public init(text: String, generatedAt: Date, source: String) {
+            self.text = text
+            self.generatedAt = generatedAt
+            self.source = source
+        }
+    }
 
     public init(runId: AgentRunID? = nil) {
         self.runId = runId
@@ -342,6 +356,21 @@ public struct DistillLiveStatus: Equatable, Sendable {
         guard Self.isCarrierMethod(method),
               let data = payloadJSON.data(using: .utf8),
               let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return
+        }
+        if method == "_remotecode/progress_summary" {
+            guard let summary = payload["progress_summary"] as? [String: Any],
+                  let text = (summary["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty,
+                  let source = summary["source"] as? String,
+                  source == "model" || source == "events" else { return }
+            let generatedAt = (summary["generated_at"] as? String)
+                .flatMap { ISO8601DateFormatter().date(from: $0) } ?? receivedAt
+            progressSummary = ProgressSummary(
+                text: String(text.prefix(600)),
+                generatedAt: generatedAt,
+                source: source
+            )
             return
         }
         if method == "_remotecode/operation" {

@@ -735,6 +735,13 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     /// this module); AppShell maps them onto EventBus.
     public var onRunStarted: ((AgentThreadID, AgentRunID) -> Void)?
     public var onAssistantEvent: ((AssistantEvent, AgentThreadID, AgentRunID) -> Void)?
+
+    /// User preference for `showsAutomaticProgressSummary`; checked on every tick.
+    public var isAutomaticProgressSummaryEnabled: @Sendable () -> Bool = { true }
+    private let progressSummaryLock = NSLock()
+    private var progressSummaryStates: [AgentRunID: AgentProgressRunState] = [:]
+    private var progressSummaryTasks: [AgentRunID: Task<Void, Never>] = [:]
+    private let progressSummarizer = AgentProgressSummarizer()
     public var onRunFinished: ((AgentThreadID, AgentRunID, AgentRunStatus) -> Void)?
     /// Terminal resource hint: final assistant message and whether this was a
     /// delegated peer run (consulted Bot), which reaps with no grace.
@@ -1877,6 +1884,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         }
         lock.unlock()
         if let activeProjection {
+            startProgressSummary(runId: runId, request: effectiveRequest)
             onRunStarted?(effectiveRequest.threadId, effectiveRequest.runId)
             onActiveRunProjectionChanged?(activeProjection, .started)
         }
@@ -3765,6 +3773,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         networkRetryCounts.removeValue(forKey: threadId)
         autoContinuationTokens[threadId] = (autoContinuationTokens[threadId] ?? 0) + 1
         lock.unlock()
+        if let runId { stopProgressSummary(runId: runId) }
         if let activeProjection {
             onActiveRunProjectionChanged?(activeProjection, .finished(.cancelled))
         }
@@ -3875,6 +3884,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         let projection = activeRunProjectionLocked()
         lock.unlock()
 
+        stopProgressSummary(runId: runId)
         handle?.cancel()
         discardFileTouches(runId: runId)
         let status = preferredStatus
@@ -6210,6 +6220,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         defer { endAdmittedCallbackMutation(runId: runId) }
         switch event {
         case .event(let rawEvent):
+            recordProgressSummaryEvent(rawEvent, runId: runId)
             // The adapter already counted the chunk as turn activity; storing it
             // would evict real tool items from the replay window.
             if case .providerRuntime(let runtime) = rawEvent, runtime.isToolCallArgumentChunk { return }
@@ -6853,6 +6864,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             discardRunThreadOwnershipIfReleasedLocked(runId)
             let activeProjection = activeRunProjectionLocked()
             lock.unlock()
+            stopProgressSummary(runId: runId)
             // Durable terminal is committed and in-memory ownership released.
             // Align any adapter still reporting a live turn (Stop path).
             reconcileProviderSessionAfterDurableTerminal(
@@ -8319,6 +8331,87 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         // event that cannot enter the durable snapshot would let remote mirrors
         // advance their EventBus watermark past unrecoverable history.
         onPersistenceIssue?(message, threadId, runId)
+    }
+
+    private func recordProgressSummaryEvent(_ event: AssistantEvent, runId: AgentRunID) {
+        progressSummaryLock.lock()
+        let state = progressSummaryStates[runId]
+        progressSummaryLock.unlock()
+        state?.record(event, now: Date())
+    }
+
+    private func startProgressSummary(runId: AgentRunID, request: AgentRunRequest) {
+        guard (try? threadRepo.isEphemeral(of: request.threadId)) != true else { return }
+        let state = AgentProgressRunState(request: request, runStartedAt: Date())
+        progressSummaryLock.lock()
+        progressSummaryStates[runId] = state
+        progressSummaryLock.unlock()
+        let threadId = request.threadId
+        let task = Task.detached(priority: .utility) { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                guard !Task.isCancelled else { return }
+                await self?.attemptProgressSummary(runId: runId, threadId: threadId)
+            }
+        }
+        progressSummaryLock.lock()
+        if progressSummaryStates[runId] == nil {
+            progressSummaryLock.unlock()
+            task.cancel()
+            return
+        }
+        progressSummaryTasks[runId] = task
+        progressSummaryLock.unlock()
+    }
+
+    private func stopProgressSummary(runId: AgentRunID) {
+        progressSummaryLock.lock()
+        let task = progressSummaryTasks.removeValue(forKey: runId)
+        progressSummaryStates.removeValue(forKey: runId)
+        progressSummaryLock.unlock()
+        task?.cancel()
+    }
+
+    private func attemptProgressSummary(runId: AgentRunID, threadId: AgentThreadID) async {
+        guard activeRunId(threadId: threadId) == runId,
+              isAutomaticProgressSummaryEnabled() else { return }
+        progressSummaryLock.lock()
+        let state = progressSummaryStates[runId]
+        progressSummaryLock.unlock()
+        guard let state else { return }
+
+        let now = Date()
+        let policy = ProgressSummaryPolicy(
+            silence: ProgressSummaryPolicy.silence(environment: ProcessInfo.processInfo.environment)
+        )
+        guard let snapshot = state.beginSummary(now: now, policy: policy, enabled: true) else { return }
+        defer { state.endSummary() }
+
+        let fallback = AgentProgressSummary.make(
+            items: snapshot.items,
+            now: now,
+            activeSubagents: snapshot.activeSubagents.count,
+            runStartedAt: snapshot.runStartedAt
+        )
+        let prompt = ProgressSummaryPromptBuilder.build(
+            items: snapshot.items,
+            lastUserMessage: snapshot.request.userMessageContent ?? snapshot.request.prompt,
+            activeSubagents: snapshot.activeSubagents
+        )
+        let result = await progressSummarizer.summarize(
+            route: AgentProgressSummarizer.route(for: snapshot.request),
+            prompt: prompt,
+            fallback: fallback
+        )
+        guard let result, activeRunId(threadId: threadId) == runId else { return }
+        let event = ProviderRuntimeEvent(
+            provider: .distill,
+            source: "host",
+            method: "_remotecode/progress_summary",
+            payloadJSON: AgentProgressSummarizer.payloadJSON(result),
+            receivedAtMs: Int64(Date().timeIntervalSince1970 * 1_000)
+        )
+        publishImmediateAssistantEvent(.providerRuntime(event), threadId: threadId, runId: runId)
     }
 
     /// Persists coordinator-synthesized events before publishing them. Provider
