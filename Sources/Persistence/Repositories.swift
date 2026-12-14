@@ -3451,6 +3451,20 @@ public final class AgentMessageRepository: @unchecked Sendable {
     /// startRun / startProviderRun / desk user-row only need "is this id taken?".
     /// The stored body revision (bumped when a row's content is replaced in
     /// place), nil when the row does not exist.
+    /// Complete persisted body for an explicitly expanded transcript row.
+    /// History pages stay bounded; this is the on-demand whole-answer fetch.
+    public func fullBody(id: AgentMessageID, threadId: AgentThreadID) throws -> String? {
+        let statement = try db.prepare("""
+            SELECT content FROM agent_messages
+            WHERE id = ? AND thread_id = ?
+            LIMIT 1;
+            """)
+        try statement.bind(1, id.value.uuidString)
+        try statement.bind(2, threadId.value.uuidString)
+        guard try statement.step() else { return nil }
+        return statement.columnText(0)
+    }
+
     public func bodyRevision(id: AgentMessageID) throws -> Int? {
         let st = try db.prepare("SELECT body_revision FROM agent_messages WHERE id = ? LIMIT 1;")
         try st.bind(1, id.value.uuidString)

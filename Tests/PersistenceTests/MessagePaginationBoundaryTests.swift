@@ -219,4 +219,48 @@ final class MessagePaginationBoundaryTests: XCTestCase {
             "older rows must still obey the body budget; only the newest answer is exempt"
         )
     }
+
+    /// Reopen a thread with two long answers: the older row arrives as a
+    /// bounded preview, but expanding it must fetch the durable whole body.
+    func test_reopenedThread_olderLongAnswerExpandsToWholePersistedBody() throws {
+        let tmp = NSTemporaryDirectory() + "RC2PageOlderExpand-" + UUID().uuidString
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: tmp).run()
+        let thread = AgentThread(title: "older expand", provider: .codex, model: "gpt-5")
+        try AgentThreadRepository(db: db).upsert(thread)
+        let messages = AgentMessageRepository(db: db)
+        let base = Date(timeIntervalSinceReferenceDate: 12_000)
+
+        let olderBody = "OLD-BEGIN\n" + String(repeating: "o", count: 250_000) + "\nOLD-END"
+        let olderID = AgentMessageID()
+        try messages.append(AgentMessage(
+            id: olderID,
+            threadId: thread.id,
+            role: .assistant,
+            content: olderBody,
+            createdAt: base
+        ))
+        let newestBody = "NEW-BEGIN\n" + String(repeating: "n", count: 250_000) + "\nNEW-END"
+        try messages.append(AgentMessage(
+            threadId: thread.id,
+            role: .assistant,
+            content: newestBody,
+            createdAt: base.addingTimeInterval(1)
+        ))
+
+        let page = try messages.listPageWithinBodyBudget(
+            threadId: thread.id,
+            limit: 10,
+            budget: 1_000_000,
+            contentLimit: 200_000,
+            keepsNewestAssistantBodyWhole: true
+        )
+
+        let older = try XCTUnwrap(page.rows.first { $0.id == olderID })
+        XCTAssertNotEqual(older.content, olderBody, "the reopened older row loads a capped preview")
+        XCTAssertTrue(page.truncatedIDs.contains(olderID),
+                      "the page must name the capped row so the expander can fetch it")
+        XCTAssertEqual(try messages.fullBody(id: olderID, threadId: thread.id), olderBody,
+                       "expanding the older answer returns the whole persisted body")
+    }
 }

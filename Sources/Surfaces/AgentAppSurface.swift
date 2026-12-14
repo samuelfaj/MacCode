@@ -140,6 +140,9 @@ public final class AgentTranscriptState: ObservableObject {
             )
         }
     }
+    /// Assistant rows whose loaded `content` is shorter than the persisted
+    /// body. Expander must fetch the whole body instead of revealing a cap.
+    @Published public internal(set) var truncatedMessageIDs: Set<AgentMessageID> = []
     /// AA-16: chrome busy must not walk `messages` on every tab poll.
     var waitingBotPeerActivity = false
     var selectedThreadIdForPeerFlag: AgentThreadID?
@@ -630,6 +633,10 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             transcriptState.selectedThreadIdForPeerFlag = selectedThreadId
             transcriptState.messages = newValue
         }
+    }
+    /// IDs among `messages` whose body was capped by the history page read.
+    public var truncatedMessageIDs: Set<AgentMessageID> {
+        transcriptState.truncatedMessageIDs
     }
     public var timeline: AssistantTimelineState {
         get { transcriptState.timeline }
@@ -1759,6 +1766,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         coordinator.removeObserver(self)
         // Drop the heavy transcript payload so closed tabs free memory promptly.
         messages = []
+        transcriptState.truncatedMessageIDs = []
         messageHistoryIsPartial = false
         timeline = AssistantTimelineState()
     }
@@ -4558,6 +4566,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         // Only clear when switching threads so the prior thread's rows do not flash.
         if messages.contains(where: { $0.threadId != id }) {
             messages = []
+            transcriptState.truncatedMessageIDs = []
             messageHistoryIsPartial = false
         }
         // Invalidate any in-flight older-page load (thread switch or re-select).
@@ -4592,6 +4601,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 inMemory: self.messages,
                 threadId: id
             )
+            self.transcriptState.truncatedMessageIDs = payload.page?.truncatedIDs ?? []
             self.messageHistoryIsPartial = payload.page?.hasMoreOlder ?? false
             self.ensureBotPeerReconciliation()
             // Queue rows are not transcript bubbles; only re-apply plan
@@ -4770,6 +4780,16 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         loadAllMessages(selectedThreadId)
     }
 
+    /// Whole persisted body for an explicitly expanded row. The history page
+    /// keeps a bounded preview (with `truncatedMessageIDs` naming capped rows);
+    /// expansion must fetch the durable body instead of re-revealing the cap.
+    public func fullBody(for message: AgentMessage) async -> String? {
+        let repository = messageRepo
+        return await Task.detached(priority: .userInitiated) {
+            try? repository.fullBody(id: message.id, threadId: message.threadId)
+        }.value
+    }
+
     nonisolated static func loadMessagePageOffMain(
         repository: AgentMessageRepository,
         threadId: AgentThreadID,
@@ -4892,6 +4912,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 older: loaded.rows,
                 current: self.messages
             )
+            self.transcriptState.truncatedMessageIDs.formUnion(loaded.truncatedIDs)
             self.messageHistoryIsPartial = loaded.hasMoreOlder
             if !loaded.hasMoreOlder {
                 NSLog("[AgentApp] older message pages exhausted for thread \(expectedThread.value.uuidString)")
@@ -17681,7 +17702,11 @@ public struct AgentAppView: View {
     }
 
     @ViewBuilder
-    private func assistantProse(_ text: String, cacheMarkdown: Bool = true) -> some View {
+    private func assistantProse(
+        _ text: String,
+        cacheMarkdown: Bool = true,
+        message: AgentMessage? = nil
+    ) -> some View {
         // UX-MAC_AGENT-BG-AWAIT: the background-await self-declaration marker is an
         // internal signal the host detects on; it must never render in the transcript.
         // R4-B: live streaming rows pass cacheMarkdown: false so growing partials
@@ -17692,7 +17717,9 @@ public struct AgentAppView: View {
             text: vm.showsBotChoices
                 ? BotChoicesBlock.parse(BackgroundAwaitContinuation.strippingAwaitingMarker(text)).text
                 : BackgroundAwaitContinuation.strippingAwaitingMarker(text),
-            cacheMarkdown: cacheMarkdown
+            cacheMarkdown: cacheMarkdown,
+            isTruncated: message.map { vm.truncatedMessageIDs.contains($0.id) } ?? false,
+            loadFullBody: message.map { msg in { await vm.fullBody(for: msg) } }
         )
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -18171,6 +18198,7 @@ public struct AgentAppView: View {
                         onReply: vm.supportsReplies ? { vm.beginReply(to: msg) } : nil,
                         stripsChoices: vm.showsBotChoices,
                         attachments: msg.attachments,
+                        content: AnyView(assistantProse(msg.content, message: msg)),
                         onClear: vm.embedding?.noticeClearHandler == nil ? nil : { vm.clearHostMessage(msg.id) }
                     )
                 }
