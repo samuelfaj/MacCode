@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 @testable import AgentRuntime
 import CoreModel
 import Persistence
@@ -56,6 +57,56 @@ final class StreamBatchAtomicPersistenceTests: XCTestCase {
                        "both finals belong to one run and must stay one row")
         XCTAssertEqual(rows.last?.content, complete,
                        "the later complete final must replace the earlier partial snapshot")
+    }
+
+    /// WHY: The normal final-ingestion path used to cap long finals at the live
+    /// streaming limit, so a 250k-character answer was stored as a truncated
+    /// prefix under a single row even though the terminal event carried it whole.
+    /// The streamed deltas must not create a second row or corrupt the final.
+    func test_normalFinalIngestionStores250kCharacterAnswerWholeExactlyOnce() async throws {
+        let fixture = try await makeFixture(name: "long-final-whole")
+        defer { fixture.cleanup() }
+        let body = longAnswerBody()
+        XCTAssertEqual(body.count, 250_000, "fixture precondition: exactly 250,000 Characters")
+        XCTAssertGreaterThan(body.utf8.count, 256 * 1_024, "fixture must exceed the live streaming cap")
+
+        let eventBox = AssistantEventBox()
+        fixture.coordinator.onAssistantEvent = { event, _, _ in eventBox.record(event) }
+
+        fixture.runner.emitDeltas(body, chunkCount: 500, itemId: "answer-item")
+        fixture.runner.emitTurnCompleted(finalMessage: body)
+
+        let rows = try await waitForAssistantContent(body, fixture: fixture)
+        let assistants = rows.filter { $0.role == .assistant }
+        XCTAssertEqual(assistants.count, 1, "one run must persist exactly one assistant row")
+        let stored = try XCTUnwrap(assistants.first)
+        XCTAssertEqual(stored.content.count, body.count, "stored answer must keep every Character")
+        XCTAssertEqual(sha256Hex(stored.content), sha256Hex(body),
+                       "stored answer must equal the provided final text byte for byte")
+
+        let terminalDeadline = Date().addingTimeInterval(5)
+        while eventBox.turnCompletedFinals.isEmpty, Date() < terminalDeadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(eventBox.turnCompletedFinals, [body],
+                       "the terminal turnCompleted event must carry the whole answer exactly once")
+
+        fixture.runner.finishCompleted(finalMessage: body)
+        let finishDeadline = Date().addingTimeInterval(5)
+        while (try? persistedStatus(db: fixture.db, table: "agent_runs", id: fixture.runId.value.uuidString)) != AgentRunStatus.completed.rawValue,
+              Date() < finishDeadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let finalRows = try fixture.messageRepo.list(threadId: fixture.thread.id)
+        let finalAssistants = finalRows.filter { $0.role == .assistant }
+        XCTAssertEqual(finalAssistants.count, 1,
+                       "terminal completion must not append a second assistant row for the same run")
+        XCTAssertEqual(sha256Hex(finalAssistants[0].content), sha256Hex(body),
+                       "terminal completion must keep the stored answer whole")
+
+        // The v1 ranged `agent.message.get` reassembly helper lives in
+        // SocketServerTests (FakeRouter + JSONRPCDispatcher), which this target
+        // cannot import; that chunked round-trip stays covered there.
     }
 
     /// A stale terminal snapshot may repeat or extend the stored final, but it
@@ -795,6 +846,16 @@ private final class AssistantEventBox: @unchecked Sendable {
     var errorCount: Int {
         lock.withLock { values.filter { if case .error = $0 { return true }; return false }.count }
     }
+
+    var turnCompletedFinals: [String] {
+        lock.withLock {
+            values.compactMap {
+                guard case .turnCompleted(_, let finalMessage) = $0 else { return nil }
+                return finalMessage
+            }
+        }
+    }
+
     func record(_ event: AssistantEvent) { lock.withLock { values.append(event) } }
 }
 
@@ -883,6 +944,33 @@ private final class ControlledStreamBatchRunner: AgentProviderRunner, @unchecked
         callback?(.event(.turnStarted(turnId: turnId)))
     }
 
+    func emitDeltas(_ text: String, chunkCount: Int, itemId: String) {
+        lock.lock()
+        let callback = callback
+        lock.unlock()
+        callback?(.event(.itemStarted(item: AssistantItem(
+            id: itemId,
+            turnId: "turn-1",
+            type: .assistantMessage,
+            state: .streaming,
+            body: "",
+            startedAtMs: 0
+        ))))
+        let characters = Array(text)
+        let chunkSize = max(1, (characters.count + chunkCount - 1) / chunkCount)
+        var offset = 0
+        while offset < characters.count {
+            let end = min(offset + chunkSize, characters.count)
+            callback?(.event(.itemDelta(
+                itemId: itemId,
+                bodyAppend: String(characters[offset..<end]),
+                outputAppend: nil,
+                summary: nil
+            )))
+            offset = end
+        }
+    }
+
     func finishCompleted(finalMessage: String = "done") {
         lock.withLock { callback }?(.finished(.completed, finalMessage: finalMessage, providerThreadId: "provider-thread"))
     }
@@ -894,6 +982,32 @@ private final class ControlledStreamBatchRunner: AgentProviderRunner, @unchecked
 
 private struct ForcedStreamBatchStartFailure: Error, CustomStringConvertible {
     var description: String { "forced provider start failure" }
+}
+
+private func longAnswerBody() -> String {
+    let begin = "BEGIN-LONG-ANSWER\n"
+    let end = "END-LONG-ANSWER"
+    let target = 250_000
+    var rows: [String] = []
+    var length = begin.count + end.count
+    var index = 1
+    while true {
+        let row = "Row \(index): the quick brown fox — café 👨‍👩‍👧‍👦"
+        let added = (rows.isEmpty ? 0 : 1) + row.count
+        if length + added > target { break }
+        length += added
+        rows.append(row)
+        index += 1
+    }
+    let padding = target - length
+    if padding > 0 {
+        rows[rows.count - 1] += String(repeating: " ", count: padding)
+    }
+    return begin + rows.joined(separator: "\n") + end
+}
+
+private func sha256Hex(_ text: String) -> String {
+    SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
 }
 
 private final class FailingStreamBatchStartRunner: AgentProviderRunner, @unchecked Sendable {
