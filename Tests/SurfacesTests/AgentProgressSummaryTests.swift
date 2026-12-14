@@ -121,6 +121,20 @@ final class AgentProgressSummaryFileKindsTests: XCTestCase {
             "Automatic summary: in the last 2 min, read 3 files."
         )
     }
+
+    /// A web search is not reading a file: its summary is the query, so a query
+    /// that starts with a read verb must not inflate the file-read count.
+    func test_webSearchQueryIsNotAFileRead() {
+        let items = [
+            item("p", .assistantMessage, body: "Searching.", state: .completed),
+            item("w", .webSearch, summary: "read the docs", state: .completed),
+            item("r", .tool, summary: "Read", body: #"{"file_path":"/a.swift"}"#),
+        ]
+        XCTAssertEqual(
+            AgentProgressSummary.make(items: items, now: now, activeSubagents: 0),
+            "Automatic summary: in the last 2 min, read 1 file."
+        )
+    }
 }
 
 extension AgentProgressSummaryTests {
