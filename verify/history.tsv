@@ -283,3 +283,15 @@ ts	id	event	commit	hash	note	result
 2026-12-14T03:22:27Z	reaper-race	run	ffb9e1532	198bd32cf7c0c703	exit 0, 123.9 s	holds
 2026-12-14T03:24:36Z	reaper-race	sync	ffb9e1532	198bd32cf7c0c703	Added per-run progress-summary state and timer plus cleanup in start/stop/finish paths; run ownership, reaper selection and terminal release logic unchanged. AgentResourceReaperTests and ActiveRunProjectionLifecycleTests pass.	holds
 2026-12-14T03:26:59Z	progress-summary	run	ffb9e1532	0ef90044fccdd468	exit 0, 11.7 s	holds
+2026-12-14T02:49:20Z	stored-final-whole	add	ffb9e1532	640fb99fe3fab125	A completed answer persists whole up to 4,000,000 characters; past the limit the stored text keeps the beginning and ends with the cut marker, never the tail.	unchecked
+2026-12-14T02:49:20Z	long-answer-preview	add	ffb9e1532	75183febec0181d5	An assistant answer longer than 60,000 characters collapses to its first 60,000 characters and expands to the whole stored text; a shorter answer is never previewed.	unchecked
+2026-12-14T02:49:22Z	newest-assistant-page-whole	add	ffb9e1532	bd1b65ce787b750e	The newest assistant row in a newest message page is hydrated whole past the per-row content cap and the body budget; older rows still obey the budget.	unchecked
+2026-12-14T02:49:22Z	stored-final-whole	run	ffb9e1532	640fb99fe3fab125	exit 0, 6.7 s	holds
+2026-12-14T02:52:37Z	long-answer-preview	run	ffb9e1532	75183febec0181d5	exit 0, 226.4 s	holds
+2026-12-14T02:56:23Z	newest-assistant-page-whole	run	ffb9e1532	bd1b65ce787b750e	exit 0, 9.3 s	holds
+2026-12-14T03:01:44Z	waived-sources-surfaces-agentappsurface-swift	waive	ffb9e1532		Thin wiring only: passes keepsNewestAssistantBodyWhole to the tested repository page, calls the tested storedFinalText helper, and mounts the tested AgentLongAnswerText view; behavior covered by newest-assistant-page-whole, stored-final-whole and PersistFinalAssistantMemoTests.	waived
+2026-12-14T03:01:44Z	waived-sources-agentruntime-agentruncoordinator-swift	waive	ffb9e1532		Wiring only: two final-write sites swap cappedText for the tested storedFinalText helper; the limit and cut behavior are covered by stored-final-whole.	waived
+2026-12-14T03:01:44Z	waived-sources-surfaces-agentchattranscriptchrome-swift	waive	ffb9e1532		Wiring only: the default reply body mounts the tested AgentLongAnswerText view; preview and expand behavior are covered by long-answer-preview.	waived
+2026-12-14T03:01:44Z	waived-sources-coremodel-resources-localization-strings-json	waive	ffb9e1532		Copy only: six-language translation entry for the tested Show full answer control; verified by python json load across all six language blocks.	waived
+2026-12-14T03:04:38Z	reaper-race	run	ffb9e1532	17f5a00ac5e954fe	exit 0, 27.6 s	holds
+2026-12-14T03:05:08Z	reaper-race	sync	ffb9e1532	17f5a00ac5e954fe	Read the coordinator diff: only terminal assistant content changed from cappedText to storedFinalText at two final-write sites; reaper selection, snapshots and signalling untouched. Check passed on current code.	holds

@@ -1,0 +1,10 @@
+# newest-assistant-page-whole — seeded defect, typed by hand
+# command: swift test --scratch-path /tmp/mac-longanswer-build --filter MessagePaginationBoundaryTests
+# the defect disabled keepsNewestAssistantBodyWhole and capped the newest answer at contentLimit; the source was restored after this run.
+
+Tests/PersistenceTests/MessagePaginationBoundaryTests.swift:209: error: -[PersistenceTests.MessagePaginationBoundaryTests test_newestAssistantRowLoadsWholePastContentCapAndBudget] : XCTAssertEqual failed
+Tests/PersistenceTests/MessagePaginationBoundaryTests.swift:211: error: -[PersistenceTests.MessagePaginationBoundaryTests test_newestAssistantRowLoadsWholePastContentCapAndBudget] : XCTAssertFalse failed - the preserved answer is not truncated
+Tests/PersistenceTests/MessagePaginationBoundaryTests.swift:215: error: -[PersistenceTests.MessagePaginationBoundaryTests test_newestAssistantRowLoadsWholePastContentCapAndBudget] : XCTAssertTrue failed
+Test Case '-[PersistenceTests.MessagePaginationBoundaryTests test_newestAssistantRowLoadsWholePastContentCapAndBudget]' failed (0.503 seconds).
+
+FAIL PersistenceTests exit 1 (seeded defect above)

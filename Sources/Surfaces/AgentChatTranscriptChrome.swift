@@ -516,9 +516,7 @@ public struct AgentChatAssistantReply: View, Equatable {
             if let content {
                 content
             } else {
-                AgentMessageMarkdownView(text: text)
-                    .foregroundColor(DS.Palette.text)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                AgentLongAnswerText(text: text)
                     .accessibilityIdentifier(roleIdentifier)
                     .accessibilityLabel(text)
             }

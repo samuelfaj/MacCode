@@ -4781,7 +4781,8 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 limit: messageHistoryPageLimit,
                 before: before,
                 budget: fullLoadBodyBudgetBytes,
-                contentLimit: AssistantTimelineState.liveTextLimit
+                contentLimit: AssistantTimelineState.liveTextLimit,
+                keepsNewestAssistantBodyWhole: true
             )
         }.value
     }
@@ -4810,7 +4811,8 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                     limit: messageHistoryPageLimit,
                     before: before,
                     budget: fullLoadBodyBudgetBytes,
-                    contentLimit: AssistantTimelineState.liveTextLimit
+                    contentLimit: AssistantTimelineState.liveTextLimit,
+                    keepsNewestAssistantBodyWhole: true
                 )
             } catch {
                 payload.failure = L("Could not load messages: %1$@", error)
@@ -10851,7 +10853,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     }
 
     private func persistFinalAssistantIfMissing(_ text: String, threadId: AgentThreadID, runId: AgentRunID) async {
-        let text = AssistantTimelineState.cappedText(text)
+        let text = AssistantTimelineState.storedFinalText(text)
         let repository = messageRepo
         _ = await Self.persistFinalAssistantPayloadOffMain(
             repository: repository,
@@ -17663,15 +17665,14 @@ public struct AgentAppView: View {
         // internal signal the host detects on; it must never render in the transcript.
         // R4-B: live streaming rows pass cacheMarkdown: false so growing partials
         // do not thrash AgentMessageMarkdown NSCache occupancy.
-        AgentMessageMarkdownView(
+        AgentLongAnswerText(
             // A ready-made answers block shows as the choices card instead
             // (Bot threads only: a plain agent reply is shown as written).
             text: vm.showsBotChoices
                 ? BotChoicesBlock.parse(BackgroundAwaitContinuation.strippingAwaitingMarker(text)).text
                 : BackgroundAwaitContinuation.strippingAwaitingMarker(text),
-            cacheResults: cacheMarkdown
+            cacheMarkdown: cacheMarkdown
         )
-            .foregroundColor(DS.Palette.text)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 

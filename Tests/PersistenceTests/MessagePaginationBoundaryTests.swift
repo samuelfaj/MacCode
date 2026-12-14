@@ -165,4 +165,58 @@ final class MessagePaginationBoundaryTests: XCTestCase {
             "oversized attachment JSON must become [] before Swift decoding"
         )
     }
+
+    /// WHY: the newest answer is the turn payload. A long final must reach the
+    /// Mac chat whole even when the hot-window cap/budget is tiny, while older
+    /// rows keep obeying that budget.
+    func test_newestAssistantRowLoadsWholePastContentCapAndBudget() throws {
+        let tmp = NSTemporaryDirectory() + "RC2PageNewestWhole-" + UUID().uuidString
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: tmp).run()
+        let thread = AgentThread(title: "newest whole", provider: .codex, model: "gpt-5")
+        try AgentThreadRepository(db: db).upsert(thread)
+        let messages = AgentMessageRepository(db: db)
+        let base = Date(timeIntervalSinceReferenceDate: 11_000)
+
+        let olderID = AgentMessageID()
+        try messages.append(AgentMessage(
+            id: olderID,
+            threadId: thread.id,
+            role: .assistant,
+            content: "OLD-" + String(repeating: "o", count: 250_000),
+            createdAt: base
+        ))
+        let end = "\nEND-of-answer"
+        let newestBody = "BEGIN-of-answer\n" + String(repeating: "a", count: 250_000) + end
+        let newestID = AgentMessageID()
+        try messages.append(AgentMessage(
+            id: newestID,
+            threadId: thread.id,
+            role: .assistant,
+            content: newestBody,
+            createdAt: base.addingTimeInterval(1)
+        ))
+
+        let page = try messages.listPageWithinBodyBudget(
+            threadId: thread.id,
+            limit: 5,
+            budget: 1_000,
+            contentLimit: 1_000,
+            keepsNewestAssistantBodyWhole: true
+        )
+
+        let newest = try XCTUnwrap(page.rows.first { $0.id == newestID })
+        XCTAssertEqual(newest.content, newestBody,
+                       "the newest assistant row must be hydrated whole, without a contentLimit cap or ellipsis")
+        XCTAssertFalse(page.truncatedIDs.contains(newestID),
+                       "the preserved answer is not truncated")
+        XCTAssertEqual(page.originalByteCounts[newestID], newestBody.utf8.count)
+        XCTAssertTrue(newest.content.hasPrefix("BEGIN-of-answer\n"))
+        XCTAssertTrue(newest.content.hasSuffix(end))
+
+        XCTAssertFalse(
+            page.rows.contains { $0.id == olderID && $0.content == "OLD-" + String(repeating: "o", count: 250_000) },
+            "older rows must still obey the body budget; only the newest answer is exempt"
+        )
+    }
 }

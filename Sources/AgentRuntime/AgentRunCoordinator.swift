@@ -5813,7 +5813,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         threadId: AgentThreadID,
         runId: AgentRunID
     ) -> PersistAssistantOutcome {
-        let text = AssistantTimelineState.cappedText(
+        let text = AssistantTimelineState.storedFinalText(
             sanitizeFinalAssistantText(text)
         )
         guard !text.isEmpty else {
@@ -6668,7 +6668,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
                             ?? Self.terminalAssistantMessageId(runId: runId),
                         threadId: threadId,
                         role: .assistant,
-                        content: AssistantTimelineState.cappedText(finalMessage)
+                        content: AssistantTimelineState.storedFinalText(finalMessage)
                     )
                 } else {
                     assistantMessage = nil
