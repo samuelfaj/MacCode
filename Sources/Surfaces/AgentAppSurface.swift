@@ -980,8 +980,9 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     /// actually reaching a terminal state. Prevents repeated Stop clicks and
     /// shows a "Stopping..." label so the user knows the interrupt was sent.
     @Published public var isStopping: Bool = false
-    /// Thread whose Stop set `isStopping`. The latch must not follow a thread switch.
-    private var stoppingThreadId: AgentThreadID?
+    /// Threads whose Stop is still pending. `isStopping` mirrors only the selected
+    /// thread's entry, so the latch never follows a thread switch.
+    private var stoppingThreadIds: Set<AgentThreadID> = []
     /// UX-MAC_AGENT-CONTINUE: true when the selected thread was interrupted by
     /// an app relaunch and has a recoverable provider session. Drives the inline
     /// Continue action. Cleared when a run starts or the selected thread changes.
@@ -1859,8 +1860,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
            let selectedThreadId,
            trackedRunId(for: selectedThreadId) == nil,
            isScheduledThreadRunning?(selectedThreadId) != true {
-            self.stoppingThreadId = nil
-            isStopping = false
+            clearStopping(selectedThreadId)
         }
         for t in threads {
             if let wid = t.workspaceId {
@@ -1984,8 +1984,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
            let selectedThreadId,
            trackedRunId(for: selectedThreadId) == nil,
            isScheduledThreadRunning?(selectedThreadId) != true {
-            self.stoppingThreadId = nil
-            isStopping = false
+            clearStopping(selectedThreadId)
         }
         for t in threads {
             if let wid = t.workspaceId {
@@ -2230,8 +2229,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 if let durableStatus = self.threads.first(where: { $0.id == sel })?.status {
                     self.status = durableStatus
                 }
-                self.stoppingThreadId = nil
-                self.isStopping = false
+                self.clearStopping(sel)
             }
             if self.pruneGeneration == generation {
                 self.pruneTask = nil
@@ -2686,7 +2684,8 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         }
         dropColdTimelineArchive()
         selectedThreadId = id
-        isStopping = id == stoppingThreadId && trackedRunId(for: id) != nil
+        isStopping = stoppingThreadIds.contains(id)
+            && (trackedRunId(for: id) != nil || isScheduledThreadRunning?(id) == true)
         subagentPollCoordinator?.subagentPollTargetMayBeLive()
         refreshManualAction()
         transcriptState.selectedThreadIdForPeerFlag = id
@@ -8154,10 +8153,10 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         for runId in removedRunIDs {
             runThreads.removeValue(forKey: runId)
         }
+        stoppingThreadIds.subtract(ids)
         if let currentRunId, removedRunIDs.contains(currentRunId) {
             self.currentRunId = nil
             runStartedAt = nil
-            self.stoppingThreadId = nil
             isStopping = false
         }
         for id in ids {
@@ -10164,8 +10163,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 status = .pending
                 currentRunId = runId
                 runStartedAt = nil
-                self.stoppingThreadId = nil
-                isStopping = false
+                clearStopping(tid)
             }
             onRunStateChange?()
         } catch {
@@ -10294,8 +10292,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                             persisted: (try? self.coordinator.runStartedAt(threadId: tid))
                                 ?? (try? self.coordinator.runStartedAt(runId: runId))
                         )
-                        self.stoppingThreadId = nil
-                        self.isStopping = false
+                        self.clearStopping(tid)
                     } else {
                         self.currentRunId = nil
                         self.status = runStatus
@@ -10683,8 +10680,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 // If the coordinator still owns the run after the hard deadline,
                 // clear the UI latch so the user is not stuck on Stopping…
                 if self.trackedRunId(for: tid) == nil {
-                    self.stoppingThreadId = nil
-                    self.isStopping = false
+                    self.clearStopping(tid)
                     if self.selectedThreadId == tid {
                         self.currentRunId = nil
                         self.runStartedAt = nil
@@ -10698,8 +10694,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 } else {
                     // Loud failure: hard timeout still left ownership — drop the
                     // latch so Stop is usable again and surface the error.
-                    self.stoppingThreadId = nil
-                    self.isStopping = false
+                    self.clearStopping(tid)
                     if self.statusMessage.isEmpty {
                         self.statusMessage = L("Stop is taking longer than expected. Try again or restart the agent.")
                     }
@@ -10729,13 +10724,13 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         // Path B: scheduled runs are owned by the LaunchAgent. Prefer XPC stop
         // when SQLite says this thread has an active scheduled occurrence.
         if let tid, isScheduledThreadRunning?(tid) == true, let stopScheduledThread {
-            self.stoppingThreadId = tid
+            stoppingThreadIds.insert(tid)
             isStopping = true
             Task { @MainActor in
                 let accepted = await stopScheduledThread(tid, localRunId)
                 if !accepted {
                     // Loud failure: do not leave the UI stuck on Stopping…
-                    self.isStopping = false
+                    self.clearStopping(tid)
                     self.statusMessage = L("Could not stop scheduled run (scheduler unavailable or run not owned).")
                 }
             }
@@ -10750,8 +10745,15 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         // UX-MAC_AGENT-STOP: signal that the interrupt was sent so the UI can
         // show "Stopping..." until the run terminates. Keep the control enabled
         // so a second click can force-stop if soft cancel stalls.
-        self.stoppingThreadId = tid
+        if let tid { stoppingThreadIds.insert(tid) }
         isStopping = true
+    }
+
+    /// Drops `threadId`'s pending-Stop latch; repaints only when it is selected.
+    private func clearStopping(_ threadId: AgentThreadID?) {
+        guard let threadId else { return }
+        stoppingThreadIds.remove(threadId)
+        if selectedThreadId == threadId { isStopping = false }
     }
 
     /// True when Stop has a real target: a coordinator-owned run, a provider start
@@ -10791,8 +10793,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         if selectedThreadId == threadId {
             currentRunId = nil
             runStartedAt = nil
-            self.stoppingThreadId = nil
-            isStopping = false
+            clearStopping(threadId)
             if let durableStatus {
                 status = durableStatus
             } else if let probedStatus = try? threadRepo.status(of: threadId) {
@@ -11566,7 +11567,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         Task { @MainActor in
             guard !self.isDisposed else { return }
             let finishedTid = threadId
-            if self.stoppingThreadId == finishedTid { self.stoppingThreadId = nil }
+            self.stoppingThreadIds.remove(finishedTid)
             // Same workspace filter as didChangeStatus: multi-tab Agent Apps must
             // not pay MainActor work or promote unrelated workspaces on finish.
             let threadWorkspace = self.resolvedWorkspaceID(for: finishedTid)
@@ -11625,7 +11626,6 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 // hides stale/all-done checklists independently. Keep suppress if a
                 // queued successor is waiting (prior plan must not reappear mid-queue).
                 self.clearActivePlanFollowUpSuppressionIfSafe()
-                self.stoppingThreadId = nil
                 self.isStopping = false  // UX-MAC_AGENT-STOP: run finished; clear stopping flag
                 // A run that kept a hidden tab hot may compact once it is idle.
                 if self.surfaceVisibility == .hidden { self.scheduleHiddenReclaim() }
@@ -11671,8 +11671,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                         current: self.runStartedAt,
                         persisted: (try? self.coordinator.runStartedAt(threadId: threadId)) ?? (try? self.coordinator.runStartedAt(runId: runId))
                     )
-                    self.stoppingThreadId = nil
-                    self.isStopping = false  // UX-MAC_AGENT-STOP: new run started; clear any stale stopping flag
+                    self.clearStopping(threadId)  // UX-MAC_AGENT-STOP: new run started; clear any stale stopping flag
                     // Host-started runs (queue drain, Force, mirror send) persist
                     // their user row before going live; show it now, not at run end.
                     if !self.messages.contains(where: { $0.id == AgentMessageID(runId.value) }) {
@@ -11690,8 +11689,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                         self.currentRunId = nil
                         self.runStartedAt = nil
                         self.clearActivePlanFollowUpSuppressionIfSafe()
-                        self.stoppingThreadId = nil
-                        self.isStopping = false  // UX-MAC_AGENT-STOP: terminal; clear stopping flag
+                        self.clearStopping(threadId)  // UX-MAC_AGENT-STOP: terminal; clear stopping flag
                     } else {
                         // Ownership still held: nudge durable reconcile so a
                         // finishedAt row cannot leave activeThreads ghosted.
@@ -11701,8 +11699,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                             self.currentRunId = nil
                             self.runStartedAt = nil
                             self.clearActivePlanFollowUpSuppressionIfSafe()
-                            self.stoppingThreadId = nil
-                            self.isStopping = false
+                            self.clearStopping(threadId)
                         }
                     }
                 } else {

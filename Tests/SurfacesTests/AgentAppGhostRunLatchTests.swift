@@ -255,6 +255,55 @@ final class AgentAppGhostRunLatchTests: XCTestCase {
                       "thread A is still tracked and was the stopped thread, so the latch must come back")
     }
 
+    /// Two pending Stops on different threads must both survive switching. A single
+    /// slot would forget A the moment B is stopped, so returning to A would show
+    /// a fresh Stop instead of "Stopping… (click to force)" and the next click
+    /// would soft-interrupt a run that was already asked to stop.
+    func test_bothPendingStopsSurviveSwitchingBetweenThreads() async throws {
+        let h = try makeSwitchHarness()
+        await h.open(0)
+        h.vm.stop()
+        await h.open(1)
+        h.vm.stop()
+
+        await h.open(0)
+        XCTAssertTrue(h.vm.isStopping, "A's Stop must still show after B was stopped")
+        await h.open(1)
+        XCTAssertTrue(h.vm.isStopping, "B's Stop must still show after A was re-selected")
+    }
+
+    /// A run finishing must clear only its own thread's latch. The finish of A
+    /// arrives while B is selected; B's own Stop-free state must stay clean and A
+    /// must not be re-latched when it is opened again, because it has no run left.
+    func test_finishingStoppedThreadWhileAnotherIsSelectedLeavesNoLatch() async throws {
+        let h = try makeSwitchHarness()
+        await h.open(0)
+        h.vm.stop()
+        await h.open(1)
+        XCTAssertFalse(h.vm.isStopping, "precondition: B is not stopped")
+
+        await h.finish(0, test: self)
+        XCTAssertFalse(h.vm.isStopping, "A finishing must not touch the selected thread B")
+        await h.open(0)
+        XCTAssertFalse(h.vm.isStopping, "A finished, so its pending Stop must not come back")
+    }
+
+    /// Stopping B must not erase A's pending latch, and B finishing must not clear
+    /// A either. A is still running and was asked to stop, so reopening it must
+    /// keep showing that Stop was requested.
+    func test_finishingOtherThreadKeepsStillRunningStoppedThreadLatched() async throws {
+        let h = try makeSwitchHarness()
+        await h.open(0)
+        h.vm.stop()
+        await h.open(1)
+        h.vm.stop()
+
+        await h.finish(1, test: self)
+        await h.open(0)
+        XCTAssertTrue(h.vm.isStopping,
+                      "B finishing must not clear A's latch while A is still running")
+    }
+
     @MainActor
     private struct SwitchHarness {
         let vm: AgentAppViewModel
@@ -267,6 +316,16 @@ final class AgentAppGhostRunLatchTests: XCTestCase {
             vm.selectThread(threads[index].id, markRead: false)
             await vm.waitForSelectThreadHydrationForTesting()
             vm.seedRunThreadProjectionForTesting(runId: runs[index].id, threadId: threads[index].id)
+        }
+
+        /// Finishes thread `index`'s run through the coordinator observer seam, as
+        /// the real terminal callback would, and waits until the surface dropped it.
+        func finish(_ index: Int, test: AgentAppGhostRunLatchTests) async {
+            vm.runCoordinator(vm.coordinator, didFinish: runs[index].id, threadId: threads[index].id,
+                              status: .completed, finalMessage: nil, providerThreadId: nil)
+            await test.waitAsync("finished run dropped from tracking") {
+                vm.trackedRunIdForTesting(threads[index].id) == nil
+            }
         }
     }
 
