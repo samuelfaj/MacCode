@@ -19,6 +19,8 @@ public enum AgentProgressSummary {
             $0.type == .assistantMessage
                 && !$0.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         })
+        // Streaming prose means the agent is still talking: never quiet.
+        if let proseIndex, items[proseIndex].state == .streaming { return nil }
         // Silence starts at the last prose; before any prose, at the run start.
         let reference: Date? = {
             if let proseIndex {
