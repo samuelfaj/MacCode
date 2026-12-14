@@ -615,6 +615,8 @@ public struct AgentChatComposerBar: View {
     public let sendEnabled: Bool
     public let runActive: Bool
     public let isStopping: Bool
+    /// Only a confirmed stall earns alert colour; ordinary work stays neutral.
+    public let stopWarning: Bool
     public let workingLabel: String?
     public let attachEnabled: Bool
     public let onSend: () -> Void
@@ -657,6 +659,7 @@ public struct AgentChatComposerBar: View {
         sendEnabled: Bool,
         runActive: Bool = false,
         isStopping: Bool = false,
+        stopWarning: Bool = false,
         workingLabel: String? = nil,
         attachEnabled: Bool = true,
         onSend: @escaping () -> Void,
@@ -689,6 +692,7 @@ public struct AgentChatComposerBar: View {
         self.sendEnabled = sendEnabled
         self.runActive = runActive
         self.isStopping = isStopping
+        self.stopWarning = stopWarning
         self.workingLabel = workingLabel
         self.attachEnabled = attachEnabled
         self.onSend = onSend
@@ -896,7 +900,7 @@ public struct AgentChatComposerBar: View {
         Button(action: onStop) {
             ZStack {
                 Circle()
-                    .fill(isStopping ? DS.Palette.surfaceRaised : DS.Palette.danger)
+                    .fill(stopWarning && !isStopping ? DS.Palette.danger : DS.Palette.surfaceRaised)
                     .frame(
                         width: AgentChatTranscriptChrome.sendCircleSize,
                         height: AgentChatTranscriptChrome.sendCircleSize
@@ -908,7 +912,7 @@ public struct AgentChatComposerBar: View {
                 } else {
                     Image(systemName: "stop.fill")
                         .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(DS.Palette.bg)
+                        .foregroundColor(stopWarning ? DS.Palette.bg : DS.Palette.textSecondary)
                 }
             }
             .frame(

@@ -75,6 +75,49 @@ final class DistillLiveStatusTests: XCTestCase {
                        "Waiting on 3 subagents · 11 min")
     }
 
+    /// The primary strip is one human action plus elapsed time; provider routing
+    /// metadata belongs in the tooltip, never the primary line.
+    func test_primaryHeadline_hasNoProviderMetadata() throws {
+        var status = DistillLiveStatus()
+        let start = Date(timeIntervalSince1970: 1_000)
+        func payload(_ phase: String) -> String {
+            #"{"operationId":"op","sequence":1,"revision":1,"phase":"\#(phase)","lastProgressAgeMs":0,"phaseElapsedMs":0}"#
+        }
+        status.apply(method: "_remotecode/operation", payloadJSON: payload("waiting_model"), receivedAt: start)
+        status.apply(method: "_x.ai/session/models/changed",
+                     payloadJSON: #"{"model":{"id":"claude/claude-haiku-5-5"},"reasoningEffort":"medium"}"#,
+                     receivedAt: start)
+        status.apply(method: "_x.ai/session/execution_mode/changed",
+                     payloadJSON: #"{"mode":"normal","choice":"auto"}"#,
+                     receivedAt: start)
+
+        let line = try XCTUnwrap(status.primaryHeadline(now: start.addingTimeInterval(7)))
+        XCTAssertEqual(line, "Thinking… · 7 s")
+        XCTAssertFalse(line.contains("claude"))
+        XCTAssertFalse(line.contains("auto"))
+        XCTAssertFalse(line.contains("updated"))
+        XCTAssertFalse(line.contains("medium"))
+    }
+
+    func test_primaryHeadline_usesTheRunningToolDescription() throws {
+        var status = DistillLiveStatus()
+        let start = Date(timeIntervalSince1970: 1_000)
+        status.apply(
+            method: "_remotecode/operation",
+            payloadJSON: #"{"operationId":"op","sequence":1,"revision":1,"phase":"executing_tool","lastProgressAgeMs":0,"phaseElapsedMs":0}"#,
+            receivedAt: start
+        )
+        XCTAssertEqual(
+            status.primaryHeadline(now: start.addingTimeInterval(4), toolDescription: "Run sleep 5"),
+            "Run sleep 5 · 4 s"
+        )
+        XCTAssertEqual(status.primaryHeadline(now: start.addingTimeInterval(4)), "Running tool · 4 s")
+        XCTAssertEqual(
+            status.primaryHeadline(now: start.addingTimeInterval(4), waitingOnBackground: true),
+            "Waiting for background task · 4 s"
+        )
+    }
+
     /// A stalled operation that is really waiting must stay calm: no "no output"
     /// text and no red warning styling.
     func test_stalledOperationWhileWaiting_readsCalm() throws {

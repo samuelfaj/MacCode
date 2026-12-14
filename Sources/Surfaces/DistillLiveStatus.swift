@@ -107,6 +107,8 @@ public struct DistillLiveStatus: Equatable, Sendable {
         public var sequence: Int
         public var revision: Int
         public var label: String
+        /// Wire phase id, independent of the localized label.
+        public var phase: String
         public var stalled: Bool
         public var lastProgressAt: Date
         public var phaseStartedAt: Date
@@ -122,7 +124,7 @@ public struct DistillLiveStatus: Equatable, Sendable {
         if activeSubagents > 0, operation.label == "Running tool" {
             return L("Waiting on %1$@ %2$@ · %3$@", activeSubagents, activeSubagents == 1 ? "subagent" : "subagents", waited)
         }
-        if waitingOnBackground, operation.label == "Running tool" {
+        if waitingOnBackground, operation.phase == "executing_tool" {
             return L("Waiting for background task · %1$@", waited)
         }
         let quiet = DistillLoopPresentation.compactDuration(max(0, Int(now.timeIntervalSince(operation.lastProgressAt))))
@@ -130,6 +132,40 @@ public struct DistillLiveStatus: Equatable, Sendable {
         // so it must not read as a stall.
         if operation.stalled, !waiting { return L("%1$@ · no output for %2$@", operation.label, quiet) }
         return L("%1$@ · updated %2$@ ago", operation.label, quiet)
+    }
+
+    /// Primary strip copy: the human action or wait reason and its elapsed time.
+    /// Provider details (model, effort, routing) stay in the strip's tooltip.
+    public func primaryHeadline(
+        now: Date,
+        waitingOnBackground: Bool = false,
+        activeSubagents: Int = 0,
+        toolDescription: String? = nil
+    ) -> String? {
+        guard guestRecoveryText == nil, let operation else { return nil }
+        let phase = DistillLoopPresentation.compactDuration(
+            max(0, Int(now.timeIntervalSince(operation.phaseStartedAt)))
+        )
+        if activeSubagents > 0 {
+            return L("Waiting on %1$@ %2$@ · %3$@", activeSubagents,
+                     activeSubagents == 1 ? "subagent" : "subagents", phase)
+        }
+        if waitingOnBackground, operation.phase == "executing_tool" {
+            return L("Waiting for background task · %1$@", phase)
+        }
+        if operation.stalled {
+            let quiet = DistillLoopPresentation.compactDuration(
+                max(0, Int(now.timeIntervalSince(operation.lastProgressAt)))
+            )
+            return L("%1$@ · no output for %2$@", operation.label, quiet)
+        }
+        if operation.phase == "executing_tool", let toolDescription, !toolDescription.isEmpty {
+            return L("%1$@ · %2$@", toolDescription, phase)
+        }
+        if operation.phase == "waiting_model" {
+            return L("%1$@ · %2$@", L("Thinking…"), phase)
+        }
+        return L("%1$@ · %2$@", operation.label, phase)
     }
 
     /// True only for a stalled operation that is not silently waiting on
@@ -330,7 +366,7 @@ public struct DistillLiveStatus: Equatable, Sendable {
                 guard sequence >= previous.sequence else { return }
                 if sequence == previous.sequence { lastProgress = min(lastProgress, previous.lastProgressAt) }
             }
-            operation = Operation(id: id, sequence: sequence, revision: revision, label: label,
+            operation = Operation(id: id, sequence: sequence, revision: revision, label: label, phase: phase,
                 stalled: payload["stalled"] as? Bool ?? false, lastProgressAt: lastProgress,
                 phaseStartedAt: receivedAt.addingTimeInterval(-elapsed / 1000))
             return

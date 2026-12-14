@@ -19234,6 +19234,9 @@ public struct AgentAppView: View {
                 && AgentComposerChromePresentation.shows(.sendStop, mode: composerChromeMode),
             runActive: vm.selectedThreadIsStoppableBusy,
             isStopping: vm.isStopping,
+            stopWarning: vm.distillLive?.showsStalledWarning(
+                activeSubagents: vm.subagentActivity.activeCount
+            ) == true,
             attachEnabled: composerChromeMode != .relay && vm.selectedProviderCanRun && !(vm.selectedProviderSnapshot.map {
                 !$0.effectiveCapabilities.supportsAttachments
             } ?? false),

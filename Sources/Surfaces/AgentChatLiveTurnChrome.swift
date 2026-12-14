@@ -1357,6 +1357,7 @@ public struct AgentChatWorkingStatusStrip: View {
                             hold: hold
                         ))
                         .accessibilityIdentifier("agent.workingStatus")
+                        .help(statusDetailsHelp(now: timeline.date))
                         let subagentRows = Self.subagentRows(
                             activeSubagents,
                             latestActions: subagentActivity,
@@ -1393,12 +1394,6 @@ public struct AgentChatWorkingStatusStrip: View {
                         elapsedSeconds: seconds,
                         hold: hold
                     ))
-                    if distill != nil, let tokens = contextTokens, tokens > 0 {
-                        Text(L("↓%1$@", DistillLiveStatus.formatTokens(tokens)))
-                            .font(DS.Font.caption.monospacedDigit())
-                            .foregroundColor(DS.Palette.textTertiary)
-                            .accessibilityIdentifier("agent.workingStatus.tokens")
-                    }
                     Button(isStopping ? L("Stopping… (click to force)") : L("Stop"), action: onStop)
                         .buttonStyle(.plain)
                         .font(DS.Font.body.weight(.medium))
@@ -1497,17 +1492,42 @@ public struct AgentChatWorkingStatusStrip: View {
             hold: hold
         )
         guard let distill else { return Text(base) }
-        var line = Text(distill.operationHeadline(now: now, waitingOnBackground: waitingOnBackground, activeSubagents: activeSubagents.count) ?? distill.headline.map { h in
-            let secs = distill.headlineSince.map { max(0, Int(now.timeIntervalSince($0))) }
-            return secs.map { "\(h) \(DistillLoopPresentation.compactDuration($0))" } ?? h
-        } ?? base)
-        if let meta = distill.modelEffortText {
-            line = line + Text(L(" · %1$@", meta)).foregroundColor(DS.Palette.success)
+        let toolDescription = runningTools.first.flatMap {
+            AgentTimelineItemPresentation.toolCommandSummary(for: $0)
         }
-        if let mode = distill.executionModeText {
-            line = line + Text(L(" · %1$@", mode))
+        if let primary = distill.primaryHeadline(
+            now: now,
+            waitingOnBackground: waitingOnBackground,
+            activeSubagents: activeSubagents.count,
+            toolDescription: toolDescription
+        ) {
+            return Text(primary)
         }
-        return line
+        guard let headline = distill.headline else { return Text(base) }
+        let secs = distill.headlineSince.map { max(0, Int(now.timeIntervalSince($0))) }
+        return Text(secs.map { "\(headline) \(DistillLoopPresentation.compactDuration($0))" } ?? headline)
+    }
+
+    /// Provider metadata lives in the tooltip so the strip stays one human action.
+    private func statusDetailsHelp(now: Date) -> String {
+        guard let distill else { return "" }
+        var parts: [String] = []
+        if let headline = distill.operationHeadline(
+            now: now,
+            waitingOnBackground: waitingOnBackground,
+            activeSubagents: activeSubagents.count
+        ) {
+            parts.append(headline)
+        }
+        if let model = distill.modelEffortText { parts.append(model) }
+        if let mode = distill.executionModeText { parts.append(mode) }
+        if let tokens = contextTokens, tokens > 0 {
+            parts.append(L("Context %1$@ tokens", DistillLiveStatus.formatTokens(tokens)))
+        }
+        if !distill.scheduledTasks.isEmpty {
+            parts.append(L("Loops %1$@", distill.scheduledTasks.count))
+        }
+        return parts.joined(separator: " · ")
     }
 
     /// The goal has its own strip above the composer; this line keeps the loops.
