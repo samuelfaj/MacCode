@@ -1,6 +1,7 @@
 import XCTest
 import CoreModel
 import ServiceManagement
+import Persistence
 @testable import AppShell
 
 final class ScheduledTaskRuntimeTests: XCTestCase {
@@ -544,5 +545,77 @@ final class ScheduledTaskRuntimeTests: XCTestCase {
         XCTAssertEqual(calls, 1)
         XCTAssertTrue(ScheduledTaskExecutor.signInUnavailableMessage(provider: .claude, userName: "a", authenticated: nil).contains("timed out"))
         XCTAssertTrue(ScheduledTaskExecutor.signInUnavailableMessage(provider: .claude, userName: "a", authenticated: false).contains("Sign in"))
+    }
+
+    /// WHY: attachThread links the row before markStarted, so a Stop in that window
+    /// routes to the scheduler. The provider start is already in flight then: Stop must
+    /// stop that run, keep the row cancelled, and not report the user's cancel as a failure.
+    @MainActor
+    func test_stopBetweenThreadLinkAndStart_stopsProviderAndKeepsRowCancelledWithoutFailureNotice() async throws {
+        let tmp = NSTemporaryDirectory() + "rc2-stop-linked-" + UUID().uuidString
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+        let ctx = try AppContext(channel: .debug, appSupportOverride: tmp)
+        let store = ScheduledTaskStore(db: ctx.db)
+        let task = ScheduledTask(
+            title: "Nightly", prompt: "Run tests", workspaceID: WorkspaceID(), workspacePathSnapshot: "/tmp",
+            runAsUser: NSUserName(), runAsUID: 501, provider: .distill, providerInstanceID: "distill",
+            model: "grok-4.6", reasoningEffort: .high,
+            recurrence: .daily(at: ScheduledLocalTime(hour: 9, minute: 0)!), timeZoneIdentifier: "UTC",
+            nextRunAt: Date().addingTimeInterval(24 * 60 * 60)
+        )
+        try store.save(task)
+        let executor = SuspendingScheduledExecutor()
+        let probe = ScheduleStopProbe()
+        let scheduler = ScheduledTaskScheduler(
+            context: ctx, router: AppCommandRouter(context: ctx), executor: executor,
+            stopProviderRun: { threadID, _ in probe.stoppedThreads.append(threadID) },
+            postFailureNotice: { probe.failureNoticeRunIDs.append($0.id) }
+        )
+        executor.beforeReturning = {
+            // Stop lands after the thread is linked and before markStarted.
+            await withCheckedContinuation { continuation in
+                scheduler.stop(threadID: executor.threadID, agentRunID: nil) { _, _ in continuation.resume() }
+            }
+        }
+
+        let claim = try scheduler.claimAndRunNow(taskID: task.id)
+        await waitForScheduledExecutor { executor.returned }
+        XCTAssertTrue(executor.returned, "the fake executor must finish so the start path runs")
+
+        XCTAssertEqual(probe.stoppedThreads, [executor.threadID], "the started provider run must be stopped")
+        XCTAssertEqual(try store.run(id: claim.run.id)?.status, .cancelled)
+        XCTAssertEqual(probe.failureNoticeRunIDs, [], "a user Stop must not produce a failure notice")
+    }
+}
+
+@MainActor
+private final class SuspendingScheduledExecutor: ScheduledTaskExecuting {
+    let threadID = AgentThreadID()
+    let runID = AgentRunID()
+    var beforeReturning: (@MainActor () async -> Void)?
+    private(set) var returned = false
+
+    func execute(
+        _ task: ScheduledTask,
+        onThreadCreated: ((AgentThreadID) throws -> Void)?
+    ) async throws -> (threadID: AgentThreadID, runID: AgentRunID) {
+        try onThreadCreated?(threadID)
+        await beforeReturning?()
+        returned = true
+        return (threadID, runID)
+    }
+}
+
+@MainActor
+private final class ScheduleStopProbe {
+    var stoppedThreads: [AgentThreadID] = []
+    var failureNoticeRunIDs: [UUID] = []
+}
+
+@MainActor
+private func waitForScheduledExecutor(timeout: TimeInterval = 5, _ condition: () -> Bool) async {
+    let deadline = Date().addingTimeInterval(timeout)
+    while !condition(), Date() < deadline {
+        try? await Task.sleep(nanoseconds: 10_000_000)
     }
 }
