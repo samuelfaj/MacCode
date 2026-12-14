@@ -18,6 +18,8 @@ public enum AgentProgressSummary {
             $0.type == .assistantMessage
                 && !$0.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         })
+        // Streaming prose means the agent is still talking: never quiet.
+        if let proseIndex, items[proseIndex].state == .streaming { return nil }
         // Silence starts at the last prose; before any prose, at the run start.
         let reference: Date? = {
             if let proseIndex {
@@ -69,9 +71,10 @@ public enum AgentProgressSummary {
     ]
 
     /// A `.fileChange` is an edit, not a read. Reads are tool calls whose name
-    /// is a read tool (`Read`, `read_file`, `view`, …).
+    /// is a read tool (`Read`, `read_file`, `view`, …). A `.webSearch` summary
+    /// is the query, not a tool name, so it is never a read.
     private static func isFileRead(_ item: AssistantItem) -> Bool {
-        guard item.type != .commandExecution, item.type != .fileChange else { return false }
+        guard [.tool, .mcpToolCall, .dynamicToolCall].contains(item.type) else { return false }
         let source = [item.summary, bodyToolName(item)].compactMap { $0 }.joined(separator: " ")
         let name = source
             .split(whereSeparator: { $0 == " " || $0 == ":" || $0 == "·" })

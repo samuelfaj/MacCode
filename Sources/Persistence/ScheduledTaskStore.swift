@@ -143,6 +143,15 @@ public final class ScheduledTaskStore: @unchecked Sendable {
         }
     }
 
+    public func run(id: UUID) throws -> ScheduledTaskRun? {
+        try db.performSync { database in
+            let statement = try database.prepare(Self.runSelect + " WHERE id = ? LIMIT 1;")
+            defer { statement.reset() }
+            try statement.bind(1, id.uuidString.lowercased())
+            return try statement.step() ? try decodeRun(statement) : nil
+        }
+    }
+
     public func listRuns(taskID: UUID? = nil, limit: Int = 200) throws -> [ScheduledTaskRun] {
         try db.performSync { database in
             let capped = max(1, min(limit, 1_000))

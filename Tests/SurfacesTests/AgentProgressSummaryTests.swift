@@ -116,6 +116,21 @@ final class AgentProgressSummaryTests: XCTestCase {
         )
     }
 
+    /// While the reply is still streaming the agent is talking, so no summary
+    /// may appear even when the reply began minutes ago. Deltas never move
+    /// startedAtMs, so silence must not be measured from the reply's start.
+    func test_streamingProseIsNeverQuiet() {
+        let prose = AssistantItem(
+            id: "p", turnId: "t", type: .assistantMessage, state: .streaming,
+            body: "Still explaining the plan.", startedAtMs: ms(200)
+        )
+        let items = [
+            item("c", .commandExecution, secondsAgo: 250),
+            prose,
+        ]
+        XCTAssertNil(AgentProgressSummary.make(items: items, now: now, activeSubagents: 1))
+    }
+
     func test_subagentWaitAloneIsEnough() {
         let items = [item("p", .assistantMessage, secondsAgo: 130, body: "Delegating.")]
         XCTAssertEqual(
@@ -128,14 +143,15 @@ final class AgentProgressSummaryTests: XCTestCase {
 /// Edits and reads are different work: a file change must never read as a read.
 final class AgentProgressSummaryFileKindsTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_000_000)
-    private func item(_ id: String, _ type: AssistantItemType, summary: String? = nil, body: String = "") -> AssistantItem {
-        AssistantItem(id: id, turnId: "t", type: type, state: .streaming,
+    private func item(_ id: String, _ type: AssistantItemType, summary: String? = nil, body: String = "",
+                      state: AssistantItemState = .streaming) -> AssistantItem {
+        AssistantItem(id: id, turnId: "t", type: type, state: state,
                       summary: summary, body: body, startedAtMs: 999_880_000)
     }
 
     func test_fileChangeCountsAsEditNotRead() {
         let items = [
-            item("p", .assistantMessage, body: "Editing."),
+            item("p", .assistantMessage, body: "Editing.", state: .completed),
             item("e", .fileChange, summary: "Edit", body: #"{"file_path":"/a.swift"}"#),
         ]
         XCTAssertEqual(
@@ -146,7 +162,7 @@ final class AgentProgressSummaryFileKindsTests: XCTestCase {
 
     func test_readToolNamesCountAsReads() {
         let items = [
-            item("p", .assistantMessage, body: "Reading."),
+            item("p", .assistantMessage, body: "Reading.", state: .completed),
             item("r1", .tool, summary: "Read", body: #"{"file_path":"/a.swift"}"#),
             item("r2", .tool, summary: "read_file: /b.swift", body: "{}"),
             item("r3", .tool, summary: "view", body: #"{"path":"/c.swift"}"#),
@@ -155,6 +171,20 @@ final class AgentProgressSummaryFileKindsTests: XCTestCase {
         XCTAssertEqual(
             AgentProgressSummary.make(items: items, now: now, activeSubagents: 0),
             "Automatic summary: in the last 2 min, read 3 files."
+        )
+    }
+
+    /// A web search is not reading a file: its summary is the query, so a query
+    /// that starts with a read verb must not inflate the file-read count.
+    func test_webSearchQueryIsNotAFileRead() {
+        let items = [
+            item("p", .assistantMessage, body: "Searching.", state: .completed),
+            item("w", .webSearch, summary: "read the docs", state: .completed),
+            item("r", .tool, summary: "Read", body: #"{"file_path":"/a.swift"}"#),
+        ]
+        XCTAssertEqual(
+            AgentProgressSummary.make(items: items, now: now, activeSubagents: 0),
+            "Automatic summary: in the last 2 min, read 1 file."
         )
     }
 }

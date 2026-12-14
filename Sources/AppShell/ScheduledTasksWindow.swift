@@ -425,7 +425,9 @@ public final class ScheduledTasksViewModel: ObservableObject {
                 _ = try await ScheduledTaskExecutor(context: context, router: router).preflight(task)
                 // A later Pause/Resume owns the task now; show what is stored.
                 guard router.isCurrentScheduledTaskEnableIntent(task.id, intent) else { return reloadTasks() }
-                let next = task.calculatedNextRun(after: Date().addingTimeInterval(-0.001))
+                // The preflight await lets a scheduled_task.save change the schedule; the slot must come from the stored row.
+                guard let fresh = try store.get(id: task.id) else { return reloadTasks() }
+                let next = fresh.calculatedNextRun(after: Date().addingTimeInterval(-0.001))
                 try store.setEnabled(id: task.id, enabled: true, nextRunAt: next)
                 router.scheduledTaskScheduler?.tick()
                 reloadTasks()

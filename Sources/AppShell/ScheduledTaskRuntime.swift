@@ -203,8 +203,17 @@ nonisolated enum ScheduledProviderAuthCache {
     }
 }
 
+/// Seam so the scheduler's start/stop race can be driven without a provider.
 @MainActor
-public final class ScheduledTaskExecutor {
+protocol ScheduledTaskExecuting {
+    func execute(
+        _ task: ScheduledTask,
+        onThreadCreated: ((AgentThreadID) throws -> Void)?
+    ) async throws -> (threadID: AgentThreadID, runID: AgentRunID)
+}
+
+@MainActor
+public final class ScheduledTaskExecutor: ScheduledTaskExecuting {
     private let context: AppContext
     private let router: AppCommandRouter
     private let orchestrationRuntime: AgentOrchestrationRuntime
@@ -775,7 +784,11 @@ public final class ScheduledTaskScheduler {
     public nonisolated static let catchUpWindow: TimeInterval = 0
     private nonisolated let store: ScheduledTaskStore
     private nonisolated let context: ScheduledTaskSchedulerContext
-    private let executor: ScheduledTaskExecutor
+    private let executor: any ScheduledTaskExecuting
+    /// Stops one provider run by id. Tests replace it to observe Stop.
+    private let stopProviderRun: @MainActor (AgentRunID) -> Void
+    /// Replaces the failure notice in tests. Nil posts the real notice.
+    private let postFailureNotice: (@MainActor (ScheduledTaskRun) -> Void)?
     private nonisolated let owner = UUID().uuidString.lowercased()
     private var tickTask: Task<Void, Never>?
     /// First tick after process start skips every past-due occurrence so reopening
@@ -791,16 +804,29 @@ public final class ScheduledTaskScheduler {
         qos: .utility
     )
 
-    public init(context: AppContext, router: AppCommandRouter) {
+    public convenience init(context: AppContext, router: AppCommandRouter) {
+        self.init(context: context, router: router, executor: nil, stopProviderRun: nil, postFailureNotice: nil)
+    }
+
+    init(
+        context: AppContext,
+        router: AppCommandRouter,
+        executor: (any ScheduledTaskExecuting)?,
+        stopProviderRun: (@MainActor (AgentRunID) -> Void)?,
+        postFailureNotice: (@MainActor (ScheduledTaskRun) -> Void)?
+    ) {
+        let coordinator = context.coordinator
         self.context = ScheduledTaskSchedulerContext(
             db: context.db,
             runRepo: context.runRepo,
-            coordinator: context.coordinator,
+            coordinator: coordinator,
             titioNoticeCenter: context.titioNoticeCenter,
             workspaceName: { [weak context] id in context?.state.workspaces[id]?.name }
         )
         self.store = ScheduledTaskStore(db: context.db)
-        self.executor = ScheduledTaskExecutor(context: context, router: router)
+        self.executor = executor ?? ScheduledTaskExecutor(context: context, router: router)
+        self.stopProviderRun = stopProviderRun ?? { coordinator.stopRun($0) }
+        self.postFailureNotice = postFailureNotice
     }
 
     /// The tick in flight, so tests can await its exact completion.
@@ -912,13 +938,25 @@ public final class ScheduledTaskScheduler {
                 try self.store.attachThread(runID: claim.run.id, threadID: threadID)
                 ScheduledTaskCrossProcess.notifyStoreChanged(reason: "thread_linked")
             }
-            try store.markStarted(runID: claim.run.id, threadID: identifiers.threadID, agentRunID: identifiers.runID)
+            do {
+                try store.markStarted(runID: claim.run.id, threadID: identifiers.threadID, agentRunID: identifiers.runID)
+            } catch {
+                // Stop won the window after the thread was linked. The provider is
+                // already started, so stop it and keep the cancelled row without a failure notice.
+                guard try store.run(id: claim.run.id)?.status == .cancelled else { throw error }
+                stopProviderRun(identifiers.runID)
+                return
+            }
             ScheduledTaskCrossProcess.notifyStoreChanged(reason: "started")
         } catch {
             try? store.finish(runID: claim.run.id, status: .failed, errorSummary: String(describing: error))
             ScheduledTaskCrossProcess.notifyStoreChanged(reason: "failed")
-            notifyFailure(for: claim.run)
+            reportFailure(for: claim.run)
         }
+    }
+
+    private func reportFailure(for run: ScheduledTaskRun) {
+        if let postFailureNotice { postFailureNotice(run) } else { notifyFailure(for: run) }
     }
 
     /// Stop a scheduled occurrence owned by this process's coordinator.
