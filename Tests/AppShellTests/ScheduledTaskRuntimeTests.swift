@@ -568,7 +568,7 @@ final class ScheduledTaskRuntimeTests: XCTestCase {
         let probe = ScheduleStopProbe()
         let scheduler = ScheduledTaskScheduler(
             context: ctx, router: AppCommandRouter(context: ctx), executor: executor,
-            stopProviderRun: { threadID, _ in probe.stoppedThreads.append(threadID) },
+            stopProviderRun: { threadID, _ in probe.stops.append((threadID, executor.returned)) },
             postFailureNotice: { probe.failureNoticeRunIDs.append($0.id) }
         )
         executor.beforeReturning = {
@@ -582,7 +582,10 @@ final class ScheduledTaskRuntimeTests: XCTestCase {
         await waitForScheduledExecutor { executor.returned }
         XCTAssertTrue(executor.returned, "the fake executor must finish so the start path runs")
 
-        XCTAssertEqual(probe.stoppedThreads, [executor.threadID], "the started provider run must be stopped")
+        XCTAssertTrue(
+            probe.stops.contains { $0.0 == executor.threadID && $0.1 },
+            "the provider run that started after the Stop must be stopped"
+        )
         XCTAssertEqual(try store.run(id: claim.run.id)?.status, .cancelled)
         XCTAssertEqual(probe.failureNoticeRunIDs, [], "a user Stop must not produce a failure notice")
     }
@@ -608,7 +611,8 @@ private final class SuspendingScheduledExecutor: ScheduledTaskExecuting {
 
 @MainActor
 private final class ScheduleStopProbe {
-    var stoppedThreads: [AgentThreadID] = []
+    /// Thread and whether the fake executor had already returned (provider started).
+    var stops: [(AgentThreadID, Bool)] = []
     var failureNoticeRunIDs: [UUID] = []
 }
 

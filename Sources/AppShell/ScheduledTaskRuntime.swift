@@ -941,7 +941,15 @@ public final class ScheduledTaskScheduler {
                 try self.store.attachThread(runID: claim.run.id, threadID: threadID)
                 ScheduledTaskCrossProcess.notifyStoreChanged(reason: "thread_linked")
             }
-            try store.markStarted(runID: claim.run.id, threadID: identifiers.threadID, agentRunID: identifiers.runID)
+            do {
+                try store.markStarted(runID: claim.run.id, threadID: identifiers.threadID, agentRunID: identifiers.runID)
+            } catch {
+                // Stop won the window after the thread was linked. The provider is
+                // already started, so stop it and keep the cancelled row without a failure notice.
+                guard try store.run(id: claim.run.id)?.status == .cancelled else { throw error }
+                stopProviderRun(identifiers.threadID, identifiers.runID)
+                return
+            }
             ScheduledTaskCrossProcess.notifyStoreChanged(reason: "started")
         } catch {
             try? store.finish(runID: claim.run.id, status: .failed, errorSummary: String(describing: error))
@@ -982,6 +990,8 @@ public final class ScheduledTaskScheduler {
             if occurrence.status == .queued {
                 try store.finish(runID: occurrence.id, status: .cancelled, errorSummary: L("Cancelled before start."))
                 ScheduledTaskCrossProcess.notifyStoreChanged(reason: "cancelled")
+                // Provider start can already be in flight: attachThread links the thread before markStarted.
+                stopProviderRun(threadID, occurrence.agentRunID ?? agentRunID)
                 return (.alreadyTerminal, nil)
             }
             if let runID = occurrence.agentRunID ?? agentRunID {
