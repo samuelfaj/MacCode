@@ -220,6 +220,86 @@ final class AgentAppGhostRunLatchTests: XCTestCase {
             "with the stale projection gone the Stop affordance must disappear, not sit on Stopping…"
         )
     }
+
+    /// The Stopping… latch belongs to the thread that was stopped. Without that,
+    /// thread A's latch follows the user to running thread B, and B's first Stop
+    /// takes the force branch and tears down B's provider session.
+    func test_stoppingLatchDoesNotFollowSwitchToAnotherRunningThread() async throws {
+        let h = try makeSwitchHarness()
+        await h.open(0)
+        h.vm.stop()
+        XCTAssertTrue(h.vm.isStopping, "precondition: thread A is stopping")
+
+        await h.open(1)
+        XCTAssertFalse(h.vm.isStopping,
+                       "a Stopping… latch for thread A must not paint on running thread B")
+
+        // A soft stop tears the session down once; the force branch repeats teardown
+        // until termination, so the delta separates the two paths.
+        let teardownsBeforeStop = h.adapter.stopSessionCount
+        h.vm.stop()
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(h.adapter.stopSessionCount - teardownsBeforeStop, 1,
+                       "B's first Stop must be a soft interrupt, not a force stop that tears down its session")
+    }
+
+    /// Returning to the thread that is still stopping keeps its latch, so its
+    /// next Stop still reaches the force path instead of looking like a fresh run.
+    func test_stoppingLatchReturnsWhenSwitchingBackToStillRunningStoppedThread() async throws {
+        let h = try makeSwitchHarness()
+        await h.open(0)
+        h.vm.stop()
+        await h.open(1)
+        await h.open(0)
+        XCTAssertTrue(h.vm.isStopping,
+                      "thread A is still tracked and was the stopped thread, so the latch must come back")
+    }
+
+    @MainActor
+    private struct SwitchHarness {
+        let vm: AgentAppViewModel
+        let adapter: SessionCountingAdapter
+        let threads: [AgentThread]
+        let runs: [AgentRun]
+
+        /// Opens thread `index` and seeds its tracked run, as a real run start would.
+        func open(_ index: Int) async {
+            vm.selectThread(threads[index].id, markRead: false)
+            await vm.waitForSelectThreadHydrationForTesting()
+            vm.seedRunThreadProjectionForTesting(runId: runs[index].id, threadId: threads[index].id)
+        }
+    }
+
+    private func makeSwitchHarness() throws -> SwitchHarness {
+        let tmp = NSTemporaryDirectory() + "rc2-vm-ghost-switch-" + UUID().uuidString
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: tmp).run()
+        let threadRepo = AgentThreadRepository(db: db)
+        let messageRepo = AgentMessageRepository(db: db)
+        let runRepo = AgentRunRepository(db: db)
+        let adapter = SessionCountingAdapter(provider: .codex)
+        let coordinator = AgentRunCoordinator(runRepo: runRepo, messageRepo: messageRepo,
+                                              threadRepo: threadRepo,
+                                              providerAdapters: [.codex: adapter])
+        let workspaceID = WorkspaceID()
+        let vm = AgentAppViewModel(workspaceID: workspaceID, cwd: tmp,
+                                   coordinator: coordinator, threadRepo: threadRepo,
+                                   messageRepo: messageRepo,
+                                   promptHistoryStore: PromptHistoryStore(db: db))
+        var threads: [AgentThread] = []
+        var runs: [AgentRun] = []
+        for title in ["thread A", "thread B"] {
+            let thread = AgentThread(workspaceId: workspaceID, title: title, provider: .codex,
+                                     model: "gpt-5.6-luna", status: .running)
+            try threadRepo.upsert(thread)
+            let run = AgentRun(threadId: thread.id, provider: .codex, model: "gpt-5.6-luna",
+                               status: .running)
+            try runRepo.upsert(run)
+            threads.append(thread)
+            runs.append(run)
+        }
+        vm.reloadThreads()
+        return SwitchHarness(vm: vm, adapter: adapter, threads: threads, runs: runs)
+    }
 }
 
 /// Minimal adapter that always reports a live session and counts teardowns, so a
