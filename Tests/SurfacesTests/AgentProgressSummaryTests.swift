@@ -64,6 +64,58 @@ final class AgentProgressSummaryTests: XCTestCase {
         )
     }
 
+    /// Host summary generated after the latest prose is the freshest signal.
+    func test_hostSummaryNewerThanProseWins() {
+        let items = [
+            item("p", .assistantMessage, secondsAgo: 300, body: "Step done."),
+            item("c", .commandExecution, secondsAgo: 250, state: .streaming),
+        ]
+        let host = DistillLiveStatus.ProgressSummary(
+            text: "Host summary.",
+            generatedAt: now.addingTimeInterval(-200),
+            source: "model"
+        )
+        let local = AgentProgressSummary.make(items: items, now: now, activeSubagents: 0)
+        XCTAssertEqual(
+            AgentChatLiveTurnChrome.preferredProgressSummary(host: host, local: local, items: items),
+            "Host summary."
+        )
+    }
+
+    /// A summary written before newer agent prose is stale; the local rule wins.
+    func test_hostSummaryOlderThanNewerProseFallsBackToLocal() {
+        let items = [
+            item("p", .assistantMessage, secondsAgo: 300, body: "Step done."),
+            item("c", .commandExecution, secondsAgo: 250, state: .streaming),
+        ]
+        let local = AgentProgressSummary.make(items: items, now: now, activeSubagents: 0)
+        let staleHost = DistillLiveStatus.ProgressSummary(
+            text: "Host summary from before the prose.",
+            generatedAt: now.addingTimeInterval(-400),
+            source: "model"
+        )
+        XCTAssertEqual(
+            AgentChatLiveTurnChrome.preferredProgressSummary(
+                host: staleHost,
+                local: local,
+                items: items
+            ),
+            local,
+            "prose that landed after the host summary must retire it"
+        )
+        XCTAssertNil(
+            AgentChatLiveTurnChrome.preferredProgressSummary(
+                host: staleHost,
+                local: nil,
+                items: [
+                    item("p", .assistantMessage, secondsAgo: 30, body: "Just spoke."),
+                    item("c", .commandExecution, secondsAgo: 10, state: .streaming),
+                ]
+            ),
+            "a stale host summary must not appear when the local rule is not ready"
+        )
+    }
+
     func test_subagentWaitAloneIsEnough() {
         let items = [item("p", .assistantMessage, secondsAgo: 130, body: "Delegating.")]
         XCTAssertEqual(

@@ -23,6 +23,32 @@ public struct AgentSubagentInlineRow: Identifiable, Equatable, Sendable {
 /// Work so far (Thinking…/Thought + tools) → final markdown — from the linked
 /// thread's persisted stream events. A composer Thinking pill is not enough.
 public enum AgentChatLiveTurnChrome {
+    /// Host summary wins only when it was generated after the latest agent
+    /// prose. Otherwise a newer local fallback replaces the stale host text.
+    static func preferredProgressSummary(
+        host: DistillLiveStatus.ProgressSummary?,
+        local: String?,
+        items: [AssistantItem]
+    ) -> String? {
+        guard let host else { return local }
+        let text = host.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return local }
+        return isNewerThanLatestProse(host, items: items) ? text : local
+    }
+
+    static func isNewerThanLatestProse(
+        _ host: DistillLiveStatus.ProgressSummary,
+        items: [AssistantItem]
+    ) -> Bool {
+        guard let prose = items.last(where: {
+            $0.type == .assistantMessage
+                && !$0.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) else { return true }
+        let referenceMs = prose.finishedAtMs ?? prose.startedAtMs
+        guard referenceMs > 0 else { return true }
+        return host.generatedAt.timeIntervalSince1970 * 1_000 >= Double(referenceMs)
+    }
+
     /// Only live tools started by this run belong in its running strip.
     static func runningTools(in turns: [AssistantTurnSnapshot], since startedAt: Date?) -> [AssistantItem] {
         guard let startedAt else { return [] }
@@ -1022,8 +1048,8 @@ public struct AgentChatLiveTurnView: View, Equatable {
     public var hidesWork: Bool
     /// Subagents still working; a quiet main agent may be waiting on them.
     public var activeSubagents: Int
-    /// Latest host-generated progress sentence, when one exists for this run.
-    public var progressSummary: String?
+    /// Latest host-generated progress sentence with its generation time.
+    public var progressSummary: DistillLiveStatus.ProgressSummary?
     public var renderFinal: ((String) -> AnyView)?
     public var afterWork: AnyView?
 
@@ -1045,7 +1071,7 @@ public struct AgentChatLiveTurnView: View, Equatable {
         showsWorkHeader: Bool = true,
         hidesWork: Bool = false,
         activeSubagents: Int = 0,
-        progressSummary: String? = nil,
+        progressSummary: DistillLiveStatus.ProgressSummary? = nil,
         renderFinal: ((String) -> AnyView)? = nil,
         afterWork: AnyView? = nil
     ) {
@@ -1164,20 +1190,19 @@ public struct AgentChatLiveTurnView: View, Equatable {
             }
             if live, showsAutomaticProgressSummary {
                 TimelineView(.periodic(from: .now, by: 5)) { tick in
-                    let modelSummary = progressSummary?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let summary: String? = {
-                        guard let modelSummary, !modelSummary.isEmpty else {
-                            return AgentProgressSummary.make(
-                                items: turn.items,
-                                now: tick.date,
-                                activeSubagents: activeSubagents,
-                                runStartedAt: turn.startedAtMs.map {
-                                    Date(timeIntervalSince1970: TimeInterval($0) / 1_000)
-                                }
-                            )
+                    let local = AgentProgressSummary.make(
+                        items: turn.items,
+                        now: tick.date,
+                        activeSubagents: activeSubagents,
+                        runStartedAt: turn.startedAtMs.map {
+                            Date(timeIntervalSince1970: TimeInterval($0) / 1_000)
                         }
-                        return modelSummary
-                    }()
+                    )
+                    let summary = AgentChatLiveTurnChrome.preferredProgressSummary(
+                        host: progressSummary,
+                        local: local,
+                        items: turn.items
+                    )
                     if let summary {
                         VStack(alignment: .leading, spacing: DS.Space.xs) {
                             Text(L("Automatic summary"))
