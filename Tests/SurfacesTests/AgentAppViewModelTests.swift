@@ -7500,12 +7500,23 @@ final class AgentAppViewModelTests: XCTestCase {
             role: .assistant,
             content: String(repeating: "x", count: AssistantTimelineState.liveTextLimit + 10)
         ))
+        try vm.messageRepo.append(AgentMessage(
+            threadId: tid,
+            role: .user,
+            content: String(repeating: "u", count: AssistantTimelineState.liveTextLimit + 10)
+        ))
 
         vm.selectThread(tid)
         await vm.waitForMessageHistoryLoad()
 
-        XCTAssertEqual(vm.messages.first?.content.count, AssistantTimelineState.liveTextLimit,
+        // WHY: only the newest assistant answer is the turn payload and loads
+        // whole; a huge user row still clips before SwiftUI renders it.
+        XCTAssertEqual(vm.messages.first(where: { $0.role == .user })?.content.count,
+                       AssistantTimelineState.liveTextLimit,
                        "a huge persisted transcript must be clipped before SwiftUI renders it")
+        XCTAssertEqual(vm.messages.first(where: { $0.role == .assistant })?.content.count,
+                       AssistantTimelineState.liveTextLimit + 10,
+                       "the newest answer must load whole for long-answer display")
     }
 
     func test_agentAppLongRunStressStaysBoundedAndReleasesRunState() async throws {
