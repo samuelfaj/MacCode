@@ -163,12 +163,14 @@ final class MergeTranscriptEntriesTests: XCTestCase {
                 persistedAssistantTexts: [final.content]
             )
         )
+        // This fixture's message predates the turn start, so it has no run to
+        // belong to; identity-scoped suppression must leave it alone.
         XCTAssertEqual(
             AgentAppView.hiddenPersistedAssistantMessageIDs(
                 messages: [user, final],
                 timelineTurns: [workTurn]
             ),
-            [final.id]
+            []
         )
     }
 

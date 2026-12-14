@@ -4,85 +4,10 @@ import Persistence
 import AgentRuntime
 @testable import Surfaces
 
-/// PERF-MAC_AGENT-012: validates `shouldReloadForFinal` — the pure seam that
-/// decides when `persistFinalAssistantIfMissing` must reload the full thread
-/// message list versus safely skipping the O(history) DB query.
-///
-/// WHY the seam exists:
-/// Before this fix every completion with a new final text fired `messageRepo.list`
-/// for the whole thread (O(thread) main-actor DB read). The per-thread ID memo
-/// (`lastPersistedFinalIdByThread`) records the `AgentMessageID` this surface
-/// wrote in the current session. When the ID is present, the surface owns the
-/// DB state for that thread from this session, so a new (different-text) final
-/// can be appended directly — no list needed. When the ID is absent (first
-/// completion in a session) a one-time reload guards against a prior session
-/// or path having already persisted the same text.
-///
-/// Correctness argument:
-/// - If id == nil → unknown DB state → reload (pessimistic, correct).
-/// - If id != nil → we persisted the previous final; content memo already
-///   confirmed the incoming text differs; the previous row is in DB with
-///   different content, so appending the new text cannot create a duplicate.
-/// - On revert, both the content memo and the ID memo are cleared so the
-///   next completion falls back to the safe reload path.
+/// The final-answer fallback writes under the coordinator's per-run id, so
+/// identity — not text — decides whether a row already exists.
 @MainActor
 final class PersistFinalAssistantMemoTests: XCTestCase {
-
-    // MARK: - shouldReloadForFinal
-
-    /// No session ID → reload required.
-    /// WHY: first completion in a session; DB state is unknown; a prior session
-    /// may have written the same final. Reload is the only way to confirm.
-    func test_shouldReload_whenNoSessionId() {
-        let result = AgentAppViewModel.shouldReloadForFinal(
-            lastPersistedId: nil,
-            lastPersistedKey: nil,
-            incomingKey: "some final answer"
-        )
-        XCTAssertTrue(result,
-                      "no session ID means DB state is unknown — reload required to prevent a duplicate persist")
-    }
-
-    /// No session ID, even if content key happens to be set → reload required.
-    /// WHY: content key without ID can arise if the memo was partially cleared;
-    /// the ID is the authoritative proof of session ownership.
-    func test_shouldReload_whenNoSessionId_evenIfContentKeyPresent() {
-        let result = AgentAppViewModel.shouldReloadForFinal(
-            lastPersistedId: nil,
-            lastPersistedKey: "old answer",
-            incomingKey: "new answer"
-        )
-        XCTAssertTrue(result,
-                      "the ID memo is the session ownership proof; a content key without an ID is not sufficient to skip the reload")
-    }
-
-    /// Session ID present → skip reload.
-    /// WHY: we wrote to this thread this session; DB state is known; the content
-    /// memo already confirmed the incoming text is different, so appending is safe.
-    func test_shouldNotReload_whenSessionIdPresent() {
-        let id = AgentMessageID()
-        let result = AgentAppViewModel.shouldReloadForFinal(
-            lastPersistedId: id,
-            lastPersistedKey: "previous final",
-            incomingKey: "new final"
-        )
-        XCTAssertFalse(result,
-                       "session ID present means this surface owns the last persisted row; the new text can be appended without a full thread reload")
-    }
-
-    /// Session ID present, content key nil → skip reload.
-    /// WHY: content key may be absent if the session just started from a
-    /// partial state; the ID is sufficient to skip.
-    func test_shouldNotReload_whenSessionIdPresent_contentKeyNil() {
-        let id = AgentMessageID()
-        let result = AgentAppViewModel.shouldReloadForFinal(
-            lastPersistedId: id,
-            lastPersistedKey: nil,
-            incomingKey: "some answer"
-        )
-        XCTAssertFalse(result,
-                       "ID presence alone is sufficient to skip reload; content key absence is irrelevant")
-    }
 
     // MARK: - Integration: persistFinalAssistantIfMissing via VM
 
@@ -133,39 +58,62 @@ final class PersistFinalAssistantMemoTests: XCTestCase {
                       "the first completion must persist the final assistant message to DB; losing it means the thread history is corrupt")
     }
 
-    /// Second call with the SAME text must not create a duplicate row.
-    /// WHY: the content-equality fast path (PERF-MAC_AGENT-006) must detect the
-    /// duplicate and return early; writing twice would corrupt the dedup view.
+    /// Two runs that both answer "Done." are two answers, not one delivery.
     @MainActor
-    func test_sameTextTwice_noDuplicate() async throws {
+    func test_sameTextFromTwoRuns_persistsTwoRows() async throws {
         let (vm, messageRepo) = try makeVM()
         vm.createThread(title: "t2")
         let tid = try XCTUnwrap(vm.selectedThreadId)
-        let runId1 = AgentRunID()
-        let runId2 = AgentRunID()
 
-        vm.runCoordinator(vm.coordinator, didFinish: runId1, threadId: tid,
-                          status: .completed, finalMessage: "Answer B",
+        vm.runCoordinator(vm.coordinator, didFinish: AgentRunID(), threadId: tid,
+                          status: .completed, finalMessage: "Done.",
                           providerThreadId: nil)
-
         let deadline1 = Date().addingTimeInterval(4)
         while (try? messageRepo.list(threadId: tid))?.contains(where: {
-            $0.role == .assistant && $0.content == "Answer B"
+            $0.role == .assistant && $0.content == "Done."
         }) != true && Date() < deadline1 {
             await Task.yield()
         }
 
-        vm.runCoordinator(vm.coordinator, didFinish: runId2, threadId: tid,
-                          status: .completed, finalMessage: "Answer B",
+        vm.runCoordinator(vm.coordinator, didFinish: AgentRunID(), threadId: tid,
+                          status: .completed, finalMessage: "Done.",
                           providerThreadId: nil)
+        let deadline2 = Date().addingTimeInterval(4)
+        while (try? messageRepo.list(threadId: tid))?.filter({
+            $0.role == .assistant && $0.content == "Done."
+        }).count != 2 && Date() < deadline2 {
+            await Task.yield()
+        }
 
-        await Task.yield()
-        await Task.yield()
+        let assistantCount = try messageRepo.list(threadId: tid)
+            .filter { $0.role == .assistant && $0.content == "Done." }.count
+        XCTAssertEqual(assistantCount, 2,
+                       "equal text from different runs is a repeat answer, not a duplicate delivery")
+    }
 
-        let msgs = try messageRepo.list(threadId: tid)
-        let assistantCount = msgs.filter { $0.role == .assistant && $0.content == "Answer B" }.count
-        XCTAssertEqual(assistantCount, 1,
-                       "identical final text must not produce a second DB row; deduplication is required for correct transcript rendering")
+    /// Replaying the same run must not add a second row.
+    @MainActor
+    func test_sameRunReplay_persistsOneRow() async throws {
+        let (vm, messageRepo) = try makeVM()
+        vm.createThread(title: "t2b")
+        let tid = try XCTUnwrap(vm.selectedThreadId)
+        let runId = AgentRunID()
+
+        for _ in 0..<2 {
+            vm.runCoordinator(vm.coordinator, didFinish: runId, threadId: tid,
+                              status: .completed, finalMessage: "Replay.",
+                              providerThreadId: nil)
+            let deadline = Date().addingTimeInterval(4)
+            while ((try? messageRepo.list(threadId: tid))?.contains(where: {
+                $0.role == .assistant && $0.content == "Replay."
+            }) != true) && Date() < deadline {
+                await Task.yield()
+            }
+        }
+        await Task.yield()
+        let count = try messageRepo.list(threadId: tid)
+            .filter { $0.role == .assistant && $0.content == "Replay." }.count
+        XCTAssertEqual(count, 1, "the deterministic run row is insert-if-absent")
     }
 
     /// Second call with DIFFERENT text must persist a new row without a full reload.
@@ -209,8 +157,8 @@ final class PersistFinalAssistantMemoTests: XCTestCase {
 
     /// A final the coordinator already persisted under its deterministic row id
     /// must not be appended again by the surface path.
-    /// WHY: with a session ID memo present (`shouldReload == false`) the old path
-    /// appended unconditionally, so one run rendered two final-answer rows.
+    /// WHY: the surface path used to append a random-id row beside the
+    /// coordinator's deterministic row, so one run rendered it twice.
     @MainActor
     func test_coordinatorFinalRow_notDuplicatedBySurfacePersist() async throws {
         let (vm, messageRepo) = try makeVM()
@@ -246,27 +194,6 @@ final class PersistFinalAssistantMemoTests: XCTestCase {
                        "the run's final answer must exist once; a coordinator row plus a surface row render twice")
     }
 
-    /// Sanitized coordinator row and raw provider text are the same final answer.
-    /// WHY: exact equality alone let a control-token suffix survive as a second row.
-    func test_sanitizedCoordinatorRow_notDuplicatedByRawText() async throws {
-        let (vm, messageRepo) = try makeVM()
-        vm.createThread(title: "t5")
-        let tid = try XCTUnwrap(vm.selectedThreadId)
-        try messageRepo.append(AgentMessage(threadId: tid, role: .assistant, content: "Answer G"))
-
-        let outcome = await AgentAppViewModel.persistFinalAssistantPayloadOffMain(
-            repository: messageRepo,
-            threadId: tid,
-            runId: AgentRunID(),
-            text: "Answer G <|eos|>",
-            shouldReload: true
-        )
-        guard case .alreadyPresent = outcome else {
-            XCTFail("normalized row content must suppress the duplicate append")
-            return
-        }
-    }
-
     /// A failed write must surface as failure, not as a successful append.
     func test_failedWrite_isReportedAsFailed() async throws {
         let (vm, _) = try makeVM()
@@ -283,8 +210,7 @@ final class PersistFinalAssistantMemoTests: XCTestCase {
             repository: repo,
             threadId: tid,
             runId: AgentRunID(),
-            text: "Answer R",
-            shouldReload: true
+            text: "Answer R"
         )
         guard case .failed = outcome else {
             XCTFail("a readonly append must report failure, not appended")
@@ -303,7 +229,7 @@ final class PersistFinalAssistantMemoTests: XCTestCase {
 
         let first = await AgentAppViewModel.persistFinalAssistantPayloadOffMain(
             repository: messageRepo, threadId: tid, runId: runId,
-            text: "Answer H", shouldReload: true
+            text: "Answer H"
         )
         guard case .appended(let id) = first else {
             XCTFail("first writer must append")
@@ -313,7 +239,7 @@ final class PersistFinalAssistantMemoTests: XCTestCase {
 
         let second = await AgentAppViewModel.persistFinalAssistantPayloadOffMain(
             repository: messageRepo, threadId: tid, runId: runId,
-            text: "Answer H", shouldReload: false
+            text: "Answer H"
         )
         guard case .alreadyPresent = second else {
             XCTFail("second writer must detect the deterministic row")
@@ -323,8 +249,8 @@ final class PersistFinalAssistantMemoTests: XCTestCase {
         XCTAssertEqual(matches.count, 1)
     }
 
-    /// Failing write must not claim the session memo, or the next finish would
-    /// take the same-text fast path and never retry.
+    /// A failing write must leave no persisted marker, so the next finish
+    /// re-reads the run row and retries instead of skipping.
     @MainActor
     func test_failingWrite_doesNotMarkPersisted() async throws {
         let dir = NSTemporaryDirectory() + "rc2-persist-final-fail-" + UUID().uuidString
@@ -349,56 +275,64 @@ final class PersistFinalAssistantMemoTests: XCTestCase {
         vm.runCoordinator(vm.coordinator, didFinish: runId, threadId: tid,
                           status: .completed, finalMessage: "Answer X", providerThreadId: nil)
         let firstDeadline = Date().addingTimeInterval(4)
-        while failingRepo.listRecentCountForTesting == 0 && Date() < firstDeadline {
+        while failingRepo.durableGetCountForTesting == 0 && Date() < firstDeadline {
             await Task.yield()
         }
 
-        let before = failingRepo.listRecentCountForTesting
+        let before = failingRepo.durableGetCountForTesting
         vm.runCoordinator(vm.coordinator, didFinish: runId, threadId: tid,
                           status: .completed, finalMessage: "Answer X", providerThreadId: nil)
         let retryDeadline = Date().addingTimeInterval(4)
-        while failingRepo.listRecentCountForTesting <= before && Date() < retryDeadline {
+        while failingRepo.durableGetCountForTesting <= before && Date() < retryDeadline {
             await Task.yield()
         }
-        XCTAssertGreaterThan(failingRepo.listRecentCountForTesting, before,
-                             "the failed write must stay retryable instead of taking the memo fast path")
+        XCTAssertGreaterThan(failingRepo.durableGetCountForTesting, before,
+                             "the failed write must stay retryable (no persisted state to skip a retry)")
         XCTAssertTrue(try realRepo.list(threadId: tid).isEmpty)
     }
 
-    /// First-completion list+append must hop off MainActor like open-bundle.
-    /// WHY: AgentAppViewModel is @MainActor; a 100-row listRecent on finish
-    /// used to hitch the UI actor. The payload helper is the off-main seam.
-    func test_persistFinalAssistantPayloadOffMain_appendsAndDedupes() async throws {
+    /// Off-main insert dedupes by the run id only.
+    func test_persistFinalAssistantPayloadOffMain_appendsAndDedupesByIdentity() async throws {
         let (vm, messageRepo) = try makeVM()
         vm.createThread(title: "off-main persist")
         let tid = try XCTUnwrap(vm.selectedThreadId)
+        let runId = AgentRunID()
 
         let first = await AgentAppViewModel.persistFinalAssistantPayloadOffMain(
             repository: messageRepo,
             threadId: tid,
-            runId: AgentRunID(),
-            text: "Off-main answer",
-            shouldReload: true
+            runId: runId,
+            text: "Off-main answer"
         )
         guard case .appended(let firstId) = first else {
             XCTFail("first off-main persist must append a row")
             return
         }
-        let second = await AgentAppViewModel.persistFinalAssistantPayloadOffMain(
+        let replay = await AgentAppViewModel.persistFinalAssistantPayloadOffMain(
+            repository: messageRepo,
+            threadId: tid,
+            runId: runId,
+            text: "Off-main answer"
+        )
+        guard case .alreadyPresent = replay else {
+            XCTFail("the same run id must not append a second row")
+            return
+        }
+        let otherRun = await AgentAppViewModel.persistFinalAssistantPayloadOffMain(
             repository: messageRepo,
             threadId: tid,
             runId: AgentRunID(),
-            text: "Off-main answer",
-            shouldReload: true
+            text: "Off-main answer"
         )
-        guard case .alreadyPresent = second else {
-            XCTFail("reload path must not append a duplicate final")
+        guard case .appended = otherRun else {
+            XCTFail("equal text from another run is a new answer")
             return
         }
-        let msgs = try messageRepo.list(threadId: tid)
-        let matches = msgs.filter { $0.role == .assistant && $0.content == "Off-main answer" }
-        XCTAssertEqual(matches.count, 1)
-        XCTAssertEqual(matches.first?.id, firstId)
+        let matches = try messageRepo.list(threadId: tid).filter {
+            $0.role == .assistant && $0.content == "Off-main answer"
+        }
+        XCTAssertEqual(matches.count, 2)
+        XCTAssertTrue(matches.contains { $0.id == firstId })
     }
 
     func test_persistFinalAssistant_sourceHopsListAndAppendOffMain() throws {
@@ -423,7 +357,7 @@ final class PersistFinalAssistantMemoTests: XCTestCase {
         let hopRange = try XCTUnwrap(source.range(of: "func persistFinalAssistantPayloadOffMain"))
         let hopBody = String(source[hopRange.lowerBound...].prefix(2_400))
         XCTAssertTrue(hopBody.contains("Task.detached"))
-        XCTAssertTrue(hopBody.contains("repository.listRecent"))
+        XCTAssertTrue(hopBody.contains("repository.get(id: messageId)"))
         XCTAssertTrue(hopBody.contains("repository.append"))
     }
 }

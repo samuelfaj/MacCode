@@ -3804,9 +3804,6 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         Task { @MainActor in
             do {
                 _ = try await coordinator.revertThreadToCheckpoint(threadId: selectedThreadId, checkpointTurnCount: turnCount, cwd: cwd)
-                // PERF-MAC_AGENT-006/012: revert deleted assistant rows — drop both caches.
-                lastPersistedAssistantContentByThread.removeValue(forKey: selectedThreadId)
-                lastPersistedFinalIdByThread.removeValue(forKey: selectedThreadId)
                 checkpointStatusMessage = L("Reverted to checkpoint %1$@.", turnCount)
                 loadAllMessages(selectedThreadId)
                 reloadCheckpoints()
@@ -4940,10 +4937,16 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             rows.append(capped)
         }
         guard total > budget else { return (rows, 0) }
+        // The newest answer is the turn's payload; older rows give way first.
+        let protectedIndex = rows.lastIndex { $0.role == .assistant }
         var running = total
         var blanked = 0
         var i = 0
         while running > budget && i < rows.count {
+            if i == protectedIndex {
+                i += 1
+                continue
+            }
             let bytes = rows[i].content.utf8.count
             if bytes > 0 {
                 rows[i].content = ""
@@ -8030,8 +8033,6 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         var ids = repairedThreadIds
         ids.formUnion(threadWorkspaceCache.keys)
         ids.formUnion(composerDraftsByThread.keys)
-        ids.formUnion(lastPersistedAssistantContentByThread.keys)
-        ids.formUnion(lastPersistedFinalIdByThread.keys)
         ids.formUnion(queueStatusByThread.keys)
         ids.formUnion(providerThreadSnapshotConfirmedAtByThread.keys)
         ids.formUnion(planNotesByThread.keys)
@@ -8158,8 +8159,6 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             repairedThreadIds.remove(id)
             threadWorkspaceCache.removeValue(forKey: id)
             composerDraftsByThread.removeValue(forKey: id)
-            lastPersistedAssistantContentByThread.removeValue(forKey: id)
-            lastPersistedFinalIdByThread.removeValue(forKey: id)
             queueStatusByThread.removeValue(forKey: id)
             providerThreadSnapshotConfirmedAtByThread.removeValue(forKey: id)
             planNotesByThread.removeValue(forKey: id)
@@ -10813,80 +10812,27 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         coordinator.stopRun(threadId: id)
     }
 
-    // PERF-MAC_AGENT-006: last assistant text this VM persisted per thread, to
-    // skip the O(history) reload when re-deduping the same completed answer.
-    private var lastPersistedAssistantContentByThread: [AgentThreadID: String] = [:]
-
-    // PERF-MAC_AGENT-012: ID of the last final message this surface appended per
-    // thread. Non-nil = this session already wrote a final to DB; a subsequent
-    // completion with new text can skip the O(history) messageRepo.list and just
-    // append. Nil = first completion in this session → reload once to guard
-    // against a prior session having written the same final already.
-    private var lastPersistedFinalIdByThread: [AgentThreadID: AgentMessageID] = [:]
-
-    // Pure decision seam: returns true when a full DB reload is needed before
-    // deciding whether to append. False = session ID-memo proves last persist is
-    // known; the incoming text differs (content memo already ruled out identity),
-    // so a direct append is safe without consulting the full message list.
-    //
-    // nonisolated + static: callable from tests without a surface instance and
-    // without main-actor hops.
-    nonisolated static func shouldReloadForFinal(
-        lastPersistedId: AgentMessageID?,
-        lastPersistedKey: String?,
-        incomingKey: String
-    ) -> Bool {
-        // Content equality is checked by the caller before reaching this point;
-        // if we are here incomingKey != lastPersistedKey (new text).
-        // If we have persisted before (id != nil) we already know DB state for
-        // this thread from this session: the last final's id is recorded and its
-        // content was different from incomingKey. A new final can be safely
-        // appended. Reload only when id is nil (no session history — must check
-        // DB for a pre-existing row written by a prior session/path).
-        return lastPersistedId == nil
-    }
-
     enum PersistFinalAssistantOffMainResult: Sendable {
         case alreadyPresent
         case appended(AgentMessageID)
         case failed
     }
 
-    /// `listRecent` + deterministic `append` for a finished turn. Same detached
-    /// hop as `loadMessagePagePayloadOffMain`; caller applies session memos on
-    /// MainActor only after a confirmed write.
+    /// Inserts the finished turn's fallback row under the coordinator's
+    /// deterministic run id. Identity is the only dedupe: equal text from a
+    /// different run is a new answer, not a duplicate delivery.
     nonisolated static func persistFinalAssistantPayloadOffMain(
         repository: AgentMessageRepository,
         threadId: AgentThreadID,
         runId: AgentRunID,
-        text: String,
-        shouldReload: Bool
+        text: String
     ) async -> PersistFinalAssistantOffMainResult {
         await Task.detached(priority: .userInitiated) {
             do {
-                // Both writers use this id, so a concurrent final converges on
-                // one row instead of appending twice.
                 let messageId = AgentRunCoordinator.terminalAssistantMessageId(runId: runId)
                 if let owned = try repository.get(id: messageId),
                    owned.threadId == threadId, owned.role == .assistant {
                     return PersistFinalAssistantOffMainResult.alreadyPresent
-                }
-                if shouldReload {
-                    // Only scan the retained window for duplicate finals.
-                    let existing = try repository.listRecent(
-                        threadId: threadId,
-                        limit: AgentMessageRepository.maxMessagesPerThread
-                    )
-                    // Compare after the coordinator's normalization: a sanitized
-                    // row and the raw provider text are the same final answer.
-                    let normalized = AgentRunCoordinator.normalizedFinalAssistantText(text)
-                    if existing.contains(where: {
-                        $0.role == .assistant
-                            && ($0.content == text
-                                || AgentRunCoordinator.normalizedFinalAssistantText($0.content) == normalized)
-                    }) {
-                        return PersistFinalAssistantOffMainResult.alreadyPresent
-                    }
                 }
                 let msg = AgentMessage(id: messageId, threadId: threadId, role: .assistant, content: text)
                 try repository.append(msg)
@@ -10899,35 +10845,13 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
 
     private func persistFinalAssistantIfMissing(_ text: String, threadId: AgentThreadID, runId: AgentRunID) async {
         let text = AssistantTimelineState.cappedText(text)
-        // Fast path: same text already persisted this session — nothing to do.
-        if lastPersistedAssistantContentByThread[threadId] == text { return }
-        // PERF-MAC_AGENT-012: if we have a session ID for this thread the DB
-        // state is known — skip O(history) list and append directly.
-        // Reload only on first completion in a session (id == nil) to guard
-        // against a prior session/path having already written this exact text.
-        let shouldReload = Self.shouldReloadForFinal(
-            lastPersistedId: lastPersistedFinalIdByThread[threadId],
-            lastPersistedKey: lastPersistedAssistantContentByThread[threadId],
-            incomingKey: text
-        )
         let repository = messageRepo
-        let outcome = await Self.persistFinalAssistantPayloadOffMain(
+        _ = await Self.persistFinalAssistantPayloadOffMain(
             repository: repository,
             threadId: threadId,
             runId: runId,
-            text: text,
-            shouldReload: shouldReload
+            text: text
         )
-        switch outcome {
-        case .appended(let id):
-            lastPersistedFinalIdByThread[threadId] = id
-            lastPersistedAssistantContentByThread[threadId] = text
-        case .alreadyPresent:
-            lastPersistedAssistantContentByThread[threadId] = text
-        case .failed:
-            // A failed write must stay retryable: no id, no text memo.
-            lastPersistedFinalIdByThread[threadId] = nil
-        }
     }
 
     // MARK: AgentRunObserver
@@ -14296,13 +14220,32 @@ public struct AgentAppView: View {
         return hasher.finalize()
     }
 
+    /// A persisted assistant row belongs to the newest turn that had already
+    /// started when it was written. A row older than every turn has no run to
+    /// attach to, so it never shadows a turn's final.
+    static func persistedMessage(_ message: AgentMessage, belongsToTurnStartingAt start: Int64, starts: [Int64]) -> Bool {
+        let created = Int64(message.createdAt.timeIntervalSince1970 * 1_000)
+        return starts.last(where: { $0 <= created }) == start
+    }
+
     static func hiddenPersistedAssistantMessageIDs(messages: [AgentMessage],
                                                    timelineTurns: [AssistantTurnSnapshot]) -> Set<AgentMessageID> {
         let assistantMessages = messages.filter { $0.role == .assistant && !$0.content.isEmpty }
         guard !assistantMessages.isEmpty, !timelineTurns.isEmpty else { return [] }
-        let lookup = AssistantTextLookup(messages: assistantMessages)
+        func turnStart(_ turn: AssistantTurnSnapshot) -> Int64? {
+            (turn.startedAtMs ?? turn.items.map(\.startedAtMs).filter { $0 > 0 }.min())
+                .flatMap { $0 > 0 ? $0 : nil }
+        }
+        let starts = timelineTurns.compactMap(turnStart).sorted()
         var hidden: Set<AgentMessageID> = []
         for turn in timelineTurns {
+            // Only this turn's own persisted answer may shadow its live final.
+            guard let start = turnStart(turn) else { continue }
+            let turnMessages = assistantMessages.filter { message in
+                Self.persistedMessage(message, belongsToTurnStartingAt: start, starts: starts)
+            }
+            guard !turnMessages.isEmpty else { continue }
+            let lookup = AssistantTextLookup(messages: turnMessages)
             let visibleAssistantBodies = renderableAssistantItemBodies(in: turn)
             for body in visibleAssistantBodies {
                 hidden.formUnion(lookup.ids(equalTo: body))
@@ -14311,7 +14254,7 @@ public struct AgentAppView: View {
             hidden.formUnion(lookup.ids(equalTo: visibleAssistantText))
             if let final = turn.finalAssistantMessage, !final.isEmpty {
                 hidden.formUnion(lookup.ids(equalTo: final))
-                for message in assistantMessages where assistantText(message.content, matches: final)
+                for message in turnMessages where assistantText(message.content, matches: final)
                     || assistantText(final, matches: message.content) {
                     hidden.insert(message.id)
                 }
@@ -15465,6 +15408,8 @@ public struct AgentAppView: View {
     private final class AssistantTextsCache {
         var key: String?
         var texts: [String] = []
+        var turnKey: String?
+        var turnTexts: [String: [String]] = [:]
     }
     private let assistantTextsCache = AssistantTextsCache()
 
@@ -15865,6 +15810,34 @@ public struct AgentAppView: View {
         assistantTextsCache.key = key
         assistantTextsCache.texts = texts
         return texts
+    }
+
+    /// Persisted answers that belong to this turn's own time window. Equal text
+    /// from another turn is a different answer and must not hide this one.
+    private func persistedAssistantTexts(for turn: AssistantTurnSnapshot) -> [String] {
+        let lastTurn = vm.timeline.turns.last
+        let key = "\(vm.messages.count)|\(vm.messages.last?.id.value.uuidString ?? "-")|"
+            + "\(vm.timeline.turns.count)|\(lastTurn?.turnId ?? "-")|\(lastTurn?.finished == true)"
+        if assistantTextsCache.turnKey != key {
+            func effectiveStart(_ turn: AssistantTurnSnapshot) -> Int64? {
+                (turn.startedAtMs ?? turn.items.map(\.startedAtMs).filter { $0 > 0 }.min())
+                    .flatMap { $0 > 0 ? $0 : nil }
+            }
+            let starts = vm.timeline.turns.compactMap(effectiveStart).sorted()
+            var byTurn: [String: [String]] = [:]
+            for turn in vm.timeline.turns {
+                guard let start = effectiveStart(turn) else { continue }
+                byTurn[turn.turnId] = vm.messages.compactMap { message in
+                    guard message.role == .assistant,
+                          Self.persistedMessage(message, belongsToTurnStartingAt: start, starts: starts)
+                    else { return nil }
+                    return message.content
+                }
+            }
+            assistantTextsCache.turnKey = key
+            assistantTextsCache.turnTexts = byTurn
+        }
+        return assistantTextsCache.turnTexts[turn.turnId] ?? []
     }
 
     private var hiddenPersistedAssistantMessageIDs: Set<AgentMessageID> {
@@ -18432,7 +18405,7 @@ public struct AgentAppView: View {
                     ForEach(slice.rows) { block in
                         switch block {
                         case .item(let item):
-                            itemRow(item)
+                            itemRow(item, persistedTexts: persistedAssistantTexts(for: turn))
                         case .toolGroup(let id, let items): toolGroupRow(id: id, items: items)
                         }
                     }
@@ -18447,10 +18420,10 @@ public struct AgentAppView: View {
 
 
     @ViewBuilder
-    private func itemRow(_ item: AssistantItem) -> some View {
+    private func itemRow(_ item: AssistantItem, persistedTexts: [String]) -> some View {
         switch item.type {
         case .assistantMessage:
-            if Self.shouldRenderAssistantItemBody(item.body, persistedAssistantTexts: persistedAssistantTexts) {
+            if Self.shouldRenderAssistantItemBody(item.body, persistedAssistantTexts: persistedTexts) {
                 assistantProse(item.body, cacheMarkdown: item.state != .streaming)
             }
         case .reasoning:

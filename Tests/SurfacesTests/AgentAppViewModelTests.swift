@@ -4088,6 +4088,42 @@ final class AgentAppViewModelTests: XCTestCase {
         ), "if the live timeline has only a partial response, the persisted assistant answer must still render")
     }
 
+    /// Equal text from an earlier turn must not hide the newest turn's answer
+    /// (and vice versa): persisted rows dedupe only inside their own turn window.
+    func test_hiddenPersistedAssistantMessageIDs_scopesEqualTextToItsOwnTurn() {
+        let threadId = AgentThreadID()
+        func turn(_ id: String, startMs: Int64) -> AssistantTurnSnapshot {
+            AssistantTurnSnapshot(
+                turnId: id,
+                items: [AssistantItem(id: "\(id)-item", turnId: id, type: .assistantMessage,
+                                      body: "Done.", startedAtMs: startMs)],
+                finalAssistantMessage: "Done.",
+                finished: true,
+                startedAtMs: startMs
+            )
+        }
+        let oldTurn = turn("old", startMs: 1_000)
+        let newTurn = turn("new", startMs: 2_000)
+        let old = AgentMessage(threadId: threadId, role: .assistant, content: "Done.",
+                               createdAt: Date(timeIntervalSince1970: 1.5))
+        let new = AgentMessage(threadId: threadId, role: .assistant, content: "Done.",
+                               createdAt: Date(timeIntervalSince1970: 2.5))
+
+        XCTAssertTrue(
+            AgentAppView.hiddenPersistedAssistantMessageIDs(messages: [old], timelineTurns: [newTurn]).isEmpty,
+            "an earlier 'Done.' must not be matched to the newer turn"
+        )
+        XCTAssertEqual(
+            AgentAppView.hiddenPersistedAssistantMessageIDs(messages: [old], timelineTurns: [oldTurn]),
+            [old.id]
+        )
+        XCTAssertEqual(
+            AgentAppView.hiddenPersistedAssistantMessageIDs(messages: [old, new], timelineTurns: [oldTurn, newTurn]),
+            [old.id, new.id],
+            "each turn hides only its own persisted duplicate"
+        )
+    }
+
     func test_hiddenPersistedAssistantMessageIDsHidesCombinedLiveAnswerOnce() {
         let threadId = AgentThreadID()
         let persisted = AgentMessage(
@@ -10782,6 +10818,27 @@ final class AgentAppViewModelTests: XCTestCase {
         XCTAssertEqual(fusedBig.blanked, refBig.blanked)
         XCTAssertEqual(fusedBig.rows.map(\.content), refBig.rows.map(\.content),
                        "single-pass cap+budget must equal map(cap)+applyBodyBudget over budget (oldest blanked)")
+    }
+
+    /// The newest answer is the point of the thread: a big final must never be
+    /// blanked by the memory budget, even when it alone exceeds it.
+    func test_cappedRowsWithinBudget_neverBlanksNewestAssistantRow() {
+        let tid = AgentThreadID()
+        let longFinal = String(repeating: "x", count: 150_000)
+        let only = [AgentMessage(threadId: tid, role: .assistant, content: longFinal)]
+        let result = AgentAppViewModel.cappedRowsWithinBudget(only)
+        XCTAssertEqual(result.rows[0].content.count, 150_000)
+        XCTAssertEqual(result.blanked, 0)
+
+        let mixed = [
+            AgentMessage(threadId: tid, role: .user, content: String(repeating: "u", count: 150_000)),
+            AgentMessage(threadId: tid, role: .assistant, content: longFinal),
+        ]
+        let mixedResult = AgentAppViewModel.cappedRowsWithinBudget(mixed, budget: 1)
+        XCTAssertEqual(mixedResult.rows[1].content.count, 150_000,
+                       "the newest answer keeps its full stored text")
+        XCTAssertEqual(mixedResult.rows[0].content, "", "older rows may be elided")
+        XCTAssertEqual(mixedResult.blanked, 1)
     }
 
     func test_mentionCatalogSurvivesKeystrokesAndPaintPassesWithoutSQLite() throws {
