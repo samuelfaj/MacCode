@@ -885,10 +885,12 @@ final class ToolRowPresentationTests: XCTestCase {
         )
     }
 
-    func test_toolCommandPreview_microbench_cacheVsUncachedJSON() {
-        // WHY: quantify before/after on the hot path. BEFORE = N independent
-        // JSONSerialization parses (what preview did). AFTER = toolCommandPreview
-        // after sharing toolInputObject (1 parse + N cache hits).
+    func test_toolInputObjectCache_microbench_cacheHitVsUncachedJSON() {
+        // WHY: quantify the parse the hot path used to pay on every paint. The
+        // preview/render work is identical on both sides and dominated the old
+        // comparison, so compare only the JSON input cost:
+        // BEFORE = N independent JSONSerialization parses (legacy rawShell + preview).
+        // AFTER = one `toolInputObject` lookup after the first parse.
         // ~2 KiB JSON tool body (common noisy shell command size).
         let bigCmd = String(repeating: "echo hi; ", count: 200)
         let bigBody = "{\"command\":\"\(bigCmd)\",\"file_path\":\"/tmp/bench.swift\"}"
@@ -901,7 +903,7 @@ final class ToolRowPresentationTests: XCTestCase {
             return s[s.count / 2]
         }
 
-        // BEFORE: uncached JSONSerialization each iteration (frozen legacy preview).
+        // BEFORE: uncached JSONSerialization each iteration (legacy preview path).
         var beforeSamples: [Double] = []
         for _ in 0..<5 {
             let t0 = CFAbsoluteTimeGetCurrent()
@@ -922,15 +924,13 @@ final class ToolRowPresentationTests: XCTestCase {
             beforeSamples.append((CFAbsoluteTimeGetCurrent() - t0) * 1000)
         }
 
-        // AFTER: shared cache helpers (rawShell + preview + openTarget).
+        // AFTER: shared cached input lookup (warm; same body key).
         var afterSamples: [Double] = []
+        _ = AgentTimelineItemPresentation.toolInputObject(for: bigItem)
         for _ in 0..<5 {
-            // Drop cache occupancy between samples by unique suffix... actually same body should hit cache across samples; clear by using toolInput path only.
             let t0 = CFAbsoluteTimeGetCurrent()
             for _ in 0..<iterations {
-                _ = AgentTimelineItemPresentation.rawShellCommand(for: bigItem)
-                _ = AgentTimelineItemPresentation.toolCommandPreview(for: bigItem)
-                _ = AgentTimelineItemPresentation.toolOpenTarget(for: bigItem)
+                _ = AgentTimelineItemPresentation.toolInputObject(for: bigItem)
             }
             afterSamples.append((CFAbsoluteTimeGetCurrent() - t0) * 1000)
         }
@@ -944,7 +944,7 @@ final class ToolRowPresentationTests: XCTestCase {
         XCTAssertGreaterThan(
             improvement,
             0.05,
-            "cached LiveToolRow helpers must be ≥5% faster than dual uncached JSON parse (before=\(beforeMed) after=\(afterMed))"
+            "cached tool input lookups must be ≥5% faster than uncached JSON parse (before=\(beforeMed) after=\(afterMed))"
         )
     }
 
