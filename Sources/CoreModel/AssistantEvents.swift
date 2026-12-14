@@ -1054,10 +1054,12 @@ public struct AssistantTimelineState: Codable, Sendable, Equatable {
     /// real tool dumps (Chrome HTML, shell) while still bounding SwiftUI paint cost.
     public static let liveTextLimit = 200_000
     public static let liveOutputLimit = 400_000
-    /// Durable ceiling for a completed answer. Live streaming keeps its small
-    /// caps; only the persisted final may carry a whole long answer.
-    public static let storedFinalTextLimit = 4_000_000
-    public static let storedFinalTextCutMarker = "\n\n[…answer cut at 4,000,000 characters]"
+    /// Durable ceiling for a completed answer, in UTF-8 bytes. Live streaming
+    /// keeps its small caps; only the persisted final may carry a whole long
+    /// answer. The unit matches the transport so a 250,000-character answer of
+    /// multi-scalar graphemes (6.25 MB) still fits.
+    public static let storedFinalTextLimit = 16_000_000
+    public static let storedFinalTextCutMarker = "\n\n[…answer cut at 16,000,000 UTF-8 bytes]"
     // Memory ceiling, NOT a display window. Sized at/above the DB's per-thread stream-event
     // prune cap (~5000) so turns can never be the truncation point — reopening a long thread
     // shows 100% of its turns. The bound still exists as a pathological-OOM backstop; total
@@ -2283,16 +2285,25 @@ public struct AssistantTimelineState: Codable, Sendable, Equatable {
         return String(value.suffix(limit))
     }
 
-    /// Durable final text: keep the whole answer up to the hard safety limit.
-    /// Over the limit we keep the BEGINNING (never the tail) and say so, so a
-    /// cut answer still starts where the provider started.
+    /// Durable final text: keep the whole answer up to the hard UTF-8 byte
+    /// limit. Over the limit we keep the BEGINNING (never the tail), cut on a
+    /// Character boundary, and say so, so a cut answer still starts where the
+    /// provider started.
     public static func storedFinalText(
         _ value: String,
         limit: Int = storedFinalTextLimit
     ) -> String {
         guard value.utf8.count > limit else { return value }
-        guard value.count > limit else { return value }
-        return String(value.prefix(limit)) + storedFinalTextCutMarker
+        var bytes = 0
+        var end = value.startIndex
+        while end < value.endIndex {
+            let next = value.index(after: end)
+            let characterBytes = value[end..<next].utf8.count
+            guard bytes + characterBytes <= limit else { break }
+            bytes += characterBytes
+            end = next
+        }
+        return String(value[..<end]) + storedFinalTextCutMarker
     }
 
     #if DEBUG
