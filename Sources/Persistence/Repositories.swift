@@ -3208,7 +3208,8 @@ public final class AgentMessageRepository: @unchecked Sendable {
         contentLimit: Int = AssistantTimelineState.liveTextLimit,
         appendEllipsisOnCap: Bool = true,
         attachmentsByteLimit: Int = 64 * 1_024,
-        attachmentsCountLimit: Int = 32
+        attachmentsCountLimit: Int = 32,
+        keepsNewestAssistantBodyWhole: Bool = false
     ) throws -> AgentMessageBodyBudgetResult {
         try db.performSync { database in
         let limit = max(1, min(requestedLimit, 500))
@@ -3243,6 +3244,22 @@ public final class AgentMessageRepository: @unchecked Sendable {
             cursorRowID = nil
         }
         let afterDirection = afterCursor != nil
+        // The newest answer is the turn payload: persist may hold it whole, so
+        // the newest assistant row bypasses contentLimit on the newest page.
+        // Older pages keep the normal per-row cap and byte budget.
+        var newestAssistantID = ""
+        if keepsNewestAssistantBodyWhole, beforeCursor == nil {
+            let latest = try database.prepare("""
+                SELECT id FROM agent_messages
+                WHERE thread_id = ? AND role = 'assistant'
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT 1;
+                """)
+            try latest.bind(1, threadId.value.uuidString)
+            if try latest.step(), let id = latest.columnText(0) {
+                newestAssistantID = id
+            }
+        }
         let predicate: String
         let orderDesc: String
         let orderAsc: String
@@ -3266,7 +3283,9 @@ public final class AgentMessageRepository: @unchecked Sendable {
         let statement = try database.prepare("""
             WITH candidates AS (
                 SELECT rowid, id, thread_id, role,
-                       substr(CAST(content AS BLOB), 1, ?) AS capped_content,
+                       substr(CAST(content AS BLOB), 1,
+                              CASE WHEN id = ? THEN length(CAST(content AS BLOB))
+                                   ELSE ? END) AS capped_content,
                        length(CAST(content AS BLOB)) AS body_bytes,
                        created_at,
                        CASE
@@ -3288,7 +3307,7 @@ public final class AgentMessageRepository: @unchecked Sendable {
             ), ranked AS (
                 SELECT *,
                        ROW_NUMBER() OVER (ORDER BY \(windowOrder)) AS row_number,
-                       SUM(MIN(body_bytes, ?)) OVER (
+                       SUM(MIN(body_bytes, CASE WHEN id = ? THEN body_bytes ELSE ? END)) OVER (
                            ORDER BY \(windowOrder)
                            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
                        ) AS running_bytes,
@@ -3300,10 +3319,11 @@ public final class AgentMessageRepository: @unchecked Sendable {
                    attachment_count, attachment_bytes
             FROM ranked
             WHERE row_number <= ?
-              AND (running_bytes <= ? OR row_number = 1)
+              AND (running_bytes <= ? OR row_number = 1 OR id = ?)
             ORDER BY \(orderAsc);
         """)
         var index: Int32 = 1
+        try statement.bind(index, newestAssistantID); index += 1
         try statement.bind(index, cappedByteLimit); index += 1
         try statement.bind(index, cappedAttachmentsByteLimit); index += 1
         try statement.bind(index, threadId.value.uuidString); index += 1
@@ -3317,9 +3337,11 @@ public final class AgentMessageRepository: @unchecked Sendable {
             try statement.bind(index, cursorRowID); index += 1
         }
         try statement.bind(index, limit + 1); index += 1
+        try statement.bind(index, newestAssistantID); index += 1
         try statement.bind(index, cappedByteLimit); index += 1
         try statement.bind(index, limit); index += 1
-        try statement.bind(index, max(1, budget))
+        try statement.bind(index, max(1, budget)); index += 1
+        try statement.bind(index, newestAssistantID)
 
         var rows: [AgentMessage] = []
         var originalByteCounts: [AgentMessageID: Int] = [:]

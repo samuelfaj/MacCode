@@ -360,4 +360,37 @@ final class PersistFinalAssistantMemoTests: XCTestCase {
         XCTAssertTrue(hopBody.contains("repository.get(id: messageId)"))
         XCTAssertTrue(hopBody.contains("repository.append"))
     }
+
+    /// WHY: a realistic long final answer must survive the fallback persist
+    /// whole. The live timeline cap is a paint bound, not a storage bound.
+    @MainActor
+    func test_longFinalAnswer_persistsWhole() async throws {
+        let (vm, messageRepo) = try makeVM()
+        vm.createThread(title: "long final")
+        let tid = try XCTUnwrap(vm.selectedThreadId)
+        let end = "\nEND-of-answer"
+        let answer = "BEGIN-of-answer\n" + String(repeating: "a", count: 250_000) + end
+        XCTAssertEqual(answer.count, 250_000 + "BEGIN-of-answer\n".count + end.count)
+
+        vm.runCoordinator(vm.coordinator, didFinish: AgentRunID(), threadId: tid,
+                          status: .completed, finalMessage: answer,
+                          providerThreadId: nil)
+
+        let deadline = Date().addingTimeInterval(4)
+        while (try? messageRepo.list(threadId: tid))?.contains(where: {
+            $0.role == .assistant && $0.content == answer
+        }) != true && Date() < deadline {
+            await Task.yield()
+        }
+
+        let stored = try XCTUnwrap(
+            messageRepo.list(threadId: tid).last { $0.role == .assistant }?.content
+        )
+        XCTAssertEqual(stored.count, answer.count,
+                       "the persisted final answer must keep all 250k characters")
+        XCTAssertTrue(stored.hasPrefix("BEGIN-of-answer\n"),
+                      "the stored final must keep the beginning of the answer")
+        XCTAssertTrue(stored.hasSuffix(end),
+                      "the stored final must keep the END marker; a tail-only cap would fail here")
+    }
 }
