@@ -5841,8 +5841,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         }
         if let existing {
             guard existing.threadId == threadId,
-                  existing.role == .assistant,
-                  existing.content == text else {
+                  existing.role == .assistant else {
                 return PersistAssistantOutcome(
                     message: nil,
                     deferredIssue: DeferredPersistenceIssue(
@@ -5856,10 +5855,50 @@ public final class AgentRunCoordinator: @unchecked Sendable {
                     pendingMessageAppendNotification: nil
                 )
             }
+            if existing.content == text {
+                return PersistAssistantOutcome(
+                    message: existing,
+                    deferredIssue: nil,
+                    pendingMessageAppendNotification: nil
+                )
+            }
+            // A later provider final for the same run must replace an earlier
+            // partial one, but a stale/rewritten shorter snapshot must never
+            // shrink the row that already holds the complete answer.
+            guard text.utf8.count > existing.content.utf8.count else {
+                return PersistAssistantOutcome(
+                    message: existing,
+                    deferredIssue: nil,
+                    pendingMessageAppendNotification: nil
+                )
+            }
+            let updated = AgentMessage(
+                id: existing.id,
+                threadId: existing.threadId,
+                role: existing.role,
+                content: text,
+                createdAt: existing.createdAt,
+                attachments: existing.attachments
+            )
+            do {
+                try messageRepo.append(updated)
+            } catch {
+                return PersistAssistantOutcome(
+                    message: nil,
+                    deferredIssue: DeferredPersistenceIssue(
+                        operation: "message.append.assistant",
+                        error: error,
+                        runId: runId,
+                        threadId: threadId
+                    ),
+                    pendingMessageAppendNotification: nil
+                )
+            }
+            lock.lock(); lastPersistedAssistantContent[threadId] = text; lock.unlock()
             return PersistAssistantOutcome(
-                message: existing,
+                message: updated,
                 deferredIssue: nil,
-                pendingMessageAppendNotification: nil
+                pendingMessageAppendNotification: updated
             )
         }
         let message = AgentMessage(

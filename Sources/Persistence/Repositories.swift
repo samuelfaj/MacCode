@@ -5853,7 +5853,12 @@ public final class AgentRunRepository: @unchecked Sendable {
                                 "Conflicting terminal assistant identity \(assistantMessage.id.value.uuidString)."
                             )
                         }
-                        if existing.columnText(2) != assistantMessage.content {
+                        let storedContent = existing.columnText(2) ?? ""
+                        // A terminal snapshot may extend the row written by an
+                        // earlier final event, but it must never replace a
+                        // longer answer with a shorter stale/rewritten copy.
+                        if storedContent != assistantMessage.content,
+                           assistantMessage.content.utf8.count > storedContent.utf8.count {
                             let update = try database.prepare(
                                 "UPDATE agent_messages SET content = ? WHERE id = ?;"
                             )

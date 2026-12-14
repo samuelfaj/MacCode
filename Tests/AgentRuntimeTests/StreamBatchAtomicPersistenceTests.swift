@@ -39,6 +39,63 @@ final class StreamBatchAtomicPersistenceTests: XCTestCase {
         )
     }
 
+    /// A provider can report a partial final and then the complete one for the
+    /// same run. The row must end on the complete answer, not the first snapshot.
+    func test_laterLongerFinalReplacesEarlierPartialRowForSameRun() async throws {
+        let fixture = try await makeFixture(name: "longer-final")
+        defer { fixture.cleanup() }
+        let partial = "Step 2 done\nLine 1: the quick brown fox"
+        let complete = partial + "\nLine 2: the quick brown fox\nLine 3: the quick brown fox"
+
+        fixture.runner.emitTurnCompleted(finalMessage: partial)
+        _ = try await waitForAssistantContent(partial, fixture: fixture)
+        fixture.runner.emitTurnCompleted(finalMessage: complete)
+        let rows = try await waitForAssistantContent(complete, fixture: fixture)
+
+        XCTAssertEqual(rows.filter { $0.role == .assistant }.count, 1,
+                       "both finals belong to one run and must stay one row")
+        XCTAssertEqual(rows.last?.content, complete,
+                       "the later complete final must replace the earlier partial snapshot")
+    }
+
+    /// A stale terminal snapshot may repeat or extend the stored final, but it
+    /// must never shrink a row that already holds the whole answer.
+    func test_terminalSnapshotNeverShrinksLongerStoredFinal() async throws {
+        let fixture = try await makeFixture(name: "no-shrink")
+        defer { fixture.cleanup() }
+        let complete = "Step 2 done\nLine 1\nLine 2\nLine 3"
+        let stale = "Step 2 done"
+
+        fixture.runner.emitTurnCompleted(finalMessage: complete)
+        _ = try await waitForAssistantContent(complete, fixture: fixture)
+        fixture.runner.finishCompleted(finalMessage: stale)
+
+        let deadline = Date().addingTimeInterval(5)
+        while (try? persistedStatus(db: fixture.db, table: "agent_runs", id: fixture.runId.value.uuidString)) != AgentRunStatus.completed.rawValue,
+              Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let rows = try fixture.messageRepo.list(threadId: fixture.thread.id)
+        XCTAssertEqual(rows.last?.content, complete,
+                       "the terminal snapshot must not overwrite the complete stored final")
+    }
+
+    private func waitForAssistantContent(
+        _ content: String,
+        fixture: Fixture,
+        timeout: TimeInterval = 5
+    ) async throws -> [AgentMessage] {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let rows = try fixture.messageRepo.list(threadId: fixture.thread.id)
+            if rows.contains(where: { $0.role == .assistant && $0.content == content }) {
+                return rows
+            }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return try fixture.messageRepo.list(threadId: fixture.thread.id)
+    }
+
     func test_sqliteBusyBeyondTimeoutRetainsBatchForOrderedExactlyOnceRetry() async throws {
         let fixture = try await makeFixture(name: "busy")
         defer { fixture.cleanup() }
@@ -826,8 +883,8 @@ private final class ControlledStreamBatchRunner: AgentProviderRunner, @unchecked
         callback?(.event(.turnStarted(turnId: turnId)))
     }
 
-    func finishCompleted() {
-        lock.withLock { callback }?(.finished(.completed, finalMessage: "done", providerThreadId: "provider-thread"))
+    func finishCompleted(finalMessage: String = "done") {
+        lock.withLock { callback }?(.finished(.completed, finalMessage: finalMessage, providerThreadId: "provider-thread"))
     }
 
     func emitTurnCompleted(finalMessage: String) {
