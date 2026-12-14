@@ -218,6 +218,7 @@ public final class CodexRunner: AgentProviderRunner, @unchecked Sendable {
         // `codex --model …` fail with no output.
         [
             AgentModelDescriptor(id: "", label: "Default (account)", provider: .codex, supportsReasoning: true, supportsServiceTier: true, supportsCustomModel: true),
+            AgentModelDescriptor(id: "gpt-6.2-sol", label: "GPT-6.2-Sol", provider: .codex, supportsReasoning: true, supportsServiceTier: true, supportsCustomModel: true),
             Self.astraModel,
             AgentModelDescriptor(id: "gpt-6-sol", label: "GPT-6-Sol", provider: .codex, supportsReasoning: true, supportsServiceTier: true, supportsCustomModel: true),
             AgentModelDescriptor(id: "gpt-6-luna", label: "GPT-6-Luna", provider: .codex, supportsReasoning: true, supportsServiceTier: true, supportsCustomModel: true),
