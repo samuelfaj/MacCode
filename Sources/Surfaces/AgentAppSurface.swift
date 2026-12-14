@@ -10849,10 +10849,12 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     enum PersistFinalAssistantOffMainResult: Sendable {
         case alreadyPresent
         case appended(AgentMessageID)
+        case failed
     }
 
-    /// `listRecent` + `append` for a finished turn. Same detached hop as
-    /// `loadMessagePagePayloadOffMain`; caller applies session memos on MainActor.
+    /// `listRecent` + deterministic `append` for a finished turn. Same detached
+    /// hop as `loadMessagePagePayloadOffMain`; caller applies session memos on
+    /// MainActor only after a confirmed write.
     nonisolated static func persistFinalAssistantPayloadOffMain(
         repository: AgentMessageRepository,
         threadId: AgentThreadID,
@@ -10861,33 +10863,37 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         shouldReload: Bool
     ) async -> PersistFinalAssistantOffMainResult {
         await Task.detached(priority: .userInitiated) {
-            // The coordinator owns one deterministic row per run. If it already
-            // landed, appending here would render the final answer twice.
-            if let owned = try? repository.get(
-                id: AgentRunCoordinator.terminalAssistantMessageId(runId: runId)
-            ), owned.threadId == threadId, owned.role == .assistant {
-                return PersistFinalAssistantOffMainResult.alreadyPresent
-            }
-            if shouldReload {
-                // Only scan the retained window for duplicate finals.
-                let existing = (try? repository.listRecent(
-                    threadId: threadId,
-                    limit: AgentMessageRepository.maxMessagesPerThread
-                )) ?? []
-                // Compare after the coordinator's normalization: a sanitized row
-                // and the raw provider text are the same final answer.
-                let normalized = AgentRunCoordinator.normalizedFinalAssistantText(text)
-                if existing.contains(where: {
-                    $0.role == .assistant
-                        && ($0.content == text
-                            || AgentRunCoordinator.normalizedFinalAssistantText($0.content) == normalized)
-                }) {
+            do {
+                // Both writers use this id, so a concurrent final converges on
+                // one row instead of appending twice.
+                let messageId = AgentRunCoordinator.terminalAssistantMessageId(runId: runId)
+                if let owned = try repository.get(id: messageId),
+                   owned.threadId == threadId, owned.role == .assistant {
                     return PersistFinalAssistantOffMainResult.alreadyPresent
                 }
+                if shouldReload {
+                    // Only scan the retained window for duplicate finals.
+                    let existing = try repository.listRecent(
+                        threadId: threadId,
+                        limit: AgentMessageRepository.maxMessagesPerThread
+                    )
+                    // Compare after the coordinator's normalization: a sanitized
+                    // row and the raw provider text are the same final answer.
+                    let normalized = AgentRunCoordinator.normalizedFinalAssistantText(text)
+                    if existing.contains(where: {
+                        $0.role == .assistant
+                            && ($0.content == text
+                                || AgentRunCoordinator.normalizedFinalAssistantText($0.content) == normalized)
+                    }) {
+                        return PersistFinalAssistantOffMainResult.alreadyPresent
+                    }
+                }
+                let msg = AgentMessage(id: messageId, threadId: threadId, role: .assistant, content: text)
+                try repository.append(msg)
+                return .appended(msg.id)
+            } catch {
+                return .failed
             }
-            let msg = AgentMessage(threadId: threadId, role: .assistant, content: text)
-            try? repository.append(msg)
-            return .appended(msg.id)
         }.value
     }
 
@@ -10904,9 +10910,6 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             lastPersistedKey: lastPersistedAssistantContentByThread[threadId],
             incomingKey: text
         )
-        // Claim before the SQLite hop so a concurrent same-text finish cannot
-        // start a second list+append. Matches the original MainActor exclusion.
-        lastPersistedAssistantContentByThread[threadId] = text
         let repository = messageRepo
         let outcome = await Self.persistFinalAssistantPayloadOffMain(
             repository: repository,
@@ -10915,8 +10918,15 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             text: text,
             shouldReload: shouldReload
         )
-        if case .appended(let id) = outcome {
+        switch outcome {
+        case .appended(let id):
             lastPersistedFinalIdByThread[threadId] = id
+            lastPersistedAssistantContentByThread[threadId] = text
+        case .alreadyPresent:
+            lastPersistedAssistantContentByThread[threadId] = text
+        case .failed:
+            // A failed write must stay retryable: no id, no text memo.
+            lastPersistedFinalIdByThread[threadId] = nil
         }
     }
 
@@ -16202,6 +16212,18 @@ public struct AgentAppView: View {
 
     // MARK: Conversation column
 
+    /// Pinned above the transcript so the current step stays visible while scrolling.
+    private var pinnedPlanStepLine: String? {
+        guard vm.selectedThreadRunIsStartingOrRunning else { return nil }
+        let plan = Self.shouldRenderActivePlan(
+            plan: vm.activePlan,
+            status: vm.status,
+            runStartedAt: vm.runStartedAt,
+            newestUserMessageAt: vm.messages.last(where: { $0.role == .user })?.createdAt
+        ) ? vm.activePlan : nil
+        return AgentPlanProgress.line(plan)
+    }
+
     private func conversationColumn(availableHeight: CGFloat) -> some View {
         VStack(spacing: 0) {
             if layout.showsHeader {
@@ -16222,6 +16244,23 @@ public struct AgentAppView: View {
             // not rebuild chrome, rail, or composer through the parent VM.
             TranscriptReactiveScope(transcriptState: vm.transcriptState) {
                 Group {
+                    if let planLine = pinnedPlanStepLine {
+                        Text(planLine)
+                            .font(DS.Font.caption.weight(.medium))
+                            .foregroundColor(DS.Palette.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, DS.Space.sm)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(DS.Palette.bg)
+                            .overlay(alignment: .bottom) {
+                                Rectangle()
+                                    .fill(DS.Palette.line)
+                                    .frame(height: DS.Border.hairline)
+                            }
+                            .accessibilityIdentifier("agent.activePlan.stepLine")
+                    }
                     if !vm.hidesToolActivity, !vm.timeline.workActivities.isEmpty {
                         workLogRow
                             .padding(.horizontal, 22)
@@ -16847,12 +16886,6 @@ public struct AgentAppView: View {
                                     runningTools: AgentChatLiveTurnChrome.runningTools(in: vm.timeline.turns, since: vm.runStartedAt),
                                     activeSubagents: vm.subagentActivity.active,
                                     subagentActivity: vm.provider == .distill ? vm.distillLive?.activityByChildRun ?? [:] : [:],
-                                    activePlan: Self.shouldRenderActivePlan(
-                                        plan: vm.activePlan,
-                                        status: vm.status,
-                                        runStartedAt: vm.runStartedAt,
-                                        newestUserMessageAt: vm.messages.last(where: { $0.role == .user })?.createdAt
-                                    ) ? vm.activePlan : nil,
                                     onStop: { vm.stop() }
                                 )
                                 .id("agent.workingStatus")

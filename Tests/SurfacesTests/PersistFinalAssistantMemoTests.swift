@@ -267,6 +267,104 @@ final class PersistFinalAssistantMemoTests: XCTestCase {
         }
     }
 
+    /// A failed write must surface as failure, not as a successful append.
+    func test_failedWrite_isReportedAsFailed() async throws {
+        let (vm, _) = try makeVM()
+        vm.createThread(title: "t6")
+        let tid = try XCTUnwrap(vm.selectedThreadId)
+        let dir = NSTemporaryDirectory() + "rc2-persist-final-readonly-" + UUID().uuidString
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: dir).run()
+        // DELETE journal keeps a readonly reader usable while every write fails.
+        try db.execute("PRAGMA journal_mode=DELETE;")
+        let readOnly = try SQLiteDB(path: db.path, readonly: true)
+        let repo = AgentMessageRepository(db: readOnly)
+
+        let outcome = await AgentAppViewModel.persistFinalAssistantPayloadOffMain(
+            repository: repo,
+            threadId: tid,
+            runId: AgentRunID(),
+            text: "Answer R",
+            shouldReload: true
+        )
+        guard case .failed = outcome else {
+            XCTFail("a readonly append must report failure, not appended")
+            return
+        }
+        XCTAssertTrue(try repo.list(threadId: tid).isEmpty)
+    }
+
+    /// Both writers use the coordinator's run id, so a second write converges
+    /// on one row instead of appending a duplicate.
+    func test_twoWritersSameRunId_produceOneRow() async throws {
+        let (vm, messageRepo) = try makeVM()
+        vm.createThread(title: "t7")
+        let tid = try XCTUnwrap(vm.selectedThreadId)
+        let runId = AgentRunID()
+
+        let first = await AgentAppViewModel.persistFinalAssistantPayloadOffMain(
+            repository: messageRepo, threadId: tid, runId: runId,
+            text: "Answer H", shouldReload: true
+        )
+        guard case .appended(let id) = first else {
+            XCTFail("first writer must append")
+            return
+        }
+        XCTAssertEqual(id, AgentRunCoordinator.terminalAssistantMessageId(runId: runId))
+
+        let second = await AgentAppViewModel.persistFinalAssistantPayloadOffMain(
+            repository: messageRepo, threadId: tid, runId: runId,
+            text: "Answer H", shouldReload: false
+        )
+        guard case .alreadyPresent = second else {
+            XCTFail("second writer must detect the deterministic row")
+            return
+        }
+        let matches = try messageRepo.list(threadId: tid).filter { $0.content == "Answer H" }
+        XCTAssertEqual(matches.count, 1)
+    }
+
+    /// Failing write must not claim the session memo, or the next finish would
+    /// take the same-text fast path and never retry.
+    @MainActor
+    func test_failingWrite_doesNotMarkPersisted() async throws {
+        let dir = NSTemporaryDirectory() + "rc2-persist-final-fail-" + UUID().uuidString
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: dir).run()
+        try db.execute("PRAGMA journal_mode=DELETE;")
+        let threadRepo = AgentThreadRepository(db: db)
+        let realRepo = AgentMessageRepository(db: db)
+        let runRepo = AgentRunRepository(db: db)
+        let readOnly = try SQLiteDB(path: db.path, readonly: true)
+        let failingRepo = AgentMessageRepository(db: readOnly)
+        let coord = AgentRunCoordinator(
+            runRepo: runRepo, messageRepo: realRepo, threadRepo: threadRepo,
+            providers: [.codex: FakeProviderRunner(provider: .codex)]
+        )
+        let vm = AgentAppViewModel(
+            workspaceID: WorkspaceID(), cwd: dir,
+            coordinator: coord, threadRepo: threadRepo, messageRepo: failingRepo
+        )
+        vm.createThread(title: "t8")
+        let tid = try XCTUnwrap(vm.selectedThreadId)
+        let runId = AgentRunID()
+        vm.runCoordinator(vm.coordinator, didFinish: runId, threadId: tid,
+                          status: .completed, finalMessage: "Answer X", providerThreadId: nil)
+        let firstDeadline = Date().addingTimeInterval(4)
+        while failingRepo.listRecentCountForTesting == 0 && Date() < firstDeadline {
+            await Task.yield()
+        }
+
+        let before = failingRepo.listRecentCountForTesting
+        vm.runCoordinator(vm.coordinator, didFinish: runId, threadId: tid,
+                          status: .completed, finalMessage: "Answer X", providerThreadId: nil)
+        let retryDeadline = Date().addingTimeInterval(4)
+        while failingRepo.listRecentCountForTesting <= before && Date() < retryDeadline {
+            await Task.yield()
+        }
+        XCTAssertGreaterThan(failingRepo.listRecentCountForTesting, before,
+                             "the failed write must stay retryable instead of taking the memo fast path")
+        XCTAssertTrue(try realRepo.list(threadId: tid).isEmpty)
+    }
+
     /// First-completion list+append must hop off MainActor like open-bundle.
     /// WHY: AgentAppViewModel is @MainActor; a 100-row listRecent on finish
     /// used to hitch the UI actor. The payload helper is the off-main seam.
@@ -323,7 +421,7 @@ final class PersistFinalAssistantMemoTests: XCTestCase {
             "listRecent must not remain on the MainActor persist path"
         )
         let hopRange = try XCTUnwrap(source.range(of: "func persistFinalAssistantPayloadOffMain"))
-        let hopBody = String(source[hopRange.lowerBound...].prefix(1_800))
+        let hopBody = String(source[hopRange.lowerBound...].prefix(2_400))
         XCTAssertTrue(hopBody.contains("Task.detached"))
         XCTAssertTrue(hopBody.contains("repository.listRecent"))
         XCTAssertTrue(hopBody.contains("repository.append"))

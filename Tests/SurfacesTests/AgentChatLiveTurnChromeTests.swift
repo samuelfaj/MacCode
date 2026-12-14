@@ -58,28 +58,36 @@ final class AgentChatLiveTurnChromeTests: XCTestCase {
     }
 
     /// A quiet main agent reads as delegating: up to three workers inline.
-    func test_subagentLineShowsUpToThreeWorkersWithStatusAndElapsed() {
+    /// Workers read as separate rows, each with its latest action; overflow is counted.
+    func test_subagentRowsShowThreeWorkersWithStatusElapsedAndAction() {
         let now = Date(timeIntervalSince1970: 1_000_000)
-        func worker(_ name: String, _ phase: SubagentActivityPhase, _ secondsAgo: TimeInterval) -> SubagentActivityItem {
+        func worker(_ name: String, _ phase: SubagentActivityPhase, _ secondsAgo: TimeInterval, run: AgentRunID? = nil) -> SubagentActivityItem {
             SubagentActivityItem(
-                id: UUID(), runId: nil, threadId: AgentThreadID(), nodeId: "n.\\(name)",
+                id: UUID(), runId: run, threadId: AgentThreadID(), nodeId: "n.\\(name)",
                 displayName: name, provider: .distill, model: nil, phase: phase,
                 lifecycleStatus: .accepted, finalRunStatus: nil,
                 admittedAt: now.addingTimeInterval(-secondsAgo), finalizedAt: nil,
                 lifecycleUpdatedAt: now, isActive: true
             )
         }
-        let line = AgentChatWorkingStatusStrip.subagentLine([
-            worker("Alpha", .working, 360),
+        let runA = AgentRunID()
+        let rows = AgentChatWorkingStatusStrip.subagentRows([
+            worker("Alpha", .working, 360, run: runA),
             worker("Beta", .completed, 120),
-        ], now: now)
-        XCTAssertEqual(line, "Alpha · Working · 6 min · Beta · Done · 2 min")
+        ], latestActions: [runA: "Read file"], now: now)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows[0].description, "Alpha")
+        XCTAssertEqual(rows[0].status, "Working")
+        XCTAssertEqual(rows[0].elapsed, "6 min")
+        XCTAssertEqual(rows[0].action, "Read file")
+        XCTAssertEqual(rows[1].displayText, "Beta · Done · 2 min · Done",
+                       "without a live action the status text is the action")
 
-        let four = AgentChatWorkingStatusStrip.subagentLine([
+        let four = AgentChatWorkingStatusStrip.subagentRows([
             worker("A", .working, 10), worker("B", .working, 9),
             worker("C", .working, 8), worker("D", .working, 7),
-        ], now: now)
-        XCTAssertEqual(four, "A · Working · 10 s · B · Working · 9 s · C · Working · 8 s · +1 more")
+        ], latestActions: [:], now: now)
+        XCTAssertEqual(four.map(\.description), ["A", "B", "C"], "only the first three workers render inline")
     }
 
     func test_liveTurnPaintsANewestWindowOfWorkBlocksWithEarlierStepsBehindAReveal() throws {

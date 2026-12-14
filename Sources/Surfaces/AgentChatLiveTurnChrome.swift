@@ -3,6 +3,20 @@ import CoreModel
 import DesignSystemKit
 import SwiftUI
 
+/// One inline subagent row in the live strip.
+public struct AgentSubagentInlineRow: Identifiable, Equatable, Sendable {
+    public static let maxVisible = 3
+    public let id: UUID
+    public let description: String
+    public let status: String
+    public let elapsed: String
+    public let action: String
+
+    public var displayText: String {
+        [description, status, elapsed, action].joined(separator: " · ")
+    }
+}
+
 /// Shared live-turn chrome for Agent App chat composition on Bots Desk.
 ///
 /// WHY: Desk must paint the same live turn Agent App does — user bubble →
@@ -1148,7 +1162,10 @@ public struct AgentChatLiveTurnView: View, Equatable {
                     if let summary = AgentProgressSummary.make(
                         items: turn.items,
                         now: tick.date,
-                        activeSubagents: activeSubagents
+                        activeSubagents: activeSubagents,
+                        runStartedAt: turn.startedAtMs.map {
+                            Date(timeIntervalSince1970: TimeInterval($0) / 1_000)
+                        }
                     ) {
                         Text(summary)
                             .font(DS.Font.caption)
@@ -1290,9 +1307,6 @@ public struct AgentChatWorkingStatusStrip: View {
     public let activeSubagents: [SubagentActivityItem]
     /// Latest tool call per running subagent run (`DistillLiveStatus.activityByChildRun`).
     public let subagentActivity: [AgentRunID: String]
-    /// Compact step line for the running turn's active plan. The full checklist
-    /// card still renders below the chat.
-    public let activePlan: AssistantActivePlan?
     public let onStop: () -> Void
     @State private var toolsExpanded = true
     @State private var expandedToolIDs: Set<String> = []
@@ -1307,12 +1321,10 @@ public struct AgentChatWorkingStatusStrip: View {
         runningTools: [AssistantItem] = [],
         activeSubagents: [SubagentActivityItem] = [],
         subagentActivity: [AgentRunID: String] = [:],
-        activePlan: AssistantActivePlan? = nil,
         onStop: @escaping () -> Void
     ) {
         self.activeSubagents = activeSubagents
         self.subagentActivity = subagentActivity
-        self.activePlan = activePlan
         self.distill = distill
         self.contextTokens = contextTokens
         self.runningTools = runningTools
@@ -1345,21 +1357,25 @@ public struct AgentChatWorkingStatusStrip: View {
                             hold: hold
                         ))
                         .accessibilityIdentifier("agent.workingStatus")
-                        if let planLine = AgentPlanProgress.line(activePlan) {
-                            Text(planLine)
+                        let subagentRows = Self.subagentRows(
+                            activeSubagents,
+                            latestActions: subagentActivity,
+                            now: timeline.date
+                        )
+                        ForEach(subagentRows) { row in
+                            Text(row.displayText)
                                 .font(DS.Font.caption)
                                 .foregroundColor(DS.Palette.textTertiary)
-                                .lineLimit(1)
+                                .lineLimit(2)
                                 .truncationMode(.tail)
-                                .accessibilityIdentifier("agent.workingStatus.planStep")
+                                .accessibilityIdentifier("agent.workingStatus.subagent.\(row.id.uuidString)")
                         }
-                        if let line = subagentLine(now: timeline.date) {
-                            Text(line)
+                        if activeSubagents.count > AgentSubagentInlineRow.maxVisible {
+                            Text(L("+%1$@ more", activeSubagents.count - AgentSubagentInlineRow.maxVisible))
                                 .font(DS.Font.caption)
                                 .foregroundColor(DS.Palette.textTertiary)
                                 .lineLimit(1)
-                                .truncationMode(.tail)
-                                .accessibilityIdentifier("agent.workingStatus.subagent")
+                                .accessibilityIdentifier("agent.workingStatus.subagent.more")
                         }
                         if let extra = hold?.extraDescriptionsLine {
                             Text(extra)
@@ -1398,7 +1414,7 @@ public struct AgentChatWorkingStatusStrip: View {
                             VStack(alignment: .leading, spacing: DS.Space.xs) {
                                 TimelineView(.periodic(from: .now, by: 1)) { tick in
                                     let elapsed = max(0, Int(tick.date.timeIntervalSince1970 - Double(item.startedAtMs) / 1_000))
-                                    Text(L("Running for %1$@s", elapsed))
+                                    Text(L("Running for %1$@", DistillLoopPresentation.compactDuration(elapsed)))
                                         .font(DS.Font.caption.monospacedDigit())
                                         .foregroundColor(DS.Palette.textTertiary)
                                 }
@@ -1441,23 +1457,24 @@ public struct AgentChatWorkingStatusStrip: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// Up to three active subagents inline — "description · status · elapsed" —
-    /// then "+N more", so a quiet main agent reads as delegating.
-    static func subagentLine(_ items: [SubagentActivityItem], now: Date) -> String? {
+    /// Up to three active subagents as separate rows, then "+N more".
+    static func subagentRows(
+        _ items: [SubagentActivityItem],
+        latestActions: [AgentRunID: String],
+        now: Date
+    ) -> [AgentSubagentInlineRow] {
         let ordered = items.sorted { $0.admittedAt < $1.admittedAt }
-        guard !ordered.isEmpty else { return nil }
-        var parts = ordered.prefix(3).map { item -> String in
-            let elapsed = DistillLoopPresentation.compactDuration(
-                max(0, Int(now.timeIntervalSince(item.admittedAt)))
+        return ordered.prefix(AgentSubagentInlineRow.maxVisible).map { item in
+            AgentSubagentInlineRow(
+                id: item.id,
+                description: item.displayName,
+                status: item.statusLabel,
+                elapsed: DistillLoopPresentation.compactDuration(
+                    max(0, Int(now.timeIntervalSince(item.admittedAt)))
+                ),
+                action: item.runId.flatMap { latestActions[$0] } ?? item.statusLabel
             )
-            return [item.displayName, item.statusLabel, elapsed].joined(separator: " · ")
         }
-        if ordered.count > 3 { parts.append(L("+%1$@ more", ordered.count - 3)) }
-        return parts.joined(separator: " · ")
-    }
-
-    private func subagentLine(now: Date) -> String? {
-        Self.subagentLine(activeSubagents, now: now)
     }
 
     private var waitingOnBackground: Bool {
@@ -1482,7 +1499,7 @@ public struct AgentChatWorkingStatusStrip: View {
         guard let distill else { return Text(base) }
         var line = Text(distill.operationHeadline(now: now, waitingOnBackground: waitingOnBackground, activeSubagents: activeSubagents.count) ?? distill.headline.map { h in
             let secs = distill.headlineSince.map { max(0, Int(now.timeIntervalSince($0))) }
-            return secs.map { "\(h) \($0)s" } ?? h
+            return secs.map { "\(h) \(DistillLoopPresentation.compactDuration($0))" } ?? h
         } ?? base)
         if let meta = distill.modelEffortText {
             line = line + Text(L(" · %1$@", meta)).foregroundColor(DS.Palette.success)

@@ -7,19 +7,35 @@ public enum AgentProgressSummary {
     /// Silence after the last assistant prose before the summary appears.
     public static let quietThreshold: TimeInterval = 120
 
-    public static func make(items: [AssistantItem], now: Date, activeSubagents: Int) -> String? {
+    public static func make(
+        items: [AssistantItem],
+        now: Date,
+        activeSubagents: Int,
+        runStartedAt: Date? = nil
+    ) -> String? {
         let active = activeSubagents > 0 || items.contains { $0.state == .streaming }
         guard active else { return nil }
-        guard let proseIndex = items.lastIndex(where: {
+        let proseIndex = items.lastIndex(where: {
             $0.type == .assistantMessage
                 && !$0.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }) else { return nil }
-        let prose = items[proseIndex]
-        let proseAt = date(ms: prose.finishedAtMs ?? prose.startedAtMs)
-        let quiet = now.timeIntervalSince(proseAt)
+        })
+        // Silence starts at the last prose; before any prose, at the run start.
+        let reference: Date? = {
+            if let proseIndex {
+                let prose = items[proseIndex]
+                return date(ms: prose.finishedAtMs ?? prose.startedAtMs)
+            }
+            if let first = items.first(where: { $0.startedAtMs > 0 }) {
+                return date(ms: first.startedAtMs)
+            }
+            return runStartedAt
+        }()
+        // No usable clock must not read as an infinitely quiet run.
+        guard let reference, reference > .distantPast else { return nil }
+        let quiet = now.timeIntervalSince(reference)
         guard quiet >= quietThreshold else { return nil }
 
-        let after = items[(proseIndex + 1)...]
+        let after = proseIndex.map { items[($0 + 1)...] } ?? items[...]
         let commands = after.filter { $0.type == .commandExecution }.count
         let edits = after.filter { $0.type == .fileChange }.count
         let reads = after.filter(isFileRead(_:)).count

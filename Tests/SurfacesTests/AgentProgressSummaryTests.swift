@@ -107,6 +107,45 @@ final class AgentProgressSummaryFileKindsTests: XCTestCase {
     }
 }
 
+extension AgentProgressSummaryTests {
+    /// A provider that ignores narration must still get an update: silence
+    /// starts at the run start when no prose exists.
+    func test_noProseRunMeasuresSilenceFromFirstItem() {
+        let items = [
+            item("e", .fileChange, secondsAgo: 200, body: "", state: .streaming),
+        ]
+        XCTAssertEqual(
+            AgentProgressSummary.make(items: items, now: now, activeSubagents: 0),
+            "Automatic summary: in the last 3 min, edited 1 file."
+        )
+    }
+
+    /// Missing timestamps must not look like an infinitely quiet run.
+    func test_missingTimestampsReturnNil() {
+        let item = AssistantItem(id: "x", turnId: "t", type: .fileChange, state: .streaming,
+                                 startedAtMs: 0, finishedAtMs: nil)
+        XCTAssertNil(AgentProgressSummary.make(items: [item], now: now, activeSubagents: 0))
+    }
+
+    func test_runStartedAtIsTheFallbackClock() {
+        let item = AssistantItem(id: "x", turnId: "t", type: .fileChange, state: .streaming,
+                                 startedAtMs: 0, finishedAtMs: nil)
+        XCTAssertEqual(
+            AgentProgressSummary.make(
+                items: [item], now: now, activeSubagents: 0,
+                runStartedAt: now.addingTimeInterval(-130)
+            ),
+            "Automatic summary: in the last 2 min, edited 1 file."
+        )
+        XCTAssertNil(
+            AgentProgressSummary.make(
+                items: [item], now: now, activeSubagents: 0,
+                runStartedAt: now.addingTimeInterval(-30)
+            )
+        )
+    }
+}
+
 /// The strip's step line names the step actually in progress.
 final class AgentPlanProgressTests: XCTestCase {
     private func step(_ id: String, _ title: String, _ status: AssistantPlanStepStatus) -> AssistantPlanStep {
