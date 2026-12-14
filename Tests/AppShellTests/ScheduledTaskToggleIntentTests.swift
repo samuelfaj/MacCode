@@ -243,4 +243,30 @@ final class ScheduledTaskToggleIntentTests: XCTestCase {
         XCTAssertTrue(enabled)
         XCTAssertEqual(vm.tasks.first { $0.id == fixture.task.id }?.isEnabled, true)
     }
+
+    func test_scheduleSaveDuringRemoteResumeCheckSetsTheNextRunFromTheNewSchedule() async throws {
+        // WHY: the remote Resume stores next_run_at after its provider check.
+        // A schedule edit saved during that check must decide the next slot.
+        // Computing it from the pre-check copy made the task fire once at the
+        // old slot, then follow the old schedule.
+        let fixture = try await makePausedTask()
+        let remoteResume = Task { @MainActor in
+            try await fixture.router.enableScheduledTaskRemote(id: fixture.task.id, enabled: true)
+        }
+        try await waitForProbeStart(fixture)
+        var edited = fixture.task
+        edited.recurrence = .once(at: Date().addingTimeInterval(3 * 86_400))
+        try fixture.store.save(edited)
+        releaseProbe(fixture)
+        _ = try await remoteResume.value
+
+        let stored = try XCTUnwrap(fixture.store.get(id: fixture.task.id))
+        XCTAssertTrue(stored.isEnabled)
+        let nextRun = try XCTUnwrap(stored.nextRunAt)
+        let newSlot = try XCTUnwrap(edited.calculatedNextRun(after: Date()))
+        XCTAssertEqual(nextRun.timeIntervalSince1970, newSlot.timeIntervalSince1970, accuracy: 1,
+                       "next_run_at must follow the schedule saved during the check")
+        XCTAssertGreaterThan(nextRun, Date().addingTimeInterval(2 * 3_600),
+                             "the old hourly schedule would fire within the hour")
+    }
 }
