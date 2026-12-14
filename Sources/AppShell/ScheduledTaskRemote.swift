@@ -262,7 +262,9 @@ extension AppCommandRouter {
                 let kept = try store.get(id: id)?.isEnabled ?? false
                 return .object(["task_id": .string(id.uuidString.lowercased()), "enabled": .bool(kept)])
             }
-            try store.setEnabled(id: id, enabled: true, nextRunAt: task.calculatedNextRun(after: Date().addingTimeInterval(-0.001)))
+            // The preflight await lets a scheduled_task.save change the schedule; the slot must come from the stored row.
+            guard let fresh = try store.get(id: id) else { throw JSONRPCError(code: -32044, message: "This scheduled task no longer exists.") }
+            try store.setEnabled(id: id, enabled: true, nextRunAt: fresh.calculatedNextRun(after: Date().addingTimeInterval(-0.001)))
             scheduledTaskScheduler?.tick()
         } else {
             try store.setEnabled(id: id, enabled: false, nextRunAt: nil)
