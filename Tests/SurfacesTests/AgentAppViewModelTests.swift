@@ -9565,6 +9565,9 @@ final class AgentAppViewModelTests: XCTestCase {
         )
         installRunnableProviderFixtures(on: vm)
         vm.selectThread(thread.id)
+        await waitAsync("approve path waits for the proposed plan to load") {
+            vm.latestProposedPlan != nil
+        }
 
         vm.prompt = "produce plan while running"
         Task { await vm.send() }
@@ -9629,6 +9632,11 @@ final class AgentAppViewModelTests: XCTestCase {
         )
         installRunnableProviderFixtures(on: vm)
         vm.selectThread(thread.id)
+        // The plan card is only actionable after the async history hydration
+        // paints it; reject before that is not a user-reachable state.
+        await waitAsync("reject path waits for the proposed plan to load") {
+            vm.latestProposedPlan != nil
+        }
 
         vm.prompt = "plan still open"
         Task { await vm.send() }
@@ -9640,8 +9648,9 @@ final class AgentAppViewModelTests: XCTestCase {
 
         let queued = try queuedRepo.list(threadId: thread.id)
         XCTAssertEqual(queued.count, 1)
-        XCTAssertTrue(queued[0].text.contains("Reject this proposed plan"))
-        XCTAssertEqual(queued[0].interactionMode, .plan,
+        let reject = try XCTUnwrap(queued.first)
+        XCTAssertTrue(reject.text.contains("Reject this proposed plan"))
+        XCTAssertEqual(reject.interactionMode, .plan,
                        "Reject must keep Plan mode for the revised-plan turn")
         XCTAssertNil(try proposedPlanRepo.list(threadId: thread.id).first?.plan.implementedAtMs,
                      "Reject must not mark the plan implemented")
