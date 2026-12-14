@@ -1283,9 +1283,9 @@ public enum AgentProviderSnapshotSelection {
 
 /// Model defaults for a new / rebound provider selection.
 /// Prefer the last model the user explicitly used for that provider; otherwise
-/// a built-in default (Codex → `gpt-5.6-sol`); otherwise the first listed id.
+/// a built-in default (Codex → `gpt-6.2-sol`); otherwise the first listed id.
 public enum AgentDefaultModelSelection {
-    public static let codexBuiltInDefault = "gpt-5.6-sol"
+    public static let codexBuiltInDefault = "gpt-6.2-sol"
 
     public static func builtInDefault(for provider: AgentProvider) -> String {
         switch provider {
@@ -1304,7 +1304,7 @@ public enum AgentDefaultModelSelection {
         // the current discovery list omits it (custom id / stale baked-in list).
         let last = lastUsed?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !last.isEmpty { return last }
-        // 2) Provider built-in (Codex → gpt-5.6-sol) before first list row so a
+        // 2) Provider built-in (Codex → gpt-6.2-sol) before first list row so a
         // stale list still open on the product default.
         let builtIn = builtInDefault(for: provider)
         if !builtIn.isEmpty { return builtIn }

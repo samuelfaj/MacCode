@@ -5609,8 +5609,16 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 // defaults are no evidence the model is gone. Empty or
                 // provably other-provider selections still reset (B8).
                 if !self.modelSelectionIsValid(self.model, in: m + self.modelOptionsForSelectedProvider) {
-                    if !isFallback || self.model.isEmpty || self.modelIsFromAnotherProvider(self.model) {
-                        self.model = m.first?.id ?? self.model
+                    // A stale built-in default is never an explicit pick, so it
+                    // must not survive even a fallback list; an invalid model
+                    // can never run.
+                    let isBuiltInDefault = self.model
+                        == AgentDefaultModelSelection.builtInDefault(for: self.provider)
+                    if !isFallback || self.model.isEmpty || isBuiltInDefault
+                        || self.modelIsFromAnotherProvider(self.model) {
+                        self.model = self.replacementModelForInvalidSelection(
+                            in: m.isEmpty ? self.modelOptionsForSelectedProvider : m
+                        )
                     }
                 }
                 self.normalizeSelectedModelOptions()
@@ -6123,6 +6131,19 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
 
     public var selectedModelContextWindowLabel: String? {
         selectedModelDescriptor?.contextWindowLabel
+    }
+
+    /// Replacement for an invalid selection: the catalog default when the
+    /// provider offers it, else the first offered id.
+    private func replacementModelForInvalidSelection(in offered: [AgentModelDescriptor]) -> String {
+        let providerModels = offered.filter { $0.provider == provider }
+        let builtIn = AgentDefaultModelSelection.builtInDefault(for: provider)
+        if !builtIn.isEmpty, providerModels.contains(where: { $0.id == builtIn }) {
+            return builtIn
+        }
+        return providerModels.first(where: { !$0.id.isEmpty })?.id
+            ?? providerModels.first?.id
+            ?? model
     }
 
     private func modelSelectionIsValid(_ model: String, in models: [AgentModelDescriptor]) -> Bool {

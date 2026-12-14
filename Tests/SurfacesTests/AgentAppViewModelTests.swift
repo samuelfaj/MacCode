@@ -957,7 +957,7 @@ final class AgentAppViewModelTests: XCTestCase {
     }
 
     /// WHY: new threads must reopen the last model the user used for that
-    /// provider; Codex without history defaults to gpt-5.6-sol.
+    /// provider; Codex without history defaults to the built-in default.
     func test_createThread_usesLastModelThenCodexBuiltInDefault() throws {
         let (vm, repo) = try makeVM()
         let suiteName = "rc2-last-model-" + UUID().uuidString
@@ -966,8 +966,9 @@ final class AgentAppViewModelTests: XCTestCase {
         let store = AgentLastModelStore(defaults: suite)
         vm.lastModelStore = store
 
-        XCTAssertEqual(vm.preferredModelForCurrentProvider(), "gpt-5.6-sol",
-                       "Codex with no last-used model defaults to gpt-5.6-sol")
+        XCTAssertEqual(vm.preferredModelForCurrentProvider(),
+                       AgentDefaultModelSelection.codexBuiltInDefault,
+                       "Codex with no last-used model defaults to the built-in default")
 
         // Fixture snapshots expose gpt-5.5; remember only accepts known/custom ids.
         vm.setModel("gpt-5.5")
@@ -5711,11 +5712,37 @@ final class AgentAppViewModelTests: XCTestCase {
         vm.setProvider(.codex)
         XCTAssertEqual(vm.model, AgentDefaultModelSelection.codexBuiltInDefault,
                        "a provider switch resolves the built-in default before the async load")
+        vm.modelListLoader = { _ in
+            [
+                AgentModelDescriptor(id: "gpt-6.2-sol", label: "GPT-6.2-Sol", provider: .codex),
+                AgentModelDescriptor(id: "gpt-5.6-luna", label: "GPT-5.6-Luna", provider: .codex)
+            ]
+        }
         await vm.loadModels()
         if !vm.availableModels.isEmpty {
             XCTAssertTrue(vm.availableModels.contains { $0.id == vm.model },
                           "a provider switch must leave a model valid for that provider")
         }
+    }
+
+    func test_loadModels_replacesStalePinnedModelWithOfferedCatalogDefault() async throws {
+        // A model the catalog no longer offers can never run, even when the
+        // user pinned it explicitly; fall back to the catalog default.
+        let (vm, _) = try makeVM()
+        vm.providerSnapshots = []
+        vm.setProvider(.codex)
+        vm.model = "gpt-5.6-sol"
+        vm.modelListLoader = { _ in
+            [
+                AgentModelDescriptor(id: "gpt-5.6-luna", label: "GPT-5.6-Luna", provider: .codex),
+                AgentModelDescriptor(id: "gpt-6.2-sol", label: "GPT-6.2-Sol", provider: .codex)
+            ]
+        }
+
+        await vm.loadModels()
+
+        XCTAssertEqual(vm.model, "gpt-6.2-sol",
+                       "a stale pick must be replaced by the catalog default the provider offers")
     }
 
     func test_providerSwitchClearsStaleModelBeforeAsyncLoad() throws {
@@ -9799,6 +9826,12 @@ final class AgentAppViewModelTests: XCTestCase {
         let (vm, _) = try makeVM()
         XCTAssertEqual(vm.model, AgentDefaultModelSelection.codexBuiltInDefault,
                        "fresh threads must start on the product's built-in codex default")
+        vm.modelListLoader = { _ in
+            [
+                AgentModelDescriptor(id: "gpt-6.2-sol", label: "GPT-6.2-Sol", provider: .codex),
+                AgentModelDescriptor(id: "gpt-5.6-luna", label: "GPT-5.6-Luna", provider: .codex)
+            ]
+        }
         await vm.loadModels()
         XCTAssertTrue(vm.availableModels.contains { $0.id == vm.model },
                       "the default model must be one the picker actually offers")
