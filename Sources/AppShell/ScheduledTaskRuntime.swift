@@ -785,8 +785,8 @@ public final class ScheduledTaskScheduler {
     private nonisolated let store: ScheduledTaskStore
     private nonisolated let context: ScheduledTaskSchedulerContext
     private let executor: any ScheduledTaskExecuting
-    /// Stops the provider run for a scheduled thread. Tests replace it to observe Stop.
-    private let stopProviderRun: @MainActor (AgentThreadID, AgentRunID?) -> Void
+    /// Stops one provider run by id. Tests replace it to observe Stop.
+    private let stopProviderRun: @MainActor (AgentRunID) -> Void
     /// Replaces the failure notice in tests. Nil posts the real notice.
     private let postFailureNotice: (@MainActor (ScheduledTaskRun) -> Void)?
     private nonisolated let owner = UUID().uuidString.lowercased()
@@ -812,7 +812,7 @@ public final class ScheduledTaskScheduler {
         context: AppContext,
         router: AppCommandRouter,
         executor: (any ScheduledTaskExecuting)?,
-        stopProviderRun: (@MainActor (AgentThreadID, AgentRunID?) -> Void)?,
+        stopProviderRun: (@MainActor (AgentRunID) -> Void)?,
         postFailureNotice: (@MainActor (ScheduledTaskRun) -> Void)?
     ) {
         let coordinator = context.coordinator
@@ -825,10 +825,7 @@ public final class ScheduledTaskScheduler {
         )
         self.store = ScheduledTaskStore(db: context.db)
         self.executor = executor ?? ScheduledTaskExecutor(context: context, router: router)
-        self.stopProviderRun = stopProviderRun ?? { threadID, runID in
-            if let runID { coordinator.stopRun(runID) }
-            coordinator.stopRun(threadId: threadID)
-        }
+        self.stopProviderRun = stopProviderRun ?? { coordinator.stopRun($0) }
         self.postFailureNotice = postFailureNotice
     }
 
@@ -947,7 +944,7 @@ public final class ScheduledTaskScheduler {
                 // Stop won the window after the thread was linked. The provider is
                 // already started, so stop it and keep the cancelled row without a failure notice.
                 guard try store.run(id: claim.run.id)?.status == .cancelled else { throw error }
-                stopProviderRun(identifiers.threadID, identifiers.runID)
+                stopProviderRun(identifiers.runID)
                 return
             }
             ScheduledTaskCrossProcess.notifyStoreChanged(reason: "started")
@@ -990,8 +987,6 @@ public final class ScheduledTaskScheduler {
             if occurrence.status == .queued {
                 try store.finish(runID: occurrence.id, status: .cancelled, errorSummary: L("Cancelled before start."))
                 ScheduledTaskCrossProcess.notifyStoreChanged(reason: "cancelled")
-                // Provider start can already be in flight: attachThread links the thread before markStarted.
-                stopProviderRun(threadID, occurrence.agentRunID ?? agentRunID)
                 return (.alreadyTerminal, nil)
             }
             if let runID = occurrence.agentRunID ?? agentRunID {

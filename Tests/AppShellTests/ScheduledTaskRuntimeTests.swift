@@ -568,7 +568,7 @@ final class ScheduledTaskRuntimeTests: XCTestCase {
         let probe = ScheduleStopProbe()
         let scheduler = ScheduledTaskScheduler(
             context: ctx, router: AppCommandRouter(context: ctx), executor: executor,
-            stopProviderRun: { threadID, _ in probe.stops.append((threadID, executor.returned)) },
+            stopProviderRun: { runID in probe.stops.append((runID, executor.returned)) },
             postFailureNotice: { probe.failureNoticeRunIDs.append($0.id) }
         )
         executor.beforeReturning = {
@@ -579,13 +579,15 @@ final class ScheduledTaskRuntimeTests: XCTestCase {
         }
 
         let claim = try scheduler.claimAndRunNow(taskID: task.id)
-        await waitForScheduledExecutor { executor.returned }
+        // Wait for the recovery stop, which runs after the executor returns on the scheduler task.
+        await waitForScheduledExecutor { !probe.stops.isEmpty }
         XCTAssertTrue(executor.returned, "the fake executor must finish so the start path runs")
 
-        XCTAssertTrue(
-            probe.stops.contains { $0.0 == executor.threadID && $0.1 },
-            "the provider run that started after the Stop must be stopped"
+        XCTAssertEqual(
+            probe.stops.map(\.0), [executor.runID],
+            "exactly the run id the executor returned must be stopped, once"
         )
+        XCTAssertEqual(probe.stops.map(\.1), [true], "the stop must come after the provider start returned")
         XCTAssertEqual(try store.run(id: claim.run.id)?.status, .cancelled)
         XCTAssertEqual(probe.failureNoticeRunIDs, [], "a user Stop must not produce a failure notice")
     }
@@ -611,8 +613,8 @@ private final class SuspendingScheduledExecutor: ScheduledTaskExecuting {
 
 @MainActor
 private final class ScheduleStopProbe {
-    /// Thread and whether the fake executor had already returned (provider started).
-    var stops: [(AgentThreadID, Bool)] = []
+    /// Run id and whether the fake executor had already returned (provider started).
+    var stops: [(AgentRunID, Bool)] = []
     var failureNoticeRunIDs: [UUID] = []
 }
 
