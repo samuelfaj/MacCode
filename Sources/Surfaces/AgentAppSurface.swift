@@ -10756,7 +10756,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                     // Loud failure: hard timeout still left ownership — drop the
                     // latch so Stop is usable again and surface the error.
                     self.clearStopping(tid)
-                    if self.selectedThreadId != tid || self.statusMessage.isEmpty {
+                    if self.selectedThreadId == tid ? self.statusMessage.isEmpty : self.pendingStopStatusByThread[tid] == nil {
                         self.setStopStatus(L("Stop is taking longer than expected. Try again or restart the agent."), for: tid)
                     }
                 }

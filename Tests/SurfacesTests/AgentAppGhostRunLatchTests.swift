@@ -344,10 +344,10 @@ final class AgentAppGhostRunLatchTests: XCTestCase {
         await waitAsync("scheduled stop of thread A is in flight") { gate.isEntered }
 
         gate.release()
-        try await Task.sleep(nanoseconds: 300_000_000)
+        let expected = L("Could not stop scheduled run (scheduler unavailable or run not owned).")
+        await waitAsync("A's scheduled-stop failure reaches the status line") { h.vm.statusMessage == expected }
 
-        XCTAssertEqual(h.vm.statusMessage,
-                       L("Could not stop scheduled run (scheduler unavailable or run not owned)."))
+        XCTAssertEqual(h.vm.statusMessage, expected)
     }
 
     @MainActor
