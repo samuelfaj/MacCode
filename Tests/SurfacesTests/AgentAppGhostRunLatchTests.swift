@@ -306,7 +306,8 @@ final class AgentAppGhostRunLatchTests: XCTestCase {
 
     /// WHY: the scheduled-stop result is written to the view-model-wide statusMessage.
     /// If the user switches to B before it lands, B must not show "Could not stop
-    /// scheduled run", because that failure belongs to A's run.
+    /// scheduled run", because that failure belongs to A's run. The failure is still
+    /// A's to report, so reselecting A must show it (not be silently dropped).
     func test_scheduledStopFailureForPreviousThreadDoesNotPaintOnSelectedThread() async throws {
         let h = try makeSwitchHarness()
         let gate = ScheduledStopGate()
@@ -318,10 +319,17 @@ final class AgentAppGhostRunLatchTests: XCTestCase {
 
         await h.open(1)
         gate.release()
-        try await Task.sleep(nanoseconds: 300_000_000)
-
+        // The result is stored for A only once A's Task has run past the await.
+        await waitAsync("A's scheduled-stop result is held for A") {
+            h.vm.pendingStopStatusForTesting(h.threads[0].id) != nil
+        }
         XCTAssertEqual(h.vm.statusMessage, "",
                        "A's scheduled-stop failure must not show on the selected thread B")
+
+        await h.open(0)
+        XCTAssertEqual(h.vm.statusMessage,
+                       L("Could not stop scheduled run (scheduler unavailable or run not owned)."),
+                       "A's failure must show when A is reselected, not be dropped")
     }
 
     /// Positive control for the test above: with A still selected the same failure

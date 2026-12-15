@@ -951,6 +951,8 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     @Published public var queuedMessages: [AgentQueuedMessage] = []
     @Published public var queueStatusMessage: String?
     private var queueStatusByThread: [AgentThreadID: String] = [:]
+    /// Stop results that landed while their thread was not selected; shown on reselect.
+    private var pendingStopStatusByThread: [AgentThreadID: String] = [:]
     @Published public var editingQueuedMessage: AgentQueuedMessage?
     @Published public var queuedMessageDraft: String = ""
     /// When the active run started — drives the "Working for Xs" line.
@@ -2085,6 +2087,10 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         trackedRunId(for: threadId)
     }
 
+    func pendingStopStatusForTesting(_ threadId: AgentThreadID) -> String? {
+        pendingStopStatusByThread[threadId]
+    }
+
     /// Resume-gated hook so tests can mutate the thread after apply schedules
     /// repair but before firstUserMessage / persist.
     var titleRepairBeforeFetchForTesting: (@Sendable () async -> Void)?
@@ -2669,6 +2675,9 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             refreshManualAction()
             softReselectOpenThread(selectedThread, markRead: markRead)
             return
+        }
+        if let pendingStop = pendingStopStatusByThread.removeValue(forKey: id) {
+            statusMessage = pendingStop
         }
         PerfSwitchMetrics.beginConversationSwitch(threadID: id.value.uuidString)
         // Full open path — only when the selected thread actually changes.
@@ -8217,6 +8226,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             threadWorkspaceCache.removeValue(forKey: id)
             composerDraftsByThread.removeValue(forKey: id)
             queueStatusByThread.removeValue(forKey: id)
+            pendingStopStatusByThread.removeValue(forKey: id)
             providerThreadSnapshotConfirmedAtByThread.removeValue(forKey: id)
             planNotesByThread.removeValue(forKey: id)
             surfacePreparationStates.removeValue(forKey: id)
@@ -10726,9 +10736,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 do {
                     try await self.coordinator.stopAndAwaitTermination(threadId: tid)
                 } catch {
-                    if self.selectedThreadId == tid {
-                        self.statusMessage = L("Force stop: %1$@", error.localizedDescription)
-                    }
+                    self.setStopStatus(L("Force stop: %1$@", error.localizedDescription), for: tid)
                 }
                 // If the coordinator still owns the run after the hard deadline,
                 // clear the UI latch so the user is not stuck on Stopping…
@@ -10743,15 +10751,13 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                     // durable pending/running row). That is not a stop timeout, so
                     // clear it silently instead of blaming the provider.
                     self.clearStaleRunProjection(threadId: tid)
-                    if self.selectedThreadId == tid {
-                        self.statusMessage = L("This run had already finished.")
-                    }
+                    self.setStopStatus(L("This run had already finished."), for: tid)
                 } else {
                     // Loud failure: hard timeout still left ownership — drop the
                     // latch so Stop is usable again and surface the error.
                     self.clearStopping(tid)
-                    if self.selectedThreadId == tid, self.statusMessage.isEmpty {
-                        self.statusMessage = L("Stop is taking longer than expected. Try again or restart the agent.")
+                    if self.selectedThreadId != tid || self.statusMessage.isEmpty {
+                        self.setStopStatus(L("Stop is taking longer than expected. Try again or restart the agent."), for: tid)
                     }
                 }
             }
@@ -10786,9 +10792,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 if !accepted {
                     // Loud failure: do not leave the UI stuck on Stopping…
                     self.clearStopping(tid)
-                    if self.selectedThreadId == tid {
-                        self.statusMessage = L("Could not stop scheduled run (scheduler unavailable or run not owned).")
-                    }
+                    self.setStopStatus(L("Could not stop scheduled run (scheduler unavailable or run not owned)."), for: tid)
                 }
             }
             return
@@ -10804,6 +10808,15 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         // so a second click can force-stop if soft cancel stalls.
         if let tid { stoppingThreadIds.insert(tid) }
         isStopping = true
+    }
+
+    /// Shows a Stop result on `tid` now, or holds it until `tid` is selected again.
+    private func setStopStatus(_ message: String, for tid: AgentThreadID) {
+        if selectedThreadId == tid {
+            statusMessage = message
+        } else {
+            pendingStopStatusByThread[tid] = message
+        }
     }
 
     /// Drops `threadId`'s pending-Stop latch; repaints only when it is selected.
