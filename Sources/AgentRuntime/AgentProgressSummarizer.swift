@@ -361,7 +361,8 @@ final class AgentProgressRunState: @unchecked Sendable {
     func beginSummary(now: Date, policy: ProgressSummaryPolicy, enabled: Bool) -> Snapshot? {
         lock.lock()
         defer { lock.unlock() }
-        guard !inFlight,
+        // A stalled streaming reply is still the agent talking: no paid model call.
+        guard !inFlight, !latestProseIsStreaming,
               policy.allows(
                 enabled: enabled,
                 now: now,
@@ -415,6 +416,13 @@ final class AgentProgressRunState: @unchecked Sendable {
     private func update(_ itemId: String, _ mutate: (inout AssistantItem) -> Void) {
         guard let index = items.firstIndex(where: { $0.id == itemId }) else { return }
         mutate(&items[index])
+    }
+
+    /// Caller holds `lock`.
+    private var latestProseIsStreaming: Bool {
+        items.last(where: {
+            $0.type == .assistantMessage && !$0.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        })?.state == .streaming
     }
 
     private func markProseActivity(_ item: AssistantItem, now: Date) {
