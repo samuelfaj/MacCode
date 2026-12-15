@@ -591,6 +591,88 @@ final class ScheduledTaskRuntimeTests: XCTestCase {
         XCTAssertEqual(try store.run(id: claim.run.id)?.status, .cancelled)
         XCTAssertEqual(probe.failureNoticeRunIDs, [], "a user Stop must not produce a failure notice")
     }
+
+    /// WHY: Stop can cancel a linked but still queued occurrence while the provider send is
+    /// in flight. If that send then throws, the run is one the user stopped; it must stay
+    /// cancelled and must not alert the user that it failed.
+    @MainActor
+    func test_stopCancelsQueuedRunThenSendThrows_keepsRowCancelledWithoutFailureNotice() async throws {
+        let executor = ThrowingScheduledExecutor()
+        let probe = ScheduleStopProbe()
+        let fixture = try makeQueuedRunFixture(executor: executor, probe: probe)
+        defer { try? FileManager.default.removeItem(atPath: fixture.tmp) }
+        executor.beforeThrowing = {
+            await withCheckedContinuation { continuation in
+                fixture.scheduler.stop(threadID: executor.threadID, agentRunID: nil) { _, _ in continuation.resume() }
+            }
+        }
+
+        let claim = try fixture.scheduler.claimAndRunNow(taskID: fixture.task.id)
+        await waitForScheduledExecutor { executor.threw }
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertEqual(try fixture.store.run(id: claim.run.id)?.status, .cancelled)
+        XCTAssertEqual(probe.failureNoticeRunIDs, [], "a run the user stopped must not report a failure")
+        XCTAssertEqual(probe.stops.count, 0, "the send threw before any provider start, so nothing is stopped")
+    }
+
+    /// WHY: the Stop guard must not hide real failures. A send error with no user Stop
+    /// still marks the run failed and tells the user.
+    @MainActor
+    func test_sendThrowsWithoutStop_marksRunFailedAndPostsFailureNotice() async throws {
+        let executor = ThrowingScheduledExecutor()
+        let probe = ScheduleStopProbe()
+        let fixture = try makeQueuedRunFixture(executor: executor, probe: probe)
+        defer { try? FileManager.default.removeItem(atPath: fixture.tmp) }
+
+        let claim = try fixture.scheduler.claimAndRunNow(taskID: fixture.task.id)
+        await waitForScheduledExecutor { !probe.failureNoticeRunIDs.isEmpty }
+
+        XCTAssertEqual(probe.failureNoticeRunIDs, [claim.run.id])
+        XCTAssertEqual(try fixture.store.run(id: claim.run.id)?.status, .failed)
+    }
+
+    @MainActor
+    private func makeQueuedRunFixture(
+        executor: ThrowingScheduledExecutor,
+        probe: ScheduleStopProbe
+    ) throws -> (store: ScheduledTaskStore, scheduler: ScheduledTaskScheduler, task: ScheduledTask, tmp: String) {
+        let tmp = NSTemporaryDirectory() + "rc2-stop-queued-" + UUID().uuidString
+        let ctx = try AppContext(channel: .debug, appSupportOverride: tmp)
+        let store = ScheduledTaskStore(db: ctx.db)
+        let task = ScheduledTask(
+            title: "Nightly", prompt: "Run tests", workspaceID: WorkspaceID(), workspacePathSnapshot: "/tmp",
+            runAsUser: NSUserName(), runAsUID: 501, provider: .distill, providerInstanceID: "distill",
+            model: "grok-4.6", reasoningEffort: .high,
+            recurrence: .daily(at: ScheduledLocalTime(hour: 9, minute: 0)!), timeZoneIdentifier: "UTC",
+            nextRunAt: Date().addingTimeInterval(24 * 60 * 60)
+        )
+        try store.save(task)
+        let scheduler = ScheduledTaskScheduler(
+            context: ctx, router: AppCommandRouter(context: ctx), executor: executor,
+            stopProviderRun: { runID in probe.stops.append((runID, false)) },
+            postFailureNotice: { probe.failureNoticeRunIDs.append($0.id) }
+        )
+        return (store, scheduler, task, tmp)
+    }
+}
+
+@MainActor
+private final class ThrowingScheduledExecutor: ScheduledTaskExecuting {
+    struct SendFailed: Error {}
+    let threadID = AgentThreadID()
+    var beforeThrowing: (@MainActor () async -> Void)?
+    private(set) var threw = false
+
+    func execute(
+        _ task: ScheduledTask,
+        onThreadCreated: ((AgentThreadID) throws -> Void)?
+    ) async throws -> (threadID: AgentThreadID, runID: AgentRunID) {
+        try onThreadCreated?(threadID)
+        await beforeThrowing?()
+        threw = true
+        throw SendFailed()
+    }
 }
 
 @MainActor
