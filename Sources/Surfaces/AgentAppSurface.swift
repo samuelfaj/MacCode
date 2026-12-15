@@ -10726,7 +10726,9 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 do {
                     try await self.coordinator.stopAndAwaitTermination(threadId: tid)
                 } catch {
-                    self.statusMessage = L("Force stop: %1$@", error.localizedDescription)
+                    if self.selectedThreadId == tid {
+                        self.statusMessage = L("Force stop: %1$@", error.localizedDescription)
+                    }
                 }
                 // If the coordinator still owns the run after the hard deadline,
                 // clear the UI latch so the user is not stuck on Stopping…
@@ -10741,12 +10743,14 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                     // durable pending/running row). That is not a stop timeout, so
                     // clear it silently instead of blaming the provider.
                     self.clearStaleRunProjection(threadId: tid)
-                    self.statusMessage = L("This run had already finished.")
+                    if self.selectedThreadId == tid {
+                        self.statusMessage = L("This run had already finished.")
+                    }
                 } else {
                     // Loud failure: hard timeout still left ownership — drop the
                     // latch so Stop is usable again and surface the error.
                     self.clearStopping(tid)
-                    if self.statusMessage.isEmpty {
+                    if self.selectedThreadId == tid, self.statusMessage.isEmpty {
                         self.statusMessage = L("Stop is taking longer than expected. Try again or restart the agent.")
                     }
                 }
@@ -10782,7 +10786,9 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 if !accepted {
                     // Loud failure: do not leave the UI stuck on Stopping…
                     self.clearStopping(tid)
-                    self.statusMessage = L("Could not stop scheduled run (scheduler unavailable or run not owned).")
+                    if self.selectedThreadId == tid {
+                        self.statusMessage = L("Could not stop scheduled run (scheduler unavailable or run not owned).")
+                    }
                 }
             }
             return
