@@ -949,6 +949,9 @@ public final class ScheduledTaskScheduler {
             }
             ScheduledTaskCrossProcess.notifyStoreChanged(reason: "started")
         } catch {
+            // Stop can cancel the queued row while the send is in flight. A send error after
+            // that belongs to the run the user stopped, so keep the cancelled row and no notice.
+            if let status = try? store.run(id: claim.run.id)?.status, status == .cancelled { return }
             try? store.finish(runID: claim.run.id, status: .failed, errorSummary: String(describing: error))
             ScheduledTaskCrossProcess.notifyStoreChanged(reason: "failed")
             reportFailure(for: claim.run)
