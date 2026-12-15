@@ -44,6 +44,8 @@ public enum AgentChatLiveTurnChrome {
             $0.type == .assistantMessage
                 && !$0.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }) else { return true }
+        // Streaming prose means the agent is still talking: never quiet, same as AgentProgressSummary.make.
+        guard prose.state != .streaming else { return false }
         let referenceMs = prose.finishedAtMs ?? prose.startedAtMs
         guard referenceMs > 0 else { return true }
         return host.generatedAt.timeIntervalSince1970 * 1_000 >= Double(referenceMs)

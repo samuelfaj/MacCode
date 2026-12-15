@@ -234,3 +234,31 @@ final class AgentProgressSummarizerTests: XCTestCase {
         XCTAssertTrue(wire.contains("model"))
     }
 }
+
+/// The coordinator gate must not spend a paid model call while the reply is
+/// still streaming: a stalled provider is not a quiet run.
+final class AgentProgressRunStateStreamingTests: XCTestCase {
+    func test_streamingProseBlocksSummaryUntilFinished() {
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        let request = AgentRunRequest(
+            threadId: AgentThreadID(), provider: .distill, model: "test", cwd: "/tmp", prompt: "probe", environment: [:]
+        )
+        let state = AgentProgressRunState(request: request, runStartedAt: t0)
+        let policy = ProgressSummaryPolicy()
+        state.record(.itemStarted(item: AssistantItem(
+            id: "p", turnId: "t", type: .assistantMessage, state: .streaming,
+            body: "Resumed.", startedAtMs: Int64(t0.timeIntervalSince1970 * 1_000)
+        )), now: t0)
+
+        XCTAssertNil(
+            state.beginSummary(now: t0.addingTimeInterval(200), policy: policy, enabled: true),
+            "the provider stalled mid-sentence; the reply is not finished, so no summary"
+        )
+
+        state.record(.itemCompleted(itemId: "p", finalState: .completed), now: t0.addingTimeInterval(10))
+        XCTAssertNotNil(
+            state.beginSummary(now: t0.addingTimeInterval(200), policy: policy, enabled: true),
+            "once the reply finished and stayed quiet 120 s, the summary gate opens"
+        )
+    }
+}

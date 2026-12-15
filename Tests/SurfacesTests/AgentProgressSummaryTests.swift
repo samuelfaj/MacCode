@@ -116,6 +116,43 @@ final class AgentProgressSummaryTests: XCTestCase {
         )
     }
 
+    /// A host summary is generated from silence; if the reply is still
+    /// streaming (provider stalled mid-sentence), the agent is talking, so the
+    /// host text must not sit under the live reply. Same rule as the local one.
+    func test_hostSummaryNeverShownUnderStreamingProse() {
+        let prose = AssistantItem(
+            id: "p", turnId: "t", type: .assistantMessage, state: .streaming,
+            body: "Resumed.", startedAtMs: ms(300)
+        )
+        let host = DistillLiveStatus.ProgressSummary(
+            text: "Host summary.",
+            generatedAt: now.addingTimeInterval(-200),
+            source: "model"
+        )
+        XCTAssertNil(
+            AgentChatLiveTurnChrome.preferredProgressSummary(host: host, local: nil, items: [prose]),
+            "a stalled streaming reply is not quiet; the host summary must stay hidden"
+        )
+    }
+
+    /// Positive control: once the reply finished, a host summary generated after
+    /// it is still the freshest signal and must show.
+    func test_hostSummaryShownAfterProseFinished() {
+        let prose = AssistantItem(
+            id: "p", turnId: "t", type: .assistantMessage, state: .completed,
+            body: "Resumed.", startedAtMs: ms(300), finishedAtMs: ms(300)
+        )
+        let host = DistillLiveStatus.ProgressSummary(
+            text: "Host summary.",
+            generatedAt: now.addingTimeInterval(-200),
+            source: "model"
+        )
+        XCTAssertEqual(
+            AgentChatLiveTurnChrome.preferredProgressSummary(host: host, local: nil, items: [prose]),
+            "Host summary."
+        )
+    }
+
     /// While the reply is still streaming the agent is talking, so no summary
     /// may appear even when the reply began minutes ago. Deltas never move
     /// startedAtMs, so silence must not be measured from the reply's start.
