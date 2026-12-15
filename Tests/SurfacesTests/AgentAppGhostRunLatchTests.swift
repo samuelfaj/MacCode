@@ -304,6 +304,52 @@ final class AgentAppGhostRunLatchTests: XCTestCase {
                       "B finishing must not clear A's latch while A is still running")
     }
 
+    /// WHY: the scheduled-stop result is written to the view-model-wide statusMessage.
+    /// If the user switches to B before it lands, B must not show "Could not stop
+    /// scheduled run", because that failure belongs to A's run. The failure is still
+    /// A's to report, so reselecting A must show it (not be silently dropped).
+    func test_scheduledStopFailureForPreviousThreadDoesNotPaintOnSelectedThread() async throws {
+        let h = try makeSwitchHarness()
+        let gate = ScheduledStopGate()
+        h.vm.isScheduledThreadRunning = { $0 == h.threads[0].id }
+        h.vm.stopScheduledThread = { _, _ in await gate.wait() }
+        await h.open(0)
+        h.vm.stop()
+        await waitAsync("scheduled stop of thread A is in flight") { gate.isEntered }
+
+        await h.open(1)
+        gate.release()
+        // The result is stored for A only once A's Task has run past the await.
+        await waitAsync("A's scheduled-stop result is held for A") {
+            h.vm.pendingStopStatusForTesting(h.threads[0].id) != nil
+        }
+        XCTAssertEqual(h.vm.statusMessage, "",
+                       "A's scheduled-stop failure must not show on the selected thread B")
+
+        await h.open(0)
+        XCTAssertEqual(h.vm.statusMessage,
+                       L("Could not stop scheduled run (scheduler unavailable or run not owned)."),
+                       "A's failure must show when A is reselected, not be dropped")
+    }
+
+    /// Positive control for the test above: with A still selected the same failure
+    /// must reach the status line, so the empty result above proves the selection guard.
+    func test_scheduledStopFailureShowsOnStillSelectedThread() async throws {
+        let h = try makeSwitchHarness()
+        let gate = ScheduledStopGate()
+        h.vm.isScheduledThreadRunning = { $0 == h.threads[0].id }
+        h.vm.stopScheduledThread = { _, _ in await gate.wait() }
+        await h.open(0)
+        h.vm.stop()
+        await waitAsync("scheduled stop of thread A is in flight") { gate.isEntered }
+
+        gate.release()
+        let expected = L("Could not stop scheduled run (scheduler unavailable or run not owned).")
+        await waitAsync("A's scheduled-stop failure reaches the status line") { h.vm.statusMessage == expected }
+
+        XCTAssertEqual(h.vm.statusMessage, expected)
+    }
+
     @MainActor
     private struct SwitchHarness {
         let vm: AgentAppViewModel
@@ -358,6 +404,42 @@ final class AgentAppGhostRunLatchTests: XCTestCase {
         }
         vm.reloadThreads()
         return SwitchHarness(vm: vm, adapter: adapter, threads: threads, runs: runs)
+    }
+}
+
+/// Holds a scheduled-stop call open until the test releases it, then reports "not accepted".
+private final class ScheduledStopGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiter: CheckedContinuation<Bool, Never>?
+    private var entered = false
+    private var released = false
+
+    var isEntered: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return entered
+    }
+
+    func wait() async -> Bool {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            entered = true
+            if released {
+                lock.unlock()
+                continuation.resume(returning: false)
+            } else {
+                waiter = continuation
+                lock.unlock()
+            }
+        }
+    }
+
+    func release() {
+        lock.lock()
+        released = true
+        let continuation = waiter
+        waiter = nil
+        lock.unlock()
+        continuation?.resume(returning: false)
     }
 }
 
