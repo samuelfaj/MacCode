@@ -228,6 +228,50 @@ extension AgentProgressSummaryTests {
     }
 }
 
+extension AgentProgressSummaryTests {
+    /// The read count must not depend on whether the name comes from the
+    /// summary or the body: a summary that names a tool wins, and the body is
+    /// only the fallback when the summary yields no name.
+    func test_readCountKeepsSummaryThenBodyPrecedence() {
+        let items = [
+            item("p", .assistantMessage, secondsAgo: 300, body: "Reading."),
+            item("a", .tool, secondsAgo: 200, body: "{}", summary: "Read foo.swift"),
+            item("b", .tool, secondsAgo: 200, body: "{}", summary: "read_file x"),
+            item("c", .tool, secondsAgo: 200, body: "{}", summary: "Bash ls"),
+            item("d", .tool, secondsAgo: 200, body: #"{"name":"Read"}"#),
+            item("e", .tool, secondsAgo: 200, body: #"{"tool":"view"}"#, summary: ""),
+            item("f", .tool, secondsAgo: 200, body: "not json{"),
+            item("g", .tool, secondsAgo: 200, body: #"{"name":"Read"}"#, summary: "Bash ls"),
+            item("h", .tool, secondsAgo: 200, body: "{}", summary: "Bash wait", state: .streaming),
+        ]
+        XCTAssertEqual(
+            AgentProgressSummary.make(items: items, now: now, activeSubagents: 0),
+            "Automatic summary: in the last 5 min, read 4 files."
+        )
+    }
+
+    /// The live-turn chrome re-runs this on the main actor every 5 s for the
+    /// whole quiet period, so a long run of Bash tool calls with large JSON
+    /// bodies must not re-parse every body on each tick.
+    /// Measured (debug, 1000 tool items x 50 KB body, 5 warmed samples):
+    /// median 65.4 ms before the fix, 1.4 ms after. Budget 10 ms is the
+    /// geometric middle of the two.
+    func test_quietRunWithManyLargeToolBodiesStaysUnderTickBudget() {
+        let padding = String(repeating: "x", count: 50_000)
+        let body = #"{"name":"Bash","input":{"command":"ls","blob":""# + padding + #""}}"#
+        let items = [item("p", .assistantMessage, secondsAgo: 300, body: "Running.")]
+            + (0..<1_000).map { item("t\($0)", .tool, secondsAgo: 200, body: body, summary: "Bash ls \($0)") }
+        _ = AgentProgressSummary.make(items: items, now: now, activeSubagents: 1)
+        var samples: [Double] = []
+        for _ in 0..<5 {
+            let start = DispatchTime.now().uptimeNanoseconds
+            _ = AgentProgressSummary.make(items: items, now: now, activeSubagents: 1)
+            samples.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+        }
+        XCTAssertLessThan(samples.sorted()[2], 10, "a 5 s tick on the main actor must stay far below a frame")
+    }
+}
+
 /// The strip's step line names the step actually in progress.
 final class AgentPlanProgressTests: XCTestCase {
     private func step(_ id: String, _ title: String, _ status: AssistantPlanStepStatus) -> AssistantPlanStep {

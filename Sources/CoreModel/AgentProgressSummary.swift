@@ -75,14 +75,17 @@ public enum AgentProgressSummary {
     /// is the query, not a tool name, so it is never a read.
     private static func isFileRead(_ item: AssistantItem) -> Bool {
         guard [.tool, .mcpToolCall, .dynamicToolCall].contains(item.type) else { return false }
-        let source = [item.summary, bodyToolName(item)].compactMap { $0 }.joined(separator: " ")
-        let name = source
+        // The body is parsed only when the summary yields no name: its JSON is
+        // large and this runs on every live-turn tick.
+        let name = firstToken(item.summary) ?? firstToken(bodyToolName(item)) ?? ""
+        return readToolNames.contains(name)
+    }
+
+    private static func firstToken(_ text: String?) -> String? {
+        text?
             .split(whereSeparator: { $0 == " " || $0 == ":" || $0 == "·" })
             .first
-            .map(String.init)?
-            .lowercased()
-            .replacingOccurrences(of: "-", with: "_") ?? ""
-        return readToolNames.contains(name)
+            .map { String($0).lowercased().replacingOccurrences(of: "-", with: "_") }
     }
 
     private static func bodyToolName(_ item: AssistantItem) -> String? {
