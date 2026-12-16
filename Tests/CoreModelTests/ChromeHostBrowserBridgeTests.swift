@@ -3,15 +3,33 @@ import XCTest
 
 final class ChromeHostBrowserBridgeTests: XCTestCase {
     private final class FakeProcess: ManagedChromeHostProcess, @unchecked Sendable {
-        private(set) var running = true
-        private(set) var terminationCount = 0
+        // Locked: a quit thread terminates the process while a launch thread polls it.
+        private let stateLock = NSLock()
+        private var running = true
+        private var terminations = 0
 
-        var isRunning: Bool { running }
+        var isRunning: Bool {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return running
+        }
+
+        var terminationCount: Int {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return terminations
+        }
 
         func terminate() {
-            terminationCount += 1
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            terminations += 1
             running = false
         }
+    }
+
+    private final class ErrorBox: @unchecked Sendable {
+        var error: Error?
     }
 
     private final class FakeNativeClient: NativeChromeHostBrowsing, @unchecked Sendable {
@@ -286,6 +304,101 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
             XCTAssertEqual(error as? ManagedChromeHostBrowserBridgeError, .endpointUnavailable)
         }
         XCTAssertEqual(process.terminationCount, 1)
+    }
+
+    func test_shutdownIsTerminal_noChromeLaunchesAfterQuit() throws {
+        // WHY: quit runs shutdown on main while a Bot browser action can still be
+        // queued on a background lane. A Chrome launched after quit outlives the
+        // app and keeps the profile lock, so the next MacCode cannot start its
+        // own Bot browser.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeQuit-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: appSupport) }
+        let launches = CallCounter()
+        let bridge = ManagedChromeHostBrowserBridge(
+            playwright: FakePlaywright(),
+            resolveExecutable: { URL(fileURLWithPath: "/fake/Google Chrome") },
+            launchProcess: { _, _ in
+                launches.increment()
+                return FakeProcess()
+            },
+            makeClient: { endpoint in FakeNativeClient(endpoint: endpoint) },
+            readFile: { _ in nil },
+            createDirectory: { _ in },
+            removeFile: { _ in },
+            sleep: { _ in },
+            endpointTimeout: 0,
+            endpointPollInterval: 0
+        )
+
+        bridge.shutdown(timeout: 0)
+
+        XCTAssertThrowsError(try bridge.perform(
+            botID: BotID(), route: .chromeHost, kind: "state", action: "", ref: "", text: "",
+            url: "", appSupport: appSupport
+        ), "a Bot action after quit must fail instead of starting Chrome")
+        XCTAssertEqual(launches.count, 0, "shutdown is terminal: no Chrome may launch after quit")
+    }
+
+    func test_shutdownDuringChromeStartupStopsTheLaunchWithoutWaitingForTheEndpoint() throws {
+        // WHY: quit calls shutdown on main while the first Bot browser action is
+        // still waiting for Chrome's DevTools port. Shutdown must stop that launch
+        // at once. If it waited out the 5 s endpoint timeout, quit would overrun
+        // the SIGTERM grace, the app would die before its reap, and the Chrome
+        // launched here would never be terminated and would outlive MacCode.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeStartup-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: appSupport) }
+        let process = FakeProcess()
+        let launched = DispatchSemaphore(value: 0)
+        let bridge = ManagedChromeHostBrowserBridge(
+            playwright: FakePlaywright(),
+            resolveExecutable: { URL(fileURLWithPath: "/fake/Google Chrome") },
+            launchProcess: { _, _ in
+                launched.signal()
+                return process
+            },
+            makeClient: { endpoint in FakeNativeClient(endpoint: endpoint) },
+            readFile: { _ in nil },
+            createDirectory: { _ in },
+            removeFile: { _ in },
+            sleep: { Thread.sleep(forTimeInterval: $0) },
+            makeWatcher: { _ in nil },
+            endpointTimeout: 5,
+            endpointPollInterval: 0.01
+        )
+        let performed = DispatchSemaphore(value: 0)
+        let performFailure = ErrorBox()
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                _ = try bridge.perform(
+                    botID: BotID(), route: .chromeHost, kind: "state", action: "", ref: "", text: "",
+                    url: "", appSupport: appSupport
+                )
+            } catch {
+                performFailure.error = error
+            }
+            performed.signal()
+        }
+        XCTAssertEqual(
+            launched.wait(timeout: .now() + 2), .success,
+            "the action must reach the Chrome launch before quit"
+        )
+
+        let started = Date()
+        bridge.shutdown(timeout: 0)
+        let shutdownElapsed = Date().timeIntervalSince(started)
+
+        XCTAssertLessThan(
+            shutdownElapsed, 1,
+            "quit must not wait for the 5 s endpoint timeout of a Chrome that is still starting"
+        )
+        XCTAssertFalse(process.isRunning, "shutdown must terminate the Chrome that is still starting")
+        XCTAssertEqual(
+            performed.wait(timeout: .now() + 1), .success,
+            "the stopped action must finish instead of hanging"
+        )
+        XCTAssertNotNil(performFailure.error, "the stopped action must fail, not hand back a session")
     }
 
     func test_existingCDPClientKeepsDistinctTargetsForDistinctBots() throws {

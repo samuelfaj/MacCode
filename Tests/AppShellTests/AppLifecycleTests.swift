@@ -2,6 +2,7 @@ import AppKit
 import XCTest
 @testable import AppLifecycleSupport
 @testable import AppShell
+@testable import CoreModel
 
 final class AppLifecycleRecorderTests: XCTestCase {
     private func makeRecorder() -> (AppLifecycleRecorder, URL) {
@@ -379,5 +380,110 @@ final class AppLifecycleTests: XCTestCase {
         )
 
         controller.window.orderOut(nil)
+    }
+
+    @MainActor func test_sigtermStopsAppOwnedChromeHostBeforeTheSweep() throws {
+        // WHY: the app-owned headless Chrome has stdin /dev/null and outlives a
+        // SIGTERM quit. Left alive it keeps ~900 MB resident and holds the
+        // profile lock, so the next MacCode cannot launch its own Bot browser.
+        let appSupport = NSTemporaryDirectory() + "RC2ChromeHostSignal-" + UUID().uuidString
+        defer { try? FileManager.default.removeItem(atPath: appSupport) }
+        let chrome = FakeChromeHostProcess()
+        let router = try launchAppOwnedChromeHost(appSupport: appSupport, chrome: chrome)
+        XCTAssertTrue(chrome.isRunning, "fixture must have one live Chrome before quit")
+
+        let delegate = AppDelegate()
+        delegate.router = router
+        delegate.handleTerminatingSignal()
+
+        XCTAssertFalse(chrome.isRunning, "SIGTERM quit must stop the app-owned Chrome host")
+    }
+
+    @MainActor func test_applicationWillTerminateStopsAppOwnedChromeHost() throws {
+        // WHY: a normal quit must stop the same app-owned Chrome, or it survives
+        // the app and blocks the next MacCode's Bot browser on the profile lock.
+        let appSupport = NSTemporaryDirectory() + "RC2ChromeHostWillTerminate-" + UUID().uuidString
+        defer { try? FileManager.default.removeItem(atPath: appSupport) }
+        let chrome = FakeChromeHostProcess()
+        let router = try launchAppOwnedChromeHost(appSupport: appSupport, chrome: chrome)
+        XCTAssertTrue(chrome.isRunning, "fixture must have one live Chrome before quit")
+
+        let delegate = AppDelegate()
+        delegate.router = router
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+
+        XCTAssertFalse(chrome.isRunning, "normal quit must stop the app-owned Chrome host")
+    }
+
+    /// Launches one fake app-owned Chrome through the real bridge, the same way
+    /// a Bot browser action does, and installs that bridge on a router.
+    @MainActor
+    private func launchAppOwnedChromeHost(
+        appSupport: String,
+        chrome: FakeChromeHostProcess
+    ) throws -> AppCommandRouter {
+        let context = try AppContext(channel: .debug, appSupportOverride: appSupport)
+        let router = AppCommandRouter(context: context)
+        let bridge = ManagedChromeHostBrowserBridge(
+            resolveExecutable: { URL(fileURLWithPath: "/fake/Google Chrome") },
+            launchProcess: { _, _ in chrome },
+            makeClient: { _ in StubChromeHostClient() },
+            readFile: { _ in Data("9223\n/devtools/browser/test\n".utf8) },
+            createDirectory: { _ in },
+            removeFile: { _ in },
+            sleep: { _ in },
+            makeWatcher: { _ in nil },
+            endpointTimeout: 0,
+            endpointPollInterval: 0
+        )
+        router.botBrowserBridge = bridge
+        _ = try bridge.perform(
+            botID: BotID(),
+            route: .chromeHost,
+            kind: BotBrowserPlaywrightKind.state,
+            action: "",
+            ref: "",
+            text: "",
+            url: "",
+            appSupport: URL(fileURLWithPath: appSupport, isDirectory: true)
+        )
+        return router
+    }
+}
+
+/// Stands in for the app-owned Chrome process; `terminate` is the only way it stops.
+private final class FakeChromeHostProcess: ManagedChromeHostProcess, @unchecked Sendable {
+    private(set) var isRunning = true
+
+    func terminate() {
+        isRunning = false
+    }
+}
+
+/// Only `state` is reached by these tests; the other client calls are never made.
+private final class StubChromeHostClient: NativeChromeHostBrowsing, @unchecked Sendable {
+    private struct Unused: Error {}
+
+    func open(botID: BotID, url: String, title: String?) throws -> ChromeDevToolsPageState {
+        throw Unused()
+    }
+
+    func state(botID: BotID) throws -> ChromeDevToolsPageState {
+        ChromeDevToolsPageState(url: "about:blank", title: "", isReady: true)
+    }
+
+    func snapshot(botID: BotID) throws -> ChromeDevToolsSnapshot {
+        throw Unused()
+    }
+
+    func perform(
+        botID: BotID,
+        action: String,
+        ref: String?,
+        text: String,
+        deltaX: Double,
+        deltaY: Double
+    ) throws -> ChromeDevToolsActionResult {
+        throw Unused()
     }
 }
