@@ -81,6 +81,11 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
     /// concurrent first calls cannot launch two processes or two targets.
     private let sessionLock = NSLock()
     private var sessions: [String: Session] = [:]
+    /// Short hold only: never taken across a launch or an endpoint wait, so
+    /// shutdown can always take it to stop a Chrome that is still starting.
+    private let stopLock = NSLock()
+    private var isShutDown = false
+    private var launching: [UUID: any ManagedChromeHostProcess] = [:]
 
     public init(
         playwright: any BotBrowserBridging = BotBrowserPlaywrightHost(),
@@ -158,10 +163,18 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
     }
 
     /// Stops every app-owned Chrome process and waits for its process seam to
-    /// report exit. This is intentionally scoped to this bridge's private
-    /// sessions; it cannot affect the user's Chrome profile or focus.
+    /// report exit. Shutdown is terminal: no Chrome is launched afterwards.
+    /// Chrome still starting is terminated first and not waited on, so quit
+    /// never blocks behind an endpoint wait. This is intentionally scoped to
+    /// this bridge's private sessions; it cannot affect the user's Chrome
+    /// profile or focus.
     @discardableResult
     public func shutdown(timeout: TimeInterval = 5) -> Bool {
+        stopLock.lock()
+        isShutDown = true
+        let starting = Array(launching.values)
+        stopLock.unlock()
+        starting.forEach { $0.terminate() }
         sessionLock.lock()
         let processes: [any ManagedChromeHostProcess] = sessions.values.map { $0.process }
         sessions.removeAll()
@@ -360,7 +373,27 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         try createDirectory(profile)
         let activePort = Self.activePortFile(appSupport: appSupport)
         try removeFile(activePort)
+        stopLock.lock()
+        let stopped = isShutDown
+        stopLock.unlock()
+        guard !stopped else {
+            throw ManagedChromeHostBrowserBridgeError.processExited
+        }
         let process = try launchProcess(executable, Self.launchArguments(profileDirectory: profile))
+        let launchID = UUID()
+        stopLock.lock()
+        if isShutDown {
+            stopLock.unlock()
+            process.terminate()
+            throw ManagedChromeHostBrowserBridgeError.processExited
+        }
+        launching[launchID] = process
+        stopLock.unlock()
+        defer {
+            stopLock.lock()
+            launching.removeValue(forKey: launchID)
+            stopLock.unlock()
+        }
         do {
             guard process.isRunning else {
                 throw ManagedChromeHostBrowserBridgeError.processExited
