@@ -161,7 +161,7 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
     /// report exit. This is intentionally scoped to this bridge's private
     /// sessions; it cannot affect the user's Chrome profile or focus.
     @discardableResult
-    func shutdown(timeout: TimeInterval = 5) -> Bool {
+    public func shutdown(timeout: TimeInterval = 5) -> Bool {
         sessionLock.lock()
         let processes: [any ManagedChromeHostProcess] = sessions.values.map { $0.process }
         sessions.removeAll()

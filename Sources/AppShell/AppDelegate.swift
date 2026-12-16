@@ -703,6 +703,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         stopInProcessScheduledTaskScheduler()
         removeScheduledTaskStoreObserver()
         LanguageServerPool.terminateAllProcessesNow()
+        stopAppOwnedChromeHostForTermination()
         context?.stopDistillAutoUpdates()
         disableInsomniaForAppClose()
         // Token Saver was removed, so quit only purges what older builds
@@ -1268,9 +1269,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     /// SIGTERM/SIGINT never reaches applicationWillTerminate. Run the same
     /// bounded quit sweep and retire the watchdog pid file.
     @MainActor
-    private func handleTerminatingSignal() {
+    func handleTerminatingSignal() {
+        stopAppOwnedChromeHostForTermination()
         // SIGTERM only; the watchdog owns escalation and pid-file removal.
         _ = reapAllAgentResourcesOnTerminate()
+    }
+
+    /// Chrome has stdin /dev/null and outlives the app unless stopped here.
+    private func stopAppOwnedChromeHostForTermination() {
+        (router?.botBrowserBridge as? ManagedChromeHostBrowserBridge)?.shutdown(timeout: 0)
     }
 
     /// Quit: every marked process not owned by a live run stops now. The whole
