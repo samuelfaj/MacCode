@@ -8345,6 +8345,11 @@ public final class AgentRunCoordinator: @unchecked Sendable {
 
     private func restoreHeadOrRemove(path: String, cwd: String) throws {
         if GitDiff.restorePathToHead(in: cwd, path: path).ok { return }
+        // Remove only a path HEAD does not track. Any other failed restore keeps the
+        // file: its uncommitted bytes are the user's work.
+        guard GitDiff.pathExistsInHead(in: cwd, path: path) == false else {
+            throw AgentProviderAdapterError.unsupported(L("Could not restore from HEAD, file kept: %1$@", path))
+        }
         guard let url = safeWorkspaceURL(cwd: cwd, relativePath: path) else {
             throw AgentProviderAdapterError.unsupported("checkpoint path escapes workspace: \(path)")
         }
