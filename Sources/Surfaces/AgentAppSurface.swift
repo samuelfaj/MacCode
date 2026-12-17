@@ -869,6 +869,9 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     public var onPlanNotesPersisted: ((AgentThreadID, String) -> Void)?
     /// Canonical host mutation used when local selection acknowledges unread work.
     public var markThreadRead: ((AgentThreadID) throws -> Void)?
+    /// Host-owned execution cwd for a fresh composer send. The host prepares a worktree
+    /// thread's worktree; nil keeps the surface's own cwd.
+    public var prepareExecutionCwd: (@MainActor (AgentThreadID) async throws -> String?)?
     public var onQueuedMessageEvent: ((String, AgentQueuedMessage) -> Void)?
     /// Canonical host queue mutation. Local Force must cross the same acceptance
     /// permit and durable dispatch state machine as RPC/iOS Force.
@@ -10166,13 +10169,25 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 transformFailure = error
             }
         }
+        var runCwd = embedding?.executionCwd ?? cwd
+        var cwdFailure: Error?
+        // Local sends skip the host hop: it reads the full thread row on the main actor for every composer send.
+        if let prepareExecutionCwd, threads.first(where: { $0.id == tid })?.executionMode == .worktree {
+            do {
+                if let prepared = try await prepareExecutionCwd(tid) {
+                    runCwd = prepared
+                }
+            } catch {
+                cwdFailure = error
+            }
+        }
         let req = AgentRunRequest(
             runId: runId,
             threadId: tid,
             provider: runProvider,
             providerInstanceId: runProviderInstanceId,
             model: runModel,
-            cwd: embedding?.executionCwd ?? cwd,
+            cwd: runCwd,
             prompt: runPrompt,
             userMessageContent: display,
             attachments: attached,
@@ -10269,14 +10284,14 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             return nil
         }
         do {
-            if let transformFailure {
+            if let failure = transformFailure ?? cwdFailure {
                 let failedAt = Date()
                 if (try? threadRepo.updateStatus(id: tid, status: .failed, hasUnread: false, at: failedAt)) != nil {
                     onThreadChromeWritten?(AgentThreadChromeWrite(
                         threadID: tid, status: .failed, hasUnread: false, updatedAt: failedAt
                     ))
                 }
-                throw transformFailure
+                throw failure
             }
             let runId = try await coordinator.startRun(
                 req,

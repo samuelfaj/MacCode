@@ -11906,6 +11906,7 @@ public final class BotsViewModel: ObservableObject {
             embedding: embedding
         )
         router.configureBotTaskLinks(on: vm)
+        router.configureAgentComposerExecutionCwd(on: vm)
         vm.providerSnapshotLoader = { [weak router] in
             await router?.listAgentProviderSnapshots(runAsUser: nil) ?? []
         }

@@ -1771,6 +1771,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                         }
                         agent.viewModel.refreshProviderSnapshotsInBackground()
                         configureBotTaskLinks(on: agent.viewModel)
+                        configureAgentComposerExecutionCwd(on: agent.viewModel)
                         agent.viewModel.providerLaunchConfig = { [weak self] provider, instanceId in
                             (
                                 self?.providerBinary(provider: provider, instanceId: instanceId),
@@ -4066,6 +4067,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         }
         agent.viewModel.refreshProviderSnapshotsInBackground()
         configureBotTaskLinks(on: agent.viewModel)
+        configureAgentComposerExecutionCwd(on: agent.viewModel)
         agent.viewModel.providerLaunchConfig = { [weak self] provider, instanceId in
             (
                 self?.providerBinary(provider: provider, instanceId: instanceId),
@@ -8330,6 +8332,17 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             }
             let workspace = thread.workspaceId.flatMap { try? workspaceCwd($0) } ?? path
             return try Self.requireAgentRunDir(GitDiff.agentExecutionDir(worktreeRoot: path, workspaceCwd: workspace))
+        }
+    }
+
+    /// Composer sends (Agent App and Bot desk) get their worktree from the same preparation as the router
+    /// send. Local threads return nil so the surface keeps its own cwd.
+    func configureAgentComposerExecutionCwd(on vm: AgentAppViewModel) {
+        vm.prepareExecutionCwd = { [weak self] threadID in
+            guard let self, let ctx = self.context,
+                  var thread = try ctx.threadRepo.get(id: threadID),
+                  thread.executionMode == .worktree else { return nil }
+            return try await self.prepareAgentExecutionCwd(thread: &thread)
         }
     }
 

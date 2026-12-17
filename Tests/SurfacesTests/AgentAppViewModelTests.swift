@@ -3409,6 +3409,48 @@ final class AgentAppViewModelTests: XCTestCase {
                       "the empty-thread send path must not render a queued-message row")
     }
 
+    /// Worktree mode keeps an agent's edits out of the user's checkout and out of other concurrent runs.
+    /// A composer send must start in the worktree the host prepares (the router path does the same),
+    /// not in the shared workspace checkout.
+    func test_send_worktreeThreadRunsInPreparedWorktreeNotCheckout() async throws {
+        let runner = CapturingProviderRunner(provider: .codex)
+        let (vm, _) = try makeVM(provider: runner)
+        vm.createThread(title: "Worktree thread")
+        let id = try XCTUnwrap(vm.selectedThreadId)
+        let worktree = NSTemporaryDirectory() + "rc2-vm-prepared-worktree-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: worktree, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: worktree) }
+        vm.setExecutionMode(.worktree)
+        vm.prepareExecutionCwd = { threadID in
+            XCTAssertEqual(threadID, id)
+            return worktree
+        }
+        vm.prompt = "Edit the worktree"
+
+        await vm.send()
+
+        XCTAssertEqual(runner.requests.map(\.cwd), [worktree],
+                       "a worktree thread must run in its prepared worktree, not the workspace checkout shared with other runs")
+    }
+
+    /// When the worktree cannot be prepared the send must fail visibly. Falling back to the checkout would
+    /// let the agent edit the shared workspace while the user believes the run is isolated.
+    func test_send_worktreePreparationFailureStartsNoRunInCheckout() async throws {
+        let runner = CapturingProviderRunner(provider: .codex)
+        let (vm, _) = try makeVM(provider: runner)
+        vm.createThread(title: "Worktree thread")
+        vm.setExecutionMode(.worktree)
+        vm.prepareExecutionCwd = { _ in throw WorktreePreparationTestError() }
+        vm.prompt = "Edit the worktree"
+
+        await vm.send()
+
+        XCTAssertTrue(runner.requests.isEmpty,
+                      "a run whose worktree failed to prepare must not start in the shared checkout")
+        XCTAssertTrue(vm.statusMessage.contains("Failed to create agent worktree."),
+                      "the user must see why the send did not run")
+    }
+
     func test_sendClearsStaleActivePlanAndRestoresBottomFollow() async throws {
         let runner = CapturingProviderRunner(provider: .codex)
         let (vm, _) = try makeVM(provider: runner)
@@ -11502,6 +11544,10 @@ private final class CapturingProviderAdapter: AgentProviderAdapter, @unchecked S
         _sentTurns.append((request.threadId, request.providerThreadId, request.prompt))
         lock.unlock()
     }
+}
+
+private struct WorktreePreparationTestError: LocalizedError {
+    var errorDescription: String? { "Failed to create agent worktree." }
 }
 
 private final class CapturingProviderRunner: AgentProviderRunner, @unchecked Sendable {
