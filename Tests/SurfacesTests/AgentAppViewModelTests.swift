@@ -3409,6 +3409,88 @@ final class AgentAppViewModelTests: XCTestCase {
                       "the empty-thread send path must not render a queued-message row")
     }
 
+    /// Worktree mode keeps an agent's edits out of the user's checkout and out of other concurrent runs.
+    /// A composer send must start in the worktree the host prepares (the router path does the same),
+    /// not in the shared workspace checkout.
+    func test_send_worktreeThreadRunsInPreparedWorktreeNotCheckout() async throws {
+        let runner = CapturingProviderRunner(provider: .codex)
+        let (vm, _) = try makeVM(provider: runner)
+        vm.createThread(title: "Worktree thread")
+        let id = try XCTUnwrap(vm.selectedThreadId)
+        let worktree = NSTemporaryDirectory() + "rc2-vm-prepared-worktree-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: worktree, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: worktree) }
+        vm.setExecutionMode(.worktree)
+        vm.prepareExecutionCwd = { threadID in
+            XCTAssertEqual(threadID, id)
+            return worktree
+        }
+        vm.prompt = "Edit the worktree"
+
+        await vm.send()
+
+        XCTAssertEqual(runner.requests.map(\.cwd), [worktree],
+                       "a worktree thread must run in its prepared worktree, not the workspace checkout shared with other runs")
+    }
+
+    /// When the worktree cannot be prepared the send must fail visibly. Falling back to the checkout would
+    /// let the agent edit the shared workspace while the user believes the run is isolated.
+    func test_send_worktreePreparationFailureStartsNoRunInCheckout() async throws {
+        let runner = CapturingProviderRunner(provider: .codex)
+        let (vm, _) = try makeVM(provider: runner)
+        vm.createThread(title: "Worktree thread")
+        vm.setExecutionMode(.worktree)
+        vm.prepareExecutionCwd = { _ in throw WorktreePreparationTestError() }
+        vm.prompt = "Edit the worktree"
+
+        await vm.send()
+
+        XCTAssertTrue(runner.requests.isEmpty,
+                      "a run whose worktree failed to prepare must not start in the shared checkout")
+        XCTAssertTrue(vm.statusMessage.contains("Failed to create agent worktree."),
+                      "the user must see why the send did not run")
+    }
+
+    /// Worktree preparation suspends the send. The user can switch to a full-access thread during that wait,
+    /// and the send must still run with the permission its own thread had when Send was pressed.
+    func test_send_worktreePreparationKeepsSendingThreadPermissionAcrossThreadSwitch() async throws {
+        let runner = CapturingProviderRunner(provider: .codex)
+        let (vm, _) = try makeVM(provider: runner)
+        vm.createThread(title: "Supervised thread")
+        let supervised = try XCTUnwrap(vm.selectedThreadId)
+        vm.setPermissionMode(.supervised)
+        vm.createThread(title: "Full access thread")
+        let fullAccess = try XCTUnwrap(vm.selectedThreadId)
+        vm.setPermissionMode(.fullAccess)
+        vm.selectThread(supervised)
+        vm.setExecutionMode(.worktree)
+        let worktree = NSTemporaryDirectory() + "rc2-vm-gated-worktree-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: worktree, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: worktree) }
+        var resumePreparation: CheckedContinuation<Void, Never>?
+        vm.prepareExecutionCwd = { _ in
+            await withCheckedContinuation { resumePreparation = $0 }
+            return worktree
+        }
+        vm.prompt = "Edit the worktree"
+
+        let sending = Task { await vm.send() }
+        for _ in 0..<5_000 where resumePreparation == nil {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertNotNil(resumePreparation, "the send must reach worktree preparation before the thread switch")
+        vm.selectThread(fullAccess)
+        XCTAssertEqual(vm.permissionMode, .fullAccess, "precondition: the selected full-access thread is visible")
+        resumePreparation?.resume()
+        await sending.value
+
+        XCTAssertEqual(runner.requests.map(\.permissionMode), [.supervised],
+                       "the run must keep the supervised permission of the thread that sent it, not the switched-to thread's")
+        XCTAssertEqual(vm.selectedThreadId, fullAccess)
+        XCTAssertEqual(vm.permissionMode, .fullAccess,
+                       "a finished send for another thread must not change the visible permission of the selected thread")
+    }
+
     func test_sendClearsStaleActivePlanAndRestoresBottomFollow() async throws {
         let runner = CapturingProviderRunner(provider: .codex)
         let (vm, _) = try makeVM(provider: runner)
@@ -11502,6 +11584,10 @@ private final class CapturingProviderAdapter: AgentProviderAdapter, @unchecked S
         _sentTurns.append((request.threadId, request.providerThreadId, request.prompt))
         lock.unlock()
     }
+}
+
+private struct WorktreePreparationTestError: LocalizedError {
+    var errorDescription: String? { "Failed to create agent worktree." }
 }
 
 private final class CapturingProviderRunner: AgentProviderRunner, @unchecked Sendable {

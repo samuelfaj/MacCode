@@ -453,6 +453,7 @@ public final class BotTeamsGroupsController: ObservableObject {
         vm.botNameProvider = { [weak self] botID in
             (try? self?.botStore.get(id: botID))??.name
         }
+        router.configureAgentComposerExecutionCwd(on: vm)
         vm.markThreadRead = { [weak router] id in
             try router?.markAgentThreadRead(thread: id)
         }
