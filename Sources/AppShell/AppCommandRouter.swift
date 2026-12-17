@@ -1792,7 +1792,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                         }
                         agent.viewModel.pullRequestThreadPreparer = { [weak self] url, provider, model, permission, reasoning, serviceTier, modelSelection, providerInstanceId in
                             guard let self else { throw JSONRPCError(code: -32000, message: "App router is not ready.") }
-                            return try self.prepareAgentThreadForPullRequest(workspace: wid, url: url, provider: provider, model: model, permissionMode: permission, reasoningEffort: reasoning, serviceTier: serviceTier, modelSelection: modelSelection, providerInstanceId: providerInstanceId)
+                            return try await self.prepareAgentThreadForPullRequest(workspace: wid, url: url, provider: provider, model: model, permissionMode: permission, reasoningEffort: reasoning, serviceTier: serviceTier, modelSelection: modelSelection, providerInstanceId: providerInstanceId)
                         }
                         agent.viewModel.onReviewRequested = { [weak self] in
                             _ = try? self?.createSurface(workspace: wid, type: .rightSidebarTool, paneID: nil, title: L("Git"))
@@ -4088,7 +4088,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         }
         agent.viewModel.pullRequestThreadPreparer = { [weak self] url, provider, model, permission, reasoning, serviceTier, modelSelection, providerInstanceId in
             guard let self else { throw JSONRPCError(code: -32000, message: "App router is not ready.") }
-            return try self.prepareAgentThreadForPullRequest(workspace: workspace, url: url, provider: provider, model: model, permissionMode: permission, reasoningEffort: reasoning, serviceTier: serviceTier, modelSelection: modelSelection, providerInstanceId: providerInstanceId)
+            return try await self.prepareAgentThreadForPullRequest(workspace: workspace, url: url, provider: provider, model: model, permissionMode: permission, reasoningEffort: reasoning, serviceTier: serviceTier, modelSelection: modelSelection, providerInstanceId: providerInstanceId)
         }
         agent.viewModel.onReviewRequested = { [weak self] in
             _ = try? self?.createSurface(workspace: workspace, type: .rightSidebarTool, paneID: nil, title: L("Git"))
@@ -6803,11 +6803,13 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         return t
     }
 
-    public func prepareAgentThreadForPullRequest(workspace: WorkspaceID, url: String, provider: AgentProvider, model: String, permissionMode: AgentPermissionMode, reasoningEffort: AgentReasoningEffort, serviceTier: AgentServiceTier, modelSelection: AgentModelSelection?, providerInstanceId: String?) throws -> AgentThread {
+    public func prepareAgentThreadForPullRequest(workspace: WorkspaceID, url: String, provider: AgentProvider, model: String, permissionMode: AgentPermissionMode, reasoningEffort: AgentReasoningEffort, serviceTier: AgentServiceTier, modelSelection: AgentModelSelection?, providerInstanceId: String?) async throws -> AgentThread {
         guard let ctx = context else { throw LayoutError.workspaceNotFound }
         try ctx.threadRepo.preflightWorkspaceThreadInsertion(workspaceId: workspace)
         let cwd = try workspaceCwd(workspace)
-        let prep = GitDiff.preparePullRequestWorktree(in: cwd, urlString: url)
+        let prep = await ProviderCLIProbe.runOffCooperativePool {
+            GitDiff.preparePullRequestWorktree(in: cwd, urlString: url)
+        }
         guard prep.result.ok else {
             throw JSONRPCError(code: -32050, message: prep.result.message.isEmpty ? "Failed to prepare pull request worktree." : prep.result.message)
         }
@@ -6831,7 +6833,11 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             try beforePullRequestThreadCommitForTesting?()
             prunedThreadIDs = try ctx.threadRepo.upsertEnforcingWorkspaceThreadLimit(thread)
         } catch {
-            let cleanup = GitDiff.removeRegisteredWorktree(in: cwd, worktreePath: prep.worktreePath)
+            // Only a worktree this attempt created is removed; a reused one may hold the user's uncommitted work.
+            guard !prep.reusedWorktree else { throw error }
+            let cleanup = await ProviderCLIProbe.runOffCooperativePool {
+                GitDiff.removeRegisteredWorktree(in: cwd, worktreePath: prep.worktreePath)
+            }
             if !cleanup.ok {
                 throw JSONRPCError(
                     code: -32051,
