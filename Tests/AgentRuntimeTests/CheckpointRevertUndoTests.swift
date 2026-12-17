@@ -220,10 +220,27 @@ final class CheckpointRevertUndoTests: XCTestCase {
                                               threadRepo: threadRepo, checkpointRepo: checkpointRepo,
                                               providerAdapters: [.codex: StubRollbackAdapter(provider: .codex)])
 
-        do {
-            _ = try await coordinator.revertThreadToCheckpoint(threadId: thread.id, checkpointTurnCount: 1, cwd: repoDir)
-            XCTFail("revert must throw when README.md cannot be restored from HEAD")
-        } catch {}
+        // WHY: the failure text reaches the checkpoint error toast and RPC clients, so
+        // it must read in the user's language. The same lock failure is repeated
+        // in every supported language; the repo stays unchanged between attempts.
+        defer { AppLocalization.setting = AppLocalization.automatic }
+        let key = "Could not restore from HEAD, file kept: %1$@"
+        for language in AppLanguage.allCases {
+            AppLocalization.setting = language.rawValue
+            do {
+                _ = try await coordinator.revertThreadToCheckpoint(threadId: thread.id, checkpointTurnCount: 1, cwd: repoDir)
+                XCTFail("revert must throw when README.md cannot be restored from HEAD (\(language.rawValue))")
+            } catch {
+                var template = key
+                if language != .en {
+                    template = AppLocalization.translatedKeys[language.rawValue]?[key] ?? ""
+                }
+                XCTAssertFalse(template.isEmpty, "\(language.rawValue) lacks the restore-failure string")
+                let expected = template.replacingOccurrences(of: "%1$@", with: "README.md")
+                XCTAssertTrue(String(describing: error).contains(expected),
+                              "\(language.rawValue): \(String(describing: error))")
+            }
+        }
         XCTAssertEqual(try String(contentsOfFile: repoDir + "/README.md", encoding: .utf8), forwardBody,
                        "a failed HEAD restore must keep the uncommitted bytes, not delete the file")
         XCTAssertEqual(try checkpointRepo.list(threadId: thread.id).map(\.checkpointTurnCount), [1, 2],
