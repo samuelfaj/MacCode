@@ -91,6 +91,7 @@ private let enableOptions = InsomniaPowerOptions(
     allowScreenSaverAfter45MinutesOfInactivity: false
 )
 
+@MainActor
 private func makeManager(_ helper: FakePrivilegedHelper) -> MacOSInsomniaPowerManager {
     MacOSInsomniaPowerManager(seams: .init(
         runPrivilegedPMSet: helper.runPrivilegedPMSet,
@@ -112,6 +113,7 @@ private func removeSessionDirectories(_ helper: FakePrivilegedHelper) {
     }
 }
 
+@MainActor
 final class PrivilegedPMSetSleepDisablerTests: XCTestCase {
     func test_turningOffWhileEnableIsInFlightDoesNotLeaveClamshellSleepDisabled() async throws {
         // WHY: lid-close sleep stays blocked with Insomnia off until quit if an
@@ -155,6 +157,8 @@ final class PrivilegedPMSetSleepDisablerTests: XCTestCase {
 
         XCTAssertTrue(manager.sessionActive,
                       "a failing enable from a replaced session must not end the newer session")
+        XCTAssertNotEqual(manager.systemSleepAssertion, 0,
+                          "the newer session's keep-awake assertion must survive a stale failure")
         XCTAssertEqual(helper.recordedRequests.filter { !$0.disabled }.count, 0,
                        "a stale failure must not trigger any privileged disable")
     }

@@ -8,6 +8,7 @@ import Persistence
 
 @MainActor
 final class InsomniaSidebarTests: XCTestCase {
+    @MainActor
     private final class FakeInsomniaPowerManager: InsomniaPowerManaging {
         var activateReasons: [String] = []
         var activateOptions: [InsomniaPowerOptions] = []
@@ -55,11 +56,12 @@ final class InsomniaSidebarTests: XCTestCase {
     private func make(
         dir: String = NSTemporaryDirectory() + "RC2Insomnia-" + UUID().uuidString,
         seedSettings: AppSettings? = nil,
-        power: FakeInsomniaPowerManager = FakeInsomniaPowerManager(),
+        power: FakeInsomniaPowerManager? = nil,
         powerMonitor: ExternalPowerMonitoring = FakeExternalPowerMonitor(),
         insomniaBatteryPrompt: @escaping SidebarViewModel.InsomniaBatteryPrompt = { $0(.keepEnabled) },
         operationErrorPresenter: @escaping SidebarViewModel.OperationErrorPresenter = { _, _ in }
     ) throws -> (AppContext, AppCommandRouter, SidebarViewModel, FakeInsomniaPowerManager) {
+        let power = power ?? FakeInsomniaPowerManager()
         let ctx = try AppContext(channel: .debug, appSupportOverride: dir)
         let router = AppCommandRouter(context: ctx)
         ctx.router = router

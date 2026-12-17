@@ -26,6 +26,7 @@ public struct InsomniaPowerOptions: Equatable, Sendable {
     }
 }
 
+@MainActor
 public protocol InsomniaPowerManaging: AnyObject {
     @discardableResult
     func activate(reason: String, options: InsomniaPowerOptions) -> Bool
@@ -40,11 +41,14 @@ extension InsomniaPowerManaging {
     public func setOnBattery(_ onBattery: Bool) {}
 }
 
+@MainActor
 public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
     private static let screenSaverInactivityInterval: TimeInterval = 45 * 60
-    private var systemSleepAssertion: IOPMAssertionID = 0
-    private var closedDisplaySleepAssertion: IOPMAssertionID = 0
-    private var displaySleepAssertion: IOPMAssertionID = 0
+    // deinit is nonisolated and runs only after the last reference is gone, so it
+    // may read these handles directly to release them.
+    nonisolated(unsafe) private(set) var systemSleepAssertion: IOPMAssertionID = 0
+    nonisolated(unsafe) private var closedDisplaySleepAssertion: IOPMAssertionID = 0
+    nonisolated(unsafe) private var displaySleepAssertion: IOPMAssertionID = 0
     private var clamshellSleepDisabled = false
     private var onBattery = false
     private(set) var sessionActive = false
@@ -245,7 +249,8 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
         return true
     }
 
-    private func rootDomainSleepDisabled() -> Bool {
+    /// Pure IOKit read with no manager state. The privileged helper queue calls it off the main actor.
+    nonisolated private func rootDomainSleepDisabled() -> Bool {
         if let seams { return seams.rootDomainSleepDisabled() }
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
         guard service != 0 else { return false }
@@ -253,7 +258,7 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
         return rootDomainSleepDisabled(service)
     }
 
-    private func rootDomainSleepDisabled(_ service: io_service_t) -> Bool {
+    nonisolated private func rootDomainSleepDisabled(_ service: io_service_t) -> Bool {
         guard let value = IORegistryEntryCreateCFProperty(
             service,
             "SleepDisabled" as CFString,
@@ -384,7 +389,8 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
         let interval: TimeInterval = remaining <= 60 ? 60 : min(300, remaining - 30)
         screenSaverTimer?.invalidate()
         screenSaverTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
-            self?.refreshDisplaySleepAssertion()
+            // The timer is scheduled on the main run loop, so this runs on the main actor.
+            MainActor.assumeIsolated { self?.refreshDisplaySleepAssertion() }
         }
     }
 
@@ -401,7 +407,9 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
     }
 
     deinit {
-        releaseProcessAssertions()
+        if systemSleepAssertion != 0 { IOPMAssertionRelease(systemSleepAssertion) }
+        if closedDisplaySleepAssertion != 0 { IOPMAssertionRelease(closedDisplaySleepAssertion) }
+        if displaySleepAssertion != 0 { IOPMAssertionRelease(displaySleepAssertion) }
     }
 }
 
