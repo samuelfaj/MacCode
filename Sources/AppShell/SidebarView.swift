@@ -10,6 +10,11 @@ import DesignSystemKit
 import SocketServer
 import Combine
 
+/// `SQLiteDB` serializes its statements with an internal lock, so one handle may be read off the MainActor.
+struct InsomniaSettingsDB: @unchecked Sendable {
+    let db: SQLiteDB
+}
+
 public extension Notification.Name {
     /// Account or provider usage in usage.json changed (throttled by AppContext).
     static let rc2AccountUsageChanged = Notification.Name("rc2AccountUsageChanged")
@@ -651,6 +656,11 @@ public final class SidebarViewModel: ObservableObject {
     private var privateAccountObserver: NSObjectProtocol?
     private var accountUsageObserver: NSObjectProtocol?
     private var insomniaSettingObserver: NSObjectProtocol?
+    /// Test seam for the Settings read done off the MainActor (reloadInsomniaFromStore).
+    var insomniaSettingsLoaderForTesting: (@Sendable () -> AppSettings)?
+    private var insomniaReloadTask: Task<Void, Never>?
+    /// Bumped by every local Insomnia apply; a Settings read may publish only if none happened since it started.
+    private var insomniaApplyGeneration: UInt64 = 0
     private var accountUsageDistributedObserver: NSObjectProtocol?
     /// In-flight off-main reload of usage.json. A new notification cancels the
     /// prior task so a burst of usage changes coalesces into one read.
@@ -720,7 +730,7 @@ public final class SidebarViewModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             guard let viewModel = self else { return }
-            Task { @MainActor in viewModel.reloadInsomnia() }
+            Task { @MainActor in viewModel.reloadInsomniaFromStore() }
         }
         self.accountUsageObserver = NotificationCenter.default.addObserver(
             forName: .rc2AccountUsageChanged,
@@ -1720,8 +1730,37 @@ public final class SidebarViewModel: ObservableObject {
     }
 
     private func reloadInsomnia() {
-        // Fresh store: Settings writes through another instance, and this instance's cache would stay stale.
-        let settings = context.map { SettingsStore(db: $0.db).load() } ?? settingsStore.load()
+        applyInsomniaSettings(settingsStore.load())
+    }
+
+    /// Settings writes land through another SettingsStore instance whose cache this
+    /// one never sees, so read a fresh store. The SQLite read runs off the MainActor;
+    /// the newest request wins and a local apply supersedes any read still in flight.
+    private func reloadInsomniaFromStore() {
+        guard let context else { return }
+        insomniaReloadTask?.cancel()
+        let generation = insomniaApplyGeneration
+        let box = InsomniaSettingsDB(db: context.db)
+        let loader = insomniaSettingsLoaderForTesting
+        insomniaReloadTask = Task { [weak self] in
+            let settings = await Self.loadInsomniaSettings(box, loader: loader)
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self, !Task.isCancelled, generation == self.insomniaApplyGeneration else { return }
+                self.applyInsomniaSettings(settings)
+            }
+        }
+    }
+
+    nonisolated private static func loadInsomniaSettings(
+        _ box: InsomniaSettingsDB,
+        loader: (@Sendable () -> AppSettings)?
+    ) async -> AppSettings {
+        if let loader { return loader() }
+        return SettingsStore(db: box.db).load()
+    }
+
+    private func applyInsomniaSettings(_ settings: AppSettings) {
         insomniaEnabled = settings.insomniaEnabled
         insomniaAllowDisplaySleep = settings.insomniaAllowDisplaySleep
         insomniaAllowSystemSleepWhenDisplayClosed = settings.insomniaAllowSystemSleepWhenDisplayClosed
@@ -1867,6 +1906,7 @@ public final class SidebarViewModel: ObservableObject {
     }
 
     private func applyInsomniaPower() {
+        insomniaApplyGeneration &+= 1
         insomniaPower.setOnBattery(lastPowerState == .battery)
         guard insomniaEnabled else {
             insomniaPower.deactivate()
