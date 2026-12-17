@@ -7760,6 +7760,8 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         }
         reloadThreads()
         onThreadLifecycle?(.created(threads.first(where: { $0.id == t.id }) ?? t))
+        // The new row is titled "New thread"; a live search that does not match it would hide the selection.
+        threadSearchQuery = ""
         selectThread(t.id)
         selectedRunActor = pendingRunActor
     }
