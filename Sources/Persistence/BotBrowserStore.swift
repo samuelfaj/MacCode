@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import CoreModel
 
@@ -186,10 +187,51 @@ public struct BotBrowserStore: Sendable {
     }
 
     public func enqueueAction(_ action: BotBrowserPendingAction) throws {
-        var pending = try loadPendingActions()
-        pending.removeAll { $0.id == action.id }
-        pending.append(action)
-        try writeJSON(pending, to: pendingActionsURL)
+        try withPendingLock {
+            var pending = try loadPendingActions()
+            pending.removeAll { $0.id == action.id }
+            pending.append(action)
+            try writeJSON(pending, to: pendingActionsURL)
+        }
+    }
+
+    /// Withdraws one entry. Load-modify-write under the same lock as enqueue
+    /// and take, so it cannot erase another process's concurrent enqueue.
+    public func removePendingAction(id: String) throws {
+        try withPendingLock {
+            var pending = try loadPendingActions()
+            let count = pending.count
+            pending.removeAll { $0.id == id }
+            guard pending.count != count else { return }
+            try writeJSON(pending, to: pendingActionsURL)
+        }
+    }
+
+    private var pendingLockURL: URL {
+        pendingActionsURL.deletingLastPathComponent().appendingPathComponent("pending-actions.lock")
+    }
+
+    /// The MCP child enqueues and the app takes and withdraws on one file, so
+    /// they share a cross-process flock; `codecLock` only covers this process.
+    private func withPendingLock<T>(_ body: () throws -> T) throws -> T {
+        try FileManager.default.createDirectory(
+            at: pendingLockURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let descriptor = pendingLockURL.path.withCString { path in
+            Darwin.open(path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+        }
+        guard descriptor >= 0 else {
+            throw BotBrowserError.invalid("Bot browser queue lock is unavailable.")
+        }
+        defer { close(descriptor) }
+        guard BoundedFileLock.acquireExclusive(
+            descriptor: descriptor, style: .flock, label: "bot-browser-pending", onTimeout: .fail
+        ) == .acquired else {
+            throw BotBrowserError.invalid("Bot browser queue is busy. Try again.")
+        }
+        defer { BoundedFileLock.unlock(descriptor: descriptor, style: .flock) }
+        return try body()
     }
 
     public func loadPendingActions() throws -> [BotBrowserPendingAction] {
@@ -197,12 +239,14 @@ public struct BotBrowserStore: Sendable {
     }
 
     public func takePendingActions() throws -> [BotBrowserPendingAction] {
-        let pending = try loadPendingActions()
-        // Empty takes must not touch the file: rewriting [] here races a
-        // concurrent MCP-process enqueue (load-modify-write) and erases it.
-        guard !pending.isEmpty else { return pending }
-        try writeJSON([BotBrowserPendingAction](), to: pendingActionsURL)
-        return pending
+        try withPendingLock {
+            let pending = try loadPendingActions()
+            // Empty takes must not touch the file: rewriting [] here races a
+            // concurrent MCP-process enqueue (load-modify-write) and erases it.
+            guard !pending.isEmpty else { return pending }
+            try writeJSON([BotBrowserPendingAction](), to: pendingActionsURL)
+            return pending
+        }
     }
 
     public func writeActionResult(_ result: BotBrowserActionResult) throws {
@@ -519,8 +563,7 @@ public enum BotBrowserHost: Sendable {
         return applied
     }
 
-    public static let expiredMessage =
-        "Not run: the caller had already stopped waiting for this bot browser action."
+    public static let expiredMessage = BotBrowserDeadline.expiredMessage
 
     public static func requestAction(
         store: BotBrowserStore,
@@ -670,6 +713,9 @@ public struct BotBrowserService: Sendable {
             }
             fallbackInterval = min(fallbackInterval * 2, 0.25)
         }
+        // Withdraw the caller's own entry so the app never performs it after this
+        // error. If the lock or the app already took it, the drain's deadline check stops it.
+        try? store.removePendingAction(id: pending.id)
         throw BotBrowserError.invalid("Bot browser is not available. Keep the MacCode app running and try again.")
     }
 

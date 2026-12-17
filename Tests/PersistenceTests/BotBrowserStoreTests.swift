@@ -485,24 +485,33 @@ final class BotBrowserStoreTests: XCTestCase {
         XCTAssertEqual(try store.takeActionResult(id: "act-legacy")?.error, BotBrowserHost.expiredMessage)
     }
 
-    func test_callerTimeoutNeverAppliesItsQueuedAction() throws {
+    func test_callerTimeoutWithdrawsOnlyItsOwnQueuedAction() throws {
         // WHY: a bot told "Bot browser is not available" must not have its
         // click run later by the app drain after the bot already gave up and
-        // may have retried the same action.
+        // may have retried it. Other queued entries must survive the withdrawal.
         let root = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("rc-bot-browser-timeout-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
+        let bot = BotID()
         let store = BotBrowserStore(appSupportDirectory: root)
-        let service = BotBrowserService(callerBotID: BotID(), store: store)
+        try store.enqueueAction(BotBrowserPendingAction(
+            id: "other-act", botID: bot.value.uuidString.lowercased(), kind: BotBrowserCatalog.act,
+            action: "click", ref: "e9", text: "", deadline: Date().addingTimeInterval(60)
+        ))
+        let service = BotBrowserService(callerBotID: bot, store: store)
         XCTAssertThrowsError(try service.performHostAction(
             kind: BotBrowserCatalog.act, action: "click", ref: "token-1.0", text: "", timeoutMS: 200
         ))
-        var applied = 0
-        try BotBrowserHost.applyPendingActions(store: store) { _, _ in
-            applied += 1
+        XCTAssertEqual(
+            try store.loadPendingActions().map(\.id), ["other-act"],
+            "the timed-out action is withdrawn at once and other queued entries survive"
+        )
+        var applied: [String] = []
+        try BotBrowserHost.applyPendingActions(store: store) { _, item in
+            applied.append(item.id)
             return "{}"
         }
-        XCTAssertEqual(applied, 0)
+        XCTAssertEqual(applied, ["other-act"])
     }
 
     func test_stateKindIsAHostActionNotATool() {

@@ -38,7 +38,8 @@ final class BotBrowserRouterTests: XCTestCase {
             ref: String,
             text: String,
             url: String,
-            appSupport: URL
+            appSupport: URL,
+            deadline: Date?
         ) throws -> [String: Any] {
             lock.lock()
             records.append(Call(botID: botID, route: route, kind: kind, action: action, ref: ref, url: url))

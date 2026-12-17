@@ -264,9 +264,12 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         ref: String,
         text: String,
         url: String,
-        appSupport: URL
+        appSupport: URL,
+        deadline: Date? = nil
     ) throws -> [String: Any] {
         try lanes.sync(key: botID.value.uuidString) {
+            // The lane wait can outlast the caller; re-check once it is ours.
+            try BotBrowserDeadline.ensureLive(deadline)
             switch route {
             case .chromeHost:
                 return try performChrome(
@@ -276,7 +279,8 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
                     ref: ref,
                     text: text,
                     url: url,
-                    appSupport: appSupport
+                    appSupport: appSupport,
+                    deadline: deadline
                 )
             case .playwrightLocal, .playwrightGuest:
                 return try playwright.perform(
@@ -287,7 +291,8 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
                     ref: ref,
                     text: text,
                     url: url,
-                    appSupport: appSupport
+                    appSupport: appSupport,
+                    deadline: deadline
                 )
             case .refused(let message):
                 throw BotBrowserPlaywrightBridgeError.invalid(message)
@@ -302,9 +307,12 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         ref: String,
         text: String,
         url: String,
-        appSupport: URL
+        appSupport: URL,
+        deadline: Date?
     ) throws -> [String: Any] {
         let client = try client(for: appSupport)
+        // Launching Chrome can outlast the caller; nothing may reach the page after that.
+        try BotBrowserDeadline.ensureLive(deadline)
         switch kind {
         case BotBrowserPlaywrightKind.open:
             // Read the current target before navigating so an unchanged old

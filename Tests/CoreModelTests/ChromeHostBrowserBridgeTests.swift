@@ -101,7 +101,8 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
             ref: String,
             text: String,
             url: String,
-            appSupport: URL
+            appSupport: URL,
+            deadline: Date?
         ) throws -> [String: Any] {
             calls.append(route)
             return ["url": url, "title": "Playwright", "content": "delegated"]
@@ -567,6 +568,50 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
         XCTAssertEqual(slowDone.wait(timeout: .now() + 5), .success)
     }
 
+    func test_expiredDeadlineWhileQueuedBehindSameBotCallNeverReachesChrome() throws {
+        // WHY: a bot's click can queue behind its own slower Chrome call. Once
+        // the bot's wait has ended the click must not land on the page later.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeDeadline-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: appSupport) }
+        let bot = BotID()
+        let client = LaneClient(endpoint: endpoint(), blockedBot: bot)
+        let bridge = laneBridge(process: FakeProcess(), client: client)
+
+        let slowDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            _ = try? bridge.perform(
+                botID: bot, route: .chromeHost, kind: "state", action: "", ref: "", text: "",
+                url: "", appSupport: appSupport, deadline: nil
+            )
+            slowDone.signal()
+        }
+        XCTAssertEqual(client.entered.wait(timeout: .now() + 5), .success, "the slow call reached Chrome")
+
+        let thrown = ErrorBox()
+        let queuedDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                _ = try bridge.perform(
+                    botID: bot, route: .chromeHost, kind: BotBrowserPlaywrightKind.act, action: "click",
+                    ref: "e1", text: "", url: "", appSupport: appSupport,
+                    deadline: Date().addingTimeInterval(0.3)
+                )
+            } catch {
+                thrown.error = error
+            }
+            queuedDone.signal()
+        }
+        Thread.sleep(forTimeInterval: 0.5)
+        // Two releases: the queued call would block on the same gate if it reached Chrome.
+        client.gate.signal()
+        client.gate.signal()
+        XCTAssertEqual(slowDone.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(queuedDone.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(client.entries, 1, "only the call started before the deadline reached Chrome")
+        XCTAssertEqual(thrown.error.map { String(describing: $0) }, BotBrowserDeadline.expiredMessage)
+    }
+
     func test_oneBotsChromeWorkStaysSerialized_becauseItsActionsMustNotReorder() throws {
         // WHY: per-bot lanes may not let one bot's snapshot race its own act.
         let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -727,9 +772,12 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
             return peak
         }
 
+        private(set) var entries = 0
+
         private func enter() {
             lock.lock()
             concurrent += 1
+            entries += 1
             peak = max(peak, concurrent)
             lock.unlock()
         }

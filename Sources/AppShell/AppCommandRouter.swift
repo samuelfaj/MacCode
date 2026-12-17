@@ -10708,7 +10708,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                     ref: "",
                     text: "",
                     url: target.url,
-                    appSupport: appSupport
+                    appSupport: appSupport,
+                    deadline: nil
                 )
                 Self.persistBotBrowserBridgePageState(payload: payload, botID: botID, appSupport: appSupport, mirroredBots: mirroredBots)
             } catch {
@@ -10877,7 +10878,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                         ref: action.ref,
                         text: action.text,
                         url: action.url,
-                        appSupport: appSupport
+                        appSupport: appSupport,
+                        deadline: action.deadline
                     )
                     Self.persistBotBrowserBridgePageState(payload: payload, botID: botID, appSupport: appSupport, mirroredBots: mirroredBots)
                     let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
