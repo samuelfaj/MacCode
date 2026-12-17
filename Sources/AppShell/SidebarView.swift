@@ -1938,6 +1938,10 @@ public final class SidebarViewModel: ObservableObject {
     }
 
     private func finishInsomniaSession() {
+        // A Settings read still in flight may carry enabled=true; ending the session must invalidate it.
+        insomniaReloadTask?.cancel()
+        insomniaReloadTask = nil
+        insomniaApplyGeneration &+= 1
         insomniaEnabled = false
         insomniaPower.deactivate()
         settingsStore.update {
