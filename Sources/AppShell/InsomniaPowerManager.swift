@@ -53,7 +53,11 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
     private var reason: String = "MacCode Insomnia"
     private var options: InsomniaPowerOptions = .defaultSession
     private var screenSaverTimer: Timer?
-    private(set) var clamshellEnableTask: Task<Void, Never>?
+    /// Tail of the privileged op queue. Ops run one at a time on the main actor, so
+    /// helper session and SleepDisabled ownership never interleave across sessions.
+    private(set) var privilegedQueue: Task<Void, Never>?
+    /// A timed-out watcher clear is still pending. The next enable waits for it.
+    private var clearPending = false
 
     /// Replaces the privileged helper and the IOKit calls. Only tests set it, so
     /// the real pmset helper and the Mac's power state are never touched.
@@ -117,10 +121,8 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
             // Fire it on a background Task so activate() returns to the
             // main actor immediately; deactivate() is called if it fails.
             let generation = sessionGeneration
-            clamshellEnableTask = Task { [weak self] in
-                guard let self else { return }
-                let enabled = await self.ensureClamshellSleepDisabledAsync()
-                await self.finishClamshellEnable(enabled, generation: generation)
+            enqueuePrivileged { [weak self] in
+                await self?.enableClamshellSleep(generation: generation)
             }
         }
         if shouldPreventDisplaySleep(), !createDisplaySleepAssertion() {
@@ -157,16 +159,41 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
 
     public func deactivate() {
         releaseProcessAssertions()
-        if clamshellSleepDisabled {
-            if !setClamshellSleepDisabled(false) || rootDomainSleepDisabled() {
-                // PERF: privileged pmset + verification poll are blocking ops.
-                // Dispatch async so deactivate() returns to main actor immediately.
-                Task { [weak self] in
-                    await self?.runPrivilegedDeactivateAsync()
-                }
-            } else {
-                clamshellSleepDisabled = rootDomainSleepDisabled()
-            }
+        guard clamshellSleepDisabled else { return }
+        enqueuePrivileged { [weak self] in
+            await self?.disableClamshellSleep()
+        }
+    }
+
+    /// Appends a privileged op behind the ops already queued. Callers never await
+    /// the enqueue itself, so an op may enqueue another op without deadlocking.
+    private func enqueuePrivileged(_ operation: @escaping @MainActor () async -> Void) {
+        let previous = privilegedQueue
+        privilegedQueue = Task { @MainActor in
+            await previous?.value
+            await operation()
+        }
+    }
+
+    /// Runs one enable. The session generation is checked when the op starts and
+    /// again after the helper returns. A session that ended in between keeps nothing
+    /// and never fails or touches a newer session.
+    private func enableClamshellSleep(generation: Int) async {
+        guard generation == sessionGeneration else { return }
+        let enabled = await ensureClamshellSleepDisabledAsync()
+        if generation == sessionGeneration {
+            if !enabled { deactivate() }
+        } else if enabled {
+            // The newer session's enable is queued behind this op, so undo ours first.
+            await runPrivilegedDeactivateAsync()
+        }
+    }
+
+    private func disableClamshellSleep() async {
+        if !setClamshellSleepDisabled(false) || rootDomainSleepDisabled() {
+            await runPrivilegedDeactivateAsync()
+        } else {
+            clamshellSleepDisabled = rootDomainSleepDisabled()
         }
     }
 
@@ -259,6 +286,11 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
     // pmset helper is dispatched to a detached background task so the main
     // actor is never blocked.
     private func ensureClamshellSleepDisabledAsync() async -> Bool {
+        if clearPending {
+            // A previous watcher still holds SleepDisabled. Its exit would undo this enable.
+            guard await waitForRootDomainSleepDisabledAsync(false) else { return false }
+            clearPending = false
+        }
         if rootDomainSleepDisabled() {
             clamshellSleepDisabled = true
             return true
@@ -279,23 +311,6 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
         return effective
     }
 
-    /// Applies an enable result on the main actor. Only the current session may
-    /// fail itself. A stale completion leaves the newer session alone and only
-    /// undoes its own enable when no current session wants clamshell sleep off.
-    private func finishClamshellEnable(_ enabled: Bool, generation: Int) async {
-        let undoEnable = await MainActor.run { () -> Bool in
-            if generation == self.sessionGeneration {
-                if !enabled { self.deactivate() }
-                return false
-            }
-            let currentWantsDisabled = self.sessionActive && !self.options.allowSystemSleepWhenDisplayClosed
-            return enabled && !currentWantsDisabled
-        }
-        if undoEnable {
-            await runPrivilegedDeactivateAsync()
-        }
-    }
-
     // PERF: async variant of the privileged-pmset disable path used in deactivate.
     // Both the cached-helper wait and the one-shot helper call are kept off the
     // main actor.
@@ -303,6 +318,7 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
         if privilegedPMSet.disableUsingCachedPermission() {
             if !(await waitForRootDomainSleepDisabledAsync(false)) {
                 NSLog("RemoteCode Insomnia cached pmset disable did not clear before timeout.")
+                clearPending = true
             }
         } else {
             // One-shot privileged disable — the helper blocks; run detached.
