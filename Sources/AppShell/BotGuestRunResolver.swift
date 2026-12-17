@@ -106,6 +106,8 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
     private let deps: Dependencies
     private let lock = NSLock()
     private var mirrors: [String: DistillGuestCredentialMirror] = [:]
+    /// The latest prepare's binary and environment per host home, read by the mirror's renewals.
+    private var renewalInputs: [String: (binary: String?, environment: [String: String])] = [:]
     /// Plans handed out and not yet torn down, by run id.
     private var livePlans: [String: (plan: DistillGuestLaunchPlan, retainsVMClaim: Bool)] = [:]
 
@@ -707,16 +709,24 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
         }
     }
 
+    /// Renews a named account for the mirror of `hostHome`, with the binary and
+    /// environment of the latest prepare: the mirror outlives the run that made it.
+    func renewAccount(hostHome: URL, account: DistillAccountStatus) async throws {
+        let inputs = lock.withLock { renewalInputs[hostHome.path] }
+        try await Self.prepareAccount(account, hostHome: hostHome, binary: inputs?.binary,
+            environment: inputs?.environment ?? [:], refresh: deps.refresh)
+    }
+
     private func mirror(hostHome: URL, binary: String?, environment: [String: String]) -> DistillGuestCredentialMirror {
         lock.withLock {
+            renewalInputs[hostHome.path] = (binary, environment)
             if let mirror = mirrors[hostHome.path] { return mirror }
             let refresh = deps.refresh
             let mirror = DistillGuestCredentialMirror(
                 hostHome: hostHome,
                 refresh: { provider in try await refresh(hostHome, provider) },
-                refreshAccount: { account in
-                    try await Self.prepareAccount(account, hostHome: hostHome, binary: binary,
-                        environment: environment, refresh: refresh)
+                refreshAccount: { [weak self] account in
+                    try await self?.renewAccount(hostHome: hostHome, account: account)
                 },
                 onRefreshFailure: { runIDs, _ in
                     guestResolverLog.error("bot.guest.credentials.refresh_failed runs=\(runIDs.count, privacy: .public)")
