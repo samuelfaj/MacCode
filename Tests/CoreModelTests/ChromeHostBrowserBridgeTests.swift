@@ -46,11 +46,16 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
         }
 
         var opensDocumentLoad = true
+        var entrySequence: [String] = []
 
         func open(botID: BotID, url: String, title: String?) throws -> Bool {
             calls.append("open")
             currentURL = url
             return opensDocumentLoad
+        }
+
+        func navigationEntryID(botID: BotID) throws -> String {
+            entrySequence.isEmpty ? "entry-1" : entrySequence.removeFirst()
         }
 
         func state(botID: BotID) throws -> ChromeDevToolsPageState {
@@ -212,7 +217,9 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
             endpointTimeout: 0,
             endpointPollInterval: 0,
             navigationTimeout: 1,
-            navigationPollInterval: 0.01
+            navigationPollInterval: 0.01,
+            // The click lands on no navigation here; a zero window keeps the call list exact.
+            actionSettleTimeout: 0
         )
 
         let botID = BotID()
@@ -788,6 +795,94 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
         XCTAssertEqual(open["url"] as? String, "https://app.test/page#section")
     }
 
+    func test_clickThatNavigatesReturnsTheNewDocumentNotTheOldOne() throws {
+        // WHY: a click on a link starts a navigation that commits later. The old
+        // document keeps answering until then. Returning it hands the bot the
+        // pre-click URL and snapshot, and every ref from that snapshot is stale.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeActNav-\(UUID().uuidString)", isDirectory: true)
+        let activePort = ManagedChromeHostBrowserBridge.activePortFile(appSupport: appSupport)
+        let clientBox = LockedClientBox()
+        let bridge = ManagedChromeHostBrowserBridge(
+            playwright: FakePlaywright(),
+            resolveExecutable: { URL(fileURLWithPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") },
+            launchProcess: { _, _ in FakeProcess() },
+            makeClient: { endpoint in
+                let client = FakeNativeClient(endpoint: endpoint)
+                // One prior entry read, then one entry+page read per settle poll.
+                client.stateSequence = ["https://app.test/form", "https://app.test/confirmed"]
+                client.entrySequence = ["entry-1", "entry-1", "entry-2"]
+                clientBox.client = client
+                return client
+            },
+            readFile: { url in url == activePort ? Data("9223\n/devtools/browser/test\n".utf8) : nil },
+            createDirectory: { _ in },
+            removeFile: { _ in },
+            sleep: { _ in },
+            endpointTimeout: 0,
+            endpointPollInterval: 0,
+            navigationTimeout: 0,
+            navigationPollInterval: 0.01,
+            actionSettleTimeout: 1
+        )
+
+        let act = try bridge.perform(
+            botID: BotID(),
+            route: .chromeHost,
+            kind: "bot_browser_act",
+            action: "click",
+            ref: "token-1.0",
+            text: "",
+            url: "",
+            appSupport: appSupport
+        )
+
+        XCTAssertEqual(act["url"] as? String, "https://app.test/confirmed")
+    }
+
+    func test_clickThatDoesNotNavigateReturnsThePageAfterTheBoundedWindow() throws {
+        // WHY: most clicks change nothing in the page. Waiting for a commit must end
+        // after the window with the current page, not throw, or every plain click
+        // would fail for the bot.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeActStay-\(UUID().uuidString)", isDirectory: true)
+        let activePort = ManagedChromeHostBrowserBridge.activePortFile(appSupport: appSupport)
+        let clientBox = LockedClientBox()
+        let bridge = ManagedChromeHostBrowserBridge(
+            playwright: FakePlaywright(),
+            resolveExecutable: { URL(fileURLWithPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") },
+            launchProcess: { _, _ in FakeProcess() },
+            makeClient: { endpoint in
+                let client = FakeNativeClient(endpoint: endpoint)
+                client.stateSequence = Array(repeating: "https://app.test/form", count: 20)
+                clientBox.client = client
+                return client
+            },
+            readFile: { url in url == activePort ? Data("9223\n/devtools/browser/test\n".utf8) : nil },
+            createDirectory: { _ in },
+            removeFile: { _ in },
+            sleep: { _ in },
+            endpointTimeout: 0,
+            endpointPollInterval: 0,
+            navigationTimeout: 0,
+            navigationPollInterval: 0.05,
+            actionSettleTimeout: 0.2
+        )
+
+        let act = try bridge.perform(
+            botID: BotID(),
+            route: .chromeHost,
+            kind: "bot_browser_act",
+            action: "click",
+            ref: "token-1.0",
+            text: "",
+            url: "",
+            appSupport: appSupport
+        )
+
+        XCTAssertEqual(act["url"] as? String, "https://app.test/form")
+    }
+
     func test_oneBotsChromeWorkStaysSerialized_becauseItsActionsMustNotReorder() throws {
         // WHY: per-bot lanes may not let one bot's snapshot race its own act.
         let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -976,6 +1071,10 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
 
         private func target(botID: BotID) -> ChromeDevToolsTarget {
             ChromeDevToolsTarget(botID: botID, targetID: "target-1", webSocketURL: endpoint.browserWebSocketURL)
+        }
+
+        func navigationEntryID(botID: BotID) throws -> String {
+            "entry-1"
         }
 
         func open(botID: BotID, url: String, title: String?) throws -> Bool {

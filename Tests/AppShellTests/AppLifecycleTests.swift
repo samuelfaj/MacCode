@@ -472,6 +472,10 @@ private final class StubChromeHostClient: NativeChromeHostBrowsing, @unchecked S
         ChromeDevToolsPageState(url: "about:blank", title: "", isReady: true)
     }
 
+    func navigationEntryID(botID: BotID) throws -> String {
+        throw Unused()
+    }
+
     func snapshot(botID: BotID) throws -> ChromeDevToolsSnapshot {
         throw Unused()
     }

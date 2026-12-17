@@ -50,6 +50,31 @@ final class ChromeDevToolsHostClientTests: XCTestCase {
                        "The client must never activate a target to perform a browser action.")
     }
 
+    func testNavigationEntryIDReadsTheCurrentEntryNotTheFirst() throws {
+        // WHY: the commit signal for a click is the id of the current history entry.
+        // Reading entries[0] instead of entries[currentIndex] would report a stale
+        // entry after the bot has moved on, and a real commit would look like none.
+        let transport = FakeChromeDevToolsTransport()
+        transport.responses["Target.createTarget"] = [
+            "result": [
+                "targetId": "target-one",
+                "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/target-one"
+            ]
+        ]
+        transport.responses["Page.getNavigationHistory"] = [
+            "result": [
+                "currentIndex": 1,
+                "entries": [["id": 10, "url": "https://a.test"], ["id": 11, "url": "https://b.test"]]
+            ]
+        ]
+        let client = ChromeDevToolsHostClient(
+            endpointDiscovery: FakeEndpointDiscovery(),
+            transport: transport
+        )
+
+        XCTAssertEqual(try client.navigationEntryID(botID: BotID()), "11")
+    }
+
     func testFailedPageNavigateThrowsInsteadOfReadingAsSameDocument() throws {
         // WHY: a failed navigation (DNS, TLS, refused) reports errorText and no
         // loaderId. Treating that as a same-document navigation would report the

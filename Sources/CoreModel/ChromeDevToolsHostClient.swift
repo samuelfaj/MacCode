@@ -247,6 +247,22 @@ public final class ChromeDevToolsHostClient: @unchecked Sendable {
         return result["loaderId"] != nil
     }
 
+    /// Returns the id of Chrome's current history entry. Committing a navigation
+    /// replaces the current entry, so a changed id is the only signal that a
+    /// click has taken effect while the old document still answers Runtime.evaluate.
+    public func navigationEntryID(botID: BotID) throws -> String {
+        let target = try target(for: botID)
+        let response = try send(method: "Page.getNavigationHistory", parameters: [:], target: target)
+        guard let result = response["result"] as? [String: Any],
+              let index = result["currentIndex"] as? Int,
+              let entries = result["entries"] as? [[String: Any]],
+              entries.indices.contains(index),
+              let id = entries[index]["id"] as? Int else {
+            throw ChromeDevToolsHostClientError.protocolError("navigation history result is malformed")
+        }
+        return String(id)
+    }
+
     /// Reads page state through Runtime.evaluate; no tab activation is needed.
     public func state(botID: BotID) throws -> ChromeDevToolsPageState {
         let target = try target(for: botID)
