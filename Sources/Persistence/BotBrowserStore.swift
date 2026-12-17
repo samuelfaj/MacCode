@@ -395,6 +395,8 @@ public struct BotBrowserPendingAction: Codable, Equatable, Sendable {
     public var title: String
     /// Calling thread (`RC_REMOTE_CODE_SUBAGENT_THREAD_ID`), when the run has one.
     public var threadID: String?
+    /// When the caller stops waiting. Nil only for entries queued before deadlines existed.
+    public var deadline: Date?
 
     public init(
         id: String,
@@ -405,7 +407,8 @@ public struct BotBrowserPendingAction: Codable, Equatable, Sendable {
         text: String,
         url: String = "",
         title: String = "",
-        threadID: String? = nil
+        threadID: String? = nil,
+        deadline: Date? = nil
     ) {
         self.id = id
         self.botID = botID
@@ -416,10 +419,18 @@ public struct BotBrowserPendingAction: Codable, Equatable, Sendable {
         self.url = url
         self.title = title
         self.threadID = threadID
+        self.deadline = deadline
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, botID, kind, action, ref, text, url, title, threadID
+        case id, botID, kind, action, ref, text, url, title, threadID, deadline
+    }
+
+    /// Entries without a deadline predate this field; their callers gave up
+    /// long ago, so they count as expired and are never performed.
+    public func isExpired(at now: Date = Date()) -> Bool {
+        guard let deadline else { return true }
+        return now >= deadline
     }
 
     // url/title arrived after ship; queued JSON without them must still decode.
@@ -434,6 +445,7 @@ public struct BotBrowserPendingAction: Codable, Equatable, Sendable {
         url = try container.decodeIfPresent(String.self, forKey: .url) ?? ""
         title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
         threadID = try container.decodeIfPresent(String.self, forKey: .threadID)
+        deadline = try container.decodeIfPresent(Date.self, forKey: .deadline)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -447,6 +459,7 @@ public struct BotBrowserPendingAction: Codable, Equatable, Sendable {
         try container.encode(url, forKey: .url)
         try container.encode(title, forKey: .title)
         try container.encodeIfPresent(threadID, forKey: .threadID)
+        try container.encodeIfPresent(deadline, forKey: .deadline)
     }
 }
 
@@ -506,6 +519,9 @@ public enum BotBrowserHost: Sendable {
         return applied
     }
 
+    public static let expiredMessage =
+        "Not run: the caller had already stopped waiting for this bot browser action."
+
     public static func requestAction(
         store: BotBrowserStore,
         action: BotBrowserPendingAction,
@@ -530,6 +546,12 @@ public enum BotBrowserHost: Sendable {
     ) throws {
         for item in try store.takePendingActions() {
             guard let uuid = UUID(uuidString: item.botID) else { continue }
+            if item.isExpired() {
+                try store.writeActionResult(
+                    BotBrowserActionResult(id: item.id, botID: item.botID, payload: "", error: expiredMessage)
+                )
+                continue
+            }
             do {
                 let payload = try apply(BotID(uuid), item)
                 try store.writeActionResult(
@@ -608,6 +630,7 @@ public struct BotBrowserService: Sendable {
         title: String = "",
         timeoutMS: Double
     ) throws -> [String: Any] {
+        let deadline = Date().addingTimeInterval(max(0.2, timeoutMS / 1000))
         let pending = BotBrowserPendingAction(
             id: UUID().uuidString.lowercased(),
             botID: callerBotID.value.uuidString.lowercased(),
@@ -617,7 +640,8 @@ public struct BotBrowserService: Sendable {
             text: text,
             url: url,
             title: title,
-            threadID: callerThreadID
+            threadID: callerThreadID,
+            deadline: deadline
         )
         // Wake on the app's answer file instead of sampling the mailbox every
         // 30 ms; the fallback stays bounded so a missed event cannot stall.
@@ -625,7 +649,6 @@ public struct BotBrowserService: Sendable {
         let watcher = DirectoryChangeWatcher(directory: store.actionResultsDirectory)
         defer { watcher?.cancel() }
         try BotBrowserHost.requestAction(store: store, action: pending)
-        let deadline = Date().addingTimeInterval(max(0.2, timeoutMS / 1000))
         var fallbackInterval: TimeInterval = 0.02
         while Date() < deadline {
             if let result = try store.takeActionResult(id: pending.id) {

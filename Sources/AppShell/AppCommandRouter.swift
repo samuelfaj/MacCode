@@ -10762,6 +10762,17 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         for item in pending {
             guard let uuid = UUID(uuidString: item.botID) else { continue }
             let botID = BotID(uuid)
+            if item.isExpired() {
+                try? store.writeActionResult(
+                    BotBrowserActionResult(
+                        id: item.id,
+                        botID: item.botID,
+                        payload: "",
+                        error: BotBrowserHost.expiredMessage
+                    )
+                )
+                continue
+            }
             do {
                 let payload = try await performBotBrowserPendingAction(botID: botID, action: item)
                 try store.writeActionResult(
@@ -10851,6 +10862,11 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                     // Provisioning can take seconds; the user may have taken control meanwhile.
                     if action.kind == BotBrowserCatalog.act, control.isControlledByUser(botID, resourceID: resourceID) {
                         continuation.resume(returning: Self.botBrowserRefusalPayload)
+                        return
+                    }
+                    // Guest provisioning can outlast the caller's wait; the bot was already told this failed.
+                    if action.isExpired() {
+                        continuation.resume(throwing: BotBrowserError.invalid(BotBrowserHost.expiredMessage))
                         return
                     }
                     let payload = try bridge.perform(
