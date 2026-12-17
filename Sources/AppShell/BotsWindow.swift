@@ -4053,6 +4053,10 @@ public final class BotsViewModel: ObservableObject {
     var deskRailReadGateForTesting: (@Sendable () async -> Void)?
     /// Test seam: true while a rail re-read is in flight.
     var deskRailRefreshInFlightForTesting: Bool { deskRailRefreshTask != nil }
+    /// Test seam: thread-chrome reads issued on the MainActor.
+    private(set) var deskRailMainThreadChromeReadCountForTesting = 0
+    /// Test seam: threads with a cached rail routing entry.
+    var deskThreadRailRoutingCachedForTesting: Set<AgentThreadID> { Set(deskThreadRailRoutingCache.keys) }
     /// Test seam: thread whose live stream the Desk subscribes to.
     var interestedDeskThreadIDForTesting: AgentThreadID? { interestedDeskThread.get() }
     private var deskRailRefreshGeneration: UInt64 = 0
@@ -8799,7 +8803,6 @@ public final class BotsViewModel: ObservableObject {
             let outcome: Result<([BotConversation], [AgentThreadID: BotDeskThreadRailRouting]), Error>
             do {
                 outcome = .success(try await Task.detached(priority: .userInitiated) {
-                    await gate?()
                     let listed = try store.listConversations(botID: botID)
                     let threadIDs = listed.compactMap(\.linkedAgentThreadID)
                     let routing: [AgentThreadID: BotDeskThreadRailRouting] = threadIDs.isEmpty
@@ -8807,6 +8810,7 @@ public final class BotsViewModel: ObservableObject {
                         : try threadRepo.listChrome(ids: threadIDs).mapValues {
                             BotDeskThreadRailRouting(provider: $0.provider, model: $0.model)
                         }
+                    await gate?()
                     return (listed, routing)
                 }.value)
             } catch {
@@ -8851,8 +8855,13 @@ public final class BotsViewModel: ObservableObject {
         rail.sort { $0.updatedAt > $1.updatedAt }
 
         conversations = rail
-        deskThreadRailRoutingCache = routing
-        prefetchDeskThreadRailRouting(for: rail)
+        // Keep routing already on the Desk; the background read fills only gaps.
+        let railThreadIDs = Set(rail.compactMap(\.linkedAgentThreadID))
+        deskThreadRailRoutingCache = deskThreadRailRoutingCache.filter { railThreadIDs.contains($0.key) }
+        for (id, value) in routing where railThreadIDs.contains(id) && deskThreadRailRoutingCache[id] == nil {
+            deskThreadRailRoutingCache[id] = value
+        }
+        let missingRouting = railThreadIDs.filter { deskThreadRailRoutingCache[$0] == nil }
         if let selected = selectedConversation, let kept = rail.first(where: { $0.id == selected.id }) {
             selectedConversation = kept
             selectedConversationByBot[botID] = kept.id
@@ -8864,6 +8873,28 @@ public final class BotsViewModel: ObservableObject {
             }
         }
         rememberStudioSupport(for: botID)
+        if !missingRouting.isEmpty {
+            loadMissingDeskRailRouting(missingRouting)
+        }
+    }
+
+    /// Rows added locally after the background read have no routing yet. The
+    /// chrome read runs detached, and it fills only threads still uncached.
+    private func loadMissingDeskRailRouting(_ threadIDs: Set<AgentThreadID>) {
+        let threadRepo = context.threadRepo
+        let ids = Array(threadIDs)
+        Task { @MainActor [weak self] in
+            let chrome = await Task.detached(priority: .userInitiated) {
+                (try? threadRepo.listChrome(ids: ids)) ?? [:]
+            }.value
+            guard let self else { return }
+            for (id, row) in chrome where self.deskThreadRailRoutingCache[id] == nil {
+                self.deskThreadRailRoutingCache[id] = BotDeskThreadRailRouting(
+                    provider: row.provider,
+                    model: row.model
+                )
+            }
+        }
     }
 
     /// Same transition as a local delete: the removed thread's live watch, cached
@@ -9188,6 +9219,7 @@ public final class BotsViewModel: ObservableObject {
             }
         }
         guard !missing.isEmpty else { return }
+        if Thread.isMainThread { deskRailMainThreadChromeReadCountForTesting += 1 }
         let chrome = (try? context.threadRepo.listChrome(ids: missing)) ?? [:]
         for (id, row) in chrome {
             deskThreadRailRoutingCache[id] = BotDeskThreadRailRouting(

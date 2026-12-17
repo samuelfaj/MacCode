@@ -7756,6 +7756,47 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertNil(vm.interestedDeskThreadIDForTesting)
     }
 
+    func test_adoptingRailWithLocalThreadReadsItsRoutingOffMainActor_becauseDeskMustNotBlockOnStore() async throws {
+        // WHY: the rail refresh adopts on the MainActor. A thread the user opened
+        // after the background read has no cached routing yet. Reading it there
+        // would put a SQLite read on the main thread on every such adoption, so
+        // the routing must arrive through the detached fetch, not the adoption.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        _ = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 8)
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context)
+        vm.reload()
+        let warmed = await waitUntil(timeout: 5) { !vm.deskRailRefreshInFlightForTesting }
+        XCTAssertTrue(warmed)
+        let gate = DeskRailReadGate()
+        vm.deskRailReadGateForTesting = { await gate.wait() }
+
+        vm.reload()
+        await gate.waitUntilEntered()
+        let late = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 3)
+        let lateConversation = try XCTUnwrap(
+            try context.botStore.listConversations(botID: bot.id).first { $0.linkedAgentThreadID == late.run.threadId }
+        )
+        vm.selectDeskThread(lateConversation.id)
+        let mainReadsBefore = vm.deskRailMainThreadChromeReadCountForTesting
+        await gate.open()
+
+        let routed = await waitUntil(timeout: 5) {
+            !vm.deskRailRefreshInFlightForTesting
+                && vm.deskThreadRailRoutingCachedForTesting.contains(late.run.threadId)
+        }
+        XCTAssertTrue(routed, "the late thread's routing must arrive from the detached fetch")
+        XCTAssertEqual(
+            vm.deskRailMainThreadChromeReadCountForTesting - mainReadsBefore,
+            0,
+            "adoption must not read thread chrome on the MainActor"
+        )
+    }
+
     func test_externalRowStillAppearsWhenUserSelectsAnotherThreadDuringRailRead() async throws {
         // WHY: the user can open another existing thread while the rail re-read
         // is in flight. That selection must not cancel the re-read, or a host-
@@ -20500,11 +20541,19 @@ private func botDeskPhysFootprintBytes() -> UInt64 {
 /// Holds the off-MainActor rail read until the test opens it.
 private actor DeskRailReadGate {
     private var opened = false
+    private var entered = false
 
     func open() { opened = true }
 
     func wait() async {
+        entered = true
         while !opened {
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
+
+    func waitUntilEntered() async {
+        while !entered {
             try? await Task.sleep(nanoseconds: 2_000_000)
         }
     }
