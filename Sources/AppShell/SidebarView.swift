@@ -1880,7 +1880,7 @@ public final class SidebarViewModel: ObservableObject {
     private func showInsomniaActivationFailure() {
         showOperationError(
             L("Insomnia could not keep the display or system awake"),
-            detail: "macOS denied the power assertion. MacCode may use `pmset` to disable clamshell sleep, which requires administrator privileges. Insomnia has been turned off."
+            detail: L("macOS denied the power assertion. MacCode may use `pmset` to disable clamshell sleep, which requires administrator privileges. Insomnia has been turned off.")
         )
     }
 

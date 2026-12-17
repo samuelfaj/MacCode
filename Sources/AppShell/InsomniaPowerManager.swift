@@ -57,21 +57,51 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
     private var screenSaverTimer: Timer?
     private var activationGeneration = 0
     private var deferredActivationFailureHandler: (@MainActor () -> Void)?
+    private var deferredActivationTask: Task<Void, Never>?
+    private let privilegedRunner: (Bool, Int32?, URL?, URL?) -> Bool
+    private let rootDomainSleepReader: () -> Bool
+    private let clamshellSleepWriter: (Bool) -> Bool
     private lazy var privilegedPMSet = PrivilegedPMSetSleepDisabler(
-        runPrivilegedPMSet: { disabled, watchProcessID, stopFile, sessionDirectory in
-            RunAsUserProcessBootstrap.runPrivilegedPMSet(
-                disabled: disabled,
-                watchProcessID: watchProcessID,
-                stopFile: stopFile,
-                sessionDirectory: sessionDirectory
-            )
-        },
+        runPrivilegedPMSet: privilegedRunner,
         rootDomainSleepDisabled: { [weak self] in
             self?.rootDomainSleepDisabled() ?? false
         }
     )
 
-    public init() {}
+    /// Test seam: the privileged runner, IOKit read and IOKit write are injected
+    /// so tests never run the helper, pmset or change clamshell sleep.
+    init(
+        privilegedRunner: @escaping (Bool, Int32?, URL?, URL?) -> Bool,
+        rootDomainSleepReader: @escaping () -> Bool,
+        clamshellSleepWriter: @escaping (Bool) -> Bool
+    ) {
+        self.privilegedRunner = privilegedRunner
+        self.rootDomainSleepReader = rootDomainSleepReader
+        self.clamshellSleepWriter = clamshellSleepWriter
+    }
+
+    public convenience init() {
+        self.init(
+            privilegedRunner: { disabled, watchProcessID, stopFile, sessionDirectory in
+                RunAsUserProcessBootstrap.runPrivilegedPMSet(
+                    disabled: disabled,
+                    watchProcessID: watchProcessID,
+                    stopFile: stopFile,
+                    sessionDirectory: sessionDirectory
+                )
+            },
+            rootDomainSleepReader: MacOSInsomniaPowerManager.ioRootDomainSleepDisabled,
+            clamshellSleepWriter: MacOSInsomniaPowerManager.ioSetClamshellSleepDisabled
+        )
+    }
+
+    /// Test seam: whether the deferred privileged enable of the latest activation.
+    var deferredActivationTaskForTesting: Task<Void, Never>? { deferredActivationTask }
+
+    /// Test seam: whether any keep-awake assertion is currently held.
+    var holdsProcessAssertionsForTesting: Bool {
+        systemSleepAssertion != 0 || closedDisplaySleepAssertion != 0 || displaySleepAssertion != 0
+    }
 
     @discardableResult
     public func activate(reason: String, options: InsomniaPowerOptions) -> Bool {
@@ -105,7 +135,7 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
             // Fire it on a background Task so activate() returns to the
             // main actor immediately; the failure is reported if it fails.
             let generation = activationGeneration
-            Task { [weak self] in
+            deferredActivationTask = Task { [weak self] in
                 guard let self else { return }
                 if !(await self.ensureClamshellSleepDisabledAsync()) {
                     await self.handleDeferredActivationFailure(generation: generation)
@@ -163,13 +193,14 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
         }
     }
 
-    /// A failure from a superseded or already-stopped session must not touch
-    /// the assertions or the toggle of the session that replaced it.
-    private func handleDeferredActivationFailure(generation: Int) async {
+    /// Runs on the main actor with no suspension between the generation check
+    /// and the visible effects. A failure from a superseded or already-stopped
+    /// session must not release or report the session that replaced it.
+    @MainActor
+    private func handleDeferredActivationFailure(generation: Int) {
         guard generation == activationGeneration else { return }
         deactivate()
-        let handler = deferredActivationFailureHandler
-        await MainActor.run { handler?() }
+        deferredActivationFailureHandler?()
     }
 
     private func createClosedDisplaySleepAssertion() -> Bool {
@@ -187,6 +218,16 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
     }
 
     private func setClamshellSleepDisabled(_ disabled: Bool) -> Bool {
+        guard clamshellSleepWriter(disabled), rootDomainSleepDisabled() == disabled else { return false }
+        clamshellSleepDisabled = disabled
+        return true
+    }
+
+    private func rootDomainSleepDisabled() -> Bool {
+        rootDomainSleepReader()
+    }
+
+    private static func ioSetClamshellSleepDisabled(_ disabled: Bool) -> Bool {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
         guard service != 0 else { return false }
         defer { IOObjectRelease(service) }
@@ -209,20 +250,13 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
                 &outputCount
             )
         }
-        guard status == kIOReturnSuccess else { return false }
-        if rootDomainSleepDisabled(service) != disabled { return false }
-        clamshellSleepDisabled = disabled
-        return true
+        return status == kIOReturnSuccess
     }
 
-    private func rootDomainSleepDisabled() -> Bool {
+    private static func ioRootDomainSleepDisabled() -> Bool {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
         guard service != 0 else { return false }
         defer { IOObjectRelease(service) }
-        return rootDomainSleepDisabled(service)
-    }
-
-    private func rootDomainSleepDisabled(_ service: io_service_t) -> Bool {
         guard let value = IORegistryEntryCreateCFProperty(
             service,
             "SleepDisabled" as CFString,
