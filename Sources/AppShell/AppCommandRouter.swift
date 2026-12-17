@@ -1710,10 +1710,21 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                         // Restore only the persisted `selected_thread`. A tab without
                         // one (never bound, or its bound thread was deleted) restores
                         // to the fresh composer, never to an unrelated workspace thread.
-                        let restoredThreadId: AgentThreadID? = desc.metadata["selected_thread"]
+                        let restoredSideThreadId: AgentThreadID? = desc.metadata["side_thread"]
                             .flatMap(UUID.init)
                             .map(AgentThreadID.init)
-                        let agent = AgentAppSurface(workspaceID: wid, cwd: cwd, coordinator: ctx.coordinator, threadRepo: ctx.threadRepo, messageRepo: ctx.messageRepo, queuedMessageRepo: ctx.queuedMessageRepo, providerSessionRepo: ctx.providerSessionRuntimeRepo, pendingCallbackRepo: ctx.providerPendingCallbackRepo, proposedPlanRepo: ctx.proposedPlanRepo, checkpointRepo: ctx.turnCheckpointRepo, promptHistoryStore: PromptHistoryStore(db: ctx.db), customModelStore: AgentCustomModelStore(repo: ctx.settingsRepo), planNotesStore: PlanNotesStore(db: ctx.db), title: title, initialThreadId: restoredThreadId, orchestrationRuntime: ctx.orchestrationRuntime, openAccountsSettings: openAccountsSettings)
+                        if let restoredSideThreadId,
+                           !liveSideThreadInWorkspace(restoredSideThreadId, workspace: wid) {
+                            // Side chats are ephemeral: a side tab whose row is gone
+                            // (launch sweep, closed elsewhere) must not come back as a
+                            // normal agent tab bound to the dead id.
+                            try? ctx.apply(.closeSurface(wid, desc.id))
+                            return
+                        }
+                        let restoredThreadId: AgentThreadID? = restoredSideThreadId == nil
+                            ? desc.metadata["selected_thread"].flatMap(UUID.init).map(AgentThreadID.init)
+                            : nil
+                        let agent = AgentAppSurface(workspaceID: wid, cwd: cwd, coordinator: ctx.coordinator, threadRepo: ctx.threadRepo, messageRepo: ctx.messageRepo, queuedMessageRepo: ctx.queuedMessageRepo, providerSessionRepo: ctx.providerSessionRuntimeRepo, pendingCallbackRepo: ctx.providerPendingCallbackRepo, proposedPlanRepo: ctx.proposedPlanRepo, checkpointRepo: ctx.turnCheckpointRepo, promptHistoryStore: PromptHistoryStore(db: ctx.db), customModelStore: AgentCustomModelStore(repo: ctx.settingsRepo), planNotesStore: PlanNotesStore(db: ctx.db), title: title, initialThreadId: restoredThreadId, sideThreadId: restoredSideThreadId, orchestrationRuntime: ctx.orchestrationRuntime, openAccountsSettings: openAccountsSettings)
                         agent.viewModel.onSelectedThreadChanged = { [weak self, weak agent] threadID in
                             guard let self, let agent else { return }
                             self.persistAgentSelectedThread(surfaceID: agent.descriptor.id, threadID: threadID)
@@ -1872,6 +1883,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                         }
                         agent.viewModel.onQueuedMessageEvent = { [weak self] kind, message in
                             self?.publishQueuedMessage(kind: kind, message)
+                        }
+                        if restoredSideThreadId != nil {
+                            registerSideChatClose(surface: agent)
                         }
                         surface = agent
                     case .files:
@@ -3087,19 +3101,60 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         let cwd = entry.workspaceCwd.isEmpty
             ? (ctx.state.workspaces[workspace]?.cwd ?? "/")
             : entry.workspaceCwd
+        // A side chat tab only reopens while its ephemeral row still exists;
+        // closing the row is the normal case, so the buffer entry is dropped.
+        let reopenedSideThreadId: AgentThreadID? = entry.descriptor.type == .agentApp
+            ? entry.descriptor.metadata["side_thread"].flatMap(UUID.init).map(AgentThreadID.init)
+            : nil
+        if let reopenedSideThreadId,
+           !liveSideThreadInWorkspace(reopenedSideThreadId, workspace: workspace) {
+            return nil
+        }
         // Restore the agent tab's bound thread so reopen-closed-tab returns to
         // the same conversation rather than a fresh composer.
-        let reopenThreadId: AgentThreadID? = entry.descriptor.type == .agentApp
+        let reopenThreadId: AgentThreadID? = entry.descriptor.type == .agentApp && reopenedSideThreadId == nil
             ? entry.descriptor.metadata["selected_thread"].flatMap(UUID.init).map(AgentThreadID.init)
             : nil
-        let desc = makeSurface(type: entry.descriptor.type, title: entry.descriptor.title,
+        var desc = makeSurface(type: entry.descriptor.type, title: entry.descriptor.title,
                                workspace: workspace, cwd: cwd, initialThreadId: reopenThreadId,
+                               sideThreadId: reopenedSideThreadId,
                                restoringFrom: entry.descriptor)
+        if let reopenedSideThreadId {
+            desc.metadata["side_thread"] = reopenedSideThreadId.value.uuidString
+        }
         try ctx.apply(.addSurface(workspace, paneID: nil, descriptor: desc))
         windowController?.refreshFromState()
         reconcileSurfaceVisibility()
         publishSurfaceCreated(workspace: workspace, surface: desc)
+        if reopenedSideThreadId != nil,
+           let agent = SurfaceRegistry.shared.surface(desc.id) as? AgentAppSurface {
+            registerSideChatClose(surface: agent)
+        }
         return desc
+    }
+
+    /// True when `id` is a live ephemeral side thread row in `workspace`.
+    private func liveSideThreadInWorkspace(_ id: AgentThreadID, workspace: WorkspaceID) -> Bool {
+        guard let ctx = context, let row = try? ctx.threadRepo.get(id: id) else { return false }
+        return row.isEphemeral && (row.workspaceId ?? workspace) == workspace
+    }
+
+    /// Closes side chat panes whose ephemeral thread is among `threadIds`.
+    private func closeSideChatPanes(threadIds: Set<AgentThreadID>) {
+        guard let ctx = context, !threadIds.isEmpty else { return }
+        for (wid, ws) in ctx.state.workspaces {
+            var targets: [SurfaceID] = []
+            forEachSurface(in: ws.layout) { desc in
+                guard desc.type == .agentApp,
+                      let raw = desc.metadata["side_thread"],
+                      let uuid = UUID(uuidString: raw),
+                      threadIds.contains(AgentThreadID(uuid)) else { return }
+                targets.append(desc.id)
+            }
+            for surfaceID in targets {
+                try? closeSurface(workspace: wid, surface: surfaceID)
+            }
+        }
     }
 
     /// Replaces a dead terminal surface with a fresh shell in the same pane
@@ -8982,8 +9037,11 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         try ctx.threadRepo.delete(id: thread)
         didDeleteSource = true
         _ = ctx.botPeerHandoffAuthority.commitDeletion(handoffDeletion)
+        let sideThreadIds = (try? ctx.threadRepo.ephemeralChildThreadIDs(parentIds: [thread])) ?? []
+        await ctx.coordinator.closeSideThreads(parentThreadIds: [thread])
+        closeSideChatPanes(threadIds: Set(sideThreadIds))
         // Open Agent App tabs and paired clients learn about a deletion only from this event.
-        publishAgentThreadDeletions([thread])
+        publishAgentThreadDeletions([thread] + sideThreadIds)
     }
 
     public func deleteAgentThreads(_ threads: [AgentThreadID]) async throws {
@@ -9011,7 +9069,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         try ctx.threadRepo.delete(ids: threads)
         didDeleteSource = true
         _ = ctx.botPeerHandoffAuthority.commitDeletion(handoffDeletion)
-        publishAgentThreadDeletions(threads, asBatch: true)
+        let sideThreadIds = (try? ctx.threadRepo.ephemeralChildThreadIDs(parentIds: threads)) ?? []
+        await ctx.coordinator.closeSideThreads(parentThreadIds: threads)
+        closeSideChatPanes(threadIds: Set(sideThreadIds))
+        publishAgentThreadDeletions(threads + sideThreadIds, asBatch: true)
     }
 
     public func renameAgentThread(thread: AgentThreadID, title: String) throws -> AgentThread {
