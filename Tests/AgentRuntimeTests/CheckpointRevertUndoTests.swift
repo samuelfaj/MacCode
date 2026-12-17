@@ -225,22 +225,27 @@ final class CheckpointRevertUndoTests: XCTestCase {
         // in every supported language; the repo stays unchanged between attempts.
         defer { AppLocalization.setting = AppLocalization.automatic }
         let key = "Could not restore from HEAD, file kept: %1$@"
+        // One assertion over all languages: XCTest reports only the first failing
+        // assertion per test here, which would hide the other languages.
+        var mismatches: [String] = []
         for language in AppLanguage.allCases {
             AppLocalization.setting = language.rawValue
+            var template = key
+            if language != .en {
+                template = AppLocalization.translatedKeys[language.rawValue]?[key] ?? ""
+            }
+            let expected = template.replacingOccurrences(of: "%1$@", with: "README.md")
             do {
                 _ = try await coordinator.revertThreadToCheckpoint(threadId: thread.id, checkpointTurnCount: 1, cwd: repoDir)
-                XCTFail("revert must throw when README.md cannot be restored from HEAD (\(language.rawValue))")
+                mismatches.append("\(language.rawValue): revert did not throw")
             } catch {
-                var template = key
-                if language != .en {
-                    template = AppLocalization.translatedKeys[language.rawValue]?[key] ?? ""
+                let message = String(describing: error)
+                if expected.isEmpty || !message.contains(expected) {
+                    mismatches.append("\(language.rawValue): expected [\(expected)] in [\(message)]")
                 }
-                XCTAssertFalse(template.isEmpty, "\(language.rawValue) lacks the restore-failure string")
-                let expected = template.replacingOccurrences(of: "%1$@", with: "README.md")
-                XCTAssertTrue(String(describing: error).contains(expected),
-                              "\(language.rawValue): \(String(describing: error))")
             }
         }
+        XCTAssertEqual(mismatches, [], "every supported language must show the translated restore failure")
         XCTAssertEqual(try String(contentsOfFile: repoDir + "/README.md", encoding: .utf8), forwardBody,
                        "a failed HEAD restore must keep the uncommitted bytes, not delete the file")
         XCTAssertEqual(try checkpointRepo.list(threadId: thread.id).map(\.checkpointTurnCount), [1, 2],
