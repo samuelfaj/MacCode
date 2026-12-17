@@ -464,7 +464,7 @@ private final class FakeChromeHostProcess: ManagedChromeHostProcess, @unchecked 
 private final class StubChromeHostClient: NativeChromeHostBrowsing, @unchecked Sendable {
     private struct Unused: Error {}
 
-    func open(botID: BotID, url: String, title: String?) throws -> ChromeDevToolsPageState {
+    func open(botID: BotID, url: String, title: String?) throws -> Bool {
         throw Unused()
     }
 

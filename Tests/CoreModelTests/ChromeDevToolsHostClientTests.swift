@@ -50,6 +50,28 @@ final class ChromeDevToolsHostClientTests: XCTestCase {
                        "The client must never activate a target to perform a browser action.")
     }
 
+    func testFailedPageNavigateThrowsInsteadOfReadingAsSameDocument() throws {
+        // WHY: a failed navigation (DNS, TLS, refused) reports errorText and no
+        // loaderId. Treating that as a same-document navigation would report the
+        // bot's page as opened while Chrome still shows the previous page.
+        let transport = FakeChromeDevToolsTransport()
+        transport.responses["Target.createTarget"] = [
+            "result": [
+                "targetId": "target-one",
+                "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/target-one"
+            ]
+        ]
+        transport.responses["Page.navigate"] = ["result": ["frameId": "frame-1", "errorText": "net::ERR_NAME_NOT_RESOLVED"]]
+        let client = ChromeDevToolsHostClient(
+            endpointDiscovery: FakeEndpointDiscovery(),
+            transport: transport
+        )
+
+        XCTAssertThrowsError(try client.open(botID: BotID(), url: "https://missing.example")) { error in
+            XCTAssertTrue(error is ChromeDevToolsHostClientError)
+        }
+    }
+
     func testOpenStateAndActionsMapToCDPWithoutActivation() throws {
         // WHY: logical Desktop browser actions must not steal the user's tab or
         // foreground application while still exercising the page.
@@ -73,9 +95,11 @@ final class ChromeDevToolsHostClientTests: XCTestCase {
         )
         let bot = BotID()
 
-        let opened = try client.open(botID: bot, url: "https://example.com")
-        XCTAssertEqual(opened.url, "https://example.com")
+        transport.responses["Page.navigate"] = ["result": ["frameId": "frame-1", "loaderId": "loader-1"]]
+        let startsDocumentLoad = try client.open(botID: bot, url: "https://example.com")
+        XCTAssertTrue(startsDocumentLoad, "A loaderId reply means a new document load started.")
         let state = try client.state(botID: bot)
+        XCTAssertEqual(state.url, "https://example.com")
         XCTAssertTrue(state.isReady, "Native page state must carry CDP document readiness.")
         XCTAssertTrue(
             transport.calls.contains {

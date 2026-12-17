@@ -10,7 +10,8 @@ public protocol ManagedChromeHostProcess: AnyObject, Sendable {
 /// The small client surface needed by the composite bridge. Keeping this
 /// protocol here lets routing tests exercise translation without a socket.
 public protocol NativeChromeHostBrowsing: AnyObject, Sendable {
-    func open(botID: BotID, url: String, title: String?) throws -> ChromeDevToolsPageState
+    /// Returns true when Chrome started a new document load, false for a same-document navigation.
+    func open(botID: BotID, url: String, title: String?) throws -> Bool
     func state(botID: BotID) throws -> ChromeDevToolsPageState
     func snapshot(botID: BotID) throws -> ChromeDevToolsSnapshot
     func perform(
@@ -322,13 +323,14 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
             let priorPage = try? client.state(botID: botID)
             // The probe above can block past the caller's wait; navigation must not follow it.
             try BotBrowserDeadline.ensureLive(deadline)
-            _ = try client.open(botID: botID, url: url, title: nil)
+            let startsDocumentLoad = try client.open(botID: botID, url: url, title: nil)
             let page = try settleNavigation(
                 client: client,
                 botID: botID,
                 expectedURL: url,
                 priorURL: priorPage?.url,
-                priorDocumentID: priorPage?.documentID
+                priorDocumentID: priorPage?.documentID,
+                startsDocumentLoad: startsDocumentLoad
             )
             let snapshot = try client.snapshot(botID: botID)
             return Self.payload(page: page, content: Self.snapshotContent(snapshot, page: page))
@@ -463,7 +465,8 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         botID: BotID,
         expectedURL: String?,
         priorURL: String?,
-        priorDocumentID: String? = nil
+        priorDocumentID: String? = nil,
+        startsDocumentLoad: Bool = true
     ) throws -> ChromeDevToolsPageState {
         let interval = navigationPollInterval
         let attempts = max(0, Int(ceil(navigationTimeout / max(interval, 0.001))))
@@ -473,6 +476,8 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         func settled(_ candidate: ChromeDevToolsPageState) -> Bool {
             guard candidate.isReady, !candidate.url.isEmpty else { return false }
             guard let expected, !expected.isEmpty else { return true }
+            // A same-document navigation is already committed when Page.navigate replies.
+            if !startsDocumentLoad { return true }
             // A committed new document is the navigation. URL equality is not used
             // here: a redirect can land on the URL that was already open, and the
             // old document still answers with that same URL until it is replaced.

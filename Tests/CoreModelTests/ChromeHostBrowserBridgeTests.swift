@@ -45,10 +45,12 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
             self.endpoint = endpoint
         }
 
-        func open(botID: BotID, url: String, title: String?) throws -> ChromeDevToolsPageState {
+        var opensDocumentLoad = true
+
+        func open(botID: BotID, url: String, title: String?) throws -> Bool {
             calls.append("open")
             currentURL = url
-            return ChromeDevToolsPageState(url: url, title: title ?? "Opened")
+            return opensDocumentLoad
         }
 
         func state(botID: BotID) throws -> ChromeDevToolsPageState {
@@ -741,6 +743,51 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
         )
     }
 
+    func test_openOfTheCurrentFragmentURLSettlesWithoutANewDocument() throws {
+        // WHY: reopening the exact URL the bot already has (a fragment anchor) is a
+        // same-document navigation. Chrome keeps the document and its timeOrigin, so
+        // waiting for a new document would time out a navigation that already
+        // completed, and the bot would be told the page failed to load.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeSameDocument-\(UUID().uuidString)", isDirectory: true)
+        let activePort = ManagedChromeHostBrowserBridge.activePortFile(appSupport: appSupport)
+        let clientBox = LockedClientBox()
+        let bridge = ManagedChromeHostBrowserBridge(
+            playwright: FakePlaywright(),
+            resolveExecutable: { URL(fileURLWithPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") },
+            launchProcess: { _, _ in FakeProcess() },
+            makeClient: { endpoint in
+                let client = FakeNativeClient(endpoint: endpoint)
+                client.stateSequence = ["https://app.test/page#section", "https://app.test/page#section"]
+                client.documentSequence = ["document-1", "document-1"]
+                client.opensDocumentLoad = false
+                clientBox.client = client
+                return client
+            },
+            readFile: { url in url == activePort ? Data("9223\n/devtools/browser/test\n".utf8) : nil },
+            createDirectory: { _ in },
+            removeFile: { _ in },
+            sleep: { _ in },
+            endpointTimeout: 0,
+            endpointPollInterval: 0,
+            navigationTimeout: 0,
+            navigationPollInterval: 0.01
+        )
+
+        let open = try bridge.perform(
+            botID: BotID(),
+            route: .chromeHost,
+            kind: "bot_browser_open",
+            action: "",
+            ref: "",
+            text: "",
+            url: "https://app.test/page#section",
+            appSupport: appSupport
+        )
+
+        XCTAssertEqual(open["url"] as? String, "https://app.test/page#section")
+    }
+
     func test_oneBotsChromeWorkStaysSerialized_becauseItsActionsMustNotReorder() throws {
         // WHY: per-bot lanes may not let one bot's snapshot race its own act.
         let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -931,11 +978,11 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
             ChromeDevToolsTarget(botID: botID, targetID: "target-1", webSocketURL: endpoint.browserWebSocketURL)
         }
 
-        func open(botID: BotID, url: String, title: String?) throws -> ChromeDevToolsPageState {
+        func open(botID: BotID, url: String, title: String?) throws -> Bool {
             enter()
             defer { leave() }
             hold(botID)
-            return ChromeDevToolsPageState(url: url, title: title ?? "", isReady: true)
+            return true
         }
 
         func state(botID: BotID) throws -> ChromeDevToolsPageState {

@@ -226,18 +226,25 @@ public final class ChromeDevToolsHostClient: @unchecked Sendable {
     }
 
     /// Opens a URL in this Bot's background target without activating it.
-    public func open(botID: BotID, url: String, title: String? = nil) throws -> ChromeDevToolsPageState {
+    /// Returns whether Chrome started a document load. Chrome omits `loaderId`
+    /// for same-document (fragment) navigations, which commit before the reply.
+    public func open(botID: BotID, url: String, title: String? = nil) throws -> Bool {
         let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let parsed = URL(string: trimmed), parsed.scheme != nil else {
             throw ChromeDevToolsHostClientError.invalidURL
         }
         let target = try target(for: botID)
-        _ = try send(
+        let response = try send(
             method: "Page.navigate",
             parameters: ["url": trimmed],
             target: target
         )
-        return ChromeDevToolsPageState(url: trimmed, title: title ?? "", isReady: false)
+        let result = response["result"] as? [String: Any] ?? [:]
+        // A failed navigation reports errorText and no loaderId; it must not read as same-document.
+        if let errorText = result["errorText"] as? String {
+            throw ChromeDevToolsHostClientError.protocolError(errorText)
+        }
+        return result["loaderId"] != nil
     }
 
     /// Reads page state through Runtime.evaluate; no tab activation is needed.
