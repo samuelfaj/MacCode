@@ -4904,7 +4904,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         }
 
         let newer = try checkpointRepo.listAfter(threadId: threadId, checkpointTurnCount: checkpointTurnCount)
-        try validateRestorableSnapshots(in: checkpoint, newerCheckpoints: newer, cwd: cwd)
+        let earlier = try checkpointRepo.list(threadId: threadId).filter { $0.checkpointTurnCount < checkpointTurnCount }
+        try validateRestorableSnapshots(in: checkpoint, newerCheckpoints: newer, earlierCheckpoints: earlier, cwd: cwd)
         // UX-MAC-CHECKPOINT-REVERT-UNDO: capture the forward state the revert is
         // about to DESTROY — pre-revert on-disk bytes for every affected path and
         // the message rows about to be deleted — BEFORE restoreWorkspace + the
@@ -4913,7 +4914,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         // below is unchanged.
         captureCheckpointRevertUndo(threadId: threadId, target: checkpoint, newer: newer, cwd: cwd)
         try await rollbackThread(threadId: threadId, toTurnId: checkpoint.turnId)
-        try restoreWorkspace(to: checkpoint, newerCheckpoints: newer, cwd: cwd)
+        try restoreWorkspace(to: checkpoint, newerCheckpoints: newer, earlierCheckpoints: earlier, cwd: cwd)
         try messageRepo.delete(ids: newer.compactMap(\.assistantMessageId))
         try checkpointRepo.deleteAfter(threadId: threadId, checkpointTurnCount: checkpointTurnCount)
         // PERF-MAC_AGENT-006: assistant rows were just deleted — drop the dedup
@@ -8198,27 +8199,58 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         }
     }
 
-    private func restoreWorkspace(to checkpoint: AgentTurnCheckpointSummary, newerCheckpoints: [AgentTurnCheckpointSummary], cwd: String) throws {
+    private func restoreWorkspace(to checkpoint: AgentTurnCheckpointSummary, newerCheckpoints: [AgentTurnCheckpointSummary], earlierCheckpoints: [AgentTurnCheckpointSummary], cwd: String) throws {
         let targetPaths = Set(checkpoint.fileSnapshots.map(\.path))
         let newerOnlyPaths = Set(newerCheckpoints.flatMap { $0.fileSnapshots.map(\.path) }).subtracting(targetPaths)
         for path in newerOnlyPaths {
-            try restoreHeadOrRemove(path: path, cwd: cwd)
+            // Later turns re-touch paths earlier turns edited too; keep those edits.
+            if let source = restoreSourceSnapshot(path: path, earlierCheckpoints: earlierCheckpoints) {
+                if source.kind == GitFileStatus.deleted.rawValue {
+                    try removeWorkspaceFile(path: path, cwd: cwd)
+                } else {
+                    try restoreSnapshot(source, cwd: cwd)
+                }
+            } else {
+                try restoreHeadOrRemove(path: path, cwd: cwd)
+            }
         }
         for snapshot in checkpoint.fileSnapshots {
-            guard let url = safeWorkspaceURL(cwd: cwd, relativePath: snapshot.path) else {
-                throw AgentProviderAdapterError.unsupported("checkpoint path escapes workspace: \(snapshot.path)")
-            }
-            if snapshot.kind == GitFileStatus.deleted.rawValue || snapshot.contentsBase64 == nil {
-                try restoreHeadOrRemove(path: snapshot.path, cwd: cwd)
-                continue
-            }
-            guard let encoded = snapshot.contentsBase64,
-                  let data = Data(base64Encoded: encoded) else {
-                throw AgentProviderAdapterError.unsupported("checkpoint snapshot is corrupt: \(snapshot.path)")
-            }
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: url, options: .atomic)
+            try restoreSnapshot(snapshot, cwd: cwd)
         }
+    }
+
+    /// Newest checkpoint at or before the target that captured `path`. Nil when none did.
+    private func restoreSourceSnapshot(path: String, earlierCheckpoints: [AgentTurnCheckpointSummary]) -> AgentTurnCheckpointFileSnapshot? {
+        for checkpoint in earlierCheckpoints.sorted(by: { $0.checkpointTurnCount > $1.checkpointTurnCount }) {
+            if let snapshot = checkpoint.fileSnapshots.first(where: { $0.path == path }) { return snapshot }
+        }
+        return nil
+    }
+
+    /// A path deleted at the checkpoint is absent there, so it is removed, not restored from HEAD.
+    private func removeWorkspaceFile(path: String, cwd: String) throws {
+        guard let url = safeWorkspaceURL(cwd: cwd, relativePath: path) else {
+            throw AgentProviderAdapterError.unsupported("checkpoint path escapes workspace: \(path)")
+        }
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private func restoreSnapshot(_ snapshot: AgentTurnCheckpointFileSnapshot, cwd: String) throws {
+        guard let url = safeWorkspaceURL(cwd: cwd, relativePath: snapshot.path) else {
+            throw AgentProviderAdapterError.unsupported("checkpoint path escapes workspace: \(snapshot.path)")
+        }
+        if snapshot.kind == GitFileStatus.deleted.rawValue || snapshot.contentsBase64 == nil {
+            try restoreHeadOrRemove(path: snapshot.path, cwd: cwd)
+            return
+        }
+        guard let encoded = snapshot.contentsBase64,
+              let data = Data(base64Encoded: encoded) else {
+            throw AgentProviderAdapterError.unsupported("checkpoint snapshot is corrupt: \(snapshot.path)")
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
     }
 
     /// UX-MAC-CHECKPOINT-REVERT-UNDO: snapshot the forward state a revert is
@@ -8329,7 +8361,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         return lastCheckpointRevertUndo
     }
 
-    private func validateRestorableSnapshots(in checkpoint: AgentTurnCheckpointSummary, newerCheckpoints: [AgentTurnCheckpointSummary], cwd: String) throws {
+    private func validateRestorableSnapshots(in checkpoint: AgentTurnCheckpointSummary, newerCheckpoints: [AgentTurnCheckpointSummary], earlierCheckpoints: [AgentTurnCheckpointSummary], cwd: String) throws {
         // A nil snapshot on a non-deleted file means its bytes were skipped (binary,
         // over the byte cap or budget), not that it was absent. Restoring it from HEAD
         // would delete or reset content the checkpoint still owns, so refuse up front.
@@ -8338,7 +8370,19 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         }) {
             throw AgentProviderAdapterError.unsupported(L("Checkpoint content was not captured, revert refused: %1$@", uncaptured.path))
         }
-        let snapshots = checkpoint.fileSnapshots + newerCheckpoints.flatMap(\.fileSnapshots)
+        // A newer-only path restores from its source snapshot, so that source must hold bytes.
+        let targetPaths = Set(checkpoint.fileSnapshots.map(\.path))
+        let newerOnlyPaths = Set(newerCheckpoints.flatMap { $0.fileSnapshots.map(\.path) }).subtracting(targetPaths)
+        var earlierSources: [AgentTurnCheckpointFileSnapshot] = []
+        for path in newerOnlyPaths {
+            guard let source = restoreSourceSnapshot(path: path, earlierCheckpoints: earlierCheckpoints) else { continue }
+            if source.kind != GitFileStatus.deleted.rawValue, source.contentsBase64 == nil {
+                throw AgentProviderAdapterError.unsupported(L("Checkpoint content was not captured, revert refused: %1$@", path))
+            }
+            earlierSources.append(source)
+        }
+        // Selected earlier sources are restored too, so they need the same path and corruption checks.
+        let snapshots = checkpoint.fileSnapshots + newerCheckpoints.flatMap(\.fileSnapshots) + earlierSources
         for snapshot in snapshots {
             guard safeWorkspaceURL(cwd: cwd, relativePath: snapshot.path) != nil else {
                 throw AgentProviderAdapterError.unsupported("checkpoint path escapes workspace: \(snapshot.path)")
