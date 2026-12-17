@@ -508,8 +508,19 @@ public enum GitDiff {
 
     public static func restorePathToHead(in cwd: String, path: String) -> GitActionResult {
         guard isGit(cwd) else { return GitActionResult(ok: false, message: "Not a git repository.") }
-        let r = run(["checkout", "HEAD", "--", path], cwd: cwd)
+        let r = run(["--literal-pathspecs", "checkout", "HEAD", "--", path], cwd: cwd)
         return GitActionResult(ok: r.exit == 0, message: actionMessage(r))
+    }
+
+    /// Whether `path` has an entry in HEAD. `nil` when Git cannot answer (index.lock,
+    /// missing git, failed probe): a failed restore is not proof the path is absent.
+    static func pathExistsInHead(in cwd: String, path: String) -> Bool? {
+        let head = run(["rev-parse", "--verify", "--quiet", "HEAD"], cwd: cwd)
+        if head.exit == 1 { return false }
+        guard head.exit == 0 else { return nil }
+        let r = run(["--literal-pathspecs", "ls-tree", "HEAD", "--", path], cwd: cwd)
+        guard r.exit == 0 else { return nil }
+        return !r.stdout.isEmpty
     }
 
     public static func createBranch(in cwd: String, name: String) -> GitActionResult {
