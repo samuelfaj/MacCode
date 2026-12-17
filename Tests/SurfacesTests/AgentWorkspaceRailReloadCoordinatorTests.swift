@@ -132,14 +132,23 @@ final class AgentWorkspaceRailReloadCoordinatorTests: XCTestCase {
                       "the persisted selected thread must remain unread after fan-out")
     }
 
-    /// Parks the first rail load so a local create or delete can commit while it is in flight.
+    /// Parks every rail load until a test releases it, so a local create, delete
+    /// or undo can commit while a load that read the store earlier is in flight.
     private final class GatedRailLoad {
         var loadCount = 0
-        var release: CheckedContinuation<Void, Never>?
+        private var parked: [CheckedContinuation<Void, Never>] = []
 
-        func open() {
-            release?.resume()
-            release = nil
+        var parkedCount: Int { parked.count }
+
+        func park() async {
+            loadCount += 1
+            await withCheckedContinuation { parked.append($0) }
+        }
+
+        func releaseParked() {
+            let continuations = parked
+            parked = []
+            continuations.forEach { $0.resume() }
         }
     }
 
@@ -151,6 +160,14 @@ final class AgentWorkspaceRailReloadCoordinatorTests: XCTestCase {
         let gate: GatedRailLoad
         let workspaceID: WorkspaceID
         let seeded: [AgentThread]
+
+        func settle(until condition: () -> Bool) async {
+            for _ in 0..<1_000 {
+                if condition() { return }
+                gate.releaseParked()
+                await Task.yield()
+            }
+        }
 
         func teardown() {
             coordinator.unregister(vm)
@@ -191,12 +208,9 @@ final class AgentWorkspaceRailReloadCoordinatorTests: XCTestCase {
             sleep: { _ in },
             pollRound: {},
             railSnapshotLoad: { _ in
-                gate.loadCount += 1
-                // The store is read when the load starts, as in the production off-main load.
+                // Read the store when the load starts, as the production off-main load does.
                 let listed = (try? threadRepo.list(workspaceId: workspaceID)) ?? []
-                if gate.loadCount == 1 {
-                    await withCheckedContinuation { gate.release = $0 }
-                }
+                await gate.park()
                 return AgentWorkspaceRailReloadCoordinator.RailSnapshot(
                     workspaceID: workspaceID,
                     threads: listed,
@@ -231,14 +245,13 @@ final class AgentWorkspaceRailReloadCoordinatorTests: XCTestCase {
         let vm = fixture.vm
         fixture.coordinator.register(vm)
         fixture.coordinator.requestCoalescedReload(workspaceID: fixture.workspaceID)
-        await yieldUntil { fixture.gate.release != nil }
-        XCTAssertNotNil(fixture.gate.release, "the first rail load must be parked before the create")
+        await yieldUntil { fixture.gate.parkedCount == 1 }
+        XCTAssertEqual(fixture.gate.parkedCount, 1, "the first rail load must be parked before the create")
 
         vm.createThread(title: "Second")
         let created = try XCTUnwrap(vm.selectedThreadId)
-        fixture.gate.open()
-        await yieldUntil {
-            fixture.gate.loadCount >= 2 && vm.threads.contains { $0.id == created }
+        await fixture.settle {
+            fixture.gate.loadCount >= 2 && vm.threads.contains { $0.id == created } && vm.selectedThreadId == created
         }
 
         XCTAssertEqual(vm.selectedThreadId, created,
@@ -258,18 +271,83 @@ final class AgentWorkspaceRailReloadCoordinatorTests: XCTestCase {
         let gone = fixture.seeded[1].id
         fixture.coordinator.register(vm)
         fixture.coordinator.requestCoalescedReload(workspaceID: fixture.workspaceID)
-        await yieldUntil { fixture.gate.release != nil }
-        XCTAssertNotNil(fixture.gate.release, "the first rail load must be parked before the delete")
+        await yieldUntil { fixture.gate.parkedCount == 1 }
+        XCTAssertEqual(fixture.gate.parkedCount, 1, "the first rail load must be parked before the delete")
 
         let deleted = await vm.deleteThread(gone)
         XCTAssertTrue(deleted)
-        fixture.gate.open()
-        await yieldUntil {
-            fixture.gate.loadCount >= 2 && vm.threads.map(\.id) == [kept]
-        }
+        await fixture.settle { fixture.gate.loadCount >= 2 && vm.threads.map(\.id) == [kept] }
 
         XCTAssertEqual(vm.threads.map(\.id), [kept],
                        "a stale rail load that still lists the deleted thread must not bring its row back")
+    }
+
+    // WHY: an undo restores a thread the user just deleted. A rail load that read
+    // the store after the delete but before the undo must not be applied, or the
+    // restored row disappears and the restored selection is cleared.
+    func test_staleRailLoadAfterUndoKeepsRestoredThreadListedAndSelected() async throws {
+        let fixture = try makeGatedRailFixture(seededTitles: ["Keep", "Gone"])
+        defer { fixture.teardown() }
+        let vm = fixture.vm
+        let gone = fixture.seeded[1].id
+        fixture.coordinator.register(vm)
+        vm.selectThread(gone, markRead: false)
+
+        let deleted = await vm.deleteThread(gone)
+        XCTAssertTrue(deleted)
+        // XCTest reloads immediately, so the post-delete rail load is requested explicitly.
+        fixture.coordinator.requestCoalescedReload(workspaceID: fixture.workspaceID)
+        await yieldUntil { fixture.gate.parkedCount == 1 }
+        XCTAssertEqual(fixture.gate.parkedCount, 1, "a post-delete rail load must be parked before the undo")
+
+        XCTAssertTrue(vm.undoLastThreadDeletion())
+        await fixture.settle {
+            fixture.gate.loadCount >= 2 && vm.threads.contains { $0.id == gone } && vm.selectedThreadId == gone
+        }
+
+        XCTAssertTrue(vm.threads.contains { $0.id == gone },
+                      "a stale rail load must not drop the thread restored by undo from the rail")
+        XCTAssertEqual(vm.selectedThreadId, gone,
+                       "a stale rail load must not clear the selection restored by undo")
+    }
+
+    // WHY: a restored tab loads its rail once off-main. A create that commits
+    // during that first load must survive when the load is applied, or the new
+    // thread is missing from the rail and deselected. The init path applies the
+    // snapshot through `freshRailSnapshot`, so this drives that same contract.
+    func test_initialRailLoadAfterLocalCreateKeepsNewThreadListedAndSelected() async throws {
+        let fixture = try makeGatedRailFixture(seededTitles: ["First"])
+        defer { fixture.teardown() }
+        let vm = fixture.vm
+        let workspaceID = fixture.workspaceID
+        let repo = vm.threadRepo
+        fixture.coordinator.register(vm)
+        var initial: AgentWorkspaceRailReloadCoordinator.RailSnapshot?
+        let gate = fixture.gate
+        let initialLoad = Task { @MainActor in
+            initial = await fixture.coordinator.freshRailSnapshot(workspaceID: workspaceID) {
+                let listed = (try? repo.list(workspaceId: workspaceID)) ?? []
+                await gate.park()
+                return AgentWorkspaceRailReloadCoordinator.RailSnapshot(
+                    workspaceID: workspaceID,
+                    threads: listed,
+                    prunedThreadIDs: []
+                )
+            }
+        }
+        await yieldUntil { gate.parkedCount == 1 }
+        XCTAssertEqual(gate.parkedCount, 1, "the initial rail load must be parked before the create")
+
+        vm.createThread(title: "Second")
+        let created = try XCTUnwrap(vm.selectedThreadId)
+        await fixture.settle { initial != nil }
+        await initialLoad.value
+        vm.applyRailSnapshot(try XCTUnwrap(initial))
+
+        XCTAssertEqual(vm.selectedThreadId, created,
+                       "an initial rail load must not deselect a thread created while it was in flight")
+        XCTAssertTrue(vm.threads.contains { $0.id == created },
+                      "an initial rail load must not drop a thread created while it was in flight")
     }
 
     func test_benchmarkEmptyMembershipPollTicks() async {

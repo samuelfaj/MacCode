@@ -155,9 +155,24 @@ public final class AgentWorkspaceRailReloadCoordinator {
         }
     }
 
-    /// Call after a local create or delete commits, before its reload request.
+    /// Call after a local create, delete or restore commits, before its reload request.
     public func noteLocalThreadMutation(workspaceID: WorkspaceID) {
         localThreadMutationGenerations[workspaceID, default: 0] &+= 1
+    }
+
+    /// For callers that apply a rail snapshot directly (no coalesced reload follows):
+    /// repeats `load` until no local mutation committed while it ran.
+    public func freshRailSnapshot(
+        workspaceID: WorkspaceID,
+        load: () async -> RailSnapshot
+    ) async -> RailSnapshot {
+        while true {
+            let generation = localThreadMutationGenerations[workspaceID, default: 0]
+            let snapshot = await load()
+            if generation == localThreadMutationGenerations[workspaceID, default: 0] {
+                return snapshot
+            }
+        }
     }
 
     /// Coalesce queue reloads so N tabs do not each hit SQLite on the same event.

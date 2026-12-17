@@ -1261,7 +1261,10 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             let selectionGenerationAtRestore = selectThreadOpenGeneration
             Task { @MainActor [weak self] in
                 guard let self, !self.isDisposed else { return }
-                let snapshot = await self.loadRailSnapshotOffMainActor()
+                let snapshot = await (self.subagentPollCoordinator ?? AgentWorkspaceRailReloadCoordinator.shared)
+                    .freshRailSnapshot(workspaceID: self.workspaceID) {
+                        await self.loadRailSnapshotOffMainActor()
+                    }
                 self.applyRailSnapshot(snapshot)
                 self.applyNewThreadDefaultsFromRailIfNeeded()
                 self.applyDeferredRestoredSelection(
@@ -8393,6 +8396,8 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             statusMessage = L("Could not restore deleted thread data: %1$@", error)
             return false
         }
+        (subagentPollCoordinator ?? AgentWorkspaceRailReloadCoordinator.shared)
+            .noteLocalThreadMutation(workspaceID: workspaceID)
         if !prunedThreadIDs.isEmpty {
             retireCommittedThreadPrunes(prunedThreadIDs)
             applyAuthoritativeThreadDeletions(Set(prunedThreadIDs))
