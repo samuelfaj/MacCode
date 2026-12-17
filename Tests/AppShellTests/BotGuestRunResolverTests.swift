@@ -272,7 +272,7 @@ final class BotGuestRunResolverTests: XCTestCase {
         try script.write(to: binary, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
         let binaryCalls = Recorder<Int>()
-        let homes = Recorder<URL>()
+        let refreshCalls = Recorder<URL>()
         var deps = f.deps
         // First run: Distill not installed. Second run: installed.
         deps.hostBinary = { _ in
@@ -281,10 +281,11 @@ final class BotGuestRunResolverTests: XCTestCase {
         }
         deps.refresh = { home, provider in
             XCTAssertEqual(provider, .grok)
-            homes.append(home)
-            // Calls 1 and 2 are the two preflights; call 3 is the renewal, which sees an expiring sign-in.
-            if homes.values.count == 3 { throw DistillGuestCredentialError.grokLoginExpiring(expiresAt: Date()) }
+            refreshCalls.append(home)
+            // Calls 1 and 2 are the two preflights; call 3 is the mirror's first renewal tick, which sees an expiring sign-in.
+            if refreshCalls.values.count == 3 { throw DistillGuestCredentialError.grokLoginExpiring(expiresAt: Date()) }
         }
+        deps.credentialRefreshInterval = 0.2
         let resolver = BotGuestRunResolver(deps)
         defer { resolver.endRunsForAppTermination() }
         let firstThread = try makeThread(f, title: "First")
@@ -295,11 +296,12 @@ final class BotGuestRunResolverTests: XCTestCase {
         let second = try unwrapPlan(try await resolver.prepare(
             AgentRunRequest(threadId: secondThread.id, provider: .distill, model: "auto", cwd: root.path, prompt: "Go")
         ) { _ in })
-        let account = try XCTUnwrap(try DistillGuestCredentials.accountsForRun(
-            model: "auto", hostConfig: "", hostHome: f.hostHome).first)
-        try await resolver.renewAccount(hostHome: f.hostHome, account: account)
-        XCTAssertEqual(try String(contentsOf: log, encoding: .utf8), "accounts usage work\n",
-                       "the renewal runs the Distill binary the latest run resolved")
+        // The mirror's own timer fires the renewal; the test does not call it.
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: log.path) {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(try? String(contentsOf: log, encoding: .utf8), "accounts usage work\n",
+                       "the mirror's renewal runs the Distill binary the latest run resolved")
         await first.finish(.completed).value
         await second.finish(.completed).value
     }

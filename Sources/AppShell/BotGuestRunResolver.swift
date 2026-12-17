@@ -97,6 +97,8 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
         var heartbeatInterval: TimeInterval = BotGuestLeaseHeartbeat.interval
         /// How long a run start waits for the other sign-ins to be renewed.
         var otherSignInWait: TimeInterval = 3
+        /// How often a host home's credential mirror renews the sign-ins of live runs.
+        var credentialRefreshInterval: TimeInterval = 5 * 60
         /// False in a process that does not own the app's bot guests (the
         /// scheduled-task agent): its guest threads fail instead of racing
         /// the app for the same bot.
@@ -711,7 +713,7 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
 
     /// Renews a named account for the mirror of `hostHome`, with the binary and
     /// environment of the latest prepare: the mirror outlives the run that made it.
-    func renewAccount(hostHome: URL, account: DistillAccountStatus) async throws {
+    private func renewAccount(hostHome: URL, account: DistillAccountStatus) async throws {
         let inputs = lock.withLock { renewalInputs[hostHome.path] }
         try await Self.prepareAccount(account, hostHome: hostHome, binary: inputs?.binary,
             environment: inputs?.environment ?? [:], refresh: deps.refresh)
@@ -730,7 +732,8 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
                 },
                 onRefreshFailure: { runIDs, _ in
                     guestResolverLog.error("bot.guest.credentials.refresh_failed runs=\(runIDs.count, privacy: .public)")
-                }
+                },
+                refreshInterval: deps.credentialRefreshInterval
             )
             mirrors[hostHome.path] = mirror
             return mirror
