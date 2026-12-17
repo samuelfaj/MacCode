@@ -2942,7 +2942,14 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         surface.onClose = { [weak self, weak surface] in
             previous?()
             self?.sideChatCloseRegistered.remove(surfaceID)
-            guard let self, let threadId = surface?.viewModel.selectedThreadId else { return }
+            guard let self else { return }
+            // The layout descriptor is authoritative: reuse rewrites `side_thread`
+            // without updating the surface's init-time descriptor copy.
+            let metadataSide = (try? self.locateSurface(surfaceID))?.descriptor.metadata["side_thread"]
+                ?? surface?.descriptor.metadata["side_thread"]
+            let threadId = metadataSide.flatMap(UUID.init(uuidString:)).map(AgentThreadID.init)
+                ?? surface?.viewModel.selectedThreadId
+            guard let threadId else { return }
             Task { @MainActor in
                 try? await self.closeSideThread(threadId: threadId)
             }

@@ -1287,7 +1287,9 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         if selectedThreadId == nil { messagePageLoadState = .idle }
     }
 
-    private func applyNewThreadDefaultsFromRailIfNeeded() {
+    func applyNewThreadDefaultsFromRailIfNeeded() {
+        // Defaults configure a fresh composer only, never a selected thread.
+        guard selectedThreadId == nil else { return }
         guard let newThreadDefaultsStore else { return }
         if let saved = newThreadDefaultsStore.load() {
             restoreNewThreadDefaults(saved)
@@ -12514,10 +12516,11 @@ public enum AgentContextStatusPresentation {
         // Occupancy percentage must come from per-request `contextTokens` only.
         // `totalTokens` can be session-cumulative billing (Claude modelUsage cache
         // re-reads) and must never drive "Context N%" — that produced 999%.
+        // Overshoot above 100% stays visible (133%), never clamped to 100%.
         let tokenText: String
         if let occupancy = usage.contextTokens {
             if let window = usage.contextWindow, window > 0 {
-                let pct = min(100, max(0, Int((Double(occupancy) / Double(window) * 100).rounded())))
+                let pct = max(0, Int((Double(occupancy) / Double(window) * 100).rounded()))
                 tokenText = L("Context %1$@% · %2$@ / %3$@ tokens", pct, occupancy, window)
             } else {
                 tokenText = L("Context %1$@ tokens", occupancy)
