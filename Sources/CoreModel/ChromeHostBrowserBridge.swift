@@ -264,9 +264,12 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         ref: String,
         text: String,
         url: String,
-        appSupport: URL
+        appSupport: URL,
+        deadline: Date? = nil
     ) throws -> [String: Any] {
         try lanes.sync(key: botID.value.uuidString) {
+            // The lane wait can outlast the caller; re-check once it is ours.
+            try BotBrowserDeadline.ensureLive(deadline)
             switch route {
             case .chromeHost:
                 return try performChrome(
@@ -276,7 +279,8 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
                     ref: ref,
                     text: text,
                     url: url,
-                    appSupport: appSupport
+                    appSupport: appSupport,
+                    deadline: deadline
                 )
             case .playwrightLocal, .playwrightGuest:
                 return try playwright.perform(
@@ -287,7 +291,8 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
                     ref: ref,
                     text: text,
                     url: url,
-                    appSupport: appSupport
+                    appSupport: appSupport,
+                    deadline: deadline
                 )
             case .refused(let message):
                 throw BotBrowserPlaywrightBridgeError.invalid(message)
@@ -302,9 +307,12 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         ref: String,
         text: String,
         url: String,
-        appSupport: URL
+        appSupport: URL,
+        deadline: Date?
     ) throws -> [String: Any] {
         let client = try client(for: appSupport)
+        // Launching Chrome can outlast the caller; nothing may reach the page after that.
+        try BotBrowserDeadline.ensureLive(deadline)
         switch kind {
         case BotBrowserPlaywrightKind.open:
             // Read the current target before navigating so an unchanged old
@@ -312,6 +320,8 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
             // target may not answer yet, so this probe is deliberately best
             // effort and the settle loop remains bounded.
             let priorURL = try? client.state(botID: botID).url
+            // The probe above can block past the caller's wait; navigation must not follow it.
+            try BotBrowserDeadline.ensureLive(deadline)
             _ = try client.open(botID: botID, url: url, title: nil)
             let page = try settleNavigation(
                 client: client,

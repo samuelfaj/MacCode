@@ -10708,7 +10708,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                     ref: "",
                     text: "",
                     url: target.url,
-                    appSupport: appSupport
+                    appSupport: appSupport,
+                    deadline: nil
                 )
                 Self.persistBotBrowserBridgePageState(payload: payload, botID: botID, appSupport: appSupport, mirroredBots: mirroredBots)
             } catch {
@@ -10758,10 +10759,26 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     public func reconcileBotBrowserActions() async {
         guard let ctx = context else { return }
         let store = BotBrowserStore(appSupportDirectory: ctx.appSupportDirectory)
-        let pending = (try? store.takePendingActions()) ?? []
+        // The queue flock can wait under contention; keep that wait off the main actor.
+        let pending: [BotBrowserPendingAction] = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: (try? store.takePendingActions()) ?? [])
+            }
+        }
         for item in pending {
             guard let uuid = UUID(uuidString: item.botID) else { continue }
             let botID = BotID(uuid)
+            if item.isExpired() {
+                try? store.writeActionResult(
+                    BotBrowserActionResult(
+                        id: item.id,
+                        botID: item.botID,
+                        payload: "",
+                        error: BotBrowserHost.expiredMessage
+                    )
+                )
+                continue
+            }
             do {
                 let payload = try await performBotBrowserPendingAction(botID: botID, action: item)
                 try store.writeActionResult(
@@ -10853,6 +10870,11 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                         continuation.resume(returning: Self.botBrowserRefusalPayload)
                         return
                     }
+                    // Guest provisioning can outlast the caller's wait; the bot was already told this failed.
+                    if action.isExpired() {
+                        continuation.resume(throwing: BotBrowserError.invalid(BotBrowserHost.expiredMessage))
+                        return
+                    }
                     let payload = try bridge.perform(
                         botID: route == .playwrightGuest ? resourceID : botID,
                         route: route,
@@ -10861,7 +10883,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                         ref: action.ref,
                         text: action.text,
                         url: action.url,
-                        appSupport: appSupport
+                        appSupport: appSupport,
+                        deadline: action.deadline
                     )
                     Self.persistBotBrowserBridgePageState(payload: payload, botID: botID, appSupport: appSupport, mirroredBots: mirroredBots)
                     let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])

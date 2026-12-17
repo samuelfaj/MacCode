@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import CoreModel
 
@@ -186,10 +187,51 @@ public struct BotBrowserStore: Sendable {
     }
 
     public func enqueueAction(_ action: BotBrowserPendingAction) throws {
-        var pending = try loadPendingActions()
-        pending.removeAll { $0.id == action.id }
-        pending.append(action)
-        try writeJSON(pending, to: pendingActionsURL)
+        try withPendingLock {
+            var pending = try loadPendingActions()
+            pending.removeAll { $0.id == action.id }
+            pending.append(action)
+            try writeJSON(pending, to: pendingActionsURL)
+        }
+    }
+
+    /// Withdraws one entry. Load-modify-write under the same lock as enqueue
+    /// and take, so it cannot erase another process's concurrent enqueue.
+    public func removePendingAction(id: String) throws {
+        try withPendingLock {
+            var pending = try loadPendingActions()
+            let count = pending.count
+            pending.removeAll { $0.id == id }
+            guard pending.count != count else { return }
+            try writeJSON(pending, to: pendingActionsURL)
+        }
+    }
+
+    private var pendingLockURL: URL {
+        pendingActionsURL.deletingLastPathComponent().appendingPathComponent("pending-actions.lock")
+    }
+
+    /// The MCP child enqueues and the app takes and withdraws on one file, so
+    /// they share a cross-process flock; `codecLock` only covers this process.
+    private func withPendingLock<T>(_ body: () throws -> T) throws -> T {
+        try FileManager.default.createDirectory(
+            at: pendingLockURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let descriptor = pendingLockURL.path.withCString { path in
+            Darwin.open(path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+        }
+        guard descriptor >= 0 else {
+            throw BotBrowserError.invalid("Bot browser queue lock is unavailable.")
+        }
+        defer { close(descriptor) }
+        guard BoundedFileLock.acquireExclusive(
+            descriptor: descriptor, style: .flock, label: "bot-browser-pending", onTimeout: .fail
+        ) == .acquired else {
+            throw BotBrowserError.invalid("Bot browser queue is busy. Try again.")
+        }
+        defer { BoundedFileLock.unlock(descriptor: descriptor, style: .flock) }
+        return try body()
     }
 
     public func loadPendingActions() throws -> [BotBrowserPendingAction] {
@@ -197,12 +239,14 @@ public struct BotBrowserStore: Sendable {
     }
 
     public func takePendingActions() throws -> [BotBrowserPendingAction] {
-        let pending = try loadPendingActions()
-        // Empty takes must not touch the file: rewriting [] here races a
-        // concurrent MCP-process enqueue (load-modify-write) and erases it.
-        guard !pending.isEmpty else { return pending }
-        try writeJSON([BotBrowserPendingAction](), to: pendingActionsURL)
-        return pending
+        try withPendingLock {
+            let pending = try loadPendingActions()
+            // Empty takes must not touch the file: rewriting [] here races a
+            // concurrent MCP-process enqueue (load-modify-write) and erases it.
+            guard !pending.isEmpty else { return pending }
+            try writeJSON([BotBrowserPendingAction](), to: pendingActionsURL)
+            return pending
+        }
     }
 
     public func writeActionResult(_ result: BotBrowserActionResult) throws {
@@ -395,6 +439,8 @@ public struct BotBrowserPendingAction: Codable, Equatable, Sendable {
     public var title: String
     /// Calling thread (`RC_REMOTE_CODE_SUBAGENT_THREAD_ID`), when the run has one.
     public var threadID: String?
+    /// When the caller stops waiting. Nil only for entries queued before deadlines existed.
+    public var deadline: Date?
 
     public init(
         id: String,
@@ -405,7 +451,8 @@ public struct BotBrowserPendingAction: Codable, Equatable, Sendable {
         text: String,
         url: String = "",
         title: String = "",
-        threadID: String? = nil
+        threadID: String? = nil,
+        deadline: Date? = nil
     ) {
         self.id = id
         self.botID = botID
@@ -416,10 +463,18 @@ public struct BotBrowserPendingAction: Codable, Equatable, Sendable {
         self.url = url
         self.title = title
         self.threadID = threadID
+        self.deadline = deadline
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, botID, kind, action, ref, text, url, title, threadID
+        case id, botID, kind, action, ref, text, url, title, threadID, deadline
+    }
+
+    /// Entries without a deadline predate this field; their callers gave up
+    /// long ago, so they count as expired and are never performed.
+    public func isExpired(at now: Date = Date()) -> Bool {
+        guard let deadline else { return true }
+        return now >= deadline
     }
 
     // url/title arrived after ship; queued JSON without them must still decode.
@@ -434,6 +489,7 @@ public struct BotBrowserPendingAction: Codable, Equatable, Sendable {
         url = try container.decodeIfPresent(String.self, forKey: .url) ?? ""
         title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
         threadID = try container.decodeIfPresent(String.self, forKey: .threadID)
+        deadline = try container.decodeIfPresent(Date.self, forKey: .deadline)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -447,6 +503,7 @@ public struct BotBrowserPendingAction: Codable, Equatable, Sendable {
         try container.encode(url, forKey: .url)
         try container.encode(title, forKey: .title)
         try container.encodeIfPresent(threadID, forKey: .threadID)
+        try container.encodeIfPresent(deadline, forKey: .deadline)
     }
 }
 
@@ -506,6 +563,8 @@ public enum BotBrowserHost: Sendable {
         return applied
     }
 
+    public static let expiredMessage = BotBrowserDeadline.expiredMessage
+
     public static func requestAction(
         store: BotBrowserStore,
         action: BotBrowserPendingAction,
@@ -530,6 +589,12 @@ public enum BotBrowserHost: Sendable {
     ) throws {
         for item in try store.takePendingActions() {
             guard let uuid = UUID(uuidString: item.botID) else { continue }
+            if item.isExpired() {
+                try store.writeActionResult(
+                    BotBrowserActionResult(id: item.id, botID: item.botID, payload: "", error: expiredMessage)
+                )
+                continue
+            }
             do {
                 let payload = try apply(BotID(uuid), item)
                 try store.writeActionResult(
@@ -608,6 +673,7 @@ public struct BotBrowserService: Sendable {
         title: String = "",
         timeoutMS: Double
     ) throws -> [String: Any] {
+        let deadline = Date().addingTimeInterval(max(0.2, timeoutMS / 1000))
         let pending = BotBrowserPendingAction(
             id: UUID().uuidString.lowercased(),
             botID: callerBotID.value.uuidString.lowercased(),
@@ -617,7 +683,8 @@ public struct BotBrowserService: Sendable {
             text: text,
             url: url,
             title: title,
-            threadID: callerThreadID
+            threadID: callerThreadID,
+            deadline: deadline
         )
         // Wake on the app's answer file instead of sampling the mailbox every
         // 30 ms; the fallback stays bounded so a missed event cannot stall.
@@ -625,7 +692,6 @@ public struct BotBrowserService: Sendable {
         let watcher = DirectoryChangeWatcher(directory: store.actionResultsDirectory)
         defer { watcher?.cancel() }
         try BotBrowserHost.requestAction(store: store, action: pending)
-        let deadline = Date().addingTimeInterval(max(0.2, timeoutMS / 1000))
         var fallbackInterval: TimeInterval = 0.02
         while Date() < deadline {
             if let result = try store.takeActionResult(id: pending.id) {
@@ -647,6 +713,9 @@ public struct BotBrowserService: Sendable {
             }
             fallbackInterval = min(fallbackInterval * 2, 0.25)
         }
+        // Withdraw the caller's own entry so the app never performs it after this
+        // error. If the lock or the app already took it, the drain's deadline check stops it.
+        try? store.removePendingAction(id: pending.id)
         throw BotBrowserError.invalid("Bot browser is not available. Keep the MacCode app running and try again.")
     }
 

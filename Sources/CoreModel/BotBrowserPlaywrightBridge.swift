@@ -1,5 +1,18 @@
 import Foundation
 
+/// A bot-browser action whose caller stopped waiting must never reach a browser.
+public enum BotBrowserDeadline {
+    public static let expiredMessage =
+        "Not run: the caller had already stopped waiting for this bot browser action."
+
+    /// Throws when the caller's deadline has passed. `nil` means no caller is
+    /// waiting (app-initiated navigation), so nothing expires.
+    public static func ensureLive(_ deadline: Date?, now: Date = Date()) throws {
+        guard let deadline, now >= deadline else { return }
+        throw BotBrowserPlaywrightBridgeError.invalid(expiredMessage)
+    }
+}
+
 /// Errors from the app-owned Playwright bridge. `description` is the bare
 /// message because the pending-action mailbox surfaces `String(describing:)`
 /// to the bot verbatim (fail loud, never swallow).
@@ -411,7 +424,8 @@ public protocol BotBrowserBridging: Sendable {
         ref: String,
         text: String,
         url: String,
-        appSupport: URL
+        appSupport: URL,
+        deadline: Date?
     ) throws -> [String: Any]
 }
 
@@ -586,12 +600,15 @@ public final class BotBrowserPlaywrightHost: BotBrowserBridging, @unchecked Send
         ref: String,
         text: String,
         url: String,
-        appSupport: URL
+        appSupport: URL,
+        deadline: Date? = nil
     ) throws -> [String: Any] {
         if case .refused(let message) = route {
             throw BotBrowserPlaywrightBridgeError.invalid(message)
         }
         return try lanes.sync(key: botID.value.uuidString) {
+            // The lane wait can outlast the caller; re-check once it is ours.
+            try BotBrowserDeadline.ensureLive(deadline)
             evictIdleChildrenOnQueue(keeping: botID)
             var child = try resolvedChild(botID: botID, route: route, appSupport: appSupport)
             let refParameterName: String
@@ -599,6 +616,7 @@ public final class BotBrowserPlaywrightHost: BotBrowserBridging, @unchecked Send
                 refParameterName = try child.resolveRefParameterName()
             } catch let handshakeError {
                 // A dead handshake means a dead child: respawn once. The tool call is never retried.
+                try BotBrowserDeadline.ensureLive(deadline)
                 dropChild(botID: botID)
                 child = try resolvedChild(botID: botID, route: route, appSupport: appSupport)
                 do {
@@ -608,6 +626,8 @@ public final class BotBrowserPlaywrightHost: BotBrowserBridging, @unchecked Send
                     throw handshakeError
                 }
             }
+            // Child startup and handshake can outlast the caller; never click after that.
+            try BotBrowserDeadline.ensureLive(deadline)
             let request = try BotBrowserPlaywrightTranslator.request(
                 kind: kind,
                 action: action,

@@ -167,7 +167,8 @@ final class BotBrowserStoreTests: XCTestCase {
             kind: BotBrowserCatalog.snapshot,
             action: "",
             ref: "",
-            text: ""
+            text: "",
+            deadline: Date().addingTimeInterval(60)
         )
         try store.enqueueAction(pending)
         try BotBrowserHost.applyPendingActions(store: store) { _, _ in
@@ -453,6 +454,64 @@ final class BotBrowserStoreTests: XCTestCase {
         )
         let data = try JSONEncoder().encode(action)
         XCTAssertEqual(try JSONDecoder().decode(BotBrowserPendingAction.self, from: data), action)
+    }
+
+    func test_expiredActionIsAnsweredAndNeverApplied() throws {
+        // WHY: the bot was already told this click/fill failed when its caller
+        // stopped waiting; applying it later acts on the page behind the bot's
+        // back and a retry then double-clicks. Entries queued before deadlines
+        // existed carry none and must be treated the same way.
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("rc-bot-browser-expired-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let botID = BotID().value.uuidString.lowercased()
+        let store = BotBrowserStore(appSupportDirectory: root)
+        try store.enqueueAction(BotBrowserPendingAction(
+            id: "act-expired", botID: botID, kind: BotBrowserCatalog.act,
+            action: "click", ref: "e1", text: "",
+            deadline: Date().addingTimeInterval(-1)
+        ))
+        try store.enqueueAction(BotBrowserPendingAction(
+            id: "act-legacy", botID: botID, kind: BotBrowserCatalog.act,
+            action: "click", ref: "e2", text: ""
+        ))
+        var applied: [String] = []
+        try BotBrowserHost.applyPendingActions(store: store) { _, item in
+            applied.append(item.id)
+            return "{}"
+        }
+        XCTAssertEqual(applied, [])
+        XCTAssertEqual(try store.takeActionResult(id: "act-expired")?.error, BotBrowserHost.expiredMessage)
+        XCTAssertEqual(try store.takeActionResult(id: "act-legacy")?.error, BotBrowserHost.expiredMessage)
+    }
+
+    func test_callerTimeoutWithdrawsOnlyItsOwnQueuedAction() throws {
+        // WHY: a bot told "Bot browser is not available" must not have its
+        // click run later by the app drain after the bot already gave up and
+        // may have retried it. Other queued entries must survive the withdrawal.
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("rc-bot-browser-timeout-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bot = BotID()
+        let store = BotBrowserStore(appSupportDirectory: root)
+        try store.enqueueAction(BotBrowserPendingAction(
+            id: "other-act", botID: bot.value.uuidString.lowercased(), kind: BotBrowserCatalog.act,
+            action: "click", ref: "e9", text: "", deadline: Date().addingTimeInterval(60)
+        ))
+        let service = BotBrowserService(callerBotID: bot, store: store)
+        XCTAssertThrowsError(try service.performHostAction(
+            kind: BotBrowserCatalog.act, action: "click", ref: "token-1.0", text: "", timeoutMS: 200
+        ))
+        XCTAssertEqual(
+            try store.loadPendingActions().map(\.id), ["other-act"],
+            "the timed-out action is withdrawn at once and other queued entries survive"
+        )
+        var applied: [String] = []
+        try BotBrowserHost.applyPendingActions(store: store) { _, item in
+            applied.append(item.id)
+            return "{}"
+        }
+        XCTAssertEqual(applied, ["other-act"])
     }
 
     func test_stateKindIsAHostActionNotATool() {
