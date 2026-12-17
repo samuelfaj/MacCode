@@ -121,11 +121,15 @@ public struct ChromeDevToolsPageState: Equatable, Sendable {
     public let url: String
     public let title: String
     public let isReady: Bool
+    /// `performance.timeOrigin` of the page's current document. It changes when
+    /// a new document commits, even when the URL stays the same.
+    public let documentID: String?
 
-    public init(url: String, title: String, isReady: Bool = false) {
+    public init(url: String, title: String, isReady: Bool = false, documentID: String? = nil) {
         self.url = url
         self.title = title
         self.isReady = isReady
+        self.documentID = documentID
     }
 }
 
@@ -240,7 +244,7 @@ public final class ChromeDevToolsHostClient: @unchecked Sendable {
     public func state(botID: BotID) throws -> ChromeDevToolsPageState {
         let target = try target(for: botID)
         let value = try evaluate(
-            "(() => ({ url: String(location.href), title: String(document.title), ready: document.readyState === 'complete' }))()",
+            "(() => ({ url: String(location.href), title: String(document.title), ready: document.readyState === 'complete', origin: performance.timeOrigin }))()",
             target: target
         )
         guard let url = value["url"] as? String, let title = value["title"] as? String else {
@@ -249,7 +253,8 @@ public final class ChromeDevToolsHostClient: @unchecked Sendable {
         // Readiness is a safety boundary for callers that settle navigation.
         // An incomplete injected/protocol result must never look ready.
         let isReady = value["ready"] as? Bool ?? false
-        return ChromeDevToolsPageState(url: url, title: title, isReady: isReady)
+        let documentID = (value["origin"] as? Double).map { String($0) }
+        return ChromeDevToolsPageState(url: url, title: title, isReady: isReady, documentID: documentID)
     }
 
     /// Takes a DOM snapshot and scopes every returned ref to this target and

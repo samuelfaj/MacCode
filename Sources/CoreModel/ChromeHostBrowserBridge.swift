@@ -319,7 +319,7 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
             // page cannot masquerade as a successful redirect. A first-use
             // target may not answer yet, so this probe is deliberately best
             // effort and the settle loop remains bounded.
-            let priorURL = try? client.state(botID: botID).url
+            let priorPage = try? client.state(botID: botID)
             // The probe above can block past the caller's wait; navigation must not follow it.
             try BotBrowserDeadline.ensureLive(deadline)
             _ = try client.open(botID: botID, url: url, title: nil)
@@ -327,7 +327,8 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
                 client: client,
                 botID: botID,
                 expectedURL: url,
-                priorURL: priorURL
+                priorURL: priorPage?.url,
+                priorDocumentID: priorPage?.documentID
             )
             let snapshot = try client.snapshot(botID: botID)
             return Self.payload(page: page, content: Self.snapshotContent(snapshot, page: page))
@@ -461,7 +462,8 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         client: any NativeChromeHostBrowsing,
         botID: BotID,
         expectedURL: String?,
-        priorURL: String?
+        priorURL: String?,
+        priorDocumentID: String? = nil
     ) throws -> ChromeDevToolsPageState {
         let interval = navigationPollInterval
         let attempts = max(0, Int(ceil(navigationTimeout / max(interval, 0.001))))
@@ -471,6 +473,13 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         func settled(_ candidate: ChromeDevToolsPageState) -> Bool {
             guard candidate.isReady, !candidate.url.isEmpty else { return false }
             guard let expected, !expected.isEmpty else { return true }
+            // A committed new document is the navigation. URL equality is not used
+            // here: a redirect can land on the URL that was already open, and the
+            // old document still answers with that same URL until it is replaced.
+            if let priorDocumentID, let documentID = candidate.documentID {
+                let baseline = (prior?.isEmpty == false ? prior! : "about:blank")
+                return documentID != priorDocumentID || candidate.url != baseline
+            }
             if candidate.url == expected { return true }
             let baseline = (prior?.isEmpty == false ? prior! : "about:blank")
             return candidate.url != baseline

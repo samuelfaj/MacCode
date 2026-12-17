@@ -38,6 +38,7 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
         var stateSequence: [String] = []
         var titleSequence: [String] = []
         var readinessSequence: [Bool] = []
+        var documentSequence: [String] = []
         private var currentURL = "https://example.test/current"
 
         init(endpoint: ChromeDevToolsEndpoint) {
@@ -55,7 +56,8 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
             let url = stateSequence.isEmpty ? currentURL : stateSequence.removeFirst()
             let title = titleSequence.isEmpty ? "Current" : titleSequence.removeFirst()
             let isReady = readinessSequence.isEmpty ? true : readinessSequence.removeFirst()
-            return ChromeDevToolsPageState(url: url, title: title, isReady: isReady)
+            let documentID = documentSequence.isEmpty ? nil : documentSequence.removeFirst()
+            return ChromeDevToolsPageState(url: url, title: title, isReady: isReady, documentID: documentID)
         }
 
         func snapshot(botID: BotID) throws -> ChromeDevToolsSnapshot {
@@ -645,6 +647,98 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
         XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
         XCTAssertEqual(client.entries, 1, "only the probe ran; no navigation after the caller stopped waiting")
         XCTAssertEqual(thrown.error.map { String(describing: $0) }, BotBrowserDeadline.expiredMessage)
+    }
+
+    func test_openSettlesOnNewDocumentWhenRedirectLandsOnTheAlreadyOpenURL() throws {
+        // WHY: a bot that opens a site already open in its tab (bare origin that
+        // Chrome serializes with a trailing slash, or a redirect back to the
+        // current page) must get the loaded page, not a false timeout. The URL
+        // stays equal to the prior one, so only a new document shows the navigation.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeNavIdentity-\(UUID().uuidString)", isDirectory: true)
+        let activePort = ManagedChromeHostBrowserBridge.activePortFile(appSupport: appSupport)
+        let clientBox = LockedClientBox()
+        let bridge = ManagedChromeHostBrowserBridge(
+            playwright: FakePlaywright(),
+            resolveExecutable: { URL(fileURLWithPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") },
+            launchProcess: { _, _ in FakeProcess() },
+            makeClient: { endpoint in
+                let client = FakeNativeClient(endpoint: endpoint)
+                client.stateSequence = ["https://app.test/dashboard", "https://app.test/dashboard"]
+                client.documentSequence = ["document-old", "document-new"]
+                clientBox.client = client
+                return client
+            },
+            readFile: { url in url == activePort ? Data("9223\n/devtools/browser/test\n".utf8) : nil },
+            createDirectory: { _ in },
+            removeFile: { _ in },
+            sleep: { _ in },
+            endpointTimeout: 0,
+            endpointPollInterval: 0,
+            navigationTimeout: 0,
+            navigationPollInterval: 0.01
+        )
+
+        let open = try bridge.perform(
+            botID: BotID(),
+            route: .chromeHost,
+            kind: "bot_browser_open",
+            action: "",
+            ref: "",
+            text: "",
+            url: "https://app.test",
+            appSupport: appSupport
+        )
+
+        XCTAssertEqual(open["url"] as? String, "https://app.test/dashboard")
+    }
+
+    func test_openKeepsWaitingWhileThePriorDocumentIsStillAnswering() throws {
+        // WHY: until the new document commits, Chrome keeps answering from the old
+        // one. Returning that page as the navigation result would hand the bot the
+        // pre-navigation content as if the redirect had completed.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeNavPending-\(UUID().uuidString)", isDirectory: true)
+        let activePort = ManagedChromeHostBrowserBridge.activePortFile(appSupport: appSupport)
+        let clientBox = LockedClientBox()
+        let bridge = ManagedChromeHostBrowserBridge(
+            playwright: FakePlaywright(),
+            resolveExecutable: { URL(fileURLWithPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") },
+            launchProcess: { _, _ in FakeProcess() },
+            makeClient: { endpoint in
+                let client = FakeNativeClient(endpoint: endpoint)
+                client.stateSequence = Array(repeating: "https://app.test/dashboard", count: 4)
+                client.documentSequence = ["document-old", "document-old", "document-old", "document-new"]
+                clientBox.client = client
+                return client
+            },
+            readFile: { url in url == activePort ? Data("9223\n/devtools/browser/test\n".utf8) : nil },
+            createDirectory: { _ in },
+            removeFile: { _ in },
+            sleep: { _ in },
+            endpointTimeout: 0,
+            endpointPollInterval: 0,
+            navigationTimeout: 1,
+            navigationPollInterval: 0.01
+        )
+
+        let open = try bridge.perform(
+            botID: BotID(),
+            route: .chromeHost,
+            kind: "bot_browser_open",
+            action: "",
+            ref: "",
+            text: "",
+            url: "https://app.test",
+            appSupport: appSupport
+        )
+
+        XCTAssertEqual(open["url"] as? String, "https://app.test/dashboard")
+        XCTAssertEqual(
+            clientBox.client?.calls.filter { $0 == "state" }.count,
+            4,
+            "one prior probe plus three settle reads: the old document keeps the wait going until the new one commits"
+        )
     }
 
     func test_oneBotsChromeWorkStaysSerialized_becauseItsActionsMustNotReorder() throws {
