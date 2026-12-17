@@ -8330,6 +8330,14 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     }
 
     private func validateRestorableSnapshots(in checkpoint: AgentTurnCheckpointSummary, newerCheckpoints: [AgentTurnCheckpointSummary], cwd: String) throws {
+        // A nil snapshot on a non-deleted file means its bytes were skipped (binary,
+        // over the byte cap or budget), not that it was absent. Restoring it from HEAD
+        // would delete or reset content the checkpoint still owns, so refuse up front.
+        if let uncaptured = checkpoint.fileSnapshots.first(where: {
+            $0.kind != GitFileStatus.deleted.rawValue && $0.contentsBase64 == nil
+        }) {
+            throw AgentProviderAdapterError.unsupported(L("Checkpoint content was not captured, revert refused: %1$@", uncaptured.path))
+        }
         let snapshots = checkpoint.fileSnapshots + newerCheckpoints.flatMap(\.fileSnapshots)
         for snapshot in snapshots {
             guard safeWorkspaceURL(cwd: cwd, relativePath: snapshot.path) != nil else {

@@ -252,6 +252,64 @@ final class CheckpointRevertUndoTests: XCTestCase {
                        "a failed revert must not drop the newer checkpoint rows")
     }
 
+    func test_revertRefusesWhenCheckpointContentWasNotCaptured() async throws {
+        // WHY: a binary file (or one over the snapshot byte budget) is stored at its
+        // checkpoint without bytes. Reverting to that checkpoint must not delete or
+        // reset it as if it had been absent there: the user's file would be lost
+        // while the revert reports success. The revert must refuse before touching
+        // any file or row.
+        let appSupport = NSTemporaryDirectory() + "rc2-cru-uncaptured-db-" + UUID().uuidString
+        let repoDir = try mkTmpRepo(prefix: "rc2-cru-uncaptured-repo-")
+        defer {
+            try? FileManager.default.removeItem(atPath: appSupport)
+            try? FileManager.default.removeItem(atPath: repoDir)
+        }
+        let binaryBytes = Data([0x89, 0x50, 0x00, 0x47])
+        let forwardBody = "hello\nturn two\n"
+        try binaryBytes.write(to: URL(fileURLWithPath: repoDir + "/diagram.png"))
+        try forwardBody.write(toFile: repoDir + "/README.md", atomically: true, encoding: .utf8)
+
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: appSupport).run()
+        let threadRepo = AgentThreadRepository(db: db)
+        let messageRepo = AgentMessageRepository(db: db)
+        let runRepo = AgentRunRepository(db: db)
+        let checkpointRepo = AgentTurnCheckpointRepository(db: db)
+        let thread = AgentThread(title: "revert-uncaptured", provider: .codex, model: "fake-model")
+        let runOne = AgentRunID()
+        let runTwo = AgentRunID()
+        try threadRepo.upsert(thread)
+        try runRepo.upsert(AgentRun(id: runOne, threadId: thread.id, provider: .codex, model: "fake-model", status: .completed))
+        try runRepo.upsert(AgentRun(id: runTwo, threadId: thread.id, provider: .codex, model: "fake-model", status: .completed))
+        try checkpointRepo.upsert(AgentTurnCheckpointSummary(
+            threadId: thread.id, runId: runOne, turnId: "turn-1", checkpointTurnCount: 1,
+            checkpointRef: "local-diff:\(runOne.value.uuidString):turn-1", status: .ready,
+            files: [AgentTurnCheckpointFile(path: "diagram.png", kind: "untracked", additions: 0, deletions: 0)],
+            fileSnapshots: [AgentTurnCheckpointFileSnapshot(path: "diagram.png", kind: "untracked", contentsBase64: nil)]
+        ))
+        try checkpointRepo.upsert(AgentTurnCheckpointSummary(
+            threadId: thread.id, runId: runTwo, turnId: "turn-2", checkpointTurnCount: 2,
+            checkpointRef: "local-diff:\(runTwo.value.uuidString):turn-2", status: .ready,
+            files: [AgentTurnCheckpointFile(path: "README.md", kind: "modified", additions: 1, deletions: 0)],
+            fileSnapshots: [AgentTurnCheckpointFileSnapshot(path: "README.md", kind: "modified", contentsBase64: Data(forwardBody.utf8).base64EncodedString())]
+        ))
+        let coordinator = AgentRunCoordinator(runRepo: runRepo, messageRepo: messageRepo,
+                                              threadRepo: threadRepo, checkpointRepo: checkpointRepo,
+                                              providerAdapters: [.codex: StubRollbackAdapter(provider: .codex)])
+
+        do {
+            _ = try await coordinator.revertThreadToCheckpoint(threadId: thread.id, checkpointTurnCount: 1, cwd: repoDir)
+            XCTFail("a revert whose checkpoint content was not captured must throw, not report success")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("diagram.png"), "the error must name the path it refused to touch")
+        }
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: repoDir + "/diagram.png")), binaryBytes,
+                       "an uncaptured file must be left exactly as it is on disk")
+        XCTAssertEqual(try String(contentsOfFile: repoDir + "/README.md", encoding: .utf8), forwardBody,
+                       "a refused revert must not change any other file")
+        XCTAssertEqual(try checkpointRepo.list(threadId: thread.id).map(\.checkpointTurnCount), [1, 2],
+                       "a refused revert must not drop the newer checkpoint rows")
+    }
+
     func test_undoOutsideWindowThrowsAndLeavesStateUnchanged() async throws {
         // WHY: after the window the revert is final. A late undo must refuse and
         // must NOT mutate files or DB rows.
