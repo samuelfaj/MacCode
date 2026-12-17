@@ -9548,6 +9548,25 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertEqual(vm.filteredDeskConversations.count, 2)
     }
 
+    func test_createDeskThreadWhileSearchingShowsTheNewSelectedThread_becauseHiddenSelectionMustNotStrandTheRail() throws {
+        // WHY: + during a non-matching search selected a "New thread" row that the
+        // filter hid. The rail then showed "no matches" while the chat was on that thread.
+        // The new thread must be visible in the rail, so creating it clears the search.
+        let context = try makeContext()
+        let vm = BotsViewModel(context: context)
+        let piper = try vm.create(name: "Piper", title: "Seller", provider: .grok)
+        vm.openDesk(piper)
+        XCTAssertTrue(vm.createDeskThread())
+        vm.deskThreadSearchQuery = "zzz-no-match"
+        XCTAssertTrue(vm.filteredDeskConversations.isEmpty)
+
+        XCTAssertTrue(vm.createDeskThread())
+
+        let selected = try XCTUnwrap(vm.selectedConversation)
+        XCTAssertEqual(vm.deskThreadSearchQuery, "")
+        XCTAssertTrue(vm.filteredDeskConversations.contains { $0.id == selected.id })
+    }
+
     func test_deskThreadRailVisibilityPersists_becauseClosingRemoteCodeMustRestoreTheChoice() throws {
         // WHY: user workflow state must survive reopen. Hide dest threads
         // must come back hidden.
