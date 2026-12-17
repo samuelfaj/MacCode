@@ -716,6 +716,7 @@ public final class AgentThreadRepository {
         -- 20-thread ceiling (includes pending shells and completed history
         -- with messages). Persisted surface bindings are excluded by the
         -- caller after one json_tree walk — do not correlate that walk here.
+        AND \(candidateAlias).is_ephemeral = 0
         AND \(candidateAlias).status NOT IN ('running')
         AND \(candidateAlias).pinned = 0
         AND NULLIF(TRIM(COALESCE(\(candidateAlias).worktree_path, '')), '') IS NULL
@@ -749,6 +750,7 @@ public final class AgentThreadRepository {
     /// worktree / bound history.
     private func workspaceThreadLimitOverflowPredicate(candidateAlias: String) -> String {
         """
+        AND \(candidateAlias).is_ephemeral = 0
         AND \(candidateAlias).status NOT IN ('running')
         AND NOT EXISTS (
             SELECT 1 FROM agent_thread_fork_intents AS intent
@@ -1756,6 +1758,28 @@ public final class AgentThreadRepository {
         }
     }
 
+    /// Ephemeral side threads whose parent is one of `parentIds`.
+    public func ephemeralChildThreadIDs(parentIds: [AgentThreadID]) throws -> [AgentThreadID] {
+        guard !parentIds.isEmpty else { return [] }
+        let marks = Array(repeating: "?", count: parentIds.count).joined(separator: ",")
+        return try readDB.performSync { database in
+            let st = try database.prepare("""
+                SELECT id FROM agent_threads
+                WHERE parent_thread_id IN (\(marks)) AND is_ephemeral = 1;
+            """)
+            for (index, id) in parentIds.enumerated() {
+                try st.bind(Int32(index + 1), id.value.uuidString)
+            }
+            var out: [AgentThreadID] = []
+            while try st.step() {
+                if let raw = st.columnText(0), let uuid = UUID(uuidString: raw) {
+                    out.append(AgentThreadID(uuid))
+                }
+            }
+            return out
+        }
+    }
+
     /// Deletes all ephemeral side threads and returns their ids so the caller can
     /// compensate the provider-side children.
     @discardableResult
@@ -1809,7 +1833,9 @@ public final class AgentThreadRepository {
     /// reader and cannot see the in-flight upsert/delete that the cap is
     /// deciding, which rolled successful victim deletes back as a 21/20 miss.
     private func countOnWriter(workspaceId: WorkspaceID) throws -> Int {
-        let st = try db.prepare("SELECT COUNT(*) FROM agent_threads WHERE workspace_id = ?;")
+        // Side threads are outside the workspace cap: they neither occupy a
+        // slot nor get evicted as victims.
+        let st = try db.prepare("SELECT COUNT(*) FROM agent_threads WHERE workspace_id = ? AND is_ephemeral = 0;")
         try st.bind(1, workspaceId.value.uuidString)
         guard try st.step() else { return 0 }
         return Int(st.columnInt64(0))
