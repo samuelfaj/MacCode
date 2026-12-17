@@ -617,6 +617,15 @@ public enum GitDiff {
             path = parent.appendingPathComponent("\(repoName)-pr-worktrees").appendingPathComponent("pr-\(ref.number)").path
         }
         try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        // Reopening a PR reuses its registered worktree. `worktree add` refuses a branch already checked out there.
+        // Fast-forward only when clean; a dirty or diverged worktree keeps the user's work as is.
+        if isRegisteredWorktree(in: cwd, path: path), branches(in: path).current == branch {
+            let status = run(["status", "--porcelain"], cwd: path)
+            if status.exit == 0, status.stdout.isEmpty {
+                _ = run(["merge", "--ff-only", trackingRef], cwd: path)
+            }
+            return GitPullRequestPreparation(ref: ref, worktreePath: path, branch: branch, result: GitActionResult(ok: true, message: ""))
+        }
         let add = run(["worktree", "add", "-B", branch, path, trackingRef], cwd: cwd)
         if add.exit == 0, let fetchedRemote {
             _ = run(["branch", "--set-upstream-to=\(fetchedRemote)/pr/\(ref.number)", branch], cwd: path)

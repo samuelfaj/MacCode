@@ -676,6 +676,41 @@ final class GitDiffTests: XCTestCase {
         XCTAssertEqual(GitDiff.branches(in: prep.worktreePath).current, prep.branch)
     }
 
+    /// Reopening a PR (after its thread was deleted, or while it is still open) must reuse the
+    /// worktree the first open left behind; a second `worktree add` on the same path always fails.
+    func test_preparePullRequestWorktree_reopeningSamePRReusesRegisteredWorktree() throws {
+        let dir = try mkTmpRepo()
+        let bare = NSTemporaryDirectory() + "rc2-pr-reopen-origin-" + UUID().uuidString + ".git"
+        let worktreeRoot = dir + "-pr-worktrees"
+        defer {
+            try? FileManager.default.removeItem(atPath: dir)
+            try? FileManager.default.removeItem(atPath: bare)
+            try? FileManager.default.removeItem(atPath: worktreeRoot)
+        }
+        try seedCommit(dir)
+        run(["git", "init", "--bare", "-q", bare])
+        run(["git", "-C", dir, "remote", "add", "origin", bare])
+        run(["git", "-C", dir, "push", "-q", "origin", "main"])
+        run(["git", "-C", dir, "checkout", "-qb", "feature/pr-7"])
+        try "from pr\n".write(toFile: dir + "/pr.txt", atomically: true, encoding: .utf8)
+        run(["git", "-C", dir, "add", "pr.txt"])
+        run(["git", "-C", dir, "commit", "-q", "-m", "pr"])
+        run(["git", "-C", dir, "push", "-q", "origin", "HEAD:refs/pull/7/head"])
+        run(["git", "-C", dir, "checkout", "-q", "main"])
+        let url = "https://github.com/acme/widget/pull/7"
+        let path = worktreeRoot + "/pr-7"
+
+        let first = GitDiff.preparePullRequestWorktree(in: dir, urlString: url, worktreePath: path)
+        XCTAssertTrue(first.result.ok, first.result.message)
+        let second = GitDiff.preparePullRequestWorktree(in: dir, urlString: url, worktreePath: path)
+
+        XCTAssertTrue(second.result.ok, "reopening the same PR must succeed, not fail on the existing worktree: \(second.result.message)")
+        XCTAssertEqual(second.worktreePath, first.worktreePath)
+        XCTAssertEqual(second.branch, first.branch)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: second.worktreePath + "/pr.txt"),
+                      "reopened PR thread must still see the PR checkout")
+    }
+
     func test_removeRegisteredWorktree_removesOnlyExactTarget() throws {
         let dir = try mkTmpRepo()
         let first = dir + "-cleanup-first"
