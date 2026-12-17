@@ -103,3 +103,71 @@ final class SideChatRoutingTests: XCTestCase {
         XCTAssertTrue(message.contains("133%"), "expected 133% in \"\(message)\"")
     }
 }
+
+/// WHY: a side chat is an ephemeral fork. `/fork` and goal/loop commands must
+/// be refused inside it so they cannot duplicate the parent or leave
+/// automation attached to the side conversation.
+@MainActor
+final class SideChatCommandGatingTests: XCTestCase {
+    private func makeVM() throws -> (AgentAppViewModel, AgentThreadRepository) {
+        let tmp = NSTemporaryDirectory() + "rc2-side-gating-" + UUID().uuidString
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: tmp).run()
+        let threadRepo = AgentThreadRepository(db: db)
+        let messageRepo = AgentMessageRepository(db: db)
+        let workspaceID = WorkspaceID()
+        let coord = AgentRunCoordinator(
+            runRepo: AgentRunRepository(db: db),
+            messageRepo: messageRepo,
+            threadRepo: threadRepo,
+            providers: [.codex: FakeProviderRunner(provider: .codex)]
+        )
+        let vm = AgentAppViewModel(
+            workspaceID: workspaceID, cwd: tmp,
+            coordinator: coord, threadRepo: threadRepo, messageRepo: messageRepo,
+            promptHistoryStore: PromptHistoryStore(db: db)
+        )
+        return (vm, threadRepo)
+    }
+
+    private func selectEphemeral(_ vm: AgentAppViewModel, _ repo: AgentThreadRepository) throws -> AgentThread {
+        let parent = AgentThread(workspaceId: vm.workspaceID, title: "parent", provider: .codex, model: "model")
+        let side = AgentThread(
+            workspaceId: vm.workspaceID, title: "side", provider: .codex, model: "model",
+            parentThreadId: parent.id, isEphemeral: true
+        )
+        try repo.upsert(parent)
+        try repo.upsert(side)
+        vm.selectThread(side.id)
+        XCTAssertTrue(vm.selectedThreadIsEphemeral)
+        return side
+    }
+
+    /// WHY: a side chat is an ephemeral fork; branching from it would duplicate
+    /// the parent. `/fork` must not reach the branch callback and must explain
+    /// the refusal.
+    func test_forkSlashCommand_onEphemeralSideChat_doesNotFork() throws {
+        let (vm, repo) = try makeVM()
+        _ = try selectEphemeral(vm, repo)
+        var forkCalls = 0
+        vm.onForkInNewChat = { _ in forkCalls += 1 }
+
+        XCTAssertTrue(vm.handleSlashCommand("/fork"))
+        XCTAssertEqual(forkCalls, 0, "a side chat must never trigger a branch")
+        XCTAssertTrue(vm.messages.contains { $0.role == .system && $0.content.contains("/fork is not available") },
+                      "the refused command must post the existing not-available system note")
+        XCTAssertFalse(vm.messages.contains { $0.role == .user },
+                       "/fork must be consumed locally, never sent as a prompt")
+    }
+
+    /// WHY: goal and loop commands would attach automation to the parent via
+    /// the side chat's provider session; they must be refused locally.
+    func test_goalAndLoopSlashCommands_onEphemeralSideChat_areRefused() throws {
+        let (vm, repo) = try makeVM()
+        _ = try selectEphemeral(vm, repo)
+
+        XCTAssertTrue(vm.handleSlashCommand("/goal"))
+        XCTAssertTrue(vm.handleSlashCommand("/loop 5m check"))
+        XCTAssertTrue(vm.messages.contains { $0.role == .system && $0.content.contains("/goal is not available") })
+        XCTAssertTrue(vm.messages.contains { $0.role == .system && $0.content.contains("/loop is not available") })
+    }
+}
