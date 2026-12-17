@@ -4053,6 +4053,8 @@ public final class BotsViewModel: ObservableObject {
     var deskRailReadGateForTesting: (@Sendable () async -> Void)?
     /// Test seam: true while a rail re-read is in flight.
     var deskRailRefreshInFlightForTesting: Bool { deskRailRefreshTask != nil }
+    /// Test seam: thread whose live stream the Desk subscribes to.
+    var interestedDeskThreadIDForTesting: AgentThreadID? { interestedDeskThread.get() }
     private var deskRailRefreshGeneration: UInt64 = 0
     private var deskRailRefreshTask: Task<Void, Never>?
     /// Test seam: listAttention rereads. Acknowledge dest must not increment this.
@@ -8789,6 +8791,10 @@ public final class BotsViewModel: ObservableObject {
         let store = botStore
         let threadRepo = context.threadRepo
         let gate = deskRailReadGateForTesting
+        // Rows in memory when the read starts. Rows added after this point were
+        // written locally and must survive adoption; rows absent here but present
+        // in the store came from outside the desk.
+        let startIDs = Set(conversations.map(\.id))
         deskRailRefreshTask = Task { @MainActor [weak self] in
             let outcome: Result<([BotConversation], [AgentThreadID: BotDeskThreadRailRouting]), Error>
             do {
@@ -8811,30 +8817,75 @@ public final class BotsViewModel: ObservableObject {
             guard self.selectedBotID == botID else { return }
             switch outcome {
             case let .success((listed, routing)):
-                self.adoptRefreshedRail(listed, routing: routing, botID: botID)
+                self.adoptRefreshedRail(listed, routing: routing, startIDs: startIDs, botID: botID)
             case let .failure(error):
                 self.errorMessage = String(describing: error)
             }
         }
     }
 
+    /// Store rows win over in-memory rows for the same id, by `updatedAt`. A row
+    /// in `startIDs` that the store no longer returns was deleted, so it is dropped.
+    /// A row added in memory after the read started is kept.
     private func adoptRefreshedRail(
         _ listed: [BotConversation],
         routing: [AgentThreadID: BotDeskThreadRailRouting],
+        startIDs: Set<BotConversationID>,
         botID: BotID
     ) {
-        conversations = listed
+        let stored = Dictionary(uniqueKeysWithValues: listed.map { ($0.id, $0) })
+        var rail: [BotConversation] = []
+        var seen = Set<BotConversationID>()
+        for local in conversations {
+            seen.insert(local.id)
+            if startIDs.contains(local.id) {
+                guard let row = stored[local.id] else { continue }
+                rail.append(row.updatedAt >= local.updatedAt ? row : local)
+            } else {
+                rail.append(local)
+            }
+        }
+        for row in listed where !seen.contains(row.id) && !startIDs.contains(row.id) {
+            rail.append(row)
+        }
+        rail.sort { $0.updatedAt > $1.updatedAt }
+
+        conversations = rail
         deskThreadRailRoutingCache = routing
-        if let selected = selectedConversation {
-            selectedConversation = listed.first { $0.id == selected.id } ?? listed.first
+        prefetchDeskThreadRailRouting(for: rail)
+        if let selected = selectedConversation, let kept = rail.first(where: { $0.id == selected.id }) {
+            selectedConversation = kept
+            selectedConversationByBot[botID] = kept.id
+            applyDeskRouting(for: kept)
         } else {
-            selectedConversation = listed.first
+            retireDeskSelection(botID: botID)
+            if let next = filteredDeskConversations.first {
+                selectDeskThread(next.id)
+            }
         }
-        if let selected = selectedConversation {
-            selectedConversationByBot[botID] = selected.id
-        }
-        applyDeskRouting(for: selectedConversation)
         rememberStudioSupport(for: botID)
+    }
+
+    /// Same transition as a local delete: the removed thread's live watch, cached
+    /// transcript and routing go, so nothing from it stays on the Desk.
+    private func retireDeskSelection(botID: BotID) {
+        guard let gone = selectedConversation else { return }
+        leaveDeskLiveWatch()
+        deskRoutingByConversation[gone.id] = nil
+        messagesByConversation[gone.id] = nil
+        if let threadID = gone.linkedAgentThreadID {
+            settledTerminalRunIDByThread[threadID] = nil
+        }
+        selectedConversation = nil
+        selectedConversationByBot[botID] = nil
+        deskMessages = []
+        messagesByBot[botID] = []
+        messagesConversationIDByBot[botID] = nil
+        deskWorkLog = []
+        deskLiveTimeline = AssistantTimelineState()
+        deskTimelineRejoinToken &+= 1
+        applyDeskRouting(for: nil)
+        publishInterestedDeskThreadID()
     }
 
     private func applyStudioSupport(
@@ -8854,10 +8905,6 @@ public final class BotsViewModel: ObservableObject {
     }
 
     private func rememberStudioSupport(for id: BotID) {
-        // Any newer desk write supersedes an in-flight rail re-read.
-        deskRailRefreshGeneration &+= 1
-        deskRailRefreshTask?.cancel()
-        deskRailRefreshTask = nil
         studioSupportByBot[id] = BotStudioSupportSnapshot(
             conversations: conversations,
             selectedConversation: selectedConversation,

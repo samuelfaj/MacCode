@@ -7685,6 +7685,106 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertTrue(shown, "reload must re-read the open Bot's rail from the store")
     }
 
+    func test_reloadAfterSelectedThreadDeletedOutside_movesTranscriptAndLiveToRemainingThread() async throws {
+        // WHY: when the open thread is deleted outside the desk, the rail moves to
+        // the remaining thread. Its work log, live timeline and live subscription
+        // must move with it. Otherwise the deleted thread's state shows under the
+        // other thread's title, and a send from there reaches the wrong thread.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        let turnA = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 8)
+        let turnB = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 300)
+        let conversations = try context.botStore.listConversations(botID: bot.id)
+        let conversationA = try XCTUnwrap(conversations.first { $0.linkedAgentThreadID == turnA.run.threadId })
+        let conversationB = try XCTUnwrap(conversations.first { $0.linkedAgentThreadID == turnB.run.threadId })
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+        let expectedB = AgentChatLiveTurnChrome
+            .timelineByReplaying(context.coordinator.latestStreamEvents(threadId: turnB.run.threadId))
+            .aggregateHotTextByteCount
+
+        let vm = BotsViewModel(context: context)
+        vm.reload()
+        vm.selectDeskThread(conversationA.id)
+        XCTAssertEqual(vm.deskWorkLog.map(\.runID), [turnA.run.id])
+
+        try context.botStore.deleteConversation(id: conversationA.id)
+        vm.reload()
+        let moved = await waitUntil(timeout: 5) {
+            !vm.deskRailRefreshInFlightForTesting && vm.selectedConversation?.id == conversationB.id
+        }
+
+        XCTAssertTrue(moved, "reload must select the remaining thread")
+        XCTAssertEqual(vm.deskWorkLog.map(\.runID), [turnB.run.id], "work log must belong to B")
+        XCTAssertEqual(vm.interestedDeskThreadIDForTesting, turnB.run.threadId, "live subscription must follow B")
+        let timelineMatches = await waitUntil(timeout: 5) {
+            vm.deskLiveTimeline.aggregateHotTextByteCount == expectedB
+        }
+        XCTAssertTrue(timelineMatches, "live timeline must be B's, not the deleted A's")
+    }
+
+    func test_reloadAfterLastDeskThreadDeletedOutside_clearsTranscriptAndWorkLog() async throws {
+        // WHY: deleting the only thread outside the desk must empty the Desk. A
+        // transcript or work log left on screen with no thread to show it under
+        // invites a send into a conversation the store no longer has.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        let turnA = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 8)
+        let conversationA = try XCTUnwrap(
+            try context.botStore.listConversations(botID: bot.id).first { $0.linkedAgentThreadID == turnA.run.threadId }
+        )
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context)
+        vm.reload()
+        vm.selectDeskThread(conversationA.id)
+        XCTAssertEqual(vm.deskWorkLog.map(\.runID), [turnA.run.id])
+
+        try context.botStore.deleteConversation(id: conversationA.id)
+        vm.reload()
+        let cleared = await waitUntil(timeout: 5) {
+            !vm.deskRailRefreshInFlightForTesting && vm.selectedConversation == nil
+        }
+
+        XCTAssertTrue(cleared, "reload must drop the deleted selection")
+        XCTAssertTrue(vm.deskMessages.isEmpty, "deleted thread's transcript must not stay on screen")
+        XCTAssertTrue(vm.deskWorkLog.isEmpty)
+        XCTAssertEqual(vm.deskLiveTimeline.aggregateHotTextByteCount, 0)
+        XCTAssertNil(vm.interestedDeskThreadIDForTesting)
+    }
+
+    func test_externalRowStillAppearsWhenUserSelectsAnotherThreadDuringRailRead() async throws {
+        // WHY: the user can open another existing thread while the rail re-read
+        // is in flight. That selection must not cancel the re-read, or a host-
+        // created thread stays invisible until the next reload.
+        let context = try makeContext()
+        let vm = BotsViewModel(context: context)
+        let piper = try vm.create(name: "Piper", title: "Scout", provider: .claude)
+        vm.openDesk(piper)
+        XCTAssertTrue(vm.send("Summarize overnight"))
+        let first = try XCTUnwrap(vm.selectedConversation)
+        XCTAssertTrue(vm.createDeskThread())
+        let second = try XCTUnwrap(vm.selectedConversation)
+        vm.selectDeskThread(first.id)
+        let external = BotConversation(botID: piper.id, title: "Host thread")
+        try context.botStore.upsertConversation(external)
+        let gate = DeskRailReadGate()
+        vm.deskRailReadGateForTesting = { await gate.wait() }
+
+        vm.reload()
+        vm.selectDeskThread(second.id)
+        await gate.open()
+
+        let shown = await waitUntil(timeout: 5) {
+            !vm.deskRailRefreshInFlightForTesting && vm.conversations.contains { $0.id == external.id }
+        }
+        XCTAssertTrue(shown, "a selection during the re-read must not drop the external row")
+        XCTAssertEqual(vm.selectedConversation?.id, second.id)
+    }
+
     func test_reloadDropsThreadDeletedOutsideDesk_andReadsRailOnce() async throws {
         // WHY: a thread removed outside the desk must leave the rail on reload,
         // or the user sees and opens a row the store no longer has. The rail is
