@@ -132,6 +132,146 @@ final class AgentWorkspaceRailReloadCoordinatorTests: XCTestCase {
                       "the persisted selected thread must remain unread after fan-out")
     }
 
+    /// Parks the first rail load so a local create or delete can commit while it is in flight.
+    private final class GatedRailLoad {
+        var loadCount = 0
+        var release: CheckedContinuation<Void, Never>?
+
+        func open() {
+            release?.resume()
+            release = nil
+        }
+    }
+
+    @MainActor
+    private struct GatedRailFixture {
+        let root: String
+        let vm: AgentAppViewModel
+        let coordinator: AgentWorkspaceRailReloadCoordinator
+        let gate: GatedRailLoad
+        let workspaceID: WorkspaceID
+        let seeded: [AgentThread]
+
+        func teardown() {
+            coordinator.unregister(vm)
+            vm.dispose()
+            try? FileManager.default.removeItem(atPath: root)
+        }
+    }
+
+    private func makeGatedRailFixture(seededTitles: [String]) throws -> GatedRailFixture {
+        let root = NSTemporaryDirectory() + "rc-rail-gated-\(UUID().uuidString)"
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: root).run()
+        let threadRepo = AgentThreadRepository(db: db)
+        let messageRepo = AgentMessageRepository(db: db)
+        let runCoordinator = AgentRunCoordinator(
+            runRepo: AgentRunRepository(db: db),
+            messageRepo: messageRepo,
+            threadRepo: threadRepo,
+            providers: [:]
+        )
+        let workspaceID = WorkspaceID()
+        let seeded = seededTitles.map {
+            AgentThread(workspaceId: workspaceID, title: $0, provider: .codex, model: "gpt-5")
+        }
+        for thread in seeded {
+            try threadRepo.upsert(thread)
+        }
+        let vm = AgentAppViewModel(
+            workspaceID: workspaceID,
+            cwd: root,
+            coordinator: runCoordinator,
+            threadRepo: threadRepo,
+            messageRepo: messageRepo
+        )
+        let gate = GatedRailLoad()
+        let coordinator = AgentWorkspaceRailReloadCoordinator(
+            subagentPollNanoseconds: 1,
+            hasMembers: { false },
+            sleep: { _ in },
+            pollRound: {},
+            railSnapshotLoad: { _ in
+                gate.loadCount += 1
+                // The store is read when the load starts, as in the production off-main load.
+                let listed = (try? threadRepo.list(workspaceId: workspaceID)) ?? []
+                if gate.loadCount == 1 {
+                    await withCheckedContinuation { gate.release = $0 }
+                }
+                return AgentWorkspaceRailReloadCoordinator.RailSnapshot(
+                    workspaceID: workspaceID,
+                    threads: listed,
+                    prunedThreadIDs: []
+                )
+            }
+        )
+        coordinator.debounceNanoseconds = 0
+        return GatedRailFixture(
+            root: root,
+            vm: vm,
+            coordinator: coordinator,
+            gate: gate,
+            workspaceID: workspaceID,
+            seeded: seeded
+        )
+    }
+
+    private func yieldUntil(_ condition: () -> Bool) async {
+        for _ in 0..<1_000 {
+            if condition() { return }
+            await Task.yield()
+        }
+    }
+
+    // WHY: a rail load that started before "+" committed the new row can finish
+    // after it. Applying that stale list must not drop the thread the user just
+    // created from the rail or clear the selection on it.
+    func test_staleRailLoadAfterLocalCreateKeepsNewThreadListedAndSelected() async throws {
+        let fixture = try makeGatedRailFixture(seededTitles: ["First"])
+        defer { fixture.teardown() }
+        let vm = fixture.vm
+        fixture.coordinator.register(vm)
+        fixture.coordinator.requestCoalescedReload(workspaceID: fixture.workspaceID)
+        await yieldUntil { fixture.gate.release != nil }
+        XCTAssertNotNil(fixture.gate.release, "the first rail load must be parked before the create")
+
+        vm.createThread(title: "Second")
+        let created = try XCTUnwrap(vm.selectedThreadId)
+        fixture.gate.open()
+        await yieldUntil {
+            fixture.gate.loadCount >= 2 && vm.threads.contains { $0.id == created }
+        }
+
+        XCTAssertEqual(vm.selectedThreadId, created,
+                       "a stale rail load must not deselect the thread the user just created")
+        XCTAssertTrue(vm.threads.contains { $0.id == created },
+                      "a stale rail load must not drop the thread the user just created from the rail")
+    }
+
+    // WHY: a rail load started before a delete still lists the deleted thread.
+    // Applying it after the delete would bring the row back as a ghost that fails
+    // when clicked, until the next unrelated reload.
+    func test_staleRailLoadAfterLocalDeleteDoesNotResurrectDeletedRow() async throws {
+        let fixture = try makeGatedRailFixture(seededTitles: ["Keep", "Gone"])
+        defer { fixture.teardown() }
+        let vm = fixture.vm
+        let kept = fixture.seeded[0].id
+        let gone = fixture.seeded[1].id
+        fixture.coordinator.register(vm)
+        fixture.coordinator.requestCoalescedReload(workspaceID: fixture.workspaceID)
+        await yieldUntil { fixture.gate.release != nil }
+        XCTAssertNotNil(fixture.gate.release, "the first rail load must be parked before the delete")
+
+        let deleted = await vm.deleteThread(gone)
+        XCTAssertTrue(deleted)
+        fixture.gate.open()
+        await yieldUntil {
+            fixture.gate.loadCount >= 2 && vm.threads.map(\.id) == [kept]
+        }
+
+        XCTAssertEqual(vm.threads.map(\.id), [kept],
+                       "a stale rail load that still lists the deleted thread must not bring its row back")
+    }
+
     func test_benchmarkEmptyMembershipPollTicks() async {
         let fixture = PollFixture()
         let coordinator = AgentWorkspaceRailReloadCoordinator(

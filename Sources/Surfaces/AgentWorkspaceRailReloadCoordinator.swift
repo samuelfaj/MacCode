@@ -47,6 +47,9 @@ public final class AgentWorkspaceRailReloadCoordinator {
     private var subagentActivityRefreshTasks: [WorkspaceID: Task<Void, Never>] = [:]
     private var subagentActivityRefreshGenerations: [WorkspaceID: UInt64] = [:]
     private var subagentPollTask: Task<Void, Never>?
+    /// Bumped by every local thread create/delete; a rail load that started at an
+    /// older value is stale and must not be applied.
+    private var localThreadMutationGenerations: [WorkspaceID: UInt64] = [:]
     /// Debounce window for EventBus fan-out storms.
     public var debounceNanoseconds: UInt64 = 50_000_000
     /// Shared subagent badge poll interval (was 2s per open surface).
@@ -150,6 +153,11 @@ public final class AgentWorkspaceRailReloadCoordinator {
             guard !Task.isCancelled else { return }
             await self?.flushRail(workspaceID)
         }
+    }
+
+    /// Call after a local create or delete commits, before its reload request.
+    public func noteLocalThreadMutation(workspaceID: WorkspaceID) {
+        localThreadMutationGenerations[workspaceID, default: 0] &+= 1
     }
 
     /// Coalesce queue reloads so N tabs do not each hit SQLite on the same event.
@@ -262,6 +270,7 @@ public final class AgentWorkspaceRailReloadCoordinator {
     private func flushRail(_ workspaceID: WorkspaceID) async {
         let live = liveViewModels(for: workspaceID)
         guard let lead = live.first else { return }
+        let generation = localThreadMutationGenerations[workspaceID, default: 0]
         #if DEBUG
         let snapshot: RailSnapshot
         if let railSnapshotLoadForTesting {
@@ -272,6 +281,12 @@ public final class AgentWorkspaceRailReloadCoordinator {
         #else
         let snapshot = await lead.loadRailSnapshotOffMainActor()
         #endif
+        // A create or delete committed while this load ran: applying the list
+        // would drop the new row or bring back the deleted one. Reload instead.
+        guard generation == localThreadMutationGenerations[workspaceID, default: 0] else {
+            requestCoalescedReload(workspaceID: workspaceID)
+            return
+        }
         for viewModel in live {
             viewModel.applyRailSnapshot(snapshot)
         }
