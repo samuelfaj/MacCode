@@ -9867,6 +9867,9 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             : reasoningEffort
         let runReasoningModel = reasoningModel
         let runServiceTier = serviceTier
+        // Captured before any await: a thread switch during worktree preparation must not change this run.
+        let runPermissionMode = linkedBotVMRequiresFullAccess ? AgentPermissionMode.fullAccess : permissionMode
+        let runInteractionMode = interactionMode
         let runSnapshot = selectedProviderSnapshot
         let routingSnapshot: AgentOrchestrationRoutingSnapshot?
         let effectiveRouting: AgentRoutingConfiguration
@@ -10192,7 +10195,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             userMessageContent: display,
             attachments: attached,
             providerThreadId: resumeInterrupted ? nil : providerThreadId,
-            permissionMode: linkedBotVMRequiresFullAccess ? .fullAccess : permissionMode,
+            permissionMode: runPermissionMode,
             reasoningEffort: runReasoningEffort,
             reasoningModel: runReasoningModel,
             distillMainEffortSelection: runProvider == .distill
@@ -10201,7 +10204,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 ? runModelSelection.distillReasoningEffortSelection : nil,
             distillExecutionMode: runProvider == .distill ? runModelSelection.distillExecutionMode : .normal,
             serviceTier: runServiceTier,
-            interactionMode: interactionMode,
+            interactionMode: runInteractionMode,
             providerBinary: launchConfig?.binary,
             environment: providerEnvironment,
             runAsUser: threadRunAsUser

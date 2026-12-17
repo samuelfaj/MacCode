@@ -3451,6 +3451,46 @@ final class AgentAppViewModelTests: XCTestCase {
                       "the user must see why the send did not run")
     }
 
+    /// Worktree preparation suspends the send. The user can switch to a full-access thread during that wait,
+    /// and the send must still run with the permission its own thread had when Send was pressed.
+    func test_send_worktreePreparationKeepsSendingThreadPermissionAcrossThreadSwitch() async throws {
+        let runner = CapturingProviderRunner(provider: .codex)
+        let (vm, _) = try makeVM(provider: runner)
+        vm.createThread(title: "Supervised thread")
+        let supervised = try XCTUnwrap(vm.selectedThreadId)
+        vm.setPermissionMode(.supervised)
+        vm.createThread(title: "Full access thread")
+        let fullAccess = try XCTUnwrap(vm.selectedThreadId)
+        vm.setPermissionMode(.fullAccess)
+        vm.selectThread(supervised)
+        vm.setExecutionMode(.worktree)
+        let worktree = NSTemporaryDirectory() + "rc2-vm-gated-worktree-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: worktree, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: worktree) }
+        var resumePreparation: CheckedContinuation<Void, Never>?
+        vm.prepareExecutionCwd = { _ in
+            await withCheckedContinuation { resumePreparation = $0 }
+            return worktree
+        }
+        vm.prompt = "Edit the worktree"
+
+        let sending = Task { await vm.send() }
+        for _ in 0..<5_000 where resumePreparation == nil {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertNotNil(resumePreparation, "the send must reach worktree preparation before the thread switch")
+        vm.selectThread(fullAccess)
+        XCTAssertEqual(vm.permissionMode, .fullAccess, "precondition: the selected full-access thread is visible")
+        resumePreparation?.resume()
+        await sending.value
+
+        XCTAssertEqual(runner.requests.map(\.permissionMode), [.supervised],
+                       "the run must keep the supervised permission of the thread that sent it, not the switched-to thread's")
+        XCTAssertEqual(vm.selectedThreadId, fullAccess)
+        XCTAssertEqual(vm.permissionMode, .fullAccess,
+                       "a finished send for another thread must not change the visible permission of the selected thread")
+    }
+
     func test_sendClearsStaleActivePlanAndRestoresBottomFollow() async throws {
         let runner = CapturingProviderRunner(provider: .codex)
         let (vm, _) = try makeVM(provider: runner)

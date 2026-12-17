@@ -8339,16 +8339,18 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     /// send. Local threads return nil so the surface keeps its own cwd.
     func configureAgentComposerExecutionCwd(on vm: AgentAppViewModel) {
         vm.prepareExecutionCwd = { [weak self] threadID in
-            guard let self, let ctx = self.context,
-                  var thread = try ctx.threadRepo.get(id: threadID),
-                  thread.executionMode == .worktree else { return nil }
+            guard let self, let ctx = self.context else { return nil }
+            let threadRepo = ctx.threadRepo
+            guard var thread = try await Task.detached(priority: .userInitiated, operation: {
+                try threadRepo.get(id: threadID)
+            }).value, thread.executionMode == .worktree else { return nil }
             return try await self.prepareAgentExecutionCwd(thread: &thread)
         }
     }
 
     /// Worktree runs start in the workspace subfolder of the checkout. Fails when the base branch lacks that
     /// folder, so the agent never runs at the checkout root on files the user did not pick.
-    private static func requireAgentRunDir(_ dir: String) throws -> String {
+    private nonisolated static func requireAgentRunDir(_ dir: String) throws -> String {
         guard FileManager.default.fileExists(atPath: dir) else {
             throw JSONRPCError(code: -32013, message: L("The workspace folder is missing from the agent worktree."))
         }
@@ -8360,17 +8362,36 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         let workspaceCwd = ctx.state.workspaces.first { $0.value.id == thread.workspaceId }?.value.cwd ?? FileManager.default.currentDirectoryPath
         let cwd = GrokACPClient.resolvedSessionCwd(workspaceCwd)
         guard thread.executionMode == .worktree else { return cwd }
+        let snapshot = thread
+        let threadRepo = ctx.threadRepo
+        let prepared = try await Task.detached(priority: .userInitiated) {
+            try Self.ensureAgentExecutionWorktree(thread: snapshot, workspaceCwd: workspaceCwd, threadRepo: threadRepo)
+        }.value
+        if let writtenAt = prepared.writtenAt {
+            thread.worktreePath = prepared.worktreePath
+            thread.updatedAt = writtenAt
+        }
+        return prepared.runDir
+    }
+
+    /// Git, SQLite and filesystem work for worktree runs. Runs detached: called only off the main actor so the
+    /// composer keeps responding while a worktree is created.
+    private nonisolated static func ensureAgentExecutionWorktree(
+        thread: AgentThread,
+        workspaceCwd: String,
+        threadRepo: AgentThreadRepository
+    ) throws -> (runDir: String, worktreePath: String, writtenAt: Date?) {
         if let path = thread.worktreePath, FileManager.default.fileExists(atPath: path),
-           await Task.detached(priority: .userInitiated) { GitDiff.isRegisteredWorktree(in: workspaceCwd, path: path) }.value {
-            let dir = await Task.detached(priority: .userInitiated) { GitDiff.agentExecutionDir(worktreeRoot: path, workspaceCwd: workspaceCwd) }.value
-            return try Self.requireAgentRunDir(dir)
+           GitDiff.isRegisteredWorktree(in: workspaceCwd, path: path) {
+            let dir = GitDiff.agentExecutionDir(worktreeRoot: path, workspaceCwd: workspaceCwd)
+            return (try requireAgentRunDir(dir), path, nil)
         }
         let base = thread.baseBranch?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !base.isEmpty else {
             throw JSONRPCError(code: -32012, message: "Worktree mode requires a base branch before the first agent prompt.")
         }
         // The worktree is a checkout of the repository root, so it is placed beside that root, never inside it.
-        let repoRoot = await Task.detached(priority: .userInitiated) { GitDiff.repoIdentity(in: workspaceCwd)?.repoRoot ?? workspaceCwd }.value
+        let repoRoot = GitDiff.repoIdentity(in: workspaceCwd)?.repoRoot ?? workspaceCwd
         let root = URL(fileURLWithPath: repoRoot)
         let parent = root.deletingLastPathComponent()
         let name = root.lastPathComponent.isEmpty ? "workspace" : root.lastPathComponent
@@ -8378,21 +8399,18 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         let path = parent.appendingPathComponent("\(name)-agent-worktrees").appendingPathComponent(shortId).path
         let branch = "rc-agent/\(shortId)"
         try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        let result = await Task.detached(priority: .userInitiated) { GitDiff.ensureWorktree(in: repoRoot, path: path, branch: branch, baseBranch: base) }.value
+        let result = GitDiff.ensureWorktree(in: repoRoot, path: path, branch: branch, baseBranch: base)
         guard result.ok else {
             throw JSONRPCError(code: -32013, message: result.message.isEmpty ? "Failed to create agent worktree." : result.message)
         }
         // Path chrome only. A leftover 26-column upsert hitchs the first
         // worktree-mode send and rewrites title/status/unread/color/pin/routing.
         let now = Date()
-        guard try ctx.threadRepo.setWorktreePath(of: thread.id, path: path, at: now) else {
+        guard try threadRepo.setWorktreePath(of: thread.id, path: path, at: now) else {
             throw LayoutError.workspaceNotFound
         }
-        thread.worktreePath = path
-        thread.updatedAt = now
-        return try Self.requireAgentRunDir(
-            await Task.detached(priority: .userInitiated) { GitDiff.agentExecutionDir(worktreeRoot: path, workspaceCwd: workspaceCwd) }.value
-        )
+        let dir = GitDiff.agentExecutionDir(worktreeRoot: path, workspaceCwd: workspaceCwd)
+        return (try requireAgentRunDir(dir), path, now)
     }
 
     public func implementAgentPlan(thread: AgentThreadID, planId: String, planMarkdown: String?, newThread: Bool, provider: AgentProvider?, model: String?, permissionMode: AgentPermissionMode?, reasoningEffort: AgentReasoningEffort?, serviceTier: AgentServiceTier? = nil, modelSelection: AgentModelSelection? = nil) async throws -> (runId: AgentRunID, implementationThreadId: AgentThreadID) {
