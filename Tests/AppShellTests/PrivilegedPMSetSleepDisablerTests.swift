@@ -8,7 +8,129 @@ private struct PMSetRequest: Equatable {
     let sessionDirectory: URL?
 }
 
+/// Fake helper for the manager. The first enable blocks until released, which
+/// lets a test end or replace the session while the privileged enable is in flight.
+private final class BlockingFirstEnableHelper {
+    let entered = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    private(set) var requests: [PMSetRequest] = []
+    private(set) var sessionDirectories: [URL] = []
+    private var stopFile: URL?
+    private var sleepDisabled = false
+    private var blockedFirst = false
+    private let failingEnableIndexes: Set<Int>
+    private let lock = NSLock()
+
+    init(failingEnableIndexes: Set<Int> = []) {
+        self.failingEnableIndexes = failingEnableIndexes
+    }
+
+    /// Root domain reads true only while the helper's watcher has not been stopped.
+    func rootDomainSleepDisabled() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let stopFile else { return sleepDisabled }
+        return sleepDisabled && !FileManager.default.fileExists(atPath: stopFile.path)
+    }
+
+    func runPrivilegedPMSet(
+        disabled: Bool,
+        watchProcessID: Int32?,
+        stopFileURL: URL?,
+        sessionDirectory: URL?
+    ) -> Bool {
+        lock.lock()
+        let shouldBlock = disabled && !blockedFirst
+        blockedFirst = blockedFirst || disabled
+        let index = requests.count
+        requests.append(PMSetRequest(
+            disabled: disabled,
+            watchProcessID: watchProcessID,
+            stopFile: stopFileURL,
+            sessionDirectory: sessionDirectory
+        ))
+        if let sessionDirectory { sessionDirectories.append(sessionDirectory) }
+        lock.unlock()
+        if shouldBlock {
+            entered.signal()
+            release.wait()
+        }
+        lock.lock(); defer { lock.unlock() }
+        guard disabled, !failingEnableIndexes.contains(index) else { return false }
+        stopFile = stopFileURL
+        sleepDisabled = true
+        return true
+    }
+}
+
 final class PrivilegedPMSetSleepDisablerTests: XCTestCase {
+    func test_turningOffWhileEnableIsInFlightDoesNotLeaveClamshellSleepDisabled() async throws {
+        // WHY: lid-close sleep stays blocked with Insomnia off until quit if an
+        // enable that finishes after the toggle-off is never undone.
+        let helper = BlockingFirstEnableHelper()
+        let manager = MacOSInsomniaPowerManager(seams: .init(
+            runPrivilegedPMSet: helper.runPrivilegedPMSet,
+            rootDomainSleepDisabled: helper.rootDomainSleepDisabled,
+            setClamshellSleepDisabled: { _ in false }
+        ))
+        defer { manager.releaseProcessAssertions() }
+
+        manager.activate(reason: "test", options: .init(
+            allowDisplaySleep: true,
+            allowSystemSleepWhenDisplayClosed: false,
+            allowScreenSaverAfter45MinutesOfInactivity: false
+        ))
+        XCTAssertEqual(helper.entered.wait(timeout: .now() + 5), .success,
+                       "the privileged enable must be in flight before the toggle-off")
+        let enable = try XCTUnwrap(manager.clamshellEnableTask)
+
+        manager.deactivate()
+        helper.release.signal()
+        await enable.value
+
+        XCTAssertFalse(helper.rootDomainSleepDisabled(),
+                       "after the stale enable completes, clamshell sleep must be restored, not left disabled")
+        let stopFile = try XCTUnwrap(helper.requests.first?.stopFile,
+                                     "the enable must have started a helper watcher")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stopFile.path),
+                      "restoring sleep after a stale enable must signal the helper to clear SleepDisabled")
+        addTeardownBlock { for dir in helper.sessionDirectories { try? FileManager.default.removeItem(at: dir) } }
+    }
+
+    func test_failedStaleEnableDoesNotReleaseNewerSession() async throws {
+        // WHY: a privileged failure from an old session must not drop the keep-awake
+        // assertions of the session the user just turned on, or the Mac sleeps while
+        // Insomnia shows on.
+        let helper = BlockingFirstEnableHelper(failingEnableIndexes: [0])
+        let manager = MacOSInsomniaPowerManager(seams: .init(
+            runPrivilegedPMSet: helper.runPrivilegedPMSet,
+            rootDomainSleepDisabled: helper.rootDomainSleepDisabled,
+            setClamshellSleepDisabled: { _ in false }
+        ))
+        defer { manager.releaseProcessAssertions() }
+        let options = InsomniaPowerOptions(
+            allowDisplaySleep: true,
+            allowSystemSleepWhenDisplayClosed: false,
+            allowScreenSaverAfter45MinutesOfInactivity: false
+        )
+
+        manager.activate(reason: "test", options: options)
+        XCTAssertEqual(helper.entered.wait(timeout: .now() + 5), .success,
+                       "the first privileged enable must be in flight before the new session")
+        let staleEnable = try XCTUnwrap(manager.clamshellEnableTask)
+
+        manager.activate(reason: "test", options: options)
+        let newerEnable = try XCTUnwrap(manager.clamshellEnableTask)
+        await newerEnable.value
+        helper.release.signal()
+        await staleEnable.value
+
+        XCTAssertTrue(manager.sessionActive,
+                      "a failing enable from a replaced session must not end the newer session")
+        XCTAssertEqual(helper.requests.filter { !$0.disabled }.count, 0,
+                       "a stale failure must not trigger any privileged disable")
+        addTeardownBlock { for dir in helper.sessionDirectories { try? FileManager.default.removeItem(at: dir) } }
+    }
+
     func test_disablingAfterPrivilegedEnableUsesCachedHelperWithoutSecondPasswordPrompt() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("RC2PMSetCache-\(UUID().uuidString)", isDirectory: true)

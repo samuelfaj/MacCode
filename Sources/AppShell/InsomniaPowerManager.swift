@@ -47,12 +47,24 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
     private var displaySleepAssertion: IOPMAssertionID = 0
     private var clamshellSleepDisabled = false
     private var onBattery = false
-    private var sessionActive = false
+    private(set) var sessionActive = false
+    /// Bumped whenever the session ends or is replaced; async privileged completions compare against it.
+    private var sessionGeneration = 0
     private var reason: String = "MacCode Insomnia"
     private var options: InsomniaPowerOptions = .defaultSession
     private var screenSaverTimer: Timer?
+    private(set) var clamshellEnableTask: Task<Void, Never>?
+
+    /// Replaces the privileged helper and the IOKit calls. Only tests set it, so
+    /// the real pmset helper and the Mac's power state are never touched.
+    struct Seams {
+        let runPrivilegedPMSet: (Bool, Int32?, URL?, URL?) -> Bool
+        let rootDomainSleepDisabled: () -> Bool
+        let setClamshellSleepDisabled: (Bool) -> Bool
+    }
+    private let seams: Seams?
     private lazy var privilegedPMSet = PrivilegedPMSetSleepDisabler(
-        runPrivilegedPMSet: { disabled, watchProcessID, stopFile, sessionDirectory in
+        runPrivilegedPMSet: seams?.runPrivilegedPMSet ?? { disabled, watchProcessID, stopFile, sessionDirectory in
             RunAsUserProcessBootstrap.runPrivilegedPMSet(
                 disabled: disabled,
                 watchProcessID: watchProcessID,
@@ -65,7 +77,13 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
         }
     )
 
-    public init() {}
+    public init() {
+        seams = nil
+    }
+
+    init(seams: Seams) {
+        self.seams = seams
+    }
 
     @discardableResult
     public func activate(reason: String, options: InsomniaPowerOptions) -> Bool {
@@ -98,11 +116,11 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
             // PERF: privileged pmset path is slow (admin dialog + poll).
             // Fire it on a background Task so activate() returns to the
             // main actor immediately; deactivate() is called if it fails.
-            Task { [weak self] in
+            let generation = sessionGeneration
+            clamshellEnableTask = Task { [weak self] in
                 guard let self else { return }
-                if !(await self.ensureClamshellSleepDisabledAsync()) {
-                    self.deactivate()
-                }
+                let enabled = await self.ensureClamshellSleepDisabledAsync()
+                await self.finishClamshellEnable(enabled, generation: generation)
             }
         }
         if shouldPreventDisplaySleep(), !createDisplaySleepAssertion() {
@@ -122,6 +140,7 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
     }
 
     public func releaseProcessAssertions() {
+        sessionGeneration += 1
         sessionActive = false
         screenSaverTimer?.invalidate()
         screenSaverTimer = nil
@@ -166,6 +185,11 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
     }
 
     private func setClamshellSleepDisabled(_ disabled: Bool) -> Bool {
+        if let seams {
+            guard seams.setClamshellSleepDisabled(disabled) else { return false }
+            clamshellSleepDisabled = disabled
+            return true
+        }
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
         guard service != 0 else { return false }
         defer { IOObjectRelease(service) }
@@ -195,6 +219,7 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
     }
 
     private func rootDomainSleepDisabled() -> Bool {
+        if let seams { return seams.rootDomainSleepDisabled() }
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
         guard service != 0 else { return false }
         defer { IOObjectRelease(service) }
@@ -252,6 +277,23 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
         let effective = rootDomainSleepDisabled()
         if effective { clamshellSleepDisabled = true }
         return effective
+    }
+
+    /// Applies an enable result on the main actor. Only the current session may
+    /// fail itself. A stale completion leaves the newer session alone and only
+    /// undoes its own enable when no current session wants clamshell sleep off.
+    private func finishClamshellEnable(_ enabled: Bool, generation: Int) async {
+        let undoEnable = await MainActor.run { () -> Bool in
+            if generation == self.sessionGeneration {
+                if !enabled { self.deactivate() }
+                return false
+            }
+            let currentWantsDisabled = self.sessionActive && !self.options.allowSystemSleepWhenDisplayClosed
+            return enabled && !currentWantsDisabled
+        }
+        if undoEnable {
+            await runPrivilegedDeactivateAsync()
+        }
     }
 
     // PERF: async variant of the privileged-pmset disable path used in deactivate.
