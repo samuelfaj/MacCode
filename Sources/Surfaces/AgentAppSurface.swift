@@ -10174,7 +10174,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         }
         var runCwd = embedding?.executionCwd ?? cwd
         var cwdFailure: Error?
-        // Local sends skip the host hop: it reads the full thread row on the main actor for every composer send.
+        // Local sends skip the host hop. The in-memory thread mode decides this without a store read.
         if let prepareExecutionCwd, threads.first(where: { $0.id == tid })?.executionMode == .worktree {
             do {
                 if let prepared = try await prepareExecutionCwd(tid) {

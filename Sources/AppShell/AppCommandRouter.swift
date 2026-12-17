@@ -8360,8 +8360,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     private func prepareAgentExecutionCwd(thread: inout AgentThread) async throws -> String {
         guard let ctx = context else { throw LayoutError.workspaceNotFound }
         let workspaceCwd = ctx.state.workspaces.first { $0.value.id == thread.workspaceId }?.value.cwd ?? FileManager.default.currentDirectoryPath
-        let cwd = GrokACPClient.resolvedSessionCwd(workspaceCwd)
-        guard thread.executionMode == .worktree else { return cwd }
+        // resolvedSessionCwd probes the filesystem, so it runs detached. Worktree runs never use its result.
+        guard thread.executionMode == .worktree else {
+            return await Task.detached(priority: .userInitiated) { GrokACPClient.resolvedSessionCwd(workspaceCwd) }.value
+        }
         let snapshot = thread
         let threadRepo = ctx.threadRepo
         let prepared = try await Task.detached(priority: .userInitiated) {
