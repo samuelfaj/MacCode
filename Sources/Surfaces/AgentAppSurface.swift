@@ -7861,6 +7861,8 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         normalizeSelectedModelOptions()
         pullRequestPreparing = true
         defer { pullRequestPreparing = false }
+        let rawURL = pullRequestURL
+        let selectionAtStart = selectThreadOpenGeneration
         do {
             let thread = try await pullRequestThreadPreparer(
                 url,
@@ -7872,9 +7874,11 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 currentModelSelection,
                 providerInstanceId
             )
-            pullRequestURL = ""
             reloadThreads()
             onThreadLifecycle?(.created(threads.first(where: { $0.id == thread.id }) ?? thread))
+            // The thread is persisted either way; only the visible selection and input are owned by the user's latest action.
+            guard selectThreadOpenGeneration == selectionAtStart, pullRequestURL == rawURL else { return }
+            pullRequestURL = ""
             selectThread(thread.id)
             pullRequestStatusMessage = L("Opened %1$@", thread.title)
         } catch {
