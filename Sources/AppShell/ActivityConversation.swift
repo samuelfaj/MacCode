@@ -96,6 +96,7 @@ extension AppCommandRouter {
             embedding: AgentAppEmbedding(pinnedThreadId: threadID, pinnedThread: thread, ownsComposerDraft: false)
         )
         configureBotTaskLinks(on: viewModel)
+        configureAgentComposerExecutionCwd(on: viewModel)
         viewModel.botNameProvider = { [weak context] botID in
             (try? context?.botStore.get(id: botID))??.name
         }

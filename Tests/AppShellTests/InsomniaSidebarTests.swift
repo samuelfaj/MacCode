@@ -25,6 +25,11 @@ final class InsomniaSidebarTests: XCTestCase {
         }
 
         func releaseProcessAssertions() {}
+
+        var deferredFailureHandler: (@MainActor () -> Void)?
+        func setDeferredActivationFailureHandler(_ handler: @escaping @MainActor () -> Void) {
+            deferredFailureHandler = handler
+        }
     }
 
     private final class FakeExternalPowerMonitor: ExternalPowerMonitoring {
@@ -175,6 +180,252 @@ final class InsomniaSidebarTests: XCTestCase {
         XCTAssertTrue(reloaded.insomniaEnabled)
         XCTAssertEqual(reloadedPower.activateReasons, ["MacCode Insomnia"],
                        "a saved on choice must survive relaunch and reacquire keep-awake")
+    }
+
+    /// Real manager with the helper, IOKit read and IOKit write stubbed, so no
+    /// pmset, helper or clamshell change ever runs in tests.
+    private func makeDeferredPowerManager(
+        runPrivilegedPMSet: @escaping (Bool, Int32?, URL?, URL?) -> Bool
+    ) -> MacOSInsomniaPowerManager {
+        MacOSInsomniaPowerManager(
+            privilegedRunner: runPrivilegedPMSet,
+            rootDomainSleepReader: { false },
+            clamshellSleepWriter: { _ in false }
+        )
+    }
+
+    private func makeSidebarWithPower(
+        dir: String,
+        power: InsomniaPowerManaging,
+        operationErrorPresenter: @escaping SidebarViewModel.OperationErrorPresenter
+    ) throws -> (AppContext, SidebarViewModel) {
+        let ctx = try AppContext(channel: .debug, appSupportOverride: dir)
+        let router = AppCommandRouter(context: ctx)
+        ctx.router = router
+        SettingsStore(db: ctx.db).save(AppSettings(insomniaEnabled: false))
+        let vm = SidebarViewModel(
+            context: ctx,
+            router: router,
+            insomniaPower: power,
+            powerMonitor: FakeExternalPowerMonitor(),
+            insomniaBatteryPrompt: { $0(.keepEnabled) },
+            operationErrorPresenter: operationErrorPresenter
+        )
+        return (ctx, vm)
+    }
+
+    /// WHY: activate() returns true before the privileged pmset enable runs.
+    /// When that enable is denied (admin prompt cancelled), the assertions are
+    /// released; the toggle must then turn off, persist off and tell the user,
+    /// otherwise the Mac idle-sleeps while the UI still says it is kept awake.
+    /// WHY: the Settings > Insomnia toggle has to start and release the real keep-awake
+    /// session right away. If it only persists, the sidebar shows the wrong state and
+    /// macOS keeps sleeping until the next launch.
+    func test_settingsInsomniaToggleAppliesToLiveSidebarSession() async throws {
+        let (ctx, _, vm, power) = try make()
+        let settingsVM = SettingsViewModel(context: ctx)
+
+        settingsVM.setInsomniaEnabled(true)
+
+        let turnedOn = await waitUntil { vm.insomniaEnabled && power.activateReasons == ["MacCode Insomnia"] }
+        XCTAssertTrue(turnedOn, "Settings turning Insomnia on must start the sidebar session and acquire the keep-awake assertion")
+
+        let deactivatesBefore = power.deactivateCount
+        settingsVM.setInsomniaEnabled(false)
+
+        let turnedOff = await waitUntil { !vm.insomniaEnabled && power.deactivateCount > deactivatesBefore }
+        XCTAssertTrue(turnedOff, "Settings turning Insomnia off must end the sidebar session and release the keep-awake assertion")
+        XCTAssertFalse(SettingsStore(db: ctx.db).load().insomniaEnabled)
+    }
+
+    /// Records which thread each Settings read ran on and numbers the reads.
+    private final class SettingsReadProbe: @unchecked Sendable {
+        private let lock = NSLock()
+        private var onMainFlags: [Bool] = []
+
+        func record(onMain: Bool) -> Int {
+            lock.withLock {
+                onMainFlags.append(onMain)
+                return onMainFlags.count - 1
+            }
+        }
+
+        var onMain: [Bool] { lock.withLock { onMainFlags } }
+    }
+
+    /// WHY: a Settings change reaches the sidebar through a fresh SQLite read. That read must
+    /// not run on the MainActor, or a busy database freezes the UI before the power state moves.
+    func test_settingsInsomniaReadRunsOffMainActorAndAppliesAfterward() async throws {
+        let (ctx, _, vm, power) = try make()
+        let probe = SettingsReadProbe()
+        vm.insomniaSettingsLoaderForTesting = {
+            _ = probe.record(onMain: Thread.isMainThread)
+            Thread.sleep(forTimeInterval: 0.3)
+            return AppSettings(insomniaEnabled: true)
+        }
+        let settingsVM = SettingsViewModel(context: ctx)
+
+        settingsVM.setInsomniaEnabled(true)
+
+        XCTAssertFalse(vm.insomniaEnabled,
+                       "the slow read must not run inline; the sidebar keeps its state until the read lands")
+        let applied = await waitUntil(timeout: 3) { vm.insomniaEnabled }
+        XCTAssertTrue(applied, "the completed read must apply Insomnia to the sidebar")
+        XCTAssertEqual(probe.onMain, [false], "the Settings read must run off the MainActor")
+        XCTAssertEqual(power.activateReasons, ["MacCode Insomnia"])
+    }
+
+    /// WHY: rapid Settings changes must end on the newest choice. An older read that returns
+    /// last must not re-enable a session the user already turned off.
+    func test_settingsInsomniaLatestChangeWinsOverSlowerStaleRead() async throws {
+        let (ctx, _, vm, power) = try make()
+        let probe = SettingsReadProbe()
+        let gate = DispatchSemaphore(value: 0)
+        vm.insomniaSettingsLoaderForTesting = {
+            if probe.record(onMain: Thread.isMainThread) == 0 {
+                gate.wait()
+                return AppSettings(insomniaEnabled: true)
+            }
+            return AppSettings(insomniaEnabled: false)
+        }
+        let settingsVM = SettingsViewModel(context: ctx)
+
+        settingsVM.setInsomniaEnabled(true)
+        let firstStarted = await waitUntil { probe.onMain.count == 1 }
+        XCTAssertTrue(firstStarted, "the on read must be in flight before the user turns Insomnia off")
+
+        settingsVM.setInsomniaEnabled(false)
+        let secondStarted = await waitUntil { probe.onMain.count == 2 }
+        XCTAssertTrue(secondStarted)
+
+        gate.signal()
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertFalse(vm.insomniaEnabled, "the newest choice (off) must win over the older on read that returned last")
+        XCTAssertTrue(power.activateReasons.isEmpty,
+                      "a stale on read must not acquire keep-awake after the user turned Insomnia off")
+    }
+
+    /// WHY: closing the window ends the session and persists it off. A Settings read that was
+    /// already in flight with enabled=true must not bring Insomnia back and re-acquire keep-awake
+    /// after the window has closed.
+    func test_windowCloseDuringPendingSettingsReadDoesNotReenableInsomnia() async throws {
+        let (ctx, _, vm, power) = try make()
+        let probe = SettingsReadProbe()
+        let gate = DispatchSemaphore(value: 0)
+        vm.insomniaSettingsLoaderForTesting = {
+            _ = probe.record(onMain: Thread.isMainThread)
+            gate.wait()
+            return AppSettings(insomniaEnabled: true)
+        }
+        let settingsVM = SettingsViewModel(context: ctx)
+
+        settingsVM.setInsomniaEnabled(true)
+        let readStarted = await waitUntil { probe.onMain.count == 1 }
+        XCTAssertTrue(readStarted, "the Settings read must be in flight when the window closes")
+
+        vm.disableInsomniaForAppClose()
+        gate.signal()
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        XCTAssertFalse(vm.insomniaEnabled, "closing the window must leave the sidebar off")
+        XCTAssertFalse(SettingsStore(db: ctx.db).load().insomniaEnabled,
+                       "closing the window must keep the persisted value off")
+        XCTAssertTrue(power.activateReasons.isEmpty,
+                      "a stale enabled read after window close must not acquire keep-awake")
+    }
+
+    /// WHY: a deferred privileged-enable failure ends the session and must win over a Settings
+    /// read that was already in flight. Otherwise the denied session is re-activated and the
+    /// privileged enable is attempted again without the user asking.
+    func test_deferredActivationFailureDuringPendingSettingsReadDoesNotReactivate() async throws {
+        let (ctx, _, vm, power) = try make()
+        let probe = SettingsReadProbe()
+        let gate = DispatchSemaphore(value: 0)
+        vm.insomniaSettingsLoaderForTesting = {
+            _ = probe.record(onMain: Thread.isMainThread)
+            gate.wait()
+            return AppSettings(insomniaEnabled: true)
+        }
+        let settingsVM = SettingsViewModel(context: ctx)
+
+        vm.setInsomniaEnabled(true)
+        XCTAssertEqual(power.activateReasons, ["MacCode Insomnia"])
+        settingsVM.setInsomniaEnabled(true)
+        let readStarted = await waitUntil { probe.onMain.count == 1 }
+        XCTAssertTrue(readStarted, "the Settings read must be in flight when the enable is denied")
+
+        power.deferredFailureHandler?()
+        gate.signal()
+        try await Task.sleep(nanoseconds: 300_000_000)
+
+        XCTAssertFalse(vm.insomniaEnabled, "the denied enable must leave the sidebar off")
+        XCTAssertFalse(SettingsStore(db: ctx.db).load().insomniaEnabled,
+                       "the denied enable must persist off")
+        XCTAssertEqual(power.activateReasons, ["MacCode Insomnia"],
+                       "a stale enabled read after a denied enable must not repeat the privileged activation")
+        XCTAssertGreaterThan(power.deactivateCount, 0)
+    }
+
+    func test_deferredPrivilegedEnableFailureTurnsInsomniaOffAndReportsError() async throws {
+        let dir = NSTemporaryDirectory() + "RC2InsomniaDeferred-" + UUID().uuidString
+        var errors: [(String, String)] = []
+        let power = makeDeferredPowerManager { disabled, _, _, _ in
+            XCTAssertTrue(disabled, "only the enable is privileged in this flow")
+            return false
+        }
+        let (ctx, vm) = try makeSidebarWithPower(dir: dir, power: power) { message, detail in
+            errors.append((message, detail))
+        }
+
+        vm.setInsomniaEnabled(true)
+        XCTAssertTrue(vm.insomniaEnabled)
+        XCTAssertTrue(power.holdsProcessAssertionsForTesting,
+                      "the keep-awake assertions are acquired before the privileged enable is attempted")
+        await power.deferredActivationTaskForTesting?.value
+
+        XCTAssertFalse(power.holdsProcessAssertionsForTesting,
+                       "a denied enable must release the keep-awake assertions it acquired")
+        XCTAssertFalse(vm.insomniaEnabled,
+                       "a denied enable must not leave the sidebar showing Keeping Mac awake")
+        XCTAssertFalse(SettingsStore(db: ctx.db).load().insomniaEnabled,
+                       "the failed session must persist off so the next launch does not repeat it silently")
+        XCTAssertEqual(errors.count, 1,
+                       "the user must be told why the toggle snapped off, as for a synchronous failure")
+        XCTAssertEqual(errors.first?.0, L("Insomnia could not keep the display or system awake"))
+    }
+
+    /// WHY: the privileged enable can fail after the user has already started a
+    /// newer session (toggled again or changed a keep-awake option). The stale
+    /// failure must not release or switch off the session that replaced it.
+    func test_staleDeferredFailureDoesNotDisableReplacementSession() async throws {
+        let dir = NSTemporaryDirectory() + "RC2InsomniaStale-" + UUID().uuidString
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        var errors: [(String, String)] = []
+        let power = makeDeferredPowerManager { disabled, _, _, _ in
+            if disabled { gate.wait() }
+            return false
+        }
+        let (ctx, vm) = try makeSidebarWithPower(dir: dir, power: power) { message, detail in
+            errors.append((message, detail))
+        }
+
+        vm.setInsomniaEnabled(true)
+        let staleTask = power.deferredActivationTaskForTesting
+        gate.signal()
+        // The stale enable fails only after this replacement activation returns.
+        // Its failure check runs on the main actor, so it cannot interleave here.
+        vm.setInsomniaAllowSystemSleepWhenDisplayClosed(true)
+        await staleTask?.value
+
+        XCTAssertTrue(vm.insomniaEnabled,
+                      "a stale deferred failure must not switch off the newer session")
+        XCTAssertTrue(SettingsStore(db: ctx.db).load().insomniaEnabled,
+                      "a stale deferred failure must not persist the newer session off")
+        XCTAssertTrue(power.holdsProcessAssertionsForTesting,
+                      "a stale deferred failure must not release the newer session's assertions")
+        XCTAssertTrue(errors.isEmpty,
+                      "a stale deferred failure must not show an error for a session the user kept on")
     }
 
     func test_appCloseDisablesInsomniaAndPreventsRelaunchReactivation() throws {

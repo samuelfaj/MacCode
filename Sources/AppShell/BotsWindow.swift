@@ -5982,6 +5982,8 @@ public final class BotsViewModel: ObservableObject {
         conversations.insert(conversation, at: 0)
         deskRoutingByConversation[conversation.id] = routing
         persistDeskRouting(for: conversation.id, botID: botID)
+        // A live search that does not match the new row would hide the selection.
+        deskThreadSearchQuery = ""
         selectDeskThread(conversation.id)
         return true
     }
@@ -11906,6 +11908,7 @@ public final class BotsViewModel: ObservableObject {
             embedding: embedding
         )
         router.configureBotTaskLinks(on: vm)
+        router.configureAgentComposerExecutionCwd(on: vm)
         vm.providerSnapshotLoader = { [weak router] in
             await router?.listAgentProviderSnapshots(runAsUser: nil) ?? []
         }

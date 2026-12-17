@@ -81,6 +81,18 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    /// The Insomnia failure explanation is shown when macOS denies keep-awake;
+    /// each language must render it, not fall back to English.
+    func testInsomniaActivationFailureDetailRendersInEveryLanguage() {
+        let key = "macOS denied the power assertion. MacCode may use `pmset` to disable clamshell sleep, which requires administrator privileges. Insomnia has been turned off."
+        for language in AppLanguage.allCases where language != .en {
+            AppLocalization.setting = language.rawValue
+            XCTAssertNotEqual(L(key), key, "\(language.rawValue) fell back to English")
+            XCTAssertTrue(L(key).contains("`pmset`"), "\(language.rawValue) dropped the pmset term")
+        }
+        AppLocalization.setting = AppLocalization.automatic
+    }
+
     /// Arabic and Chinese values must be written in their own script; a value
     /// in Latin letters only means the string was left in English.
     func testArabicAndChineseUseTheirOwnScript() {

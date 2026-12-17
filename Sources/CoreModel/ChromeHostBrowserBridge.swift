@@ -81,6 +81,11 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
     /// concurrent first calls cannot launch two processes or two targets.
     private let sessionLock = NSLock()
     private var sessions: [String: Session] = [:]
+    /// Short hold only: never taken across a launch or an endpoint wait, so
+    /// shutdown can always take it to stop a Chrome that is still starting.
+    private let stopLock = NSLock()
+    private var isShutDown = false
+    private var launching: [UUID: any ManagedChromeHostProcess] = [:]
 
     public init(
         playwright: any BotBrowserBridging = BotBrowserPlaywrightHost(),
@@ -158,10 +163,18 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
     }
 
     /// Stops every app-owned Chrome process and waits for its process seam to
-    /// report exit. This is intentionally scoped to this bridge's private
-    /// sessions; it cannot affect the user's Chrome profile or focus.
+    /// report exit. Shutdown is terminal: no Chrome is launched afterwards.
+    /// Chrome still starting is terminated first and not waited on, so quit
+    /// never blocks behind an endpoint wait. This is intentionally scoped to
+    /// this bridge's private sessions; it cannot affect the user's Chrome
+    /// profile or focus.
     @discardableResult
-    func shutdown(timeout: TimeInterval = 5) -> Bool {
+    public func shutdown(timeout: TimeInterval = 5) -> Bool {
+        stopLock.lock()
+        isShutDown = true
+        let starting = Array(launching.values)
+        stopLock.unlock()
+        starting.forEach { $0.terminate() }
         sessionLock.lock()
         let processes: [any ManagedChromeHostProcess] = sessions.values.map { $0.process }
         sessions.removeAll()
@@ -251,9 +264,12 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         ref: String,
         text: String,
         url: String,
-        appSupport: URL
+        appSupport: URL,
+        deadline: Date? = nil
     ) throws -> [String: Any] {
         try lanes.sync(key: botID.value.uuidString) {
+            // The lane wait can outlast the caller; re-check once it is ours.
+            try BotBrowserDeadline.ensureLive(deadline)
             switch route {
             case .chromeHost:
                 return try performChrome(
@@ -263,7 +279,8 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
                     ref: ref,
                     text: text,
                     url: url,
-                    appSupport: appSupport
+                    appSupport: appSupport,
+                    deadline: deadline
                 )
             case .playwrightLocal, .playwrightGuest:
                 return try playwright.perform(
@@ -274,7 +291,8 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
                     ref: ref,
                     text: text,
                     url: url,
-                    appSupport: appSupport
+                    appSupport: appSupport,
+                    deadline: deadline
                 )
             case .refused(let message):
                 throw BotBrowserPlaywrightBridgeError.invalid(message)
@@ -289,9 +307,12 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         ref: String,
         text: String,
         url: String,
-        appSupport: URL
+        appSupport: URL,
+        deadline: Date?
     ) throws -> [String: Any] {
         let client = try client(for: appSupport)
+        // Launching Chrome can outlast the caller; nothing may reach the page after that.
+        try BotBrowserDeadline.ensureLive(deadline)
         switch kind {
         case BotBrowserPlaywrightKind.open:
             // Read the current target before navigating so an unchanged old
@@ -299,6 +320,8 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
             // target may not answer yet, so this probe is deliberately best
             // effort and the settle loop remains bounded.
             let priorURL = try? client.state(botID: botID).url
+            // The probe above can block past the caller's wait; navigation must not follow it.
+            try BotBrowserDeadline.ensureLive(deadline)
             _ = try client.open(botID: botID, url: url, title: nil)
             let page = try settleNavigation(
                 client: client,
@@ -360,7 +383,27 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         try createDirectory(profile)
         let activePort = Self.activePortFile(appSupport: appSupport)
         try removeFile(activePort)
+        stopLock.lock()
+        let stopped = isShutDown
+        stopLock.unlock()
+        guard !stopped else {
+            throw ManagedChromeHostBrowserBridgeError.processExited
+        }
         let process = try launchProcess(executable, Self.launchArguments(profileDirectory: profile))
+        let launchID = UUID()
+        stopLock.lock()
+        if isShutDown {
+            stopLock.unlock()
+            process.terminate()
+            throw ManagedChromeHostBrowserBridgeError.processExited
+        }
+        launching[launchID] = process
+        stopLock.unlock()
+        defer {
+            stopLock.lock()
+            launching.removeValue(forKey: launchID)
+            stopLock.unlock()
+        }
         do {
             guard process.isRunning else {
                 throw ManagedChromeHostBrowserBridgeError.processExited

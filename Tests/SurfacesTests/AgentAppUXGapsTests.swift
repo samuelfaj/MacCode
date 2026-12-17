@@ -492,4 +492,20 @@ final class AgentAppUXGapsTests: XCTestCase {
             "VoiceOver users must know which attachment each remove button targets"
         )
     }
+
+    // WHY: + or Cmd-N during a non-matching search selected a new row that the filter
+    // hid, so the rail said "no matches" and arrow keys jumped to an unrelated row.
+    // The new thread must be visible and selected, so creating it clears the search.
+    func test_createThreadWhileSearchingShowsTheNewSelectedThread() throws {
+        let vm = try makeVM()
+        vm.createThread(title: "New thread")
+        vm.threadSearchQuery = "zzz-no-match"
+        XCTAssertTrue(vm.filteredThreads.isEmpty)
+
+        vm.createThread(title: "New thread")
+
+        let selected = try XCTUnwrap(vm.selectedThreadId)
+        XCTAssertEqual(vm.threadSearchQuery, "")
+        XCTAssertTrue(vm.filteredThreads.contains { $0.id == selected })
+    }
 }
