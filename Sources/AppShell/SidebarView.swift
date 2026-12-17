@@ -650,6 +650,7 @@ public final class SidebarViewModel: ObservableObject {
     private var didPeekPrivateAccountJSON = false
     private var privateAccountObserver: NSObjectProtocol?
     private var accountUsageObserver: NSObjectProtocol?
+    private var insomniaSettingObserver: NSObjectProtocol?
     private var accountUsageDistributedObserver: NSObjectProtocol?
     /// In-flight off-main reload of usage.json. A new notification cancels the
     /// prior task so a burst of usage changes coalesces into one read.
@@ -712,6 +713,14 @@ public final class SidebarViewModel: ObservableObject {
         ) { [weak self] _ in
             guard let viewModel = self else { return }
             Task { @MainActor in viewModel.reloadPrivateAccount() }
+        }
+        self.insomniaSettingObserver = NotificationCenter.default.addObserver(
+            forName: .rc2InsomniaSettingChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let viewModel = self else { return }
+            Task { @MainActor in viewModel.reloadInsomnia() }
         }
         self.accountUsageObserver = NotificationCenter.default.addObserver(
             forName: .rc2AccountUsageChanged,
@@ -786,6 +795,9 @@ public final class SidebarViewModel: ObservableObject {
         }
         if let accountUsageObserver {
             NotificationCenter.default.removeObserver(accountUsageObserver)
+        }
+        if let insomniaSettingObserver {
+            NotificationCenter.default.removeObserver(insomniaSettingObserver)
         }
         if let accountUsageDistributedObserver {
             ProviderUsageCrossProcess.removeObserver(accountUsageDistributedObserver)
@@ -1708,7 +1720,8 @@ public final class SidebarViewModel: ObservableObject {
     }
 
     private func reloadInsomnia() {
-        let settings = settingsStore.load()
+        // Fresh store: Settings writes through another instance, and this instance's cache would stay stale.
+        let settings = context.map { SettingsStore(db: $0.db).load() } ?? settingsStore.load()
         insomniaEnabled = settings.insomniaEnabled
         insomniaAllowDisplaySleep = settings.insomniaAllowDisplaySleep
         insomniaAllowSystemSleepWhenDisplayClosed = settings.insomniaAllowSystemSleepWhenDisplayClosed

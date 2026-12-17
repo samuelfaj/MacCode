@@ -213,6 +213,26 @@ final class InsomniaSidebarTests: XCTestCase {
     /// When that enable is denied (admin prompt cancelled), the assertions are
     /// released; the toggle must then turn off, persist off and tell the user,
     /// otherwise the Mac idle-sleeps while the UI still says it is kept awake.
+    /// WHY: the Settings > Insomnia toggle has to start and release the real keep-awake
+    /// session right away. If it only persists, the sidebar shows the wrong state and
+    /// macOS keeps sleeping until the next launch.
+    func test_settingsInsomniaToggleAppliesToLiveSidebarSession() async throws {
+        let (ctx, _, vm, power) = try make()
+        let settingsVM = SettingsViewModel(context: ctx)
+
+        settingsVM.setInsomniaEnabled(true)
+
+        let turnedOn = await waitUntil { vm.insomniaEnabled && power.activateReasons == ["MacCode Insomnia"] }
+        XCTAssertTrue(turnedOn, "Settings turning Insomnia on must start the sidebar session and acquire the keep-awake assertion")
+
+        let deactivatesBefore = power.deactivateCount
+        settingsVM.setInsomniaEnabled(false)
+
+        let turnedOff = await waitUntil { !vm.insomniaEnabled && power.deactivateCount > deactivatesBefore }
+        XCTAssertTrue(turnedOff, "Settings turning Insomnia off must end the sidebar session and release the keep-awake assertion")
+        XCTAssertFalse(SettingsStore(db: ctx.db).load().insomniaEnabled)
+    }
+
     func test_deferredPrivilegedEnableFailureTurnsInsomniaOffAndReportsError() async throws {
         let dir = NSTemporaryDirectory() + "RC2InsomniaDeferred-" + UUID().uuidString
         var errors: [(String, String)] = []
