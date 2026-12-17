@@ -7641,7 +7641,9 @@ final class BotsWindowTests: XCTestCase {
     func test_reloadingDeskDoesNotListFleetConversations_becauseRemountDestMustNotScanEveryTeammate() throws {
         // WHY: leaving Bots and coming back calls reload() on the same dest.
         // Remount dest used to list every teammate's conversations before
-        // dest dested Chat. Dest already has dest cache and dest inbox.
+        // dest dested Chat. The one read allowed is the open Bot's own rail,
+        // which must be fresh against rows written outside the desk; a read
+        // for any other teammate would add a second list and fail this count.
         let context = try makeContext()
         let vm = BotsViewModel(context: context)
         let piper = try vm.create(name: "Piper", title: "Scout", provider: .claude)
@@ -7656,9 +7658,31 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertEqual(vm.deskMessages.first?.text, "Summarize overnight")
         XCTAssertEqual(
             vm.conversationListCountForTesting,
-            afterDest,
-            "remount dest must not scan every teammate"
+            afterDest + 1,
+            "remount dest may re-read only the open teammate's rail, never every teammate"
         )
+    }
+
+    func test_reloadShowsThreadWrittenOutsideDesk_becauseHostCreatedThreadMustBeOpenable() async throws {
+        // WHY: the host tool botThreadCreate writes the conversation straight to
+        // the store, not through the desk. The desk keeps a warm inspector
+        // snapshot, so reload() must re-read this Bot's rail. Otherwise the new
+        // thread stays invisible until relaunch and the user cannot open it.
+        let context = try makeContext()
+        let vm = BotsViewModel(context: context)
+        let piper = try vm.create(name: "Piper", title: "Scout", provider: .claude)
+        vm.openDesk(piper)
+        XCTAssertTrue(vm.send("Summarize overnight"))
+        let hostConversation = BotConversation(botID: piper.id, title: "Host thread")
+        try context.botStore.upsertConversation(hostConversation)
+        XCTAssertFalse(vm.conversations.contains { $0.id == hostConversation.id })
+
+        vm.reload()
+
+        let shown = await waitUntil(timeout: 5) {
+            vm.conversations.contains { $0.id == hostConversation.id }
+        }
+        XCTAssertTrue(shown, "reload must re-read the open Bot's rail from the store")
     }
 
     func test_reloadingDeskKeepsChatAndRoster_becauseStaleEmptyMustNotLookCurrent() throws {

@@ -8764,6 +8764,32 @@ public final class BotsViewModel: ObservableObject {
         }
     }
 
+    /// The warm inspector snapshot can predate rows written outside the desk
+    /// (host thread create, other writers). Re-read only this Bot's rail. The
+    /// read stays on MainActor: a detached read can land after a local write
+    /// and drop the thread the desk just selected.
+    private func refreshSelectedBotConversations(botID: BotID) {
+        conversationListCountForTesting += 1
+        do {
+            let listed = try botStore.listConversations(botID: botID)
+            conversations = listed
+            deskThreadRailRoutingCache.removeAll()
+            prefetchDeskThreadRailRouting(for: listed)
+            if let selected = selectedConversation {
+                selectedConversation = listed.first(where: { $0.id == selected.id }) ?? listed.first
+            } else {
+                selectedConversation = listed.first
+            }
+            if let selected = selectedConversation {
+                selectedConversationByBot[botID] = selected.id
+            }
+            applyDeskRouting(for: selectedConversation)
+            rememberStudioSupport(for: botID)
+        } catch {
+            errorMessage = String(describing: error)
+        }
+    }
+
     private func applyStudioSupport(
         _ snapshot: BotStudioSupportSnapshot,
         prefetchRail: Bool = true
@@ -8907,7 +8933,11 @@ public final class BotsViewModel: ObservableObject {
         }
         restoreDeskWorkLog(botID: id)
         restoreDeskLiveTurn(botID: id, fetchOffMain: fetchOffMain)
+        let wasWarm = studioSupportByBot[id] != nil
         reloadStudioSupport(id: id)
+        if wasWarm {
+            refreshSelectedBotConversations(botID: id)
+        }
         if let bot = bots.first(where: { $0.id == id }) {
             settleTerminalWorkingConversation(bot: bot)
         }
