@@ -749,6 +749,9 @@ public final class SidebarViewModel: ObservableObject {
             if self.workspaceActivityCounts != workspaces { self.workspaceActivityCounts = workspaces }
         }
         reload()
+        insomniaPower.setDeferredActivationFailureHandler { [weak self] in
+            self?.handleDeferredInsomniaFailure()
+        }
         reloadInsomnia()
         reloadAccountUsage()
         let accountsController = context.distillAccountsController
@@ -1860,13 +1863,25 @@ public final class SidebarViewModel: ObservableObject {
         guard insomniaPower.activate(reason: "MacCode Insomnia", options: insomniaPowerOptions) else {
             NSLog("RemoteCode Insomnia failed to activate macOS power assertions.")
             finishInsomniaSession()
-            // UX-P2: surface the failure so the user knows why the toggle snapped off.
-            showOperationError(
-                L("Insomnia could not keep the display or system awake"),
-                detail: "macOS denied the power assertion. MacCode may use `pmset` to disable clamshell sleep, which requires administrator privileges. Insomnia has been turned off."
-            )
+            showInsomniaActivationFailure()
             return
         }
+    }
+
+    /// The privileged enable failed after activate() had returned true.
+    /// The manager has already released its assertions; match the synchronous path.
+    private func handleDeferredInsomniaFailure() {
+        guard insomniaEnabled else { return }
+        finishInsomniaSession()
+        showInsomniaActivationFailure()
+    }
+
+    // UX-P2: surface the failure so the user knows why the toggle snapped off.
+    private func showInsomniaActivationFailure() {
+        showOperationError(
+            L("Insomnia could not keep the display or system awake"),
+            detail: L("macOS denied the power assertion. MacCode may use `pmset` to disable clamshell sleep, which requires administrator privileges. Insomnia has been turned off.")
+        )
     }
 
     private func finishInsomniaSession() {
