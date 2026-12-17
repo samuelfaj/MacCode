@@ -34,10 +34,14 @@ public protocol InsomniaPowerManaging: AnyObject {
     /// Tells the manager the Mac's current power source. Battery drops the
     /// display-sleep assertion; system sleep stays prevented.
     func setOnBattery(_ onBattery: Bool)
+    /// Reports a privileged enable that failed after activate() had already
+    /// returned true. Fires on the main actor only for the session still active.
+    func setDeferredActivationFailureHandler(_ handler: @escaping @MainActor () -> Void)
 }
 
 extension InsomniaPowerManaging {
     public func setOnBattery(_ onBattery: Bool) {}
+    public func setDeferredActivationFailureHandler(_ handler: @escaping @MainActor () -> Void) {}
 }
 
 public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
@@ -51,6 +55,8 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
     private var reason: String = "MacCode Insomnia"
     private var options: InsomniaPowerOptions = .defaultSession
     private var screenSaverTimer: Timer?
+    private var activationGeneration = 0
+    private var deferredActivationFailureHandler: (@MainActor () -> Void)?
     private lazy var privilegedPMSet = PrivilegedPMSetSleepDisabler(
         runPrivilegedPMSet: { disabled, watchProcessID, stopFile, sessionDirectory in
             RunAsUserProcessBootstrap.runPrivilegedPMSet(
@@ -97,11 +103,12 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
             }
             // PERF: privileged pmset path is slow (admin dialog + poll).
             // Fire it on a background Task so activate() returns to the
-            // main actor immediately; deactivate() is called if it fails.
+            // main actor immediately; the failure is reported if it fails.
+            let generation = activationGeneration
             Task { [weak self] in
                 guard let self else { return }
                 if !(await self.ensureClamshellSleepDisabledAsync()) {
-                    self.deactivate()
+                    await self.handleDeferredActivationFailure(generation: generation)
                 }
             }
         }
@@ -121,7 +128,12 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
         refreshDisplaySleepAssertion()
     }
 
+    public func setDeferredActivationFailureHandler(_ handler: @escaping @MainActor () -> Void) {
+        deferredActivationFailureHandler = handler
+    }
+
     public func releaseProcessAssertions() {
+        activationGeneration &+= 1
         sessionActive = false
         screenSaverTimer?.invalidate()
         screenSaverTimer = nil
@@ -149,6 +161,15 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
                 clamshellSleepDisabled = rootDomainSleepDisabled()
             }
         }
+    }
+
+    /// A failure from a superseded or already-stopped session must not touch
+    /// the assertions or the toggle of the session that replaced it.
+    private func handleDeferredActivationFailure(generation: Int) async {
+        guard generation == activationGeneration else { return }
+        deactivate()
+        let handler = deferredActivationFailureHandler
+        await MainActor.run { handler?() }
     }
 
     private func createClosedDisplaySleepAssertion() -> Bool {

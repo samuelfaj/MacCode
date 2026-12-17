@@ -25,6 +25,20 @@ final class InsomniaSidebarTests: XCTestCase {
         }
 
         func releaseProcessAssertions() {}
+
+        private(set) var deferredFailureHandler: (@MainActor () -> Void)?
+
+        func setDeferredActivationFailureHandler(_ handler: @escaping @MainActor () -> Void) {
+            deferredFailureHandler = handler
+        }
+
+        /// Mirrors MacOSInsomniaPowerManager: the privileged enable fails after
+        /// activate() returned true, releases its assertions, then reports.
+        @MainActor
+        func failDeferredActivation() {
+            deactivateCount += 1
+            deferredFailureHandler?()
+        }
     }
 
     private final class FakeExternalPowerMonitor: ExternalPowerMonitoring {
@@ -175,6 +189,33 @@ final class InsomniaSidebarTests: XCTestCase {
         XCTAssertTrue(reloaded.insomniaEnabled)
         XCTAssertEqual(reloadedPower.activateReasons, ["MacCode Insomnia"],
                        "a saved on choice must survive relaunch and reacquire keep-awake")
+    }
+
+    /// WHY: activate() returns true before the privileged pmset enable runs.
+    /// When that enable is denied (admin prompt cancelled), the assertions are
+    /// released; the toggle must then turn off, persist off and tell the user,
+    /// otherwise the Mac idle-sleeps while the UI still says it is kept awake.
+    func test_deferredPrivilegedEnableFailureTurnsInsomniaOffAndReportsError() throws {
+        let dir = NSTemporaryDirectory() + "RC2InsomniaDeferred-" + UUID().uuidString
+        var errors: [(String, String)] = []
+        let (ctx, _, vm, power) = try make(
+            dir: dir,
+            seedSettings: AppSettings(insomniaEnabled: false),
+            operationErrorPresenter: { message, detail in errors.append((message, detail)) }
+        )
+
+        vm.setInsomniaEnabled(true)
+        XCTAssertTrue(vm.insomniaEnabled)
+
+        power.failDeferredActivation()
+
+        XCTAssertFalse(vm.insomniaEnabled,
+                       "a failed deferred enable must not leave the sidebar showing Keeping Mac awake")
+        XCTAssertFalse(SettingsStore(db: ctx.db).load().insomniaEnabled,
+                       "the failed session must persist off so the next launch does not repeat it silently")
+        XCTAssertEqual(errors.count, 1,
+                       "the user must be told why the toggle snapped off, as for a synchronous failure")
+        XCTAssertEqual(errors.first?.0, L("Insomnia could not keep the display or system awake"))
     }
 
     func test_appCloseDisablesInsomniaAndPreventsRelaunchReactivation() throws {
