@@ -1,4 +1,5 @@
 import XCTest
+import Darwin
 import CoreModel
 import Persistence
 @testable import AppShell
@@ -479,6 +480,42 @@ final class BotBrowserRouterTests: XCTestCase {
         let result = try XCTUnwrap(try store.takeActionResult(id: "act-slow"))
         XCTAssertEqual(result.error, BotBrowserHost.expiredMessage)
         XCTAssertTrue(fake.recorded().isEmpty)
+    }
+
+    @MainActor
+    func test_queueLockWaitDoesNotFreezeMainActor() async throws {
+        // WHY: the app drains the bot queue under the cross-process flock. If a
+        // busy peer holds that lock and the wait runs on the main actor, the whole
+        // app stops responding for the lock timeout. The heartbeat below must keep
+        // ticking while the lock is held.
+        let appSupport = NSTemporaryDirectory() + "RC2BotBrowserLockHeld-" + UUID().uuidString
+        defer { try? FileManager.default.removeItem(atPath: appSupport) }
+        let ctx = try AppContext(channel: .debug, appSupportOverride: appSupport)
+        let router = AppCommandRouter(context: ctx)
+        let store = BotBrowserStore(appSupportDirectory: URL(fileURLWithPath: appSupport, isDirectory: true))
+        try FileManager.default.createDirectory(at: store.rootDirectory, withIntermediateDirectories: true)
+        // flock is per open file description, so a second descriptor contends like a peer process.
+        let holder = Darwin.open(store.rootDirectory.appendingPathComponent("pending-actions.lock").path, O_CREAT | O_RDWR, 0o600)
+        XCTAssertGreaterThanOrEqual(holder, 0)
+        XCTAssertEqual(flock(holder, LOCK_EX), 0)
+        defer { close(holder) }
+
+        var ticks = 0
+        var beating = true
+        let heartbeat = Task { @MainActor in
+            while beating {
+                ticks += 1
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+        }
+        let reconcile = Task { await router.reconcileBotBrowserActions() }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let ticksWhileHeld = ticks
+        _ = flock(holder, LOCK_UN)
+        await reconcile.value
+        beating = false
+        await heartbeat.value
+        XCTAssertGreaterThanOrEqual(ticksWhileHeld, 10, "the main actor stayed responsive while the queue lock was held")
     }
 
     @MainActor

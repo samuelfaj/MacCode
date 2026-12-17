@@ -612,6 +612,41 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
         XCTAssertEqual(thrown.error.map { String(describing: $0) }, BotBrowserDeadline.expiredMessage)
     }
 
+    func test_expiredDeadlineDuringOpenProbeNeverNavigates() throws {
+        // WHY: the open reads the current page before navigating. That read can
+        // block on a slow Chrome target past the bot's wait; navigating after it
+        // would move the user's logged-in page after the bot already got a failure.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeOpenProbe-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: appSupport) }
+        let bot = BotID()
+        let client = LaneClient(endpoint: endpoint(), blockedBot: bot)
+        let bridge = laneBridge(process: FakeProcess(), client: client)
+
+        let thrown = ErrorBox()
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                _ = try bridge.perform(
+                    botID: bot, route: .chromeHost, kind: BotBrowserPlaywrightKind.open, action: "", ref: "",
+                    text: "", url: "https://login.example.test/in", appSupport: appSupport,
+                    deadline: Date().addingTimeInterval(0.3)
+                )
+            } catch {
+                thrown.error = error
+            }
+            done.signal()
+        }
+        XCTAssertEqual(client.entered.wait(timeout: .now() + 5), .success, "the open probe reached Chrome")
+        Thread.sleep(forTimeInterval: 0.5)
+        // Two releases: a navigation that wrongly ran would block on the same gate.
+        client.gate.signal()
+        client.gate.signal()
+        XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(client.entries, 1, "only the probe ran; no navigation after the caller stopped waiting")
+        XCTAssertEqual(thrown.error.map { String(describing: $0) }, BotBrowserDeadline.expiredMessage)
+    }
+
     func test_oneBotsChromeWorkStaysSerialized_becauseItsActionsMustNotReorder() throws {
         // WHY: per-bot lanes may not let one bot's snapshot race its own act.
         let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())

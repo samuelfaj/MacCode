@@ -320,6 +320,8 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
             // target may not answer yet, so this probe is deliberately best
             // effort and the settle loop remains bounded.
             let priorURL = try? client.state(botID: botID).url
+            // The probe above can block past the caller's wait; navigation must not follow it.
+            try BotBrowserDeadline.ensureLive(deadline)
             _ = try client.open(botID: botID, url: url, title: nil)
             let page = try settleNavigation(
                 client: client,

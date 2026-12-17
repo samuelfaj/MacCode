@@ -10759,7 +10759,12 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     public func reconcileBotBrowserActions() async {
         guard let ctx = context else { return }
         let store = BotBrowserStore(appSupportDirectory: ctx.appSupportDirectory)
-        let pending = (try? store.takePendingActions()) ?? []
+        // The queue flock can wait under contention; keep that wait off the main actor.
+        let pending: [BotBrowserPendingAction] = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: (try? store.takePendingActions()) ?? [])
+            }
+        }
         for item in pending {
             guard let uuid = UUID(uuidString: item.botID) else { continue }
             let botID = BotID(uuid)
