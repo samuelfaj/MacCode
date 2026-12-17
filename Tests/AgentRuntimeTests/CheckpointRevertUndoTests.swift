@@ -524,6 +524,120 @@ final class CheckpointRevertUndoTests: XCTestCase {
                        "a refused revert must not drop the newer checkpoint rows")
     }
 
+    func test_revertToMiddleKeepsPathDeletedByEarlierTurn() async throws {
+        // WHY: turn 1 deleted README.md (tracked in HEAD); turn 3 recreated it. Reverting
+        // to turn 2 must show the state at turn 2, where README.md was already deleted.
+        // Restoring it from HEAD would bring back a file the user removed before turn 2.
+        let appSupport = NSTemporaryDirectory() + "rc2-cru-middle-del-db-" + UUID().uuidString
+        let repoDir = try mkTmpRepo(prefix: "rc2-cru-middle-del-repo-")
+        defer {
+            try? FileManager.default.removeItem(atPath: appSupport)
+            try? FileManager.default.removeItem(atPath: repoDir)
+        }
+        try "hello\nturn three\n".write(toFile: repoDir + "/README.md", atomically: true, encoding: .utf8)
+        try "b2\n".write(toFile: repoDir + "/b.txt", atomically: true, encoding: .utf8)
+
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: appSupport).run()
+        let threadRepo = AgentThreadRepository(db: db)
+        let messageRepo = AgentMessageRepository(db: db)
+        let runRepo = AgentRunRepository(db: db)
+        let checkpointRepo = AgentTurnCheckpointRepository(db: db)
+        let thread = AgentThread(title: "revert-middle-deleted", provider: .codex, model: "fake-model")
+        let runs = [AgentRunID(), AgentRunID(), AgentRunID()]
+        try threadRepo.upsert(thread)
+        for run in runs {
+            try runRepo.upsert(AgentRun(id: run, threadId: thread.id, provider: .codex, model: "fake-model", status: .completed))
+        }
+        try checkpointRepo.upsert(AgentTurnCheckpointSummary(
+            threadId: thread.id, runId: runs[0], turnId: "turn-1", checkpointTurnCount: 1,
+            checkpointRef: "local-diff:\(runs[0].value.uuidString):turn-1", status: .ready,
+            files: [AgentTurnCheckpointFile(path: "README.md", kind: "deleted", additions: 0, deletions: 1)],
+            fileSnapshots: [AgentTurnCheckpointFileSnapshot(path: "README.md", kind: "deleted", contentsBase64: nil)]
+        ))
+        try checkpointRepo.upsert(AgentTurnCheckpointSummary(
+            threadId: thread.id, runId: runs[1], turnId: "turn-2", checkpointTurnCount: 2,
+            checkpointRef: "local-diff:\(runs[1].value.uuidString):turn-2", status: .ready,
+            files: [AgentTurnCheckpointFile(path: "b.txt", kind: "untracked", additions: 1, deletions: 0)],
+            fileSnapshots: [AgentTurnCheckpointFileSnapshot(path: "b.txt", kind: "untracked", contentsBase64: Data("b2\n".utf8).base64EncodedString())]
+        ))
+        try checkpointRepo.upsert(AgentTurnCheckpointSummary(
+            threadId: thread.id, runId: runs[2], turnId: "turn-3", checkpointTurnCount: 3,
+            checkpointRef: "local-diff:\(runs[2].value.uuidString):turn-3", status: .ready,
+            files: [AgentTurnCheckpointFile(path: "README.md", kind: "modified", additions: 1, deletions: 0)],
+            fileSnapshots: [AgentTurnCheckpointFileSnapshot(path: "README.md", kind: "modified", contentsBase64: Data("hello\nturn three\n".utf8).base64EncodedString())]
+        ))
+        let adapter = StubRollbackAdapter(provider: .codex)
+        let coordinator = AgentRunCoordinator(runRepo: runRepo, messageRepo: messageRepo,
+                                              threadRepo: threadRepo, checkpointRepo: checkpointRepo,
+                                              providerAdapters: [.codex: adapter])
+
+        _ = try await coordinator.revertThreadToCheckpoint(threadId: thread.id, checkpointTurnCount: 2, cwd: repoDir)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: repoDir + "/README.md"),
+                       "README.md was deleted before turn 2; reverting to turn 2 must not resurrect it from HEAD")
+        XCTAssertEqual(try String(contentsOfFile: repoDir + "/b.txt", encoding: .utf8), "b2\n")
+    }
+
+    func test_revertToMiddleRefusesMalformedEarlierSourceBeforeProviderRollback() async throws {
+        // WHY: the earlier turn's bytes are written back during the revert. If they are
+        // corrupt, the revert must fail before the provider conversation is rolled back
+        // and before any file or row changes. Otherwise the provider and the workspace
+        // end up in different states while the user gets an error.
+        let appSupport = NSTemporaryDirectory() + "rc2-cru-middle-corrupt-db-" + UUID().uuidString
+        let repoDir = try mkTmpRepo(prefix: "rc2-cru-middle-corrupt-repo-")
+        defer {
+            try? FileManager.default.removeItem(atPath: appSupport)
+            try? FileManager.default.removeItem(atPath: repoDir)
+        }
+        try "hello\nturn three\n".write(toFile: repoDir + "/README.md", atomically: true, encoding: .utf8)
+        try "b2\n".write(toFile: repoDir + "/b.txt", atomically: true, encoding: .utf8)
+
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: appSupport).run()
+        let threadRepo = AgentThreadRepository(db: db)
+        let messageRepo = AgentMessageRepository(db: db)
+        let runRepo = AgentRunRepository(db: db)
+        let checkpointRepo = AgentTurnCheckpointRepository(db: db)
+        let thread = AgentThread(title: "revert-middle-corrupt", provider: .codex, model: "fake-model")
+        let runs = [AgentRunID(), AgentRunID(), AgentRunID()]
+        try threadRepo.upsert(thread)
+        for run in runs {
+            try runRepo.upsert(AgentRun(id: run, threadId: thread.id, provider: .codex, model: "fake-model", status: .completed))
+        }
+        try checkpointRepo.upsert(AgentTurnCheckpointSummary(
+            threadId: thread.id, runId: runs[0], turnId: "turn-1", checkpointTurnCount: 1,
+            checkpointRef: "local-diff:\(runs[0].value.uuidString):turn-1", status: .ready,
+            files: [AgentTurnCheckpointFile(path: "README.md", kind: "modified", additions: 1, deletions: 0)],
+            fileSnapshots: [AgentTurnCheckpointFileSnapshot(path: "README.md", kind: "modified", contentsBase64: "!!!not-base64")]
+        ))
+        try checkpointRepo.upsert(AgentTurnCheckpointSummary(
+            threadId: thread.id, runId: runs[1], turnId: "turn-2", checkpointTurnCount: 2,
+            checkpointRef: "local-diff:\(runs[1].value.uuidString):turn-2", status: .ready,
+            files: [AgentTurnCheckpointFile(path: "b.txt", kind: "untracked", additions: 1, deletions: 0)],
+            fileSnapshots: [AgentTurnCheckpointFileSnapshot(path: "b.txt", kind: "untracked", contentsBase64: Data("b1\n".utf8).base64EncodedString())]
+        ))
+        try checkpointRepo.upsert(AgentTurnCheckpointSummary(
+            threadId: thread.id, runId: runs[2], turnId: "turn-3", checkpointTurnCount: 3,
+            checkpointRef: "local-diff:\(runs[2].value.uuidString):turn-3", status: .ready,
+            files: [AgentTurnCheckpointFile(path: "README.md", kind: "modified", additions: 1, deletions: 0)],
+            fileSnapshots: [AgentTurnCheckpointFileSnapshot(path: "README.md", kind: "modified", contentsBase64: Data("hello\nturn three\n".utf8).base64EncodedString())]
+        ))
+        let adapter = StubRollbackAdapter(provider: .codex)
+        let coordinator = AgentRunCoordinator(runRepo: runRepo, messageRepo: messageRepo,
+                                              threadRepo: threadRepo, checkpointRepo: checkpointRepo,
+                                              providerAdapters: [.codex: adapter])
+
+        do {
+            _ = try await coordinator.revertThreadToCheckpoint(threadId: thread.id, checkpointTurnCount: 2, cwd: repoDir)
+            XCTFail("a revert with a corrupt earlier snapshot must throw")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("README.md"), "the error must name the corrupt path")
+        }
+        XCTAssertEqual(adapter.rollbackCalls, 0, "the provider must not roll back when the workspace cannot be restored")
+        XCTAssertEqual(try String(contentsOfFile: repoDir + "/README.md", encoding: .utf8), "hello\nturn three\n")
+        XCTAssertEqual(try String(contentsOfFile: repoDir + "/b.txt", encoding: .utf8), "b2\n")
+        XCTAssertEqual(try checkpointRepo.list(threadId: thread.id).map(\.checkpointTurnCount), [1, 2, 3])
+    }
+
     // MARK: - Helpers
 
     private func makeCheckpoint(turnCount: Int, snapshotPaths: [String]) -> AgentTurnCheckpointSummary {
@@ -563,7 +677,8 @@ private final class StubRollbackAdapter: AgentProviderAdapter, @unchecked Sendab
     func listSessions() -> [AgentProviderSessionSummary] { [] }
     func hasSession(threadId: AgentThreadID) -> Bool { true }
     func readThread(threadId: AgentThreadID) async throws -> [AssistantEvent] { [] }
-    func rollbackThread(threadId: AgentThreadID, toTurnId: String) async throws {}
+    private(set) var rollbackCalls = 0
+    func rollbackThread(threadId: AgentThreadID, toTurnId: String) async throws { rollbackCalls += 1 }
     func stopAll() {}
     func streamEvents(threadId: AgentThreadID, onEvent: @escaping @Sendable (AgentRunEvent) -> Void) throws {}
 }

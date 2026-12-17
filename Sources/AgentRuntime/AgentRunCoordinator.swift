@@ -8205,7 +8205,11 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         for path in newerOnlyPaths {
             // Later turns re-touch paths earlier turns edited too; keep those edits.
             if let source = restoreSourceSnapshot(path: path, earlierCheckpoints: earlierCheckpoints) {
-                try restoreSnapshot(source, cwd: cwd)
+                if source.kind == GitFileStatus.deleted.rawValue {
+                    try removeWorkspaceFile(path: path, cwd: cwd)
+                } else {
+                    try restoreSnapshot(source, cwd: cwd)
+                }
             } else {
                 try restoreHeadOrRemove(path: path, cwd: cwd)
             }
@@ -8221,6 +8225,16 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             if let snapshot = checkpoint.fileSnapshots.first(where: { $0.path == path }) { return snapshot }
         }
         return nil
+    }
+
+    /// A path deleted at the checkpoint is absent there, so it is removed, not restored from HEAD.
+    private func removeWorkspaceFile(path: String, cwd: String) throws {
+        guard let url = safeWorkspaceURL(cwd: cwd, relativePath: path) else {
+            throw AgentProviderAdapterError.unsupported("checkpoint path escapes workspace: \(path)")
+        }
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
     }
 
     private func restoreSnapshot(_ snapshot: AgentTurnCheckpointFileSnapshot, cwd: String) throws {
@@ -8359,14 +8373,16 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         // A newer-only path restores from its source snapshot, so that source must hold bytes.
         let targetPaths = Set(checkpoint.fileSnapshots.map(\.path))
         let newerOnlyPaths = Set(newerCheckpoints.flatMap { $0.fileSnapshots.map(\.path) }).subtracting(targetPaths)
+        var earlierSources: [AgentTurnCheckpointFileSnapshot] = []
         for path in newerOnlyPaths {
-            if let source = restoreSourceSnapshot(path: path, earlierCheckpoints: earlierCheckpoints),
-               source.kind != GitFileStatus.deleted.rawValue,
-               source.contentsBase64 == nil {
+            guard let source = restoreSourceSnapshot(path: path, earlierCheckpoints: earlierCheckpoints) else { continue }
+            if source.kind != GitFileStatus.deleted.rawValue, source.contentsBase64 == nil {
                 throw AgentProviderAdapterError.unsupported(L("Checkpoint content was not captured, revert refused: %1$@", path))
             }
+            earlierSources.append(source)
         }
-        let snapshots = checkpoint.fileSnapshots + newerCheckpoints.flatMap(\.fileSnapshots)
+        // Selected earlier sources are restored too, so they need the same path and corruption checks.
+        let snapshots = checkpoint.fileSnapshots + newerCheckpoints.flatMap(\.fileSnapshots) + earlierSources
         for snapshot in snapshots {
             guard safeWorkspaceURL(cwd: cwd, relativePath: snapshot.path) != nil else {
                 throw AgentProviderAdapterError.unsupported("checkpoint path escapes workspace: \(snapshot.path)")
