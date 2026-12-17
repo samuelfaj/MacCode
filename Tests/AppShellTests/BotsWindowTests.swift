@@ -7685,6 +7685,56 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertTrue(shown, "reload must re-read the open Bot's rail from the store")
     }
 
+    func test_reloadDropsThreadDeletedOutsideDesk_andReadsRailOnce() async throws {
+        // WHY: a thread removed outside the desk must leave the rail on reload,
+        // or the user sees and opens a row the store no longer has. The rail is
+        // re-read exactly once per reload: a second list would double the
+        // SQLite work on every remount of the desk.
+        let context = try makeContext()
+        let vm = BotsViewModel(context: context)
+        let piper = try vm.create(name: "Piper", title: "Scout", provider: .claude)
+        vm.openDesk(piper)
+        XCTAssertTrue(vm.send("Summarize overnight"))
+        let deleted = try XCTUnwrap(vm.selectedConversation)
+        let before = vm.conversationListCountForTesting
+
+        try context.botStore.deleteConversation(id: deleted.id)
+        vm.reload()
+
+        let removed = await waitUntil(timeout: 5) {
+            !vm.conversations.contains { $0.id == deleted.id }
+        }
+        XCTAssertTrue(removed, "reload must drop the thread the store deleted")
+        XCTAssertEqual(vm.conversationListCountForTesting - before, 1)
+    }
+
+    func test_delayedRailReadForPreviousBot_doesNotReplaceSelectedBotRail() async throws {
+        // WHY: the rail read for Piper can finish after the user already opened
+        // Quinn. Adopting it would list Piper's threads under Quinn's desk, and
+        // a send from there would land in the wrong Bot's conversation.
+        let context = try makeContext()
+        let vm = BotsViewModel(context: context)
+        let piper = try vm.create(name: "Piper", title: "Scout", provider: .claude)
+        let quinn = try vm.create(name: "Quinn", title: "Reviewer", provider: .claude)
+        vm.openDesk(piper)
+        XCTAssertTrue(vm.send("Summarize overnight"))
+        vm.openDesk(quinn)
+        XCTAssertTrue(vm.send("Review the draft"))
+        vm.openDesk(piper)
+        let gate = DeskRailReadGate()
+        vm.deskRailReadGateForTesting = { await gate.wait() }
+
+        vm.reload()
+        vm.openDesk(quinn)
+        await gate.open()
+
+        let settled = await waitUntil(timeout: 5) { !vm.deskRailRefreshInFlightForTesting }
+        XCTAssertTrue(settled, "the delayed piper read must finish")
+        XCTAssertEqual(vm.selectedBotID, quinn.id)
+        XCTAssertFalse(vm.conversations.isEmpty)
+        XCTAssertTrue(vm.conversations.allSatisfy { $0.botID == quinn.id })
+    }
+
     func test_reloadingDeskKeepsChatAndRoster_becauseStaleEmptyMustNotLookCurrent() throws {
         // WHY: dest-first remount is honest only when dest still dests this
         // teammate's bubble and the roster dest already dested.
@@ -20345,4 +20395,17 @@ private func botDeskPhysFootprintBytes() -> UInt64 {
         }
     }
     return result == KERN_SUCCESS ? info.phys_footprint : 0
+}
+
+/// Holds the off-MainActor rail read until the test opens it.
+private actor DeskRailReadGate {
+    private var opened = false
+
+    func open() { opened = true }
+
+    func wait() async {
+        while !opened {
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
 }

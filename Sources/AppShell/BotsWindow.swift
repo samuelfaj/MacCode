@@ -4049,6 +4049,12 @@ public final class BotsViewModel: ObservableObject {
     public private(set) var lastDeskAgentSyncThreadReadCountForTesting = 0
     /// Test seam: listConversations rereads. Persist dest must not increment this.
     public private(set) var conversationListCountForTesting = 0
+    /// Test seam: runs before the off-MainActor rail read; lets a test hold it.
+    var deskRailReadGateForTesting: (@Sendable () async -> Void)?
+    /// Test seam: true while a rail re-read is in flight.
+    var deskRailRefreshInFlightForTesting: Bool { deskRailRefreshTask != nil }
+    private var deskRailRefreshGeneration: UInt64 = 0
+    private var deskRailRefreshTask: Task<Void, Never>?
     /// Test seam: listAttention rereads. Acknowledge dest must not increment this.
     public private(set) var attentionListCountForTesting = 0
     private var cachedPreviewBrain: ContextAssemblyReceipt?
@@ -5207,6 +5213,9 @@ public final class BotsViewModel: ObservableObject {
         // Dest already has this teammate's thread and dest cache.
         let selectedBotIDBeforeReload = selectedBotID
         let selectedConversationIDBeforeReload = selectedConversation?.id
+        // A warm snapshot can miss rows written outside the desk; re-read the
+        // rail once after the pass below, never per reloadSelectedBot call.
+        let railWasWarm = selectedBotID.map { studioSupportByBot[$0] != nil } ?? false
         if !bots.isEmpty, let selectedBotID {
             reloadSelectedBot(id: selectedBotID, fetchOffMain: true)
         }
@@ -5220,6 +5229,9 @@ public final class BotsViewModel: ObservableObject {
             if selectedBotID != selectedBotIDBeforeReload || conversationChanged {
                 reloadSelectedBot(id: selectedBotID, fetchOffMain: true)
             }
+        }
+        if railWasWarm, !bots.isEmpty, let selectedBotID {
+            refreshSelectedBotConversations(botID: selectedBotID)
         }
         // Dest first. First paint dest used to dest inbox
         // (listAttention) before dest dested Chat. Dest dests
@@ -8765,29 +8777,64 @@ public final class BotsViewModel: ObservableObject {
     }
 
     /// The warm inspector snapshot can predate rows written outside the desk
-    /// (host thread create, other writers). Re-read only this Bot's rail. The
-    /// read stays on MainActor: a detached read can land after a local write
-    /// and drop the thread the desk just selected.
+    /// (host thread create, other writers), so reload re-reads the open Bot's
+    /// rail once. The SQLite read runs off MainActor. The result is adopted only
+    /// if the same Bot is still open and no desk write re-remembered the
+    /// snapshot meanwhile; that write is newer and must not be overwritten.
     private func refreshSelectedBotConversations(botID: BotID) {
         conversationListCountForTesting += 1
-        do {
-            let listed = try botStore.listConversations(botID: botID)
-            conversations = listed
-            deskThreadRailRoutingCache.removeAll()
-            prefetchDeskThreadRailRouting(for: listed)
-            if let selected = selectedConversation {
-                selectedConversation = listed.first(where: { $0.id == selected.id }) ?? listed.first
-            } else {
-                selectedConversation = listed.first
+        deskRailRefreshGeneration &+= 1
+        let generation = deskRailRefreshGeneration
+        deskRailRefreshTask?.cancel()
+        let store = botStore
+        let threadRepo = context.threadRepo
+        let gate = deskRailReadGateForTesting
+        deskRailRefreshTask = Task { @MainActor [weak self] in
+            let outcome: Result<([BotConversation], [AgentThreadID: BotDeskThreadRailRouting]), Error>
+            do {
+                outcome = .success(try await Task.detached(priority: .userInitiated) {
+                    await gate?()
+                    let listed = try store.listConversations(botID: botID)
+                    let threadIDs = listed.compactMap(\.linkedAgentThreadID)
+                    let routing: [AgentThreadID: BotDeskThreadRailRouting] = threadIDs.isEmpty
+                        ? [:]
+                        : try threadRepo.listChrome(ids: threadIDs).mapValues {
+                            BotDeskThreadRailRouting(provider: $0.provider, model: $0.model)
+                        }
+                    return (listed, routing)
+                }.value)
+            } catch {
+                outcome = .failure(error)
             }
-            if let selected = selectedConversation {
-                selectedConversationByBot[botID] = selected.id
+            guard let self, self.deskRailRefreshGeneration == generation else { return }
+            self.deskRailRefreshTask = nil
+            guard self.selectedBotID == botID else { return }
+            switch outcome {
+            case let .success((listed, routing)):
+                self.adoptRefreshedRail(listed, routing: routing, botID: botID)
+            case let .failure(error):
+                self.errorMessage = String(describing: error)
             }
-            applyDeskRouting(for: selectedConversation)
-            rememberStudioSupport(for: botID)
-        } catch {
-            errorMessage = String(describing: error)
         }
+    }
+
+    private func adoptRefreshedRail(
+        _ listed: [BotConversation],
+        routing: [AgentThreadID: BotDeskThreadRailRouting],
+        botID: BotID
+    ) {
+        conversations = listed
+        deskThreadRailRoutingCache = routing
+        if let selected = selectedConversation {
+            selectedConversation = listed.first { $0.id == selected.id } ?? listed.first
+        } else {
+            selectedConversation = listed.first
+        }
+        if let selected = selectedConversation {
+            selectedConversationByBot[botID] = selected.id
+        }
+        applyDeskRouting(for: selectedConversation)
+        rememberStudioSupport(for: botID)
     }
 
     private func applyStudioSupport(
@@ -8807,6 +8854,10 @@ public final class BotsViewModel: ObservableObject {
     }
 
     private func rememberStudioSupport(for id: BotID) {
+        // Any newer desk write supersedes an in-flight rail re-read.
+        deskRailRefreshGeneration &+= 1
+        deskRailRefreshTask?.cancel()
+        deskRailRefreshTask = nil
         studioSupportByBot[id] = BotStudioSupportSnapshot(
             conversations: conversations,
             selectedConversation: selectedConversation,
@@ -8933,11 +8984,7 @@ public final class BotsViewModel: ObservableObject {
         }
         restoreDeskWorkLog(botID: id)
         restoreDeskLiveTurn(botID: id, fetchOffMain: fetchOffMain)
-        let wasWarm = studioSupportByBot[id] != nil
         reloadStudioSupport(id: id)
-        if wasWarm {
-            refreshSelectedBotConversations(botID: id)
-        }
         if let bot = bots.first(where: { $0.id == id }) {
             settleTerminalWorkingConversation(bot: bot)
         }
