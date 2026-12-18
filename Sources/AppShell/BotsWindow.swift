@@ -4071,6 +4071,16 @@ public final class BotsViewModel: ObservableObject {
     private var deskRoutingLoadTask: Task<Void, Never>?
     /// Conversation whose stored route is still being read. Its placeholder route is never saved.
     private var deskRoutingLoadConversationID: BotConversationID?
+    /// Send held until the selected conversation's stored route loads.
+    private var heldDeskSend: HeldDeskSend?
+
+    private struct HeldDeskSend {
+        let botID: BotID
+        let conversationID: BotConversationID
+        let text: String
+        let attachments: [AgentAttachment]
+        let fromComposer: Bool
+    }
     /// Test seam: listAttention rereads. Acknowledge dest must not increment this.
     public private(set) var attentionListCountForTesting = 0
     private var cachedPreviewBrain: ContextAssemblyReceipt?
@@ -7410,7 +7420,28 @@ public final class BotsViewModel: ObservableObject {
         lastHopUserTextForTesting = nil
         lastSupervisedRunUserTextForTesting = nil
         supervisedRunBotIDsForTesting = []
-        if deskRunIsLive, text == nil {
+        if let conversationID = selectedConversation?.id, deskRoutingLoadPending(for: conversationID) {
+            // The send runs with the stored route once it loads, never with the
+            // placeholder. The composer keeps the words until then.
+            heldDeskSend = HeldDeskSend(
+                botID: bot.id,
+                conversationID: conversationID,
+                text: message,
+                attachments: attached,
+                fromComposer: text == nil
+            )
+            return false
+        }
+        return dispatchDeskSend(bot: bot, message: message, attached: attached, fromComposer: text == nil)
+    }
+
+    private func dispatchDeskSend(
+        bot: BotDefinition,
+        message: String,
+        attached: [AgentAttachment],
+        fromComposer: Bool
+    ) -> Bool {
+        if deskRunIsLive, fromComposer {
             // The follow-up queue write cannot fail, so the words are already
             // accounted for and the composer may be consumed before it.
             consumeComposerForAcceptedSend()
@@ -10131,9 +10162,13 @@ public final class BotsViewModel: ObservableObject {
             case let .success(thread?):
                 self.adoptStoredDeskRouting(BotDeskRouting(thread: thread), conversationID: conversationID)
             case .success(nil):
+                // No stored thread: the default route is the resolved route.
                 self.deskRoutingLoadConversationID = nil
+                self.resumeHeldDeskSend()
             case let .failure(error):
                 self.deskRoutingLoadConversationID = nil
+                // The held send is not run with the placeholder; its draft stays in the composer.
+                self.heldDeskSend = nil
                 self.errorMessage = String(describing: error)
             }
         }
@@ -10147,6 +10182,38 @@ public final class BotsViewModel: ObservableObject {
         isApplyingDeskRouting = false
         deskRoutingHydrated = true
         captureDeskRouting(for: conversationID)
+        resumeHeldDeskSend()
+    }
+
+    /// True while the stored route of this conversation is still loading. Any
+    /// path that would freeze the route for it must wait for the load instead.
+    private func deskRoutingLoadPending(for conversationID: BotConversationID?) -> Bool {
+        guard let conversationID else { return false }
+        return deskRoutingLoadConversationID == conversationID
+    }
+
+    /// Runs the send held while the stored route loaded. The composer is
+    /// consumed only if the user did not edit the held draft meanwhile.
+    private func resumeHeldDeskSend() {
+        guard let held = heldDeskSend else { return }
+        heldDeskSend = nil
+        guard held.conversationID == selectedConversation?.id,
+              held.botID == selectedBotID, let bot = selectedBot else { return }
+        let draft = (text: composerText, cursor: composerCursorOffset, attachments: attachments)
+        let edited = draft.text.trimmingCharacters(in: .whitespacesAndNewlines) != held.text
+            || draft.attachments.count != held.attachments.count
+        _ = dispatchDeskSend(
+            bot: bot,
+            message: held.text,
+            attached: held.attachments,
+            fromComposer: held.fromComposer
+        )
+        if edited {
+            composerText = draft.text
+            composerCursorOffset = draft.cursor
+            attachments = draft.attachments
+        }
+        drainQueuedFollowUp()
     }
 
     private func cancelDeskRoutingLoad() {
@@ -10154,6 +10221,9 @@ public final class BotsViewModel: ObservableObject {
         deskRoutingLoadTask?.cancel()
         deskRoutingLoadTask = nil
         deskRoutingLoadConversationID = nil
+        // The held send is dropped, not run: the user changed the route or the
+        // conversation before the stored route arrived. Its draft stays in the composer.
+        heldDeskSend = nil
     }
 
     private func storeThreadForDeskRouting(
@@ -13767,6 +13837,8 @@ public final class BotsViewModel: ObservableObject {
     private func drainQueuedFollowUp() {
         guard let bot = selectedBot else { return }
         guard !deskRunIsLive else { return }
+        // Its route is still loading; the drain resumes once the load lands.
+        guard !deskRoutingLoadPending(for: selectedConversation?.id) else { return }
         guard let next = queuedFollowUpsByBot[bot.id]?.first else {
             syncQueuedFollowUps()
             return
