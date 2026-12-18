@@ -47,6 +47,7 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
 
         var opensDocumentLoad = true
         var entrySequence: [String] = []
+        var navigationStarts: [Bool] = []
 
         func open(botID: BotID, url: String, title: String?) throws -> Bool {
             calls.append("open")
@@ -56,6 +57,14 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
 
         func navigationEntryID(botID: BotID) throws -> String {
             entrySequence.isEmpty ? "entry-1" : entrySequence.removeFirst()
+        }
+
+        func beginNavigationWatch(botID: BotID) throws -> String {
+            "main-frame"
+        }
+
+        func navigationStarted(botID: BotID, mainFrameID: String) throws -> Bool {
+            navigationStarts.isEmpty ? false : navigationStarts.removeFirst()
         }
 
         func state(botID: BotID) throws -> ChromeDevToolsPageState {
@@ -122,6 +131,10 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
         private(set) var createdTargetIDs: [String] = []
         private(set) var createdBrowserContextIDs: [String] = []
         private(set) var targetContextIDs: [String: String] = [:]
+
+        func takeLoadStartedFrameIDs(webSocketURL: URL) -> Set<String> {
+            []
+        }
 
         func send(
             method: String,
@@ -883,6 +896,98 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
         XCTAssertEqual(act["url"] as? String, "https://app.test/form")
     }
 
+    func test_clickWhoseNavigationCommitsAfterTheActionWindowReturnsTheCommittedDocument() throws {
+        // WHY: a slow server delays the commit past the short action window. The
+        // navigation has started, so the old page is not the click's result; returning
+        // it hands the bot a stale snapshot and refs that the new document replaces.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeActDelayed-\(UUID().uuidString)", isDirectory: true)
+        let activePort = ManagedChromeHostBrowserBridge.activePortFile(appSupport: appSupport)
+        let clientBox = LockedClientBox()
+        let bridge = ManagedChromeHostBrowserBridge(
+            playwright: FakePlaywright(),
+            resolveExecutable: { URL(fileURLWithPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") },
+            launchProcess: { _, _ in FakeProcess() },
+            makeClient: { endpoint in
+                let client = FakeNativeClient(endpoint: endpoint)
+                // Prior entry, then ten polls on the old entry and page, then the commit.
+                client.entrySequence = ["entry-1"] + Array(repeating: "entry-1", count: 10) + ["entry-2"]
+                client.stateSequence = Array(repeating: "https://app.test/form", count: 10) + ["https://app.test/confirmed"]
+                client.navigationStarts = [true]
+                clientBox.client = client
+                return client
+            },
+            readFile: { url in url == activePort ? Data("9223\n/devtools/browser/test\n".utf8) : nil },
+            createDirectory: { _ in },
+            removeFile: { _ in },
+            sleep: { _ in },
+            endpointTimeout: 0,
+            endpointPollInterval: 0,
+            navigationTimeout: 1,
+            navigationPollInterval: 0.01,
+            actionSettleTimeout: 0.05
+        )
+
+        let act = try bridge.perform(
+            botID: BotID(),
+            route: .chromeHost,
+            kind: "bot_browser_act",
+            action: "click",
+            ref: "token-1.0",
+            text: "",
+            url: "",
+            appSupport: appSupport
+        )
+
+        XCTAssertEqual(act["url"] as? String, "https://app.test/confirmed")
+    }
+
+    func test_clickWhoseNavigationIsNotReadyAfterCommitThrowsTimeout() throws {
+        // WHY: once the new entry is committed, the document can still be loading.
+        // Returning it as success hands the bot an incomplete page as the click's
+        // result; the navigation deadline must fail the act instead.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeActUnready-\(UUID().uuidString)", isDirectory: true)
+        let activePort = ManagedChromeHostBrowserBridge.activePortFile(appSupport: appSupport)
+        let clientBox = LockedClientBox()
+        let bridge = ManagedChromeHostBrowserBridge(
+            playwright: FakePlaywright(),
+            resolveExecutable: { URL(fileURLWithPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") },
+            launchProcess: { _, _ in FakeProcess() },
+            makeClient: { endpoint in
+                let client = FakeNativeClient(endpoint: endpoint)
+                client.entrySequence = ["entry-1", "entry-2"]
+                client.stateSequence = Array(repeating: "https://app.test/confirmed", count: 50)
+                client.readinessSequence = Array(repeating: false, count: 50)
+                client.navigationStarts = [true]
+                clientBox.client = client
+                return client
+            },
+            readFile: { url in url == activePort ? Data("9223\n/devtools/browser/test\n".utf8) : nil },
+            createDirectory: { _ in },
+            removeFile: { _ in },
+            sleep: { _ in },
+            endpointTimeout: 0,
+            endpointPollInterval: 0,
+            navigationTimeout: 0.05,
+            navigationPollInterval: 0.01,
+            actionSettleTimeout: 0.05
+        )
+
+        XCTAssertThrowsError(try bridge.perform(
+            botID: BotID(),
+            route: .chromeHost,
+            kind: "bot_browser_act",
+            action: "click",
+            ref: "token-1.0",
+            text: "",
+            url: "",
+            appSupport: appSupport
+        )) { error in
+            XCTAssertEqual(error as? ChromeDevToolsHostClientError, .timeout)
+        }
+    }
+
     func test_oneBotsChromeWorkStaysSerialized_becauseItsActionsMustNotReorder() throws {
         // WHY: per-bot lanes may not let one bot's snapshot race its own act.
         let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -1075,6 +1180,14 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
 
         func navigationEntryID(botID: BotID) throws -> String {
             "entry-1"
+        }
+
+        func beginNavigationWatch(botID: BotID) throws -> String {
+            "main-frame"
+        }
+
+        func navigationStarted(botID: BotID, mainFrameID: String) throws -> Bool {
+            false
         }
 
         func open(botID: BotID, url: String, title: String?) throws -> Bool {

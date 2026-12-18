@@ -101,6 +101,9 @@ public protocol ChromeDevToolsTransport: AnyObject {
         parameters: [String: Any],
         webSocketURL: URL
     ) throws -> [String: Any]
+    /// Returns the frame ids that started a document load on this target since the
+    /// last call. Only events read while a command is in flight are seen.
+    func takeLoadStartedFrameIDs(webSocketURL: URL) -> Set<String>
 }
 
 public struct ChromeDevToolsTarget: Equatable, Sendable {
@@ -261,6 +264,31 @@ public final class ChromeDevToolsHostClient: @unchecked Sendable {
             throw ChromeDevToolsHostClientError.protocolError("navigation history result is malformed")
         }
         return String(id)
+    }
+
+    /// Enables Page load events on the Bot's target and returns its main frame id.
+    /// Load starts recorded before this call are dropped, so an older navigation
+    /// cannot count as the next click's.
+    public func beginNavigationWatch(botID: BotID) throws -> String {
+        let target = try target(for: botID)
+        _ = try send(method: "Page.enable", parameters: [:], target: target)
+        let response = try send(method: "Page.getFrameTree", parameters: [:], target: target)
+        guard let result = response["result"] as? [String: Any],
+              let frameTree = result["frameTree"] as? [String: Any],
+              let frame = frameTree["frame"] as? [String: Any],
+              let frameID = frame["id"] as? String else {
+            throw ChromeDevToolsHostClientError.protocolError("frame tree result is malformed")
+        }
+        _ = transport.takeLoadStartedFrameIDs(webSocketURL: target.webSocketURL)
+        return frameID
+    }
+
+    /// True when the main frame started a document load since the watch began or
+    /// the last check. Load starts are read while the preceding command runs, so
+    /// call this after a command that has returned.
+    public func navigationStarted(botID: BotID, mainFrameID: String) throws -> Bool {
+        let target = try target(for: botID)
+        return transport.takeLoadStartedFrameIDs(webSocketURL: target.webSocketURL).contains(mainFrameID)
     }
 
     /// Reads page state through Runtime.evaluate; no tab activation is needed.
@@ -754,6 +782,7 @@ private final class ChromeDevToolsPersistentWebSocket: @unchecked Sendable {
     private let timeout: TimeInterval
     private let lock = NSLock()
     private var nextCommandID = 1
+    private var loadStartedFrameIDs: Set<String> = []
 
     init(task: any ChromeDevToolsWebSocketTasking, timeout: TimeInterval) {
         self.task = task
@@ -792,7 +821,10 @@ private final class ChromeDevToolsPersistentWebSocket: @unchecked Sendable {
             let object = try receiveObject(until: deadline)
             // CDP event frames (for example Page.loadEventFired) arrive before
             // a command reply and intentionally have no id.
-            guard let rawID = object["id"] else { continue }
+            guard let rawID = object["id"] else {
+                recordLoadStart(object)
+                continue
+            }
             guard let responseID = Self.commandID(rawID) else {
                 throw ChromeDevToolsHostClientError.protocolError("CDP response id is malformed")
             }
@@ -803,6 +835,23 @@ private final class ChromeDevToolsPersistentWebSocket: @unchecked Sendable {
             }
             return object
         }
+    }
+
+    /// Keeps only the frame id of a load start; other events are not needed.
+    private func recordLoadStart(_ event: [String: Any]) {
+        guard event["method"] as? String == "Page.frameStartedLoading",
+              let params = event["params"] as? [String: Any],
+              let frameID = params["frameId"] as? String else { return }
+        loadStartedFrameIDs.insert(frameID)
+    }
+
+    /// Takes the load starts read so far. Takes wait for an in-flight command, which is bounded by the timeout.
+    func takeLoadStartedFrameIDs() -> Set<String> {
+        lock.lock()
+        defer { lock.unlock() }
+        let frames = loadStartedFrameIDs
+        loadStartedFrameIDs = []
+        return frames
     }
 
     private func sendMessage(_ message: URLSessionWebSocketTask.Message, until deadline: Date) throws {
@@ -918,6 +967,13 @@ public final class URLSessionChromeDevToolsTransport: ChromeDevToolsTransport, @
             remove(socket: socket, for: webSocketURL)
             throw error
         }
+    }
+
+    public func takeLoadStartedFrameIDs(webSocketURL: URL) -> Set<String> {
+        socketsLock.lock()
+        let socket = sockets[webSocketURL]
+        socketsLock.unlock()
+        return socket?.takeLoadStartedFrameIDs() ?? []
     }
 
     private func persistentSocket(for url: URL) -> ChromeDevToolsPersistentWebSocket {

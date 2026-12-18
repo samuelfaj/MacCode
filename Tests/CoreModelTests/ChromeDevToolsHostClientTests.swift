@@ -50,6 +50,41 @@ final class ChromeDevToolsHostClientTests: XCTestCase {
                        "The client must never activate a target to perform a browser action.")
     }
 
+    func test_navigationStartCountsOnlyTheMainFrame() throws {
+        // WHY: subframes (ads, embeds) load during clicks that change nothing on the
+        // page. Counting them would make such a click wait for a navigation that never
+        // commits and fail the bot's action.
+        let transport = FakeChromeDevToolsTransport()
+        transport.responses["Page.getFrameTree"] = ["result": ["frameTree": ["frame": ["id": "main-frame"]]]]
+        let client = ChromeDevToolsHostClient(endpointDiscovery: FakeEndpointDiscovery(), transport: transport)
+        let bot = BotID()
+
+        let mainFrameID = try client.beginNavigationWatch(botID: bot)
+
+        XCTAssertEqual(mainFrameID, "main-frame")
+        XCTAssertTrue(transport.calls.contains { $0.method == "Page.enable" },
+                      "Load start events are only emitted after the Page domain is enabled.")
+        transport.loadStartedFrameIDs = ["child-frame"]
+        XCTAssertFalse(try client.navigationStarted(botID: bot, mainFrameID: mainFrameID))
+        transport.loadStartedFrameIDs = ["main-frame"]
+        XCTAssertTrue(try client.navigationStarted(botID: bot, mainFrameID: mainFrameID))
+    }
+
+    func test_loadStartEventsArriveBeforeTheReplyAndAreKeptUntilTaken() throws {
+        // WHY: Chrome sends the navigation start as an event before the command reply.
+        // The transport must keep it; dropping it with the other events makes a
+        // navigating click indistinguishable from one that changes nothing.
+        let socket = FakeWebSocketTask()
+        socket.loadStartedFrameID = "main-frame"
+        let transport = URLSessionChromeDevToolsTransport(timeout: 1) { _ in socket }
+        let url = URL(string: "ws://127.0.0.1:9222/devtools/page/target")!
+
+        _ = try transport.send(method: "Page.enable", parameters: [:], webSocketURL: url)
+
+        XCTAssertEqual(transport.takeLoadStartedFrameIDs(webSocketURL: url), ["main-frame"])
+        XCTAssertEqual(transport.takeLoadStartedFrameIDs(webSocketURL: url), [])
+    }
+
     func testNavigationEntryIDReadsTheCurrentEntryNotTheFirst() throws {
         // WHY: the commit signal for a click is the id of the current history entry.
         // Reading entries[0] instead of entries[currentIndex] would report a stale
@@ -366,6 +401,10 @@ final class ChromeDevToolsHostClientTests: XCTestCase {
         private let lock = NSLock()
         private var createCount = 0
 
+        func takeLoadStartedFrameIDs(webSocketURL: URL) -> Set<String> {
+            []
+        }
+
         func send(
             method: String,
             parameters: [String: Any],
@@ -464,6 +503,13 @@ private final class FakeChromeDevToolsTransport: ChromeDevToolsTransport {
     var browserContextIDs: [String] = []
     var runtimeValue: [String: Any] = ["url": "https://example.com", "title": "Example"]
     var sendError: Error?
+    var loadStartedFrameIDs: Set<String> = []
+
+    func takeLoadStartedFrameIDs(webSocketURL: URL) -> Set<String> {
+        let frames = loadStartedFrameIDs
+        loadStartedFrameIDs = []
+        return frames
+    }
 
     func send(method: String, parameters: [String: Any], webSocketURL: URL) throws -> [String: Any] {
         calls.append(Call(method: method, parameters: parameters, webSocketURL: webSocketURL))
@@ -513,6 +559,7 @@ private final class FakeWebSocketTask: ChromeDevToolsWebSocketTasking {
     private(set) var resumeCount = 0
     private(set) var cancelCount = 0
     private(set) var commandIDs: [Int] = []
+    var loadStartedFrameID: String?
     private let mismatchedReplyID: Bool
     private var queued: [Result<URLSessionWebSocketTask.Message, Error>] = []
     private var waitingReceiver: ((Result<URLSessionWebSocketTask.Message, Error>) -> Void)?
@@ -538,6 +585,9 @@ private final class FakeWebSocketTask: ChromeDevToolsWebSocketTasking {
         if commandID == 1 {
             if !mismatchedReplyID {
                 queued.append(.success(.string("{\"method\":\"Page.loadEventFired\"}")))
+            }
+            if let loadStartedFrameID {
+                queued.append(.success(.string("{\"method\":\"Page.frameStartedLoading\",\"params\":{\"frameId\":\"\(loadStartedFrameID)\"}}")))
             }
             let responseID = mismatchedReplyID ? 99 : commandID
             queued.append(.success(.string("{\"id\":\(responseID),\"result\":{\"ok\":true}}")))

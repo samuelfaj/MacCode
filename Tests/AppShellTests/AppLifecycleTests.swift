@@ -476,6 +476,14 @@ private final class StubChromeHostClient: NativeChromeHostBrowsing, @unchecked S
         throw Unused()
     }
 
+    func beginNavigationWatch(botID: BotID) throws -> String {
+        throw Unused()
+    }
+
+    func navigationStarted(botID: BotID, mainFrameID: String) throws -> Bool {
+        throw Unused()
+    }
+
     func snapshot(botID: BotID) throws -> ChromeDevToolsSnapshot {
         throw Unused()
     }
