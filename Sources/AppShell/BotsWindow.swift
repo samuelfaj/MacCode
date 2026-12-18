@@ -4062,7 +4062,8 @@ public final class BotsViewModel: ObservableObject {
     private var deskRailRefreshGeneration: UInt64 = 0
     private var deskRailRefreshTask: Task<Void, Never>?
     /// Test seam: runs in the detached replacement-route read; lets a test hold it.
-    var deskRoutingLoadGateForTesting: (@Sendable () async -> Void)?
+    /// Test seam: runs before the detached route read; a throw fails that read.
+    var deskRoutingLoadGateForTesting: (@Sendable () async throws -> Void)?
     /// Test seam: true while a replacement-route read is in flight.
     var deskRoutingLoadInFlightForTesting: Bool { deskRoutingLoadTask != nil }
     /// Test seam: thread-route reads issued on the MainActor.
@@ -7422,7 +7423,11 @@ public final class BotsViewModel: ObservableObject {
         supervisedRunBotIDsForTesting = []
         if let conversationID = selectedConversation?.id, deskRoutingLoadPending(for: conversationID) {
             // The send runs with the stored route once it loads, never with the
-            // placeholder. The composer keeps the words until then.
+            // placeholder. The composer keeps the words until then. No load in
+            // flight means the last read failed: this press reads the route again.
+            if deskRoutingLoadTask == nil, let threadID = selectedConversation?.linkedAgentThreadID {
+                loadStoredDeskRouting(conversationID: conversationID, botID: bot.id, threadID: threadID)
+            }
             heldDeskSend = HeldDeskSend(
                 botID: bot.id,
                 conversationID: conversationID,
@@ -10149,8 +10154,12 @@ public final class BotsViewModel: ObservableObject {
         let gate = deskRoutingLoadGateForTesting
         deskRoutingLoadTask = Task { @MainActor [weak self] in
             let outcome: Result<AgentThread?, Error> = await Task.detached(priority: .userInitiated) {
-                await gate?()
-                return Result { try threadRepo.get(id: threadID) }
+                do {
+                    try await gate?()
+                    return .success(try threadRepo.get(id: threadID))
+                } catch {
+                    return .failure(error)
+                }
             }.value
             guard let self, self.deskRoutingLoadGeneration == generation else { return }
             self.deskRoutingLoadTask = nil

@@ -6931,6 +6931,47 @@ final class BotsWindowTests: XCTestCase {
 
     /// Desk on a Codex Bot whose catalog has no `review` skill; the Claude Bot's
     /// catalog has skill `review`.
+    /// Adopts a replacement whose route read throws for the first `failures` reads.
+    private func makeFlakyReplacementRouteDesk(
+        failures: Int
+    ) throws -> (BotsViewModel, ControlledBotHandoffRunner) {
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .claude)
+        context.coordinator.replaceProvider(.claude, runner: runner)
+        router.rememberProviderSnapshotsForSend([
+            AgentProviderSnapshotFactory.snapshot(
+                provider: .claude,
+                models: [
+                    AgentModelDescriptor(id: "opus", label: "Opus", provider: .claude),
+                    AgentModelDescriptor(id: "haiku", label: "Haiku", provider: .claude),
+                ],
+                binaryPath: "/usr/bin/true",
+                authenticated: true,
+                id: "claude"
+            )
+        ])
+        let seedVM = BotsViewModel(context: context, router: router)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        _ = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 2)
+        let turnB = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 3)
+        var threadB = try XCTUnwrap(try context.threadRepo.get(id: turnB.run.threadId))
+        threadB.model = "haiku"
+        try context.threadRepo.upsert(threadB)
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        addTeardownBlock { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context, router: router)
+        vm.reload()
+        let deleted = try XCTUnwrap(vm.selectedConversation)
+        try context.botStore.deleteConversation(id: deleted.id)
+        let reads = FlakyRouteReads(failures: failures)
+        vm.deskRoutingLoadGateForTesting = { try await reads.next() }
+        vm.reload()
+        return (vm, runner)
+    }
+
     private func makeCrossRouteHarness() throws -> CrossRouteHarness {
         let context = try makeContext()
         let router = AppCommandRouter(context: context)
@@ -8110,6 +8151,38 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertTrue(vm.queuedFollowUps.isEmpty)
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertEqual(runner.requests.count, 2, "the queued follow-up must start exactly once")
+    }
+
+    func test_sendAfterFailedReplacementReadRetriesRouteAndRunsWithStoredRoute() async throws {
+        // WHY: a transient store failure on the replacement's route read must not
+        // leave the Desk silently stuck. The next send re-reads the route, and the
+        // message still runs with the thread's stored route, not the placeholder.
+        let (vm, runner) = try makeFlakyReplacementRouteDesk(failures: 1)
+        let failed = await waitUntil(timeout: 5) { vm.errorMessage != nil }
+        XCTAssertTrue(failed, "the failed route read must surface an error")
+        XCTAssertFalse(vm.deskRoutingLoadInFlightForTesting)
+        vm.errorMessage = nil
+
+        XCTAssertFalse(vm.send("x"), "the send is held while the route is unresolved")
+        let started = await waitUntil(timeout: 5) { !runner.requests.isEmpty }
+        XCTAssertTrue(started, "the held send must run once the retried read succeeds")
+        XCTAssertEqual(runner.requests.count, 1, "the held send must start exactly once")
+        XCTAssertEqual(vm.lastDeskRunModelForTesting, "haiku", "the run must use the replacement's stored model")
+    }
+
+    func test_sendWhileRouteReadKeepsFailingSurfacesErrorAndNeverRunsPlaceholder() async throws {
+        // WHY: when the stored route cannot be read, the user must be told. A
+        // silent held send looks like a dead button, and a run on the placeholder
+        // would use the wrong provider and model.
+        let (vm, runner) = try makeFlakyReplacementRouteDesk(failures: 10)
+        let failed = await waitUntil(timeout: 5) { vm.errorMessage != nil }
+        XCTAssertTrue(failed)
+        vm.errorMessage = nil
+
+        XCTAssertFalse(vm.send("x"))
+        let failedAgain = await waitUntil(timeout: 5) { vm.errorMessage != nil }
+        XCTAssertTrue(failedAgain, "a retried read that fails again must set errorMessage again")
+        XCTAssertTrue(runner.requests.isEmpty, "no run may start on the placeholder route")
     }
 
     func test_replacementRouteFromPreviousBotIsDroppedAfterSwitchingBot() async throws {
@@ -20894,6 +20967,21 @@ private func botDeskPhysFootprintBytes() -> UInt64 {
 }
 
 /// Holds the off-MainActor rail read until the test opens it.
+private actor FlakyRouteReads {
+    private var remaining: Int
+
+    init(failures: Int) { remaining = failures }
+
+    func next() throws {
+        if remaining > 0 {
+            remaining -= 1
+            throw RouteReadFailure()
+        }
+    }
+}
+
+private struct RouteReadFailure: Error {}
+
 private actor DeskRailReadGate {
     private var opened = false
     private var entered = false
