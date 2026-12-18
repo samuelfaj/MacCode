@@ -14374,6 +14374,12 @@ public struct AgentAppView: View {
         return low > 0 ? starts[low - 1] : nil
     }
 
+    /// Start that owns a turn's persisted rows; nil when the turn has no positive start.
+    static func turnOwnerStart(_ turn: AssistantTurnSnapshot) -> Int64? {
+        (turn.startedAtMs ?? turn.items.map(\.startedAtMs).filter { $0 > 0 }.min())
+            .flatMap { $0 > 0 ? $0 : nil }
+    }
+
     /// Groups rows by the turn start that owns them. Turns sharing a start share the group.
     static func persistedMessagesByTurnStart(_ messages: [AgentMessage], starts: [Int64]) -> [Int64: [AgentMessage]] {
         var byStart: [Int64: [AgentMessage]] = [:]
@@ -14384,20 +14390,32 @@ public struct AgentAppView: View {
         return byStart
     }
 
+    /// Persisted assistant texts per turn id, as the Agent App uses them for hide checks.
+    static func persistedAssistantTextsByTurnId(turns: [AssistantTurnSnapshot],
+                                                messages: [AgentMessage]) -> [String: [String]] {
+        let starts = turns.compactMap(turnOwnerStart).sorted()
+        let ownedByStart = persistedMessagesByTurnStart(
+            messages.filter { $0.role == .assistant },
+            starts: starts
+        )
+        var byTurn: [String: [String]] = [:]
+        for turn in turns {
+            guard let start = turnOwnerStart(turn) else { continue }
+            byTurn[turn.turnId] = (ownedByStart[start] ?? []).map(\.content)
+        }
+        return byTurn
+    }
+
     static func hiddenPersistedAssistantMessageIDs(messages: [AgentMessage],
                                                    timelineTurns: [AssistantTurnSnapshot]) -> Set<AgentMessageID> {
         let assistantMessages = messages.filter { $0.role == .assistant && !$0.content.isEmpty }
         guard !assistantMessages.isEmpty, !timelineTurns.isEmpty else { return [] }
-        func turnStart(_ turn: AssistantTurnSnapshot) -> Int64? {
-            (turn.startedAtMs ?? turn.items.map(\.startedAtMs).filter { $0 > 0 }.min())
-                .flatMap { $0 > 0 ? $0 : nil }
-        }
-        let starts = timelineTurns.compactMap(turnStart).sorted()
+        let starts = timelineTurns.compactMap(turnOwnerStart).sorted()
         let ownedByStart = persistedMessagesByTurnStart(assistantMessages, starts: starts)
         var hidden: Set<AgentMessageID> = []
         for turn in timelineTurns {
             // Only this turn's own persisted answer may shadow its live final.
-            guard let start = turnStart(turn) else { continue }
+            guard let start = turnOwnerStart(turn) else { continue }
             guard let turnMessages = ownedByStart[start], !turnMessages.isEmpty else { continue }
             let lookup = AssistantTextLookup(messages: turnMessages)
             let visibleAssistantBodies = renderableAssistantItemBodies(in: turn)
@@ -15997,22 +16015,11 @@ public struct AgentAppView: View {
         let key = "\(vm.messages.count)|\(vm.messages.last?.id.value.uuidString ?? "-")|"
             + "\(vm.timeline.turns.count)|\(lastTurn?.turnId ?? "-")|\(lastTurn?.finished == true)"
         if assistantTextsCache.turnKey != key {
-            func effectiveStart(_ turn: AssistantTurnSnapshot) -> Int64? {
-                (turn.startedAtMs ?? turn.items.map(\.startedAtMs).filter { $0 > 0 }.min())
-                    .flatMap { $0 > 0 ? $0 : nil }
-            }
-            let starts = vm.timeline.turns.compactMap(effectiveStart).sorted()
-            let ownedByStart = Self.persistedMessagesByTurnStart(
-                vm.messages.filter { $0.role == .assistant },
-                starts: starts
-            )
-            var byTurn: [String: [String]] = [:]
-            for turn in vm.timeline.turns {
-                guard let start = effectiveStart(turn) else { continue }
-                byTurn[turn.turnId] = (ownedByStart[start] ?? []).map(\.content)
-            }
             assistantTextsCache.turnKey = key
-            assistantTextsCache.turnTexts = byTurn
+            assistantTextsCache.turnTexts = Self.persistedAssistantTextsByTurnId(
+                turns: vm.timeline.turns,
+                messages: vm.messages
+            )
         }
         return assistantTextsCache.turnTexts[turn.turnId] ?? []
     }

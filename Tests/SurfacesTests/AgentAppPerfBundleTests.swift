@@ -3473,6 +3473,7 @@ final class AgentAppPerfBundleTests: XCTestCase {
     /// assistant quantum. Each persisted row must resolve its owning turn once;
     /// checking every row against every turn made a 150-turn thread burn main-thread
     /// CPU for the whole stream (cpu_resource report, 2026-12-17).
+    #if DEBUG
     func test_hiddenPersisted_resolvesEachPersistedOwnerOnce_atLongThreadScale() {
         let thread = AgentThreadID()
         let base: Int64 = 1_000
@@ -3495,11 +3496,12 @@ final class AgentAppPerfBundleTests: XCTestCase {
         AgentAppView.PersistedMessageOwnerProbe.reset()
         _ = AgentAppView.hiddenPersistedAssistantMessageIDs(messages: messages, timelineTurns: turns)
         let checks = AgentAppView.PersistedMessageOwnerProbe.callCount
-        XCTAssertLessThanOrEqual(
+        XCTAssertEqual(
             checks, messages.count,
-            "each persisted row must resolve its owner once (got \(checks) for \(messages.count) rows across \(turns.count) turns)"
+            "each persisted row must resolve its owner exactly once (got \(checks) for \(messages.count) rows across \(turns.count) turns)"
         )
     }
+    #endif
 
     /// WHY: a persisted answer hides only under its own turn. Equal text from
     /// another turn, duplicate turn starts, rows before the first turn and an empty
@@ -3559,5 +3561,127 @@ final class AgentAppPerfBundleTests: XCTestCase {
             [id(2), id(3), id(4), id(6), id(7)],
             "owned answers hide under their turn; pre-turn, duplicate-text-from-other-turn and empty rows stay visible"
         )
+    }
+
+    /// WHY: a row stamped exactly at a turn start belongs to the turn that started
+    /// then. Treating the start as exclusive would hide it under the previous turn
+    /// when its text matches that turn, and hide the wrong answer in the transcript.
+    func test_hiddenPersisted_rowAtExactTurnStartBelongsToThatTurn() {
+        let thread = AgentThreadID()
+        func id(_ n: UInt8) -> AgentMessageID {
+            AgentMessageID(UUID(uuidString: "00000000-0000-0000-0000-00000000001\(n)")!)
+        }
+        func row(_ n: UInt8, _ ms: Int64, _ text: String) -> AgentMessage {
+            AgentMessage(id: id(n), threadId: thread, role: .assistant, content: text,
+                         createdAt: Date(timeIntervalSince1970: Double(ms) / 1_000))
+        }
+        func turn(_ turnId: String, start: Int64, body: String) -> AssistantTurnSnapshot {
+            AssistantTurnSnapshot(
+                turnId: turnId,
+                items: [AssistantItem(id: "\(turnId)-a", turnId: turnId, type: .assistantMessage,
+                                      body: body, startedAtMs: start)],
+                finished: true
+            )
+        }
+        let turns = [
+            turn("t1", start: 1_000, body: "one"),
+            turn("t2", start: 2_000, body: "two"),
+            turn("t2b", start: 2_000, body: "three"),
+            turn("t3", start: 5_000, body: "three")
+        ]
+        let messages = [
+            row(1, 1_000, "one"),    // exact start of t1: owned by t1, hidden
+            row(2, 2_000, "one"),    // exact shared start: owned by t2/t2b, text is t1's: visible
+            row(3, 2_000, "two"),    // exact shared start: owned by t2/t2b, hidden
+            row(4, 4_999, "three"),  // just before t3: owned by t2/t2b, hidden
+            row(5, 5_000, "three"),  // exact start of t3: owned by t3, hidden
+            row(6, 500, "one")       // before every turn: no owner, visible
+        ]
+        XCTAssertEqual(
+            AgentAppView.hiddenPersistedAssistantMessageIDs(messages: messages, timelineTurns: turns),
+            [id(1), id(3), id(4), id(5)],
+            "rows at an exact turn start must resolve to the turn that starts there"
+        )
+    }
+
+    /// WHY: the owner grouping feeds both the hide set and the per-turn text cache.
+    /// The pre-fix per-turn scan is the reference; the grouped path must match it on
+    /// exact-start rows, shared starts, empty content, user rows and pre-turn rows.
+    func test_persistedOwnerGrouping_matchesLegacyPerTurnScan_onSeededFixtures() {
+        struct SeededRNG: RandomNumberGenerator {
+            var state: UInt64
+            mutating func next() -> UInt64 {
+                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                return state
+            }
+        }
+        // Copied from origin/main (pre-fix). Do not change to match the new code.
+        func legacyStart(_ turn: AssistantTurnSnapshot) -> Int64? {
+            (turn.startedAtMs ?? turn.items.map(\.startedAtMs).filter { $0 > 0 }.min())
+                .flatMap { $0 > 0 ? $0 : nil }
+        }
+        func legacyOwnerMatches(_ message: AgentMessage, start: Int64, starts: [Int64]) -> Bool {
+            let created = Int64(message.createdAt.timeIntervalSince1970 * 1_000)
+            return starts.last(where: { $0 <= created }) == start
+        }
+
+        var rng = SeededRNG(state: 0x5EED_2026)
+        var boundaryRows = 0
+        for fixture in 0..<300 {
+            let thread = AgentThreadID()
+            var turns: [AssistantTurnSnapshot] = []
+            for i in 0..<Int.random(in: 0...8, using: &rng) {
+                let startMs: Int64 = Int.random(in: 0..<10, using: &rng) == 0
+                    ? 0
+                    : Int64(Int.random(in: 1...6, using: &rng) * 1_000)
+                turns.append(AssistantTurnSnapshot(
+                    turnId: "t\(i)",
+                    items: [AssistantItem(id: "t\(i)-a", turnId: "t\(i)", type: .assistantMessage,
+                                          body: "b\(i)", startedAtMs: startMs)],
+                    finished: Bool.random(using: &rng)
+                ))
+            }
+            let startPool = turns.compactMap(legacyStart)
+            var messages: [AgentMessage] = []
+            for _ in 0..<Int.random(in: 0...12, using: &rng) {
+                let createdMs: Int64 = !startPool.isEmpty && Bool.random(using: &rng)
+                    ? startPool.randomElement(using: &rng)!
+                    : Int64(Int.random(in: 0...7_000, using: &rng))
+                boundaryRows += startPool.contains(createdMs) ? 1 : 0
+                messages.append(AgentMessage(
+                    id: AgentMessageID(UUID()),
+                    threadId: thread,
+                    role: Bool.random(using: &rng) ? .assistant : .user,
+                    content: ["one", "two", "three", "", "b0"].randomElement(using: &rng)!,
+                    createdAt: Date(timeIntervalSince1970: Double(createdMs) / 1_000)
+                ))
+            }
+
+            let starts = startPool.sorted()
+            XCTAssertEqual(turns.compactMap(AgentAppView.turnOwnerStart).sorted(), starts, "fixture \(fixture)")
+            let assistantNonEmpty = messages.filter { $0.role == .assistant && !$0.content.isEmpty }
+            let grouped = AgentAppView.persistedMessagesByTurnStart(assistantNonEmpty, starts: starts)
+            var legacyTexts: [String: [String]] = [:]
+            for turn in turns {
+                guard let start = legacyStart(turn) else { continue }
+                XCTAssertEqual(
+                    (grouped[start] ?? []).map(\.id),
+                    assistantNonEmpty.filter { legacyOwnerMatches($0, start: start, starts: starts) }.map(\.id),
+                    "fixture \(fixture) turn \(turn.turnId): hide owners differ"
+                )
+                legacyTexts[turn.turnId] = messages.compactMap { message in
+                    guard message.role == .assistant,
+                          legacyOwnerMatches(message, start: start, starts: starts)
+                    else { return nil }
+                    return message.content
+                }
+            }
+            XCTAssertEqual(
+                AgentAppView.persistedAssistantTextsByTurnId(turns: turns, messages: messages),
+                legacyTexts,
+                "fixture \(fixture): persisted texts per turn differ"
+            )
+        }
+        XCTAssertGreaterThan(boundaryRows, 0, "fixtures must include rows stamped exactly at a turn start")
     }
 }
