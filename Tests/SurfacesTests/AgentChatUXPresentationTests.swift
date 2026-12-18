@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 import CoreModel
 @testable import Surfaces
@@ -603,6 +604,164 @@ final class AgentChatUXPresentationTests: XCTestCase {
         XCTAssertFalse(
             AgentTranscriptOrder.finalTextsMatch("alpha", "beta"),
             "unrelated answers must not be reordered against each other"
+        )
+    }
+
+    // MARK: placingMatchingFinalsAfterTurns — reference equivalence and bounded fallback
+
+    private struct FinalOrderRow: Equatable {
+        enum Kind { case user, turn, assistant }
+        let id: String
+        let kind: Kind
+        let text: String?
+    }
+
+    /// Pre-optimization copy of `placingMatchingFinalsAfterTurns`. Oracle for the
+    /// equivalence test: production output must match it for every fixture.
+    private static func referencePlacingMatchingFinalsAfterTurns<Entry>(
+        _ entries: [Entry],
+        turnFinalText: (Entry) -> String?,
+        assistantMessageText: (Entry) -> String?,
+        normalizedText: (String) -> String
+    ) -> [Entry] {
+        guard entries.count > 1 else { return entries }
+
+        var turnFinals: [(index: Int, normalized: String)] = []
+        turnFinals.reserveCapacity(entries.count)
+        var lastTurnIndexByExactText: [String: Int] = [:]
+        for (index, entry) in entries.enumerated() {
+            if let final = turnFinalText(entry)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !final.isEmpty {
+                let normalized = normalizedText(final)
+                guard !normalized.isEmpty else { continue }
+                turnFinals.append((index, normalized))
+                lastTurnIndexByExactText[normalized] = index
+            }
+        }
+        guard !turnFinals.isEmpty else { return entries }
+
+        var moveAfterTurn: [Int: Int] = [:]
+        for (index, entry) in entries.enumerated() {
+            guard let text = assistantMessageText(entry)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty else { continue }
+            let normalized = normalizedText(text)
+            guard !normalized.isEmpty else { continue }
+            let matchIndex = lastTurnIndexByExactText[normalized]
+                ?? turnFinals.last(where: { referenceFinalTextsMatch(normalized, $0.normalized) })?.index
+            guard let matchIndex else { continue }
+            if index < matchIndex {
+                moveAfterTurn[index] = matchIndex
+            }
+        }
+        guard !moveAfterTurn.isEmpty else { return entries }
+
+        var pendingAfterTurn: [Int: [Entry]] = [:]
+        for (messageIndex, turnIndex) in moveAfterTurn {
+            pendingAfterTurn[turnIndex, default: []].append(entries[messageIndex])
+        }
+        let moved = Set(moveAfterTurn.keys)
+        var out: [Entry] = []
+        out.reserveCapacity(entries.count)
+        for (index, entry) in entries.enumerated() {
+            if moved.contains(index) { continue }
+            out.append(entry)
+            if let pending = pendingAfterTurn[index] {
+                out.append(contentsOf: pending)
+            }
+        }
+        return out
+    }
+
+    private static func referenceFinalTextsMatch(_ lhs: String, _ rhs: String) -> Bool {
+        guard !lhs.isEmpty, !rhs.isEmpty else { return false }
+        return lhs == rhs || lhs.contains(rhs) || rhs.contains(lhs)
+    }
+
+    /// Deterministic PRNG so a failing fixture can be replayed by its seed.
+    private struct FinalOrderSeededRNG: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+    }
+
+    /// WHY: this repair runs on every transcript paint walk. The optimized
+    /// lookup must keep the exact order the reference gives, otherwise a final
+    /// answer can jump above or below its Work so far row on some threads only.
+    /// Fixtures reuse texts so duplicates, substrings in both directions, empty
+    /// and whitespace-only texts, and messages before, between and after turns all occur.
+    func test_placingMatchingFinalsAfterTurns_matchesReferenceOnSeededFixtures() {
+        let base = "Alpha beta gamma delta epsilon zeta eta theta"
+        let baseChars = Array(base)
+        var pool: [String] = ["", "   ", "\n", "a", "ab", "abc", "Hello world", "Hello  world\n", "Hello",
+                              "world", "e\u{301}", "\u{e9}", "x", "final-1", "final-10", "final-1 tail",
+                              String(repeating: "Phase ", count: 300)]
+        pool.append(base)
+        for start in stride(from: 0, to: baseChars.count, by: 3) {
+            pool.append(String(baseChars[start..<min(start + 9, baseChars.count)]))
+        }
+        let identity: (String) -> String = { $0 }
+        for seed in UInt64(1)...UInt64(400) {
+            var rng = FinalOrderSeededRNG(state: seed)
+            let count = Int.random(in: 0...40, using: &rng)
+            let entries: [FinalOrderRow] = (0..<count).map { index in
+                let kind: FinalOrderRow.Kind
+                switch Int.random(in: 0..<10, using: &rng) {
+                case 0..<3: kind = .turn
+                case 3..<7: kind = .assistant
+                default: kind = .user
+                }
+                let text: String? = Int.random(in: 0..<8, using: &rng) == 0
+                    ? nil
+                    : pool.randomElement(using: &rng)
+                return FinalOrderRow(id: "e\(index)", kind: kind, text: text)
+            }
+            for normalize in [identity, AgentTranscriptOrder.normalizedFinalText] {
+                let expected = Self.referencePlacingMatchingFinalsAfterTurns(
+                    entries,
+                    turnFinalText: { $0.kind == .turn ? $0.text : nil },
+                    assistantMessageText: { $0.kind == .assistant ? $0.text : nil },
+                    normalizedText: normalize
+                )
+                let actual = AgentTranscriptOrder.placingMatchingFinalsAfterTurns(
+                    entries,
+                    turnFinalText: { $0.kind == .turn ? $0.text : nil },
+                    assistantMessageText: { $0.kind == .assistant ? $0.text : nil },
+                    normalizedText: normalize
+                )
+                XCTAssertEqual(
+                    actual.map(\.id), expected.map(\.id),
+                    "seed \(seed): optimized order diverged from the reference"
+                )
+            }
+        }
+    }
+
+    /// WHY: a message already below every turn cannot be lifted, so it must not
+    /// be compared with turn finals. Each paint walk runs this repair over the whole
+    /// transcript; comparing every trailing message against every turn made long
+    /// threads cost messages × turns text comparisons per walk.
+    func test_placingMatchingFinalsAfterTurns_trailingUnmatchedMessagesDoNotScanTurns() {
+        let turns = (0..<150).map { FinalOrderRow(id: "turn-\($0)", kind: .turn, text: "final-\($0)") }
+        let tail = (0..<150).map { FinalOrderRow(id: "status-\($0)", kind: .assistant, text: "status update \($0)") }
+        let entries = turns + tail
+        AgentTranscriptOrder.FallbackComparisonProbe.reset()
+
+        let fixed = AgentTranscriptOrder.placingMatchingFinalsAfterTurns(
+            entries,
+            turnFinalText: { $0.kind == .turn ? $0.text : nil },
+            assistantMessageText: { $0.kind == .assistant ? $0.text : nil },
+            normalizedText: AgentTranscriptOrder.normalizedFinalText
+        )
+
+        XCTAssertEqual(fixed.map(\.id), entries.map(\.id), "trailing messages must keep their position")
+        XCTAssertEqual(
+            AgentTranscriptOrder.FallbackComparisonProbe.callCount, 0,
+            "no turn after a trailing message can lift it, so no fallback comparison may run"
         )
     }
 
