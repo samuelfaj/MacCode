@@ -86,12 +86,16 @@ public struct GitPullRequestPreparation: Codable, Sendable, Equatable {
     public let worktreePath: String
     public let branch: String
     public let result: GitActionResult
+    /// True when the worktree was already registered and reused, not created by this call.
+    /// Rollback must not remove it: it may hold the user's uncommitted work.
+    public let reusedWorktree: Bool
 
-    public init(ref: GitPullRequestRef, worktreePath: String, branch: String, result: GitActionResult) {
+    public init(ref: GitPullRequestRef, worktreePath: String, branch: String, result: GitActionResult, reusedWorktree: Bool = false) {
         self.ref = ref
         self.worktreePath = worktreePath
         self.branch = branch
         self.result = result
+        self.reusedWorktree = reusedWorktree
     }
 }
 
@@ -617,6 +621,26 @@ public enum GitDiff {
             path = parent.appendingPathComponent("\(repoName)-pr-worktrees").appendingPathComponent("pr-\(ref.number)").path
         }
         try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        // Reopening a PR reuses its registered worktree. `worktree add` refuses a branch already checked out there.
+        // A clean checkout behind the fetched PR head is fast-forwarded; a failed update is an error, not stale success.
+        // A dirty or diverged checkout keeps the user's commits and files as they are.
+        if isRegisteredWorktree(in: cwd, path: path), branches(in: path).current == branch {
+            let status = run(["status", "--porcelain"], cwd: path)
+            guard status.exit == 0 else {
+                return GitPullRequestPreparation(ref: ref, worktreePath: path, branch: branch, result: GitActionResult(ok: false, message: actionMessage(status)), reusedWorktree: true)
+            }
+            if status.stdout.isEmpty {
+                let behind = run(["merge-base", "--is-ancestor", "HEAD", trackingRef], cwd: path)
+                guard behind.exit == 0 || behind.exit == 1 else {
+                    return GitPullRequestPreparation(ref: ref, worktreePath: path, branch: branch, result: GitActionResult(ok: false, message: actionMessage(behind)), reusedWorktree: true)
+                }
+                if behind.exit == 0 {
+                    let update = run(["merge", "--ff-only", trackingRef], cwd: path)
+                    return GitPullRequestPreparation(ref: ref, worktreePath: path, branch: branch, result: GitActionResult(ok: update.exit == 0, message: actionMessage(update)), reusedWorktree: true)
+                }
+            }
+            return GitPullRequestPreparation(ref: ref, worktreePath: path, branch: branch, result: GitActionResult(ok: true, message: ""), reusedWorktree: true)
+        }
         let add = run(["worktree", "add", "-B", branch, path, trackingRef], cwd: cwd)
         if add.exit == 0, let fetchedRemote {
             _ = run(["branch", "--set-upstream-to=\(fetchedRemote)/pr/\(ref.number)", branch], cwd: path)

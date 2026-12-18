@@ -585,9 +585,9 @@ private final class Phase4ReceiptFakeRouter: FakeRouter, CommandReceiptStateRout
         serviceTier: AgentServiceTier,
         modelSelection: AgentModelSelection?,
         providerInstanceId: String?
-    ) throws -> AgentThread {
+    ) async throws -> AgentThread {
         synchronousBatchEffectCallCount += 1
-        return try super.prepareAgentThreadForPullRequest(
+        return try await super.prepareAgentThreadForPullRequest(
             workspace: workspace,
             url: url,
             provider: provider,

@@ -4629,6 +4629,9 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     /// the local row. Closing a missing or non-ephemeral thread is a no-op.
     public func closeSideThread(threadId: AgentThreadID) async throws {
         guard let thread = try? threadRepo.get(id: threadId), thread.isEphemeral else { return }
+        // Stop releases the adapter session even for an idle launched side
+        // thread, which `stopRun` alone skips.
+        try? await stopAndAwaitTermination(threadId: threadId)
         if let providerThreadId = thread.providerThreadId, !providerThreadId.isEmpty,
            let adapter = providerAdapterSnapshot(for: thread.provider) {
             let request = AgentProviderForkRequest(
@@ -4638,10 +4641,29 @@ public final class AgentRunCoordinator: @unchecked Sendable {
                 workingDirectory: thread.worktreePath,
                 sourceProviderThreadId: nil
             )
-            try? await adapter.compensateFork(request, providerChildThreadId: providerThreadId)
+            do {
+                try await adapter.compensateFork(request, providerChildThreadId: providerThreadId)
+            } catch {
+                agentRunLog.error(
+                    "side_thread.close.compensation_failed thread=\(threadId.value.uuidString, privacy: .public) error=\(String(describing: error), privacy: .public)"
+                )
+            }
         }
-        stopRun(threadId: threadId)
         try threadRepo.delete(id: threadId)
+    }
+
+    /// Closes the ephemeral side threads of deleted parent threads.
+    public func closeSideThreads(parentThreadIds: [AgentThreadID]) async {
+        let children = (try? threadRepo.ephemeralChildThreadIDs(parentIds: parentThreadIds)) ?? []
+        for child in children {
+            do {
+                try await closeSideThread(threadId: child)
+            } catch {
+                agentRunLog.error(
+                    "side_thread.close_failed thread=\(child.value.uuidString, privacy: .public) error=\(String(describing: error), privacy: .public)"
+                )
+            }
+        }
     }
 
     /// Deletes ephemeral side threads left by a previous launch and compensates
@@ -4820,7 +4842,9 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         }
         var persistedChild = intent.childThread
         persistedChild.providerThreadId = providerChildThreadId
-        persistedChild.status = .completed
+        // Side chat has no copied transcript and no run yet; a fresh thread
+        // starts `.pending`, never the fork's `.completed`.
+        persistedChild.status = persistedChild.isEphemeral ? .pending : .completed
         persistedChild.hasUnread = false
         persistedChild.updatedAt = Date()
         let sourceRuntime = try providerSessionRepo?.forkSourceIdentity(of: intent.sourceThreadId)

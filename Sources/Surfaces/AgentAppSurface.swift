@@ -1293,7 +1293,9 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         if selectedThreadId == nil { messagePageLoadState = .idle }
     }
 
-    private func applyNewThreadDefaultsFromRailIfNeeded() {
+    func applyNewThreadDefaultsFromRailIfNeeded() {
+        // Defaults configure a fresh composer only, never a selected thread.
+        guard selectedThreadId == nil else { return }
         guard let newThreadDefaultsStore else { return }
         if let saved = newThreadDefaultsStore.load() {
             restoreNewThreadDefaults(saved)
@@ -7861,6 +7863,8 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         normalizeSelectedModelOptions()
         pullRequestPreparing = true
         defer { pullRequestPreparing = false }
+        let rawURL = pullRequestURL
+        let selectionAtStart = selectThreadOpenGeneration
         do {
             let thread = try await pullRequestThreadPreparer(
                 url,
@@ -7872,9 +7876,11 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 currentModelSelection,
                 providerInstanceId
             )
-            pullRequestURL = ""
             reloadThreads()
             onThreadLifecycle?(.created(threads.first(where: { $0.id == thread.id }) ?? thread))
+            // The thread is persisted either way; only the visible selection and input are owned by the user's latest action.
+            guard selectThreadOpenGeneration == selectionAtStart, pullRequestURL == rawURL else { return }
+            pullRequestURL = ""
             selectThread(thread.id)
             pullRequestStatusMessage = L("Opened %1$@", thread.title)
         } catch {
@@ -8594,6 +8600,10 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     /// `/fork` — create a provider-native branch, copy the visible local
     /// transcript into it, then select the isolated child thread.
     public func forkCurrentThread() async {
+        guard !selectedThreadIsEphemeral else {
+            systemNote("/fork is not available in this chat.")
+            return
+        }
         guard let tid = selectedThreadId,
               let src = threads.first(where: { $0.id == tid }) else { return }
         // Legacy-provider threads are read-only: a fork would start their old provider.
@@ -8745,6 +8755,12 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         let arg = parts.argument
         // Distill owns `/status` (alias of session-info); let it reach the agent.
         if cmd == "status", provider == .distill { return false }
+        // A side chat cannot fork or own goal/loop state; refuse locally so the
+        // provider never sees a command that would leak into the parent.
+        if selectedThreadIsEphemeral, cmd == "goal" || cmd == "loop" {
+            systemNote("/\(cmd) is not available in this chat.")
+            return true
+        }
         switch cmd {
         case "clear":
             createThread(title: "New thread")
@@ -8752,6 +8768,10 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             // the silent switch doesn't look like a bug.
             systemNote("/clear — started a new thread. Previous thread is still in the rail.")
         case "fork":
+            guard !selectedThreadIsEphemeral else {
+                systemNote("/fork is not available in this chat.")
+                return true
+            }
             if let onForkInNewChat {
                 onForkInNewChat(nil)
             } else {
@@ -12543,10 +12563,11 @@ public enum AgentContextStatusPresentation {
         // Occupancy percentage must come from per-request `contextTokens` only.
         // `totalTokens` can be session-cumulative billing (Claude modelUsage cache
         // re-reads) and must never drive "Context N%" — that produced 999%.
+        // Overshoot above 100% stays visible (133%), never clamped to 100%.
         let tokenText: String
         if let occupancy = usage.contextTokens {
             if let window = usage.contextWindow, window > 0 {
-                let pct = min(100, max(0, Int((Double(occupancy) / Double(window) * 100).rounded())))
+                let pct = max(0, Int((Double(occupancy) / Double(window) * 100).rounded()))
                 tokenText = L("Context %1$@% · %2$@ / %3$@ tokens", pct, occupancy, window)
             } else {
                 tokenText = L("Context %1$@ tokens", occupancy)
@@ -16382,14 +16403,16 @@ public struct AgentAppView: View {
             }
             // Unified system strip: severity-ordered, capped (replaces stacked banners).
             systemStatusStrip
-            if let goal = vm.distillLive?.goal {
+            // Side chat is a side conversation only: goal and loop state belong
+            // to the parent thread, never to the ephemeral child.
+            if let goal = vm.distillLive?.goal, !vm.selectedThreadIsEphemeral {
                 DistillGoalStrip(
                     goal: goal,
                     running: vm.selectedThreadRunIsStartingOrRunning,
                     onResume: vm.selectedThreadRunIsStartingOrRunning ? nil : { await vm.resumeDistillGoal() }
                 )
             }
-            if let stop = vm.stopDistillLoop, !vm.distillLoops.isEmpty {
+            if let stop = vm.stopDistillLoop, !vm.distillLoops.isEmpty, !vm.selectedThreadIsEphemeral {
                 DistillLoopStrip(
                     loops: vm.distillLoops,
                     onStop: stop,
@@ -17802,14 +17825,16 @@ public struct AgentAppView: View {
             .accessibilityLabel(L("Copy message"))
             .accessibilityIdentifier("agent.assistantMessage.copy.\(identifierSuffix)")
             .help(L("Copy message"))
-            Button { vm.onForkInNewChat?(identifierSuffix) } label: {
-                Image(systemName: "arrow.triangle.branch").font(.system(size: 10))
+            if !vm.selectedThreadIsEphemeral {
+                Button { vm.onForkInNewChat?(identifierSuffix) } label: {
+                    Image(systemName: "arrow.triangle.branch").font(.system(size: 10))
+                }
+                .buttonStyle(.plain)
+                .foregroundColor(DS.Palette.textTertiary)
+                .accessibilityLabel(L("Branch in new chat"))
+                .accessibilityIdentifier("agent.assistantMessage.branch.\(identifierSuffix)")
+                .help(L("Branch in new chat"))
             }
-            .buttonStyle(.plain)
-            .foregroundColor(DS.Palette.textTertiary)
-            .accessibilityLabel(L("Branch in new chat"))
-            .accessibilityIdentifier("agent.assistantMessage.branch.\(identifierSuffix)")
-            .help(L("Branch in new chat"))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -18207,7 +18232,7 @@ public struct AgentAppView: View {
                         roleIdentifier: "agent.role.assistant",
                         copyIdentifier: "agent.assistantMessage.copy.\(msg.id.value.uuidString)",
                         branchIdentifier: "agent.assistantMessage.branch.\(msg.id.value.uuidString)",
-                        onBranch: vm.onForkInNewChat == nil ? nil : { vm.onForkInNewChat?(msg.id.value.uuidString) },
+                        onBranch: (vm.onForkInNewChat == nil || vm.selectedThreadIsEphemeral) ? nil : { vm.onForkInNewChat?(msg.id.value.uuidString) },
                         onReply: { vm.beginReply(to: msg) },
                         stripsChoices: vm.showsBotChoices,
                         attachments: msg.attachments,
@@ -18258,7 +18283,7 @@ public struct AgentAppView: View {
                         roleIdentifier: "agent.role.assistant",
                         copyIdentifier: "agent.assistantMessage.copy.\(msg.id.value.uuidString)",
                         branchIdentifier: "agent.assistantMessage.branch.\(msg.id.value.uuidString)",
-                        onBranch: vm.onForkInNewChat == nil ? nil : { vm.onForkInNewChat?(msg.id.value.uuidString) },
+                        onBranch: (vm.onForkInNewChat == nil || vm.selectedThreadIsEphemeral) ? nil : { vm.onForkInNewChat?(msg.id.value.uuidString) },
                         onReply: vm.supportsReplies ? { vm.beginReply(to: msg) } : nil,
                         stripsChoices: vm.showsBotChoices,
                         attachments: msg.attachments,
@@ -18453,7 +18478,7 @@ public struct AgentAppView: View {
             roleIdentifier: "agent.role.assistant",
             copyIdentifier: "agent.assistantMessage.copy.\(turn.turnId)",
             branchIdentifier: "agent.assistantMessage.branch.\(turn.turnId)",
-            onBranch: vm.onForkInNewChat == nil ? nil : { vm.onForkInNewChat?(turn.turnId) },
+            onBranch: (vm.onForkInNewChat == nil || vm.selectedThreadIsEphemeral) ? nil : { vm.onForkInNewChat?(turn.turnId) },
             onReply: vm.supportsReplies && turn.finished ? { vm.beginReply(to: final) } : nil,
             stripsChoices: vm.showsBotChoices,
             showsImages: turn.finished,
