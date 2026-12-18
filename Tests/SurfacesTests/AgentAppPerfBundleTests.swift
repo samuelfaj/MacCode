@@ -3467,4 +3467,97 @@ final class AgentAppPerfBundleTests: XCTestCase {
         XCTAssertLessThan(parses, toolCount * deltas)
     }
 
+    // MARK: - Hidden-persisted owner resolution (per stream quantum)
+
+    /// WHY: the hide set is recomputed on the main actor on every streamed
+    /// assistant quantum. Each persisted row must resolve its owning turn once;
+    /// checking every row against every turn made a 150-turn thread burn main-thread
+    /// CPU for the whole stream (cpu_resource report, 2026-12-17).
+    func test_hiddenPersisted_resolvesEachPersistedOwnerOnce_atLongThreadScale() {
+        let thread = AgentThreadID()
+        let base: Int64 = 1_000
+        let turns = (0..<150).map { i in
+            AssistantTurnSnapshot(
+                turnId: "turn-\(i)",
+                items: [AssistantItem(id: "item-\(i)", turnId: "turn-\(i)", type: .assistantMessage,
+                                      body: "live \(i)", startedAtMs: base + Int64(i) * 100)],
+                finished: true
+            )
+        }
+        let messages = (0..<300).map { k in
+            AgentMessage(
+                threadId: thread,
+                role: .assistant,
+                content: "persisted \(k)",
+                createdAt: Date(timeIntervalSince1970: Double(base + Int64(k) * 50 + 25) / 1_000)
+            )
+        }
+        AgentAppView.PersistedMessageOwnerProbe.reset()
+        _ = AgentAppView.hiddenPersistedAssistantMessageIDs(messages: messages, timelineTurns: turns)
+        let checks = AgentAppView.PersistedMessageOwnerProbe.callCount
+        XCTAssertLessThanOrEqual(
+            checks, messages.count,
+            "each persisted row must resolve its owner once (got \(checks) for \(messages.count) rows across \(turns.count) turns)"
+        )
+    }
+
+    /// WHY: a persisted answer hides only under its own turn. Equal text from
+    /// another turn, duplicate turn starts, rows before the first turn and an empty
+    /// row must keep the exact hide set the shipped algorithm produces.
+    func test_hiddenPersisted_ownerScopingUnchangedForDuplicatesAndBoundaries() {
+        let thread = AgentThreadID()
+        func id(_ n: UInt8) -> AgentMessageID {
+            AgentMessageID(UUID(uuidString: "00000000-0000-0000-0000-00000000000\(n)")!)
+        }
+        let messages = [
+            AgentMessage(id: id(7), threadId: thread, role: .assistant, content: "epsilon streaming",
+                         createdAt: Date(timeIntervalSince1970: 6.0)),
+            AgentMessage(id: id(1), threadId: thread, role: .assistant, content: "pre-turn answer",
+                         createdAt: Date(timeIntervalSince1970: 0.5)),
+            AgentMessage(id: id(2), threadId: thread, role: .assistant, content: "alpha",
+                         createdAt: Date(timeIntervalSince1970: 1.5)),
+            AgentMessage(id: id(3), threadId: thread, role: .assistant, content: "alpha beta",
+                         createdAt: Date(timeIntervalSince1970: 1.6)),
+            AgentMessage(id: id(4), threadId: thread, role: .assistant, content: "gamma",
+                         createdAt: Date(timeIntervalSince1970: 2.5)),
+            AgentMessage(id: id(5), threadId: thread, role: .assistant, content: "alpha",
+                         createdAt: Date(timeIntervalSince1970: 2.5)),
+            AgentMessage(id: id(6), threadId: thread, role: .assistant, content: "delta",
+                         createdAt: Date(timeIntervalSince1970: 4.0)),
+            AgentMessage(id: id(8), threadId: thread, role: .assistant, content: "",
+                         createdAt: Date(timeIntervalSince1970: 7.0))
+        ]
+        let turns = [
+            AssistantTurnSnapshot(
+                turnId: "t1",
+                items: [AssistantItem(id: "t1-a", turnId: "t1", type: .assistantMessage,
+                                      body: "alpha", startedAtMs: 1_000)],
+                finalAssistantMessage: "alpha beta",
+                finished: true
+            ),
+            AssistantTurnSnapshot(
+                turnId: "t2",
+                items: [AssistantItem(id: "t2-a", turnId: "t2", type: .assistantMessage,
+                                      body: "gamma", startedAtMs: 2_000)],
+                finished: true
+            ),
+            AssistantTurnSnapshot(
+                turnId: "t3",
+                items: [AssistantItem(id: "t3-a", turnId: "t3", type: .assistantMessage,
+                                      body: "delta", startedAtMs: 2_000)],
+                finished: true
+            ),
+            AssistantTurnSnapshot(
+                turnId: "t4",
+                items: [AssistantItem(id: "t4-a", turnId: "t4", type: .assistantMessage,
+                                      body: "epsilon streaming", startedAtMs: 5_000)],
+                finished: false
+            )
+        ]
+        XCTAssertEqual(
+            AgentAppView.hiddenPersistedAssistantMessageIDs(messages: messages, timelineTurns: turns),
+            [id(2), id(3), id(4), id(6), id(7)],
+            "owned answers hide under their turn; pre-turn, duplicate-text-from-other-turn and empty rows stay visible"
+        )
+    }
 }

@@ -14359,9 +14359,29 @@ public struct AgentAppView: View {
     /// A persisted assistant row belongs to the newest turn that had already
     /// started when it was written. A row older than every turn has no run to
     /// attach to, so it never shadows a turn's final.
-    static func persistedMessage(_ message: AgentMessage, belongsToTurnStartingAt start: Int64, starts: [Int64]) -> Bool {
+    /// `starts` must be sorted. One binary search per row instead of a scan over turns.
+    static func persistedMessageOwnerStart(_ message: AgentMessage, starts: [Int64]) -> Int64? {
+        #if DEBUG
+        PersistedMessageOwnerProbe.increment()
+        #endif
         let created = Int64(message.createdAt.timeIntervalSince1970 * 1_000)
-        return starts.last(where: { $0 <= created }) == start
+        var low = 0
+        var high = starts.count
+        while low < high {
+            let mid = (low + high) / 2
+            if starts[mid] <= created { low = mid + 1 } else { high = mid }
+        }
+        return low > 0 ? starts[low - 1] : nil
+    }
+
+    /// Groups rows by the turn start that owns them. Turns sharing a start share the group.
+    static func persistedMessagesByTurnStart(_ messages: [AgentMessage], starts: [Int64]) -> [Int64: [AgentMessage]] {
+        var byStart: [Int64: [AgentMessage]] = [:]
+        for message in messages {
+            guard let owner = persistedMessageOwnerStart(message, starts: starts) else { continue }
+            byStart[owner, default: []].append(message)
+        }
+        return byStart
     }
 
     static func hiddenPersistedAssistantMessageIDs(messages: [AgentMessage],
@@ -14373,14 +14393,12 @@ public struct AgentAppView: View {
                 .flatMap { $0 > 0 ? $0 : nil }
         }
         let starts = timelineTurns.compactMap(turnStart).sorted()
+        let ownedByStart = persistedMessagesByTurnStart(assistantMessages, starts: starts)
         var hidden: Set<AgentMessageID> = []
         for turn in timelineTurns {
             // Only this turn's own persisted answer may shadow its live final.
             guard let start = turnStart(turn) else { continue }
-            let turnMessages = assistantMessages.filter { message in
-                Self.persistedMessage(message, belongsToTurnStartingAt: start, starts: starts)
-            }
-            guard !turnMessages.isEmpty else { continue }
+            guard let turnMessages = ownedByStart[start], !turnMessages.isEmpty else { continue }
             let lookup = AssistantTextLookup(messages: turnMessages)
             let visibleAssistantBodies = renderableAssistantItemBodies(in: turn)
             for body in visibleAssistantBodies {
@@ -14881,6 +14899,30 @@ public struct AgentAppView: View {
 
     #if DEBUG
     enum TranscriptPaintOrderedProbe {
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var count = 0
+
+        static var callCount: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return count
+        }
+
+        static func reset() {
+            lock.lock()
+            count = 0
+            lock.unlock()
+        }
+
+        static func increment() {
+            lock.lock()
+            count += 1
+            lock.unlock()
+        }
+    }
+
+    /// Counts owner lookups, one per persisted assistant row per hide-set pass.
+    enum PersistedMessageOwnerProbe {
         private static let lock = NSLock()
         nonisolated(unsafe) private static var count = 0
 
@@ -15960,15 +16002,14 @@ public struct AgentAppView: View {
                     .flatMap { $0 > 0 ? $0 : nil }
             }
             let starts = vm.timeline.turns.compactMap(effectiveStart).sorted()
+            let ownedByStart = Self.persistedMessagesByTurnStart(
+                vm.messages.filter { $0.role == .assistant },
+                starts: starts
+            )
             var byTurn: [String: [String]] = [:]
             for turn in vm.timeline.turns {
                 guard let start = effectiveStart(turn) else { continue }
-                byTurn[turn.turnId] = vm.messages.compactMap { message in
-                    guard message.role == .assistant,
-                          Self.persistedMessage(message, belongsToTurnStartingAt: start, starts: starts)
-                    else { return nil }
-                    return message.content
-                }
+                byTurn[turn.turnId] = (ownedByStart[start] ?? []).map(\.content)
             }
             assistantTextsCache.turnKey = key
             assistantTextsCache.turnTexts = byTurn
