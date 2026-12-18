@@ -11992,8 +11992,11 @@ public final class BotsViewModel: ObservableObject {
     /// Capture UI-owned choices before a paired list leaves MainActor.
     func deskRoutingSnapshot() -> @Sendable (BotConversation, AgentThreadRepository) -> BotDeskRouting {
         let selectedID = selectedConversation?.id
+        // While the selected route loads, deskRouting is only the placeholder. Fall
+        // through to the stored-route lookup for it instead.
+        let selectedRouteLoaded = !deskRoutingLoadPending(for: selectedID)
         return { [deskRouting, deskRoutingByConversation, providers, lastModelStore] conversation, threads in
-            if selectedID == conversation.id { return deskRouting }
+            if selectedRouteLoaded, selectedID == conversation.id { return deskRouting }
             if let threadID = conversation.linkedAgentThreadID {
                 if let saved = deskRoutingByConversation[conversation.id] { return saved }
                 if let thread = try? threads.get(id: threadID) { return BotDeskRouting(thread: thread) }
