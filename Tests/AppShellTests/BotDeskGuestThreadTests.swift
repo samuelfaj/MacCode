@@ -471,6 +471,41 @@ final class BotDeskGuestThreadTests: XCTestCase {
         await finishAll(f)
     }
 
+    func test_aDeskSideChatForkThatFinishesAfterTheDeskWindowClosedIsNotShown() async throws {
+        // WHY: closing the detached Desk window while /side was in flight let the late
+        // fork open a side pane on the closed window's view model, and its ephemeral
+        // thread kept running until the next launch. Closing the Desk must invalidate
+        // the in-flight fork the same way moving on does, and close the thread it made.
+        let f = try makeFixture()
+        let bot = try makeBot(f, docker: false)
+        _ = try await firstSend(f, bot: bot, provider: .distill)
+        await finishAll(f)
+        let adapter = ForkingDeskAdapter(inner: OneShotProviderAdapter(runner: f.distill))
+        f.ctx.coordinator.replaceProviderAdapter(.distill, adapter: adapter)
+        let conversationID = try XCTUnwrap(f.vm.selectedConversation?.id)
+        XCTAssertTrue(f.vm.createDeskThread())
+        f.vm.selectDeskThread(conversationID)
+        let agent = try XCTUnwrap(f.vm.deskAgentVM)
+
+        adapter.holdForks()
+        // A failed assertion before the release must not leave the held fork suspended.
+        defer { adapter.releaseForks() }
+        agent.onRequestSideChat?("")
+        let inFlight = await waitUntil { adapter.heldForkCount == 1 }
+        XCTAssertTrue(inFlight, agent.statusMessage)
+        let child = try XCTUnwrap(adapter.forkedChildIDs.first)
+
+        // BotDeskWindowController.windowWillClose calls closeDeskSideChat().
+        f.vm.closeDeskSideChat()
+        adapter.releaseForks()
+        let returned = await waitUntil { adapter.returnedForkCount == 1 }
+        XCTAssertTrue(returned, agent.statusMessage)
+        let closed = await waitUntil { (try? f.ctx.threadRepo.get(id: child)) == nil }
+        XCTAssertTrue(closed, "the late side thread must be closed")
+        XCTAssertNil(f.vm.deskSideAgentVM, "a closed Desk must not show a side pane")
+        await finishAll(f)
+    }
+
     func test_deskGateAsksDockerInsteadOfTrustingACachedRunningDesktop() async throws {
         // WHY (D11): the cached "desktop running" flag only knows the app's own
         // launches and stops. A container stopped outside the app (`docker stop`,
