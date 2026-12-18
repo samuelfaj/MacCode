@@ -35,10 +35,14 @@ public protocol InsomniaPowerManaging: AnyObject {
     /// Tells the manager the Mac's current power source. Battery drops the
     /// display-sleep assertion; system sleep stays prevented.
     func setOnBattery(_ onBattery: Bool)
+    /// Reports a privileged enable that failed after activate() had already
+    /// returned true. Fires on the main actor only for the session still active.
+    func setDeferredActivationFailureHandler(_ handler: @escaping @MainActor () -> Void)
 }
 
 extension InsomniaPowerManaging {
     public func setOnBattery(_ onBattery: Bool) {}
+    public func setDeferredActivationFailureHandler(_ handler: @escaping @MainActor () -> Void) {}
 }
 
 @MainActor
@@ -62,6 +66,12 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
     private(set) var privilegedQueue: Task<Void, Never>?
     /// A timed-out watcher clear is still pending. The next enable waits for it.
     private var clearPending = false
+
+    /// Test seam: whether any keep-awake assertion is currently held.
+    var holdsProcessAssertionsForTesting: Bool {
+        systemSleepAssertion != 0 || closedDisplaySleepAssertion != 0 || displaySleepAssertion != 0
+    }
+    private var deferredActivationFailureHandler: (@MainActor () -> Void)?
 
     /// Replaces the privileged helper and the IOKit calls. Only tests set it, so
     /// the real pmset helper and the Mac's power state are never touched.
@@ -147,6 +157,10 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
         refreshDisplaySleepAssertion()
     }
 
+    public func setDeferredActivationFailureHandler(_ handler: @escaping @MainActor () -> Void) {
+        deferredActivationFailureHandler = handler
+    }
+
     public func releaseProcessAssertions() {
         sessionGeneration += 1
         sessionActive = false
@@ -188,7 +202,10 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
         guard generation == sessionGeneration else { return }
         let enabled = await ensureClamshellSleepDisabledAsync()
         if generation == sessionGeneration {
-            if !enabled { deactivate() }
+            if !enabled {
+                deactivate()
+                deferredActivationFailureHandler?()
+            }
         } else if enabled {
             // The newer session's enable is queued behind this op, so undo ours first.
             await runPrivilegedDeactivateAsync()

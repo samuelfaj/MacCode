@@ -130,7 +130,7 @@ extension AppCommandRouter {
                 NSLog("RemoteCode: peer worktree for run \(key) failed, sharing the caller's checkout: \(result.message)")
                 return nil
             }
-            return path
+            return GitDiff.agentExecutionDir(worktreeRoot: path, workspaceCwd: cwd)
         }.value
         return created ?? cwd
     }

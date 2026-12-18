@@ -392,7 +392,7 @@ class FakeRouter: CommandRouting, TerminalCommandRouting {
         return threadStore[idx]
     }
     var lastPreparedPullRequest: (WorkspaceID, String)?
-    func prepareAgentThreadForPullRequest(workspace: WorkspaceID, url: String, provider: AgentProvider, model: String, permissionMode: AgentPermissionMode, reasoningEffort: AgentReasoningEffort, serviceTier: AgentServiceTier, modelSelection: AgentModelSelection?, providerInstanceId: String?) throws -> AgentThread {
+    func prepareAgentThreadForPullRequest(workspace: WorkspaceID, url: String, provider: AgentProvider, model: String, permissionMode: AgentPermissionMode, reasoningEffort: AgentReasoningEffort, serviceTier: AgentServiceTier, modelSelection: AgentModelSelection?, providerInstanceId: String?) async throws -> AgentThread {
         lastPreparedPullRequest = (workspace, url)
         let thread = AgentThread(workspaceId: workspace, title: "PR #7: acme/widget", provider: provider,
                                  providerInstanceId: providerInstanceId,
@@ -6590,6 +6590,24 @@ final class DispatcherTests: XCTestCase {
                 "\(method) must remain Unix-catalog-only (method not found on local IPC), not paired Bot remote (-32004)"
             )
         }
+    }
+
+    /// WHY: `agent.thread.side.close` only owns ephemeral rows; targeting a
+    /// durable thread must be rejected as invalid params instead of reaching
+    /// closeSideThread or reporting success.
+    @MainActor
+    func test_sideClose_rejectsNonEphemeralThread() async {
+        let router = FakeRouter()
+        let thread = AgentThread(workspaceId: WorkspaceID(), title: "durable", provider: .codex, model: "gpt-5.5")
+        router.threadStore = [thread]
+        let response = await JSONRPCDispatcher(router: router).dispatch(JSONRPCRequest(
+            jsonrpc: "2.0",
+            id: .number(1),
+            method: "agent.thread.side.close",
+            params: ["thread_id": .string(thread.id.value.uuidString)]
+        ))
+        XCTAssertEqual(response.error?.code, -32602,
+                       "a durable thread id must fail with invalidParams, not success or notSupported")
     }
 }
 

@@ -1506,6 +1506,52 @@ final class AgentAppViewModelTests: XCTestCase {
         XCTAssertEqual(vm.pullRequestURL, "")
     }
 
+    /// Opening a PR suspends while git runs. The user may move to another thread and start typing a new PR URL
+    /// meanwhile; the finished open must not steal that selection or clear that input.
+    func test_preparePullRequestThreadDoesNotStealSelectionOrClearNewerInputAfterUserMoved() async throws {
+        let (vm, repo) = try makeVM()
+        vm.providerSnapshots = []
+        vm.pullRequestURL = "https://github.com/acme/widget/pull/7"
+        let otherThread = AgentThread(workspaceId: vm.workspaceID, title: "Other thread", provider: .codex, model: "m")
+        try repo.upsert(otherThread)
+        vm.reloadThreads()
+        let entered = expectation(description: "preparation started")
+        var release: CheckedContinuation<Void, Never>?
+        vm.pullRequestThreadPreparer = { _, provider, model, permission, reasoning, serviceTier, _, providerInstanceId in
+            entered.fulfill()
+            await withCheckedContinuation { release = $0 }
+            let thread = AgentThread(
+                workspaceId: vm.workspaceID,
+                title: "PR #7: acme/widget",
+                provider: provider,
+                providerInstanceId: providerInstanceId,
+                model: model,
+                permissionMode: permission,
+                reasoningEffort: reasoning,
+                executionMode: .worktree,
+                baseBranch: "rc-pr/github-com/acme-widget-7",
+                worktreePath: "/tmp/rc-pr-7",
+                serviceTier: serviceTier
+            )
+            try repo.upsert(thread)
+            return thread
+        }
+
+        let opening = Task { await vm.preparePullRequestThread() }
+        await fulfillment(of: [entered], timeout: 10)
+        vm.selectThread(otherThread.id)
+        vm.pullRequestURL = "https://github.com/acme/widget/pull/8"
+        release?.resume()
+        await opening.value
+
+        XCTAssertEqual(vm.selectedThreadId, otherThread.id,
+                       "a finished PR open must not replace the thread the user selected while it was running")
+        XCTAssertEqual(vm.pullRequestURL, "https://github.com/acme/widget/pull/8",
+                       "a finished PR open must not clear a PR URL typed while it was running")
+        XCTAssertTrue(try repo.list(workspaceId: vm.workspaceID).contains { $0.title == "PR #7: acme/widget" },
+                      "the PR thread is still created even when its selection is no longer owned by the open")
+    }
+
     func test_providerInstanceSelectionPersistsAndReachesProviderRun() async throws {
         let capture = CapturingProviderRunner(provider: .codex)
         let (vm, repo) = try makeVM(provider: capture)

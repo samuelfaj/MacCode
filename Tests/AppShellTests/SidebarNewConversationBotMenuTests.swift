@@ -13,12 +13,23 @@ final class SidebarNewConversationBotMenuTests: XCTestCase {
         let context = try AppContext(channel: .debug, appSupportOverride: directory)
         let router = AppCommandRouter(context: context)
         context.router = router
-        let vm = SidebarViewModel(context: context, router: router)
+        // The default presenter runs a modal NSAlert that never returns under xctest, so an unexpected
+        // error would hang the whole test run instead of failing this test.
+        let vm = SidebarViewModel(context: context, router: router, operationErrorPresenter: { message, detail in
+            XCTFail("unexpected operation error: \(message) — \(detail)")
+        })
         let controller = MainWindowController(context: context, router: router)
         router.windowController = controller
         controller.window.isReleasedWhenClosed = false
+        // Creating a desk thread needs a Main model; seed one so the result does not depend on the host's model state.
+        let suiteName = "rc2-sidebar-menu-bot-\(UUID().uuidString)"
+        let suite = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let lastModels = AgentLastModelStore(defaults: suite)
+        lastModels.remember(model: "main-a", for: .distill)
+        controller.sidebarBotsViewModelForTesting.lastModelStore = lastModels
         defer {
             controller.window.close()
+            suite.removePersistentDomain(forName: suiteName)
             try? FileManager.default.removeItem(atPath: directory)
         }
         let host = context.liveActivityHostIdentity.serverId

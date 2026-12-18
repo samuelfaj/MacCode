@@ -135,6 +135,30 @@ final class ConcurrentWorkLeaseTests: XCTestCase {
     }
 
     @MainActor
+    func test_peerTaskInASubfolderWorkspaceRunsInTheSameSubfolderOfItsWorktree() async throws {
+        // WHY: a parallel Bot task for a workspace that is a subfolder of a repo must edit that folder in its
+        // worktree; a worktree root would let it edit files the user never picked.
+        let appSupport = NSTemporaryDirectory() + "RC2LeasePeerSubfolder-" + UUID().uuidString
+        defer { try? FileManager.default.removeItem(atPath: appSupport) }
+        let context = try AppContext(channel: .debug, appSupportOverride: appSupport)
+        let router = AppCommandRouter(context: context)
+        let repo = try makeRepo(subfolder: "apps/app")
+        defer {
+            try? FileManager.default.removeItem(atPath: repo)
+            try? FileManager.default.removeItem(atPath: repo + "-agent-worktrees")
+        }
+        var settings = SettingsStore(db: context.db).load()
+        settings.localRunConflictPolicy = .autoWorktree
+        SettingsStore(db: context.db).save(settings)
+
+        let isolatedPath = await router.isolatedPeerCwd(repo + "/apps/app", runID: AgentRunID())
+        let isolated = try XCTUnwrap(isolatedPath)
+        XCTAssertTrue(isolated.hasPrefix(repo + "-agent-worktrees/"), "the peer runs in a worktree of the repo")
+        XCTAssertTrue(isolated.hasSuffix("/apps/app"), "the peer stays in the selected folder, not the worktree root")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: isolated + "/x.txt"))
+    }
+
+    @MainActor
     func test_hostTasksStartInAWorktreeOfTheCallersRepoOnlyUnderTheWorktreePolicy() async throws {
         // WHY: rc_bot_send tasks started from a thread in a repository must not share that checkout with the
         // caller under "run in a new worktree"; every other policy keeps them in the Bot's home as before.
@@ -230,9 +254,13 @@ final class ConcurrentWorkLeaseTests: XCTestCase {
         XCTAssertEqual(asked.executionMode, .worktree)
     }
 
-    private func makeRepo() throws -> String {
+    private func makeRepo(subfolder: String? = nil) throws -> String {
         let dir = NSTemporaryDirectory() + "rc2-lease-repo-" + UUID().uuidString
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        if let subfolder {
+            try FileManager.default.createDirectory(atPath: dir + "/" + subfolder, withIntermediateDirectories: true)
+            try "x\n".write(toFile: dir + "/" + subfolder + "/x.txt", atomically: true, encoding: .utf8)
+        }
         func git(_ args: [String]) throws {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/git")

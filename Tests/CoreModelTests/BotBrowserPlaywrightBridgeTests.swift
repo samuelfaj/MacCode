@@ -263,6 +263,9 @@ final class BotBrowserPlaywrightBridgeTests: XCTestCase {
         var nextResponse: [String: Any] = FakeChild.pageResponse(url: "https://a.test/home", title: "Home")
         var callError: Error?
         var handshakeError: Error?
+        /// Holds this child's handshake so a caller's deadline can pass first.
+        var handshakeGate: DispatchSemaphore?
+        var handshakeEntered: DispatchSemaphore?
         /// Holds this child's tool call so another bot's call can be timed.
         var callGate: DispatchSemaphore?
         var callEntered: DispatchSemaphore?
@@ -282,6 +285,8 @@ final class BotBrowserPlaywrightBridgeTests: XCTestCase {
         }
 
         func resolveRefParameterName() throws -> String {
+            handshakeEntered?.signal()
+            handshakeGate?.wait()
             if let handshakeError { throw handshakeError }
             return refName
         }
@@ -354,6 +359,38 @@ final class BotBrowserPlaywrightBridgeTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 3)
         slowChild.callGate?.signal()
         XCTAssertEqual(slowDone.wait(timeout: .now() + 5), .success)
+    }
+
+    func test_expiredDeadlineWhileChildHandshakesNeverRunsTheBrowserCall() throws {
+        // WHY: a cold Playwright child can take seconds to handshake. The bot's
+        // click or fill had already failed on its side when its wait ended, so
+        // the tool call must not run once the child finally answers.
+        let child = FakeChild()
+        let entered = DispatchSemaphore(value: 0)
+        let gate = DispatchSemaphore(value: 0)
+        child.handshakeEntered = entered
+        child.handshakeGate = gate
+        let host = makeHost(children: { _, _ in child })
+        let thrown = LockedOptional<Error>()
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                _ = try host.perform(
+                    botID: BotID(), route: .playwrightLocal, kind: "bot_browser_act", action: "click",
+                    ref: "e1", text: "", url: "", appSupport: FileManager.default.temporaryDirectory,
+                    deadline: Date().addingTimeInterval(0.3)
+                )
+            } catch {
+                thrown.value = error
+            }
+            done.signal()
+        }
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success, "the action reached the handshake")
+        Thread.sleep(forTimeInterval: 0.5)
+        gate.signal()
+        XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(child.calls.count, 0, "no browser tool call after the caller stopped waiting")
+        XCTAssertEqual(thrown.value.map { String(describing: $0) }, BotBrowserDeadline.expiredMessage)
     }
 
     private func makeHost(

@@ -15,6 +15,7 @@ import os
 extension Notification.Name {
     static let rc2RemoteAccessSettingChanged = Notification.Name("rc2RemoteAccessSettingChanged")
     static let rc2PrivateAccountChanged = Notification.Name("rc2PrivateAccountChanged")
+    static let rc2InsomniaSettingChanged = Notification.Name("rc2InsomniaSettingChanged")
 }
 
 /// Pure enumeration of every user-tunable AppSettings field key.
@@ -803,21 +804,25 @@ public final class SettingsViewModel: ObservableObject {
     public func setInsomniaEnabled(_ on: Bool) {
         appSettings.insomniaEnabled = on
         settingsStore.update { $0.insomniaEnabled = on }
+        NotificationCenter.default.post(name: .rc2InsomniaSettingChanged, object: nil)
     }
 
     public func setInsomniaAllowDisplaySleep(_ on: Bool) {
         appSettings.insomniaAllowDisplaySleep = on
         settingsStore.update { $0.insomniaAllowDisplaySleep = on }
+        NotificationCenter.default.post(name: .rc2InsomniaSettingChanged, object: nil)
     }
 
     public func setInsomniaAllowSystemSleepWhenDisplayClosed(_ on: Bool) {
         appSettings.insomniaAllowSystemSleepWhenDisplayClosed = on
         settingsStore.update { $0.insomniaAllowSystemSleepWhenDisplayClosed = on }
+        NotificationCenter.default.post(name: .rc2InsomniaSettingChanged, object: nil)
     }
 
     public func setInsomniaAllowScreenSaverAfter45MinutesOfInactivity(_ on: Bool) {
         appSettings.insomniaAllowScreenSaverAfter45MinutesOfInactivity = on
         settingsStore.update { $0.insomniaAllowScreenSaverAfter45MinutesOfInactivity = on }
+        NotificationCenter.default.post(name: .rc2InsomniaSettingChanged, object: nil)
     }
 
     public func setNotificationActionAlertsEnabled(_ on: Bool) {
