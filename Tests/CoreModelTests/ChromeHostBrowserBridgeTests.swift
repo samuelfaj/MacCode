@@ -541,6 +541,153 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
         )
     }
 
+    func test_liveManagedChromeActSettlesEveryClickKindWhenOptedIn() throws {
+        guard ProcessInfo.processInfo.environment["RC_RUN_LIVE_CHROME"] == "1" else {
+            throw XCTSkip("Set RC_RUN_LIVE_CHROME=1 to run the live managed-Chrome acceptance test.")
+        }
+        guard ManagedChromeHostBrowserBridge.installedChromeExecutable() != nil else {
+            throw XCTSkip("Google Chrome is not installed on this Mac.")
+        }
+
+        // WHY: fakes cannot show whether real Chrome emits the Page load events and
+        // history entries that act settling relies on. Each click kind must end on
+        // the document it really produced, or return the page without waiting past
+        // its bound. Returning the pre-click page or timing out is the bug.
+        let fileManager = FileManager.default
+        let appSupport = fileManager.temporaryDirectory
+            .appendingPathComponent("RemoteCodeLiveAct-\(UUID().uuidString)", isDirectory: true)
+        let scriptURL = fileManager.temporaryDirectory
+            .appendingPathComponent("RemoteCodeLiveActServer-\(UUID().uuidString).py")
+        try Self.liveActServerScript.write(to: scriptURL, atomically: true, encoding: .utf8)
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        server.arguments = ["python3", scriptURL.path]
+        let serverOut = Pipe()
+        server.standardOutput = serverOut
+        try server.run()
+        var bridge: ManagedChromeHostBrowserBridge? = ManagedChromeHostBrowserBridge()
+        defer {
+            if server.isRunning { server.terminate() }
+            server.waitUntilExit()
+            try? fileManager.removeItem(at: scriptURL)
+            let managedChromeExited = bridge?.shutdown(timeout: 5) ?? true
+            bridge = nil
+            XCTAssertTrue(managedChromeExited, "All app-managed Chrome processes must exit.")
+            try? fileManager.removeItem(at: appSupport)
+        }
+
+        let portText = String(decoding: serverOut.fileHandleForReading.availableData, as: UTF8.self)
+        guard let port = Int(portText.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            return XCTFail("The live act server did not report a port: \(portText)")
+        }
+        let base = "http://127.0.0.1:\(port)"
+        let bot = BotID()
+
+        func perform(_ kind: String, url: String = "", ref: String = "") throws -> [String: Any] {
+            try bridge!.perform(
+                botID: bot,
+                route: .chromeHost,
+                kind: kind,
+                action: kind == BotBrowserPlaywrightKind.act ? "click" : "",
+                ref: ref,
+                text: "",
+                url: url,
+                appSupport: appSupport
+            )
+        }
+
+        // Opens the page fresh, snapshots it, and returns the ref of the named element.
+        func clickRef(_ name: String, on path: String) throws -> String {
+            _ = try perform(BotBrowserPlaywrightKind.open, url: base + path)
+            let content = try XCTUnwrap(perform(BotBrowserPlaywrightKind.snapshot)["content"] as? String)
+            let line = try XCTUnwrap(content.split(separator: "\n").first { $0.contains("\"\(name)\" [ref=") })
+            return try XCTUnwrap(line.components(separatedBy: "[ref=").last?.replacingOccurrences(of: "]", with: ""))
+        }
+
+        // Normal navigation: the click starts a load and commits /confirmed.
+        let normalRef = try clickRef("go", on: "/form")
+        let normal = try perform(BotBrowserPlaywrightKind.act, ref: normalRef)
+        XCTAssertEqual(normal["url"] as? String, base + "/confirmed", "normal: must return the committed page")
+
+        // Delayed commit: /slow answers after 1.5 s, past the 1 s action window.
+        let slowRef = try clickRef("slow", on: "/form")
+        let slowStart = Date()
+        let slow = try perform(BotBrowserPlaywrightKind.act, ref: slowRef)
+        print("LIVE_ACT slow elapsed=\(Date().timeIntervalSince(slowStart))")
+        XCTAssertEqual(slow["url"] as? String, base + "/confirmed", "slow: must wait for the delayed commit")
+
+        // Reload: same URL and entry, new document (server counts loads: load-1 then load-2).
+        let reloadRef = try clickRef("reload", on: "/reload")
+        let reload = try perform(BotBrowserPlaywrightKind.act, ref: reloadRef)
+        XCTAssertEqual(reload["title"] as? String, "load-2", "reload: must return the reloaded document")
+        XCTAssertEqual(reload["url"] as? String, base + "/reload")
+
+        // HTTP 204: the load starts and stops without a commit; must not wait for the deadline.
+        let noContentRef = try clickRef("nocontent", on: "/form")
+        let noContentStart = Date()
+        let noContent = try perform(BotBrowserPlaywrightKind.act, ref: noContentRef)
+        let noContentElapsed = Date().timeIntervalSince(noContentStart)
+        print("LIVE_ACT 204 elapsed=\(noContentElapsed)")
+        XCTAssertEqual(noContent["url"] as? String, base + "/form", "204: must return the current page")
+        XCTAssertLessThan(noContentElapsed, 3, "204: must return well before the 5 s navigation deadline")
+
+        // No-op button: no navigation starts; the 1 s action window returns the page.
+        let noopRef = try clickRef("noop", on: "/form")
+        let noopStart = Date()
+        let noop = try perform(BotBrowserPlaywrightKind.act, ref: noopRef)
+        let noopElapsed = Date().timeIntervalSince(noopStart)
+        print("LIVE_ACT noop elapsed=\(noopElapsed)")
+        XCTAssertEqual(noop["url"] as? String, base + "/form", "no-op: must return the current page")
+        XCTAssertLessThan(noopElapsed, 2, "no-op: must return within about the 1 s action window")
+    }
+
+    /// Serves the pages for the live act test on 127.0.0.1 and prints its port.
+    /// Every page is answered by this process, so the test terminates it on exit.
+    private static let liveActServerScript = #"""
+import http.server, socketserver, time
+
+FORM = b'<title>form</title><a href="/confirmed">go</a><a href="/slow">slow</a><a href="/nocontent">nocontent</a><button>noop</button>'
+RELOAD_COUNT = [0]
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def send_html(self, body):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/form":
+            self.send_html(FORM)
+        elif self.path == "/reload":
+            RELOAD_COUNT[0] += 1
+            self.send_html(('<title>load-%d</title><button onclick="location.reload()">reload</button>' % RELOAD_COUNT[0]).encode())
+        elif self.path == "/confirmed":
+            self.send_html(b"<title>confirmed</title><p>done</p>")
+        elif self.path == "/slow":
+            time.sleep(1.5)
+            self.send_response(302)
+            self.send_header("Location", "/confirmed")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif self.path == "/nocontent":
+            self.send_response(204)
+            self.end_headers()
+        else:
+            self.send_error(404)
+
+class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+
+server = Server(("127.0.0.1", 0), Handler)
+print(server.server_address[1], flush=True)
+server.serve_forever()
+"""#
+
     func test_playwrightRoutesRemainDelegatedWithoutChromeLaunch() throws {
         // WHY: native host integration must not change local Playwright or
         // guest behavior, including their route-specific bridge ownership.
