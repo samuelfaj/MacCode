@@ -8,6 +8,7 @@ import Persistence
 
 @MainActor
 final class InsomniaSidebarTests: XCTestCase {
+    @MainActor
     private final class FakeInsomniaPowerManager: InsomniaPowerManaging {
         var activateReasons: [String] = []
         var activateOptions: [InsomniaPowerOptions] = []
@@ -60,11 +61,12 @@ final class InsomniaSidebarTests: XCTestCase {
     private func make(
         dir: String = NSTemporaryDirectory() + "RC2Insomnia-" + UUID().uuidString,
         seedSettings: AppSettings? = nil,
-        power: FakeInsomniaPowerManager = FakeInsomniaPowerManager(),
+        power: FakeInsomniaPowerManager? = nil,
         powerMonitor: ExternalPowerMonitoring = FakeExternalPowerMonitor(),
         insomniaBatteryPrompt: @escaping SidebarViewModel.InsomniaBatteryPrompt = { $0(.keepEnabled) },
         operationErrorPresenter: @escaping SidebarViewModel.OperationErrorPresenter = { _, _ in }
     ) throws -> (AppContext, AppCommandRouter, SidebarViewModel, FakeInsomniaPowerManager) {
+        let power = power ?? FakeInsomniaPowerManager()
         let ctx = try AppContext(channel: .debug, appSupportOverride: dir)
         let router = AppCommandRouter(context: ctx)
         ctx.router = router
@@ -187,11 +189,11 @@ final class InsomniaSidebarTests: XCTestCase {
     private func makeDeferredPowerManager(
         runPrivilegedPMSet: @escaping (Bool, Int32?, URL?, URL?) -> Bool
     ) -> MacOSInsomniaPowerManager {
-        MacOSInsomniaPowerManager(
-            privilegedRunner: runPrivilegedPMSet,
-            rootDomainSleepReader: { false },
-            clamshellSleepWriter: { _ in false }
-        )
+        MacOSInsomniaPowerManager(seams: .init(
+            runPrivilegedPMSet: runPrivilegedPMSet,
+            rootDomainSleepDisabled: { false },
+            setClamshellSleepDisabled: { _ in false }
+        ))
     }
 
     private func makeSidebarWithPower(
@@ -381,7 +383,7 @@ final class InsomniaSidebarTests: XCTestCase {
         XCTAssertTrue(vm.insomniaEnabled)
         XCTAssertTrue(power.holdsProcessAssertionsForTesting,
                       "the keep-awake assertions are acquired before the privileged enable is attempted")
-        await power.deferredActivationTaskForTesting?.value
+        await power.privilegedQueue?.value
 
         XCTAssertFalse(power.holdsProcessAssertionsForTesting,
                        "a denied enable must release the keep-awake assertions it acquired")
@@ -411,12 +413,12 @@ final class InsomniaSidebarTests: XCTestCase {
         }
 
         vm.setInsomniaEnabled(true)
-        let staleTask = power.deferredActivationTaskForTesting
+        let staleQueue = power.privilegedQueue
         gate.signal()
         // The stale enable fails only after this replacement activation returns.
         // Its failure check runs on the main actor, so it cannot interleave here.
         vm.setInsomniaAllowSystemSleepWhenDisplayClosed(true)
-        await staleTask?.value
+        await staleQueue?.value
 
         XCTAssertTrue(vm.insomniaEnabled,
                       "a stale deferred failure must not switch off the newer session")
