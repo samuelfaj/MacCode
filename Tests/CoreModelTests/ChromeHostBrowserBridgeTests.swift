@@ -47,7 +47,11 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
 
         var opensDocumentLoad = true
         var entrySequence: [String] = []
-        var navigationStarts: [Bool] = []
+        // Poll numbers (1-based) at which the main frame's start and stop become visible.
+        var startedAtPoll: Int?
+        var stoppedAtCall: Int?
+        private var startPolls = 0
+        private var stopCalls = 0
 
         func open(botID: BotID, url: String, title: String?) throws -> Bool {
             calls.append("open")
@@ -64,7 +68,13 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
         }
 
         func navigationStarted(botID: BotID, mainFrameID: String) throws -> Bool {
-            navigationStarts.isEmpty ? false : navigationStarts.removeFirst()
+            startPolls += 1
+            return startedAtPoll.map { startPolls >= $0 } ?? false
+        }
+
+        func navigationStopped(botID: BotID, mainFrameID: String) throws -> Bool {
+            stopCalls += 1
+            return stoppedAtCall.map { stopCalls >= $0 } ?? false
         }
 
         func state(botID: BotID) throws -> ChromeDevToolsPageState {
@@ -132,8 +142,8 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
         private(set) var createdBrowserContextIDs: [String] = []
         private(set) var targetContextIDs: [String: String] = [:]
 
-        func takeLoadStartedFrameIDs(webSocketURL: URL) -> Set<String> {
-            []
+        func takeLoadEvents(webSocketURL: URL) -> ChromeDevToolsLoadEvents {
+            ChromeDevToolsLoadEvents()
         }
 
         func send(
@@ -296,7 +306,7 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
             clientBox.client?.calls,
             [
                 "state", "open", "state", "state", "snapshot", "state", "snapshot",
-                "state", "perform:click:token-1.0", "state", "snapshot",
+                "state", "state", "perform:click:token-1.0", "state", "snapshot",
             ]
         )
         XCTAssertEqual(sleepCounter.count, 1, "open polls a bounded settle window before returning a snapshot")
@@ -823,7 +833,7 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
             makeClient: { endpoint in
                 let client = FakeNativeClient(endpoint: endpoint)
                 // One prior entry read, then one entry+page read per settle poll.
-                client.stateSequence = ["https://app.test/form", "https://app.test/confirmed"]
+                client.stateSequence = ["https://app.test/form", "https://app.test/form", "https://app.test/confirmed"]
                 client.entrySequence = ["entry-1", "entry-1", "entry-2"]
                 clientBox.client = client
                 return client
@@ -912,8 +922,8 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
                 let client = FakeNativeClient(endpoint: endpoint)
                 // Prior entry, then ten polls on the old entry and page, then the commit.
                 client.entrySequence = ["entry-1"] + Array(repeating: "entry-1", count: 10) + ["entry-2"]
-                client.stateSequence = Array(repeating: "https://app.test/form", count: 10) + ["https://app.test/confirmed"]
-                client.navigationStarts = [true]
+                client.stateSequence = Array(repeating: "https://app.test/form", count: 11) + ["https://app.test/confirmed"]
+                client.startedAtPoll = 1
                 clientBox.client = client
                 return client
             },
@@ -959,7 +969,7 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
                 client.entrySequence = ["entry-1", "entry-2"]
                 client.stateSequence = Array(repeating: "https://app.test/confirmed", count: 50)
                 client.readinessSequence = Array(repeating: false, count: 50)
-                client.navigationStarts = [true]
+                client.startedAtPoll = 1
                 clientBox.client = client
                 return client
             },
@@ -986,6 +996,102 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
         )) { error in
             XCTAssertEqual(error as? ChromeDevToolsHostClientError, .timeout)
         }
+    }
+
+    func test_clickThatReloadsTheSameURLReturnsTheNewDocument() throws {
+        // WHY: a reload keeps the history entry, so the entry never changes. The
+        // document is replaced, and the bot needs that new document and its refs.
+        // Waiting for an entry change here would fail a click that worked.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeActReload-\(UUID().uuidString)", isDirectory: true)
+        let activePort = ManagedChromeHostBrowserBridge.activePortFile(appSupport: appSupport)
+        let clientBox = LockedClientBox()
+        let bridge = ManagedChromeHostBrowserBridge(
+            playwright: FakePlaywright(),
+            resolveExecutable: { URL(fileURLWithPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") },
+            launchProcess: { _, _ in FakeProcess() },
+            makeClient: { endpoint in
+                let client = FakeNativeClient(endpoint: endpoint)
+                // Prior read (old document), then the new document on every poll.
+                client.stateSequence = Array(repeating: "https://app.test/form", count: 3)
+                client.titleSequence = ["Old", "Reloaded", "Reloaded"]
+                client.documentSequence = ["doc-1", "doc-2", "doc-2"]
+                client.startedAtPoll = 1
+                clientBox.client = client
+                return client
+            },
+            readFile: { url in url == activePort ? Data("9223\n/devtools/browser/test\n".utf8) : nil },
+            createDirectory: { _ in },
+            removeFile: { _ in },
+            sleep: { _ in },
+            endpointTimeout: 0,
+            endpointPollInterval: 0,
+            navigationTimeout: 0.05,
+            navigationPollInterval: 0.01,
+            actionSettleTimeout: 0.05
+        )
+
+        let act = try bridge.perform(
+            botID: BotID(),
+            route: .chromeHost,
+            kind: "bot_browser_act",
+            action: "click",
+            ref: "token-1.0",
+            text: "",
+            url: "",
+            appSupport: appSupport
+        )
+
+        XCTAssertEqual(act["url"] as? String, "https://app.test/form")
+        XCTAssertEqual(act["title"] as? String, "Reloaded")
+    }
+
+    func test_clickWhoseLoadStopsWithoutCommitReturnsThePageWithoutWaitingForTheDeadline() throws {
+        // WHY: a click that starts a download or gets HTTP 204 loads nothing new. The
+        // load stops with the same entry and document; the bot must get the current
+        // page now, not an error after the navigation deadline.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeActNoCommit-\(UUID().uuidString)", isDirectory: true)
+        let activePort = ManagedChromeHostBrowserBridge.activePortFile(appSupport: appSupport)
+        let clientBox = LockedClientBox()
+        let bridge = ManagedChromeHostBrowserBridge(
+            playwright: FakePlaywright(),
+            resolveExecutable: { URL(fileURLWithPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") },
+            launchProcess: { _, _ in FakeProcess() },
+            makeClient: { endpoint in
+                let client = FakeNativeClient(endpoint: endpoint)
+                client.stateSequence = Array(repeating: "https://app.test/form", count: 10)
+                client.documentSequence = Array(repeating: "doc-1", count: 10)
+                client.startedAtPoll = 1
+                client.stoppedAtCall = 1
+                clientBox.client = client
+                return client
+            },
+            readFile: { url in url == activePort ? Data("9223\n/devtools/browser/test\n".utf8) : nil },
+            createDirectory: { _ in },
+            removeFile: { _ in },
+            sleep: { _ in },
+            endpointTimeout: 0,
+            endpointPollInterval: 0,
+            navigationTimeout: 1,
+            navigationPollInterval: 0.01,
+            actionSettleTimeout: 0.05
+        )
+
+        let act = try bridge.perform(
+            botID: BotID(),
+            route: .chromeHost,
+            kind: "bot_browser_act",
+            action: "click",
+            ref: "token-1.0",
+            text: "",
+            url: "",
+            appSupport: appSupport
+        )
+
+        XCTAssertEqual(act["url"] as? String, "https://app.test/form")
+        // The navigation deadline is 100 polls; a settle that waits for it reads the page far more often.
+        XCTAssertLessThan(clientBox.client?.calls.filter { $0 == "state" }.count ?? Int.max, 10)
     }
 
     func test_oneBotsChromeWorkStaysSerialized_becauseItsActionsMustNotReorder() throws {
@@ -1187,6 +1293,10 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
         }
 
         func navigationStarted(botID: BotID, mainFrameID: String) throws -> Bool {
+            false
+        }
+
+        func navigationStopped(botID: BotID, mainFrameID: String) throws -> Bool {
             false
         }
 

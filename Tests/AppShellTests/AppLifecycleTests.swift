@@ -484,6 +484,10 @@ private final class StubChromeHostClient: NativeChromeHostBrowsing, @unchecked S
         throw Unused()
     }
 
+    func navigationStopped(botID: BotID, mainFrameID: String) throws -> Bool {
+        throw Unused()
+    }
+
     func snapshot(botID: BotID) throws -> ChromeDevToolsSnapshot {
         throw Unused()
     }

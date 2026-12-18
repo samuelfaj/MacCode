@@ -16,8 +16,10 @@ public protocol NativeChromeHostBrowsing: AnyObject, Sendable {
     func navigationEntryID(botID: BotID) throws -> String
     /// Enables load events for the Bot's target and returns its main frame id.
     func beginNavigationWatch(botID: BotID) throws -> String
-    /// True when the main frame started a document load since the watch began or the last check.
+    /// True when the main frame started a document load since the watch began.
     func navigationStarted(botID: BotID, mainFrameID: String) throws -> Bool
+    /// True when the main frame stopped loading since the watch began.
+    func navigationStopped(botID: BotID, mainFrameID: String) throws -> Bool
     func snapshot(botID: BotID) throws -> ChromeDevToolsSnapshot
     func perform(
         botID: BotID,
@@ -354,6 +356,8 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
             // a load start and commits a new entry, while the old document keeps answering.
             let mainFrameID = try client.beginNavigationWatch(botID: botID)
             let priorEntryID = try client.navigationEntryID(botID: botID)
+            // Best effort, as in open: an unanswering target leaves the document check off.
+            let priorDocumentID = (try? client.state(botID: botID))?.documentID
             _ = try client.perform(
                 botID: botID,
                 action: action,
@@ -366,6 +370,7 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
                 client: client,
                 botID: botID,
                 priorEntryID: priorEntryID,
+                priorDocumentID: priorDocumentID,
                 mainFrameID: mainFrameID
             )
             let snapshot = try client.snapshot(botID: botID)
@@ -472,27 +477,35 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         }
     }
 
-    /// Returns the page once the click's navigation has committed and its document
-    /// is ready. Without a load start or a committed entry inside the action window,
-    /// the click navigated nothing and the current page is returned. Once a
-    /// navigation is observed, readiness must follow within the navigation deadline.
+    /// Returns the page once the click's navigation has finished. A click that shows
+    /// no navigation start or entry change inside the action window navigated
+    /// nothing, and the current page is returned. Once a navigation starts, the page
+    /// is returned when it is ready and the history entry or document changed, or
+    /// when the main frame stopped loading with neither changed (no commit, such as
+    /// a download or HTTP 204). Only a load still running at the navigation deadline throws.
+    /// Known limit: a navigation that starts after the action window is not attributed
+    /// to the click and is not waited for.
     private func settleAction(
         client: any NativeChromeHostBrowsing,
         botID: BotID,
         priorEntryID: String,
+        priorDocumentID: String?,
         mainFrameID: String
     ) throws -> ChromeDevToolsPageState {
         let interval = navigationPollInterval
+        // A navigation that starts after this window (timer-driven) is not attributed to the click.
         let windowAttempts = max(0, Int(ceil(actionSettleTimeout / max(interval, 0.001))))
         var attempt = 0
         var started = false
-        var entryID: String
+        var stopped = false
+        var entryID = priorEntryID
         var page: ChromeDevToolsPageState
         while true {
-            // Entry before page: once the entry has changed, the page read is the new document.
+            // Load events before entry and page: a stop seen here means the reads below follow it.
+            started = try client.navigationStarted(botID: botID, mainFrameID: mainFrameID)
+            stopped = try client.navigationStopped(botID: botID, mainFrameID: mainFrameID)
             entryID = try client.navigationEntryID(botID: botID)
             page = try client.state(botID: botID)
-            if try client.navigationStarted(botID: botID, mainFrameID: mainFrameID) { started = true }
             if started || entryID != priorEntryID { break }
             guard attempt < windowAttempts else { return page }
             attempt += 1
@@ -501,10 +514,14 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         let attempts = max(0, Int(ceil(navigationTimeout / max(interval, 0.001))))
         attempt = 0
         while true {
-            if entryID != priorEntryID, page.isReady { return page }
+            let documentChanged = priorDocumentID != nil && page.documentID != nil
+                && page.documentID != priorDocumentID
+            if page.isReady, entryID != priorEntryID || documentChanged { return page }
+            if stopped, entryID == priorEntryID, !documentChanged { return page }
             guard attempt < attempts else { throw ChromeDevToolsHostClientError.timeout }
             attempt += 1
             if interval > 0 { sleep(interval) }
+            stopped = try client.navigationStopped(botID: botID, mainFrameID: mainFrameID)
             entryID = try client.navigationEntryID(botID: botID)
             page = try client.state(botID: botID)
         }

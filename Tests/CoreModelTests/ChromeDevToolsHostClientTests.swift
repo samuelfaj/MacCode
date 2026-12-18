@@ -64,10 +64,12 @@ final class ChromeDevToolsHostClientTests: XCTestCase {
         XCTAssertEqual(mainFrameID, "main-frame")
         XCTAssertTrue(transport.calls.contains { $0.method == "Page.enable" },
                       "Load start events are only emitted after the Page domain is enabled.")
-        transport.loadStartedFrameIDs = ["child-frame"]
+        transport.loadEvents = ChromeDevToolsLoadEvents(started: ["child-frame"], stopped: ["child-frame"])
         XCTAssertFalse(try client.navigationStarted(botID: bot, mainFrameID: mainFrameID))
-        transport.loadStartedFrameIDs = ["main-frame"]
+        XCTAssertFalse(try client.navigationStopped(botID: bot, mainFrameID: mainFrameID))
+        transport.loadEvents = ChromeDevToolsLoadEvents(started: ["main-frame"], stopped: ["main-frame"])
         XCTAssertTrue(try client.navigationStarted(botID: bot, mainFrameID: mainFrameID))
+        XCTAssertTrue(try client.navigationStopped(botID: bot, mainFrameID: mainFrameID))
     }
 
     func test_loadStartEventsArriveBeforeTheReplyAndAreKeptUntilTaken() throws {
@@ -76,13 +78,15 @@ final class ChromeDevToolsHostClientTests: XCTestCase {
         // navigating click indistinguishable from one that changes nothing.
         let socket = FakeWebSocketTask()
         socket.loadStartedFrameID = "main-frame"
+        socket.loadStoppedFrameID = "main-frame"
         let transport = URLSessionChromeDevToolsTransport(timeout: 1) { _ in socket }
         let url = URL(string: "ws://127.0.0.1:9222/devtools/page/target")!
 
         _ = try transport.send(method: "Page.enable", parameters: [:], webSocketURL: url)
 
-        XCTAssertEqual(transport.takeLoadStartedFrameIDs(webSocketURL: url), ["main-frame"])
-        XCTAssertEqual(transport.takeLoadStartedFrameIDs(webSocketURL: url), [])
+        XCTAssertEqual(transport.takeLoadEvents(webSocketURL: url),
+                       ChromeDevToolsLoadEvents(started: ["main-frame"], stopped: ["main-frame"]))
+        XCTAssertEqual(transport.takeLoadEvents(webSocketURL: url), ChromeDevToolsLoadEvents())
     }
 
     func testNavigationEntryIDReadsTheCurrentEntryNotTheFirst() throws {
@@ -401,8 +405,8 @@ final class ChromeDevToolsHostClientTests: XCTestCase {
         private let lock = NSLock()
         private var createCount = 0
 
-        func takeLoadStartedFrameIDs(webSocketURL: URL) -> Set<String> {
-            []
+        func takeLoadEvents(webSocketURL: URL) -> ChromeDevToolsLoadEvents {
+            ChromeDevToolsLoadEvents()
         }
 
         func send(
@@ -503,12 +507,12 @@ private final class FakeChromeDevToolsTransport: ChromeDevToolsTransport {
     var browserContextIDs: [String] = []
     var runtimeValue: [String: Any] = ["url": "https://example.com", "title": "Example"]
     var sendError: Error?
-    var loadStartedFrameIDs: Set<String> = []
+    var loadEvents = ChromeDevToolsLoadEvents()
 
-    func takeLoadStartedFrameIDs(webSocketURL: URL) -> Set<String> {
-        let frames = loadStartedFrameIDs
-        loadStartedFrameIDs = []
-        return frames
+    func takeLoadEvents(webSocketURL: URL) -> ChromeDevToolsLoadEvents {
+        let events = loadEvents
+        loadEvents = ChromeDevToolsLoadEvents()
+        return events
     }
 
     func send(method: String, parameters: [String: Any], webSocketURL: URL) throws -> [String: Any] {
@@ -560,6 +564,7 @@ private final class FakeWebSocketTask: ChromeDevToolsWebSocketTasking {
     private(set) var cancelCount = 0
     private(set) var commandIDs: [Int] = []
     var loadStartedFrameID: String?
+    var loadStoppedFrameID: String?
     private let mismatchedReplyID: Bool
     private var queued: [Result<URLSessionWebSocketTask.Message, Error>] = []
     private var waitingReceiver: ((Result<URLSessionWebSocketTask.Message, Error>) -> Void)?
@@ -588,6 +593,9 @@ private final class FakeWebSocketTask: ChromeDevToolsWebSocketTasking {
             }
             if let loadStartedFrameID {
                 queued.append(.success(.string("{\"method\":\"Page.frameStartedLoading\",\"params\":{\"frameId\":\"\(loadStartedFrameID)\"}}")))
+            }
+            if let loadStoppedFrameID {
+                queued.append(.success(.string("{\"method\":\"Page.frameStoppedLoading\",\"params\":{\"frameId\":\"\(loadStoppedFrameID)\"}}")))
             }
             let responseID = mismatchedReplyID ? 99 : commandID
             queued.append(.success(.string("{\"id\":\(responseID),\"result\":{\"ok\":true}}")))
