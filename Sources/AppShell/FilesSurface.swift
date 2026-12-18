@@ -1163,6 +1163,12 @@ final class FilesViewModel: ObservableObject {
     var restoringExpansion = false
     var fileWatcher: ExplorerFileWatcher?
     var gitGeneration = 0
+    /// Git binary for explorer status runs; tests point it at a fake.
+    var gitExecutable = URL(fileURLWithPath: "/usr/bin/git")
+    /// True until the in-flight git status run finishes, including a cancelled one.
+    var gitRefreshInFlight = false
+    var gitRefreshPending = false
+    var gitStatusRunner: GitStatusRunner?
     var watcherRefreshTimer: Timer?
     var pendingWatcherDirs: Set<String> = []
     var treeRefreshGeneration = 0

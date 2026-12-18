@@ -245,6 +245,81 @@ final class FileExplorerOutlineTests: XCTestCase {
                         "the superseded pass's stale snapshot must not overwrite the newer listing")
     }
 
+    /// WHY: FSEvents bursts and .git events call refreshGitStatus again while a slow `git status`
+    /// (large repo, stalled mount) is still running. Each call used to start another git process, so
+    /// processes and threads piled up for the life of the Files tab. One run at a time, with one
+    /// trailing rerun for the calls that arrived meanwhile, keeps the work bounded and still shows
+    /// the latest status.
+    func test_gitStatusBurstRunsOneProcessAtATimeWithOneTrailingRerun() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fake-git-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fakeGit = dir.appendingPathComponent("git")
+        try """
+        #!/bin/sh
+        dir='\(dir.path)'
+        case "$*" in
+          *rev-parse*) printf 'rev-parse\\n' >> "$dir/calls.log"; exit 0 ;;
+        esac
+        printf 'status\\n' >> "$dir/calls.log"
+        marker="$dir/live.$$"
+        touch "$marker"
+        ls "$dir" | grep -c '^live\\.' >> "$dir/concurrency.log"
+        sleep 0.3
+        rm -f "$marker"
+        printf ' M tracked.txt\\000'
+        """.write(to: fakeGit, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeGit.path)
+
+        let model = makeModel()
+        model.gitExecutable = fakeGit
+        defer { model.close() }
+        for _ in 0..<5 { model.refreshGitStatus() }
+
+        let calls = { (name: String) -> Int in
+            let log = (try? String(contentsOf: dir.appendingPathComponent("calls.log"), encoding: .utf8)) ?? ""
+            return log.split(separator: "\n").filter { $0 == Substring(name) }.count
+        }
+        XCTAssertTrue(waitUntil { calls("status") == 2 && model.gitStatuses["tracked.txt"] == .modified },
+                      "five quick refreshes must end in one run plus one trailing run, and the latest status must apply")
+        pump(1)
+        XCTAssertEqual(calls("rev-parse"), 2, "a burst must not start more than one run beyond the trailing rerun")
+        XCTAssertEqual(calls("status"), 2)
+        let concurrency = (try? String(contentsOf: dir.appendingPathComponent("concurrency.log"), encoding: .utf8)) ?? ""
+        let maxConcurrent = concurrency.split(separator: "\n").compactMap { Int($0) }.max() ?? 0
+        XCTAssertEqual(maxConcurrent, 1, "git status processes must never run concurrently for one explorer")
+    }
+
+    /// WHY: a hung git must not outlive the Files tab. Closing the explorer has to stop the process,
+    /// or every closed tab keeps a blocked git running until the machine restarts.
+    func test_closingExplorerTerminatesInFlightGitStatus() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fake-git-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fakeGit = dir.appendingPathComponent("git")
+        try """
+        #!/bin/sh
+        case "$*" in
+          *rev-parse*) printf '\\n'; exit 0 ;;
+        esac
+        echo $$ > '\(dir.path)/pid'
+        exec sleep 30
+        """.write(to: fakeGit, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeGit.path)
+
+        let model = makeModel()
+        model.gitExecutable = fakeGit
+        model.refreshGitStatus()
+        let pidFile = dir.appendingPathComponent("pid")
+        XCTAssertTrue(waitUntil { FileManager.default.fileExists(atPath: pidFile.path) }, "git status must start")
+        let pid = try XCTUnwrap(Int32((try String(contentsOf: pidFile, encoding: .utf8)).trimmingCharacters(in: .whitespacesAndNewlines)))
+        defer { kill(pid, SIGKILL) }
+
+        model.close()
+        XCTAssertTrue(waitUntil(5) { kill(pid, 0) != 0 },
+                      "closing the explorer must terminate the in-flight git status process")
+    }
+
     func test_copyIntoFolderNeverOverwrites() throws {
         let outside = FileManager.default.temporaryDirectory.appendingPathComponent("drop-\(UUID().uuidString).json")
         try "dropped".write(to: outside, atomically: true, encoding: .utf8)
