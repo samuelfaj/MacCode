@@ -52,6 +52,25 @@ final class AgentBotTaskLinkPollTests: XCTestCase {
         XCTAssertEqual(updates.map(\.1), [true, true, false, false])
     }
 
+    /// WHY: reopening a transcript whose task thread was deleted must not poll the DB every 2 s while the transcript stays open.
+    /// The run row cascades with its thread, so the first read already proves the task is gone.
+    func test_taskThreadDeletedBeforeFirstRead_endsPollAfterOneRead() async {
+        var reads = 0
+        var sleeps = 0
+        var updates: [(AgentRunStatus?, Bool)] = []
+        await AgentBotTaskLink.pollStatus(task: makeTask(), loadStatus: { _ in
+            reads += 1
+            throw BotTaskGoneError()
+        }, sleep: { _ in
+            sleeps += 1
+            if sleeps > 5 { throw CancellationError() }
+        }, update: { updates.append(($0, $1)) })
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(sleeps, 0)
+        XCTAssertEqual(updates.map(\.0), [nil])
+        XCTAssertEqual(updates.map(\.1), [true])
+    }
+
     /// WHY: a transient read error (for example a busy DB) must not leave the capsule stuck on "unavailable"; the next tick recovers.
     func test_thrownLoadError_retriesAndRecovers() async {
         struct TransientError: Error {}

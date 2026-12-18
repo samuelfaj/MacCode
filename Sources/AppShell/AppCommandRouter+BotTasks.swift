@@ -11,9 +11,14 @@ extension AppCommandRouter {
             guard let self else { return nil }
             let context = try self.authorizedBotTask(task, source: source)
             let runs = context.runRepo
+            let threads = context.threadRepo
             return try await Task.detached(priority: .utility) {
-                guard let run = try runs.get(id: task.runID), run.threadId == task.threadID else { return nil }
-                return run.status
+                guard let run = try runs.get(id: task.runID) else {
+                    // The run row cascades away with its task thread. A missing thread is final; a missing row alone may be a run not yet written.
+                    if try threads.get(id: task.threadID) == nil { throw BotTaskGoneError() }
+                    return nil
+                }
+                return run.threadId == task.threadID ? run.status : nil
             }.value
         }
         model.parallelTaskLoader = { [weak self, weak model] task, source in

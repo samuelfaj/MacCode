@@ -2,6 +2,11 @@ import CoreModel
 import DesignSystemKit
 import SwiftUI
 
+/// The task's conversation is deleted, which also deletes its run. Ends the capsule poll for good.
+public struct BotTaskGoneError: Error {
+    public init() {}
+}
+
 public struct AgentBotTaskLink: View {
     public let task: BotParallelTask
     /// The Bot running the task; shows its avatar and name. Nil when the Bot is not in the roster.
@@ -27,7 +32,7 @@ public struct AgentBotTaskLink: View {
             HStack(spacing: DS.Space.sm) {
                 if let bot {
                     BotsAvatarView(name: bot.name, handle: bot.handle, symbol: bot.avatarSymbol,
-                                   size: 18, attention: isRunning ? .working : .none)
+                                   size: 18, attention: isRunning && !unavailable ? .working : .none)
                     Text(botName(bot))
                         .font(DS.Font.captionStrong)
                         .foregroundColor(DS.Palette.text)
@@ -40,7 +45,7 @@ public struct AgentBotTaskLink: View {
                         .truncationMode(.tail)
                     statusMark
                 } else {
-                    if isRunning {
+                    if isRunning && !unavailable {
                         ProgressView().controlSize(.mini).accessibilityHidden(true)
                     } else {
                         Image(systemName: symbol)
@@ -97,6 +102,10 @@ public struct AgentBotTaskLink: View {
                 // The capsule is appended before its run row is written, so a nil before the first row keeps polling.
                 // A row that existed and reads nil again was deleted with its task thread.
                 if loaded != nil { sawRow = true } else if sawRow { return }
+            } catch is BotTaskGoneError {
+                guard !Task.isCancelled else { return }
+                update(nil, true)
+                return
             } catch {
                 guard !Task.isCancelled else { return }
                 update(status, true)
