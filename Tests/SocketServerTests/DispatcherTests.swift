@@ -6591,6 +6591,24 @@ final class DispatcherTests: XCTestCase {
             )
         }
     }
+
+    /// WHY: `agent.thread.side.close` only owns ephemeral rows; targeting a
+    /// durable thread must be rejected as invalid params instead of reaching
+    /// closeSideThread or reporting success.
+    @MainActor
+    func test_sideClose_rejectsNonEphemeralThread() async {
+        let router = FakeRouter()
+        let thread = AgentThread(workspaceId: WorkspaceID(), title: "durable", provider: .codex, model: "gpt-5.5")
+        router.threadStore = [thread]
+        let response = await JSONRPCDispatcher(router: router).dispatch(JSONRPCRequest(
+            jsonrpc: "2.0",
+            id: .number(1),
+            method: "agent.thread.side.close",
+            params: ["thread_id": .string(thread.id.value.uuidString)]
+        ))
+        XCTAssertEqual(response.error?.code, -32602,
+                       "a durable thread id must fail with invalidParams, not success or notSupported")
+    }
 }
 
 

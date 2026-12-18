@@ -16532,6 +16532,9 @@ public final class BotDeskWindowController: NSWindowController, NSWindowDelegate
     }
 
     public func windowWillClose(_ notification: Notification) {
+        // Closing the detached Desk window must not leave its ephemeral side
+        // chat row alive; closeDeskSideChat is idempotent.
+        viewModel.closeDeskSideChat()
         onClose()
     }
 }

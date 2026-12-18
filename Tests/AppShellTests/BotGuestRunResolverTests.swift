@@ -249,6 +249,63 @@ final class BotGuestRunResolverTests: XCTestCase {
         await plan.finish(.completed).value
     }
 
+    func test_mirroredGrokRenewalUsesTheLatestRunsBinary() async throws {
+        // WHY: the credential mirror lives for the whole app session, longer than
+        // the run that created it. A run started while Distill was not installed
+        // cached a nil binary, and every later run's Grok renewal then failed with
+        // notSignedIn: a long run lost its sign-in mid-run once Distill was installed.
+        let f = try await makeFixture()
+        try FileManager.default.removeItem(at: f.hostHome.appendingPathComponent("claude-auth.json"))
+        let folder = f.hostHome.appendingPathComponent("accounts/work")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(#"{"https://auth.x.ai::fixture":{"key":"fake-access","refresh_token":"host-only"}}"#.utf8)
+            .write(to: folder.appendingPathComponent("auth.json"))
+        let registry = #"{"version":1,"accounts":[{"id":"work","provider":"grok","label":"Work","legacy":false}],"routing":{"enabled":true,"strategy":"ordered_first","options":[{"id":"r","account_id":"work","main_model":"grok-4.6","worker_model":null}]}}"#
+        try registry.write(to: f.hostHome.appendingPathComponent("accounts.json"), atomically: true, encoding: .utf8)
+        let binary = root.appendingPathComponent("fake-accounts-cli")
+        let log = root.appendingPathComponent("account-argv")
+        let script = """
+        #!/bin/sh
+        echo "$*" > "\(log.path)"
+        echo '{"account_id":"work","checked_at":"2026-10-12T18:58:45.174778Z","fetched_at":null,"status":"unavailable","remaining_percent":null,"detail":null}'
+        """
+        try script.write(to: binary, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+        let binaryCalls = Recorder<Int>()
+        let refreshCalls = Recorder<URL>()
+        var deps = f.deps
+        // First run: Distill not installed. Second run: installed.
+        deps.hostBinary = { _ in
+            binaryCalls.append(binaryCalls.values.count + 1)
+            return binaryCalls.values.count == 1 ? nil : binary.path
+        }
+        deps.refresh = { home, provider in
+            XCTAssertEqual(provider, .grok)
+            refreshCalls.append(home)
+            // Calls 1 and 2 are the two preflights; call 3 is the mirror's first renewal tick, which sees an expiring sign-in.
+            if refreshCalls.values.count == 3 { throw DistillGuestCredentialError.grokLoginExpiring(expiresAt: Date()) }
+        }
+        deps.credentialRefreshInterval = 0.2
+        let resolver = BotGuestRunResolver(deps)
+        defer { resolver.endRunsForAppTermination() }
+        let firstThread = try makeThread(f, title: "First")
+        let first = try unwrapPlan(try await resolver.prepare(
+            AgentRunRequest(threadId: firstThread.id, provider: .distill, model: "auto", cwd: root.path, prompt: "Go")
+        ) { _ in })
+        let secondThread = try makeThread(f, title: "Second")
+        let second = try unwrapPlan(try await resolver.prepare(
+            AgentRunRequest(threadId: secondThread.id, provider: .distill, model: "auto", cwd: root.path, prompt: "Go")
+        ) { _ in })
+        // The mirror's own timer fires the renewal; the test does not call it.
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: log.path) {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(try? String(contentsOf: log, encoding: .utf8), "accounts usage work\n",
+                       "the mirror's renewal runs the Distill binary the latest run resolved")
+        await first.finish(.completed).value
+        await second.finish(.completed).value
+    }
+
     func test_contextualRunsOnOneVMHoldIndependentLeases() async throws {
         // WHY: two conversations of one bot share its VM. A per-VM lease made
         // the second wait for the first run's teardown; a retry of the same

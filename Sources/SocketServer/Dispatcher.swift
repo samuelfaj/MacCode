@@ -4501,6 +4501,11 @@ public final class JSONRPCDispatcher {
                 return .init(id: id, result: encodeThread(side))
             case "agent.thread.side.close", "host.agent.thread.side.close":
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init) else { throw JSONRPCError.invalidParams }
+                // The catalog hides ephemeral threads, so a returned row means
+                // the caller targeted an existing durable thread. Missing stays
+                // a no-op success.
+                let durableRows = try await router.listAgentThreadsOffMain(workspace: nil, ids: [tid])
+                guard durableRows.isEmpty else { throw JSONRPCError.invalidParams }
                 try await router.closeSideThread(threadId: tid)
                 return .init(id: id, result: .object([:]))
             case "agent.thread.btw", "host.agent.thread.btw":
