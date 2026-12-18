@@ -72,20 +72,36 @@ public struct AgentBotTaskLink: View {
                               bot.map { "\(botName($0)): \(task.title)" } ?? task.title, statusLabel))
         .accessibilityIdentifier("agent.botTask.\(task.runID.value.uuidString.lowercased())")
         .task(id: task.runID) {
-            while !Task.isCancelled {
-                do {
-                    let loaded = try await loadStatus(task)
-                    guard !Task.isCancelled else { return }
-                    status = loaded
-                    unavailable = loaded == nil
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    unavailable = true
-                }
-                if let status, status != .running && status != .pending { return }
-                do { try await Task.sleep(nanoseconds: 2_000_000_000) }
-                catch { return }
+            await Self.pollStatus(task: task, loadStatus: loadStatus,
+                                  sleep: { try await Task.sleep(nanoseconds: $0) }) { loaded, isUnavailable in
+                status = loaded
+                unavailable = isUnavailable
             }
+        }
+    }
+
+    /// Polls the run until it is terminal, its row is gone, or the task is cancelled.
+    @MainActor
+    static func pollStatus(task: BotParallelTask,
+                           loadStatus: (BotParallelTask) async throws -> AgentRunStatus?,
+                           sleep: (UInt64) async throws -> Void,
+                           update: (AgentRunStatus?, Bool) -> Void) async {
+        var status: AgentRunStatus?
+        while !Task.isCancelled {
+            do {
+                let loaded = try await loadStatus(task)
+                guard !Task.isCancelled else { return }
+                status = loaded
+                update(loaded, loaded == nil)
+                // A missing run row (its task thread was deleted) never turns into a status.
+                if loaded == nil { return }
+            } catch {
+                guard !Task.isCancelled else { return }
+                update(status, true)
+            }
+            if let status, status != .running && status != .pending { return }
+            do { try await sleep(2_000_000_000) }
+            catch { return }
         }
     }
 
