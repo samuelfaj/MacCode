@@ -2,6 +2,11 @@ import CoreModel
 import DesignSystemKit
 import SwiftUI
 
+/// The task's conversation is deleted, which also deletes its run. Ends the capsule poll for good.
+public struct BotTaskGoneError: Error {
+    public init() {}
+}
+
 public struct AgentBotTaskLink: View {
     public let task: BotParallelTask
     /// The Bot running the task; shows its avatar and name. Nil when the Bot is not in the roster.
@@ -27,7 +32,7 @@ public struct AgentBotTaskLink: View {
             HStack(spacing: DS.Space.sm) {
                 if let bot {
                     BotsAvatarView(name: bot.name, handle: bot.handle, symbol: bot.avatarSymbol,
-                                   size: 18, attention: isRunning ? .working : .none)
+                                   size: 18, attention: isRunning && !unavailable ? .working : .none)
                     Text(botName(bot))
                         .font(DS.Font.captionStrong)
                         .foregroundColor(DS.Palette.text)
@@ -40,7 +45,7 @@ public struct AgentBotTaskLink: View {
                         .truncationMode(.tail)
                     statusMark
                 } else {
-                    if isRunning {
+                    if isRunning && !unavailable {
                         ProgressView().controlSize(.mini).accessibilityHidden(true)
                     } else {
                         Image(systemName: symbol)
@@ -72,20 +77,42 @@ public struct AgentBotTaskLink: View {
                               bot.map { "\(botName($0)): \(task.title)" } ?? task.title, statusLabel))
         .accessibilityIdentifier("agent.botTask.\(task.runID.value.uuidString.lowercased())")
         .task(id: task.runID) {
-            while !Task.isCancelled {
-                do {
-                    let loaded = try await loadStatus(task)
-                    guard !Task.isCancelled else { return }
-                    status = loaded
-                    unavailable = loaded == nil
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    unavailable = true
-                }
-                if let status, status != .running && status != .pending { return }
-                do { try await Task.sleep(nanoseconds: 2_000_000_000) }
-                catch { return }
+            await Self.pollStatus(task: task, loadStatus: loadStatus,
+                                  sleep: { try await Task.sleep(nanoseconds: $0) }) { loaded, isUnavailable in
+                status = loaded
+                unavailable = isUnavailable
             }
+        }
+    }
+
+    /// Polls the run until it is terminal, its row is gone, or the task is cancelled.
+    @MainActor
+    static func pollStatus(task: BotParallelTask,
+                           loadStatus: (BotParallelTask) async throws -> AgentRunStatus?,
+                           sleep: (UInt64) async throws -> Void,
+                           update: (AgentRunStatus?, Bool) -> Void) async {
+        var status: AgentRunStatus?
+        var sawRow = false
+        while !Task.isCancelled {
+            do {
+                let loaded = try await loadStatus(task)
+                guard !Task.isCancelled else { return }
+                status = loaded
+                update(loaded, loaded == nil)
+                // The capsule is appended before its run row is written, so a nil before the first row keeps polling.
+                // A row that existed and reads nil again was deleted with its task thread.
+                if loaded != nil { sawRow = true } else if sawRow { return }
+            } catch is BotTaskGoneError {
+                guard !Task.isCancelled else { return }
+                update(nil, true)
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                update(status, true)
+            }
+            if let status, status != .running && status != .pending { return }
+            do { try await sleep(2_000_000_000) }
+            catch { return }
         }
     }
 
