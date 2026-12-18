@@ -69,6 +69,8 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
         let runPrivilegedPMSet: (Bool, Int32?, URL?, URL?) -> Bool
         let rootDomainSleepDisabled: () -> Bool
         let setClamshellSleepDisabled: (Bool) -> Bool
+        /// Replaces the cached-helper stop-file write. Tests only.
+        var disableCachedPermission: (() -> Bool)? = nil
     }
     private let seams: Seams?
     private lazy var privilegedPMSet = PrivilegedPMSetSleepDisabler(
@@ -317,17 +319,21 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
     }
 
     // PERF: async variant of the privileged-pmset disable path used in deactivate.
-    // Both the cached-helper wait and the one-shot helper call are kept off the
-    // main actor.
+    // The cached stop-file write, the cached-helper wait and the one-shot helper
+    // call all run off the main actor. The queue keeps this op ordered.
     private func runPrivilegedDeactivateAsync() async {
-        if privilegedPMSet.disableUsingCachedPermission() {
+        let pmSet = privilegedPMSet
+        let seamCached = seams?.disableCachedPermission
+        let cachedDisabled = await Task.detached(priority: .userInitiated) {
+            seamCached?() ?? pmSet.disableUsingCachedPermission()
+        }.value
+        if cachedDisabled {
             if !(await waitForRootDomainSleepDisabledAsync(false)) {
                 NSLog("RemoteCode Insomnia cached pmset disable did not clear before timeout.")
                 clearPending = true
             }
         } else {
             // One-shot privileged disable — the helper blocks; run detached.
-            let pmSet = privilegedPMSet
             let succeeded = await Task.detached(priority: .userInitiated) {
                 pmSet.setDisabled(false)
             }.value

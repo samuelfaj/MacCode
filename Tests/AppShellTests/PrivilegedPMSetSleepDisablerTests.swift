@@ -221,6 +221,37 @@ final class PrivilegedPMSetSleepDisablerTests: XCTestCase {
                        "the newer session's watcher must not receive a stop signal")
     }
 
+    func test_cachedDisableRunsOffMainActor() async throws {
+        // WHY: the cached disable writes the helper stop file. On the main actor that
+        // write blocks the UI on every toggle-off and stale-enable cleanup.
+        let helper = FakePrivilegedHelper(holdsStopSignal: true)
+        var cachedDisableOnMain: Bool?
+        let manager = MacOSInsomniaPowerManager(seams: .init(
+            runPrivilegedPMSet: helper.runPrivilegedPMSet,
+            rootDomainSleepDisabled: helper.rootDomainSleepDisabled,
+            setClamshellSleepDisabled: { _ in false },
+            disableCachedPermission: {
+                cachedDisableOnMain = Thread.isMainThread
+                helper.releaseWatcher()
+                return true
+            }
+        ))
+        addTeardownBlock { removeSessionDirectories(helper) }
+        defer { manager.releaseProcessAssertions() }
+
+        manager.activate(reason: "test", options: enableOptions)
+        await manager.privilegedQueue?.value
+        XCTAssertTrue(helper.rootDomainSleepDisabled(), "the session must enable clamshell sleep first")
+
+        manager.deactivate()
+        await manager.privilegedQueue?.value
+
+        XCTAssertEqual(cachedDisableOnMain, false,
+                       "the cached helper signal must run off the main actor so toggle-off does not block the UI")
+        XCTAssertFalse(helper.rootDomainSleepDisabled(),
+                       "toggle-off must still clear clamshell sleep through the cached helper")
+    }
+
     func test_disablingAfterPrivilegedEnableUsesCachedHelperWithoutSecondPasswordPrompt() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("RC2PMSetCache-\(UUID().uuidString)", isDirectory: true)
