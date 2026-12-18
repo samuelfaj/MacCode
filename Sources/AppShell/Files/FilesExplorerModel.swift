@@ -104,7 +104,7 @@ final class GitStatusRunner: @unchecked Sendable {
         let data = out.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         lock.lock()
-        current = nil
+        if current === process { current = nil }
         lock.unlock()
         guard process.terminationStatus == 0 else { return nil }
         return String(data: data, encoding: .utf8)
@@ -112,16 +112,25 @@ final class GitStatusRunner: @unchecked Sendable {
 
     private func start(_ process: Process) -> Bool {
         lock.lock()
-        defer { lock.unlock() }
-        guard !cancelled else { return false }
+        let alive = !cancelled
+        lock.unlock()
+        guard alive else { return false }
+        // Spawn outside the lock: cancel() runs on the MainActor and must not wait for fork/exec.
         do { try process.run() } catch { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        // cancel() may have run during the spawn and could not see this process yet.
+        guard !cancelled else {
+            process.terminate()
+            return false
+        }
         current = process
         return true
     }
 }
 
 /// Runs git off the main thread; returns nil when the folder is not a repository.
-func readGitStatuses(root: String, runner: GitStatusRunner = GitStatusRunner(executable: URL(fileURLWithPath: "/usr/bin/git"))) -> [String: ExplorerGitStatus]? {
+func readGitStatuses(root: String, runner: GitStatusRunner) -> [String: ExplorerGitStatus]? {
     guard let prefix = runner.run(root: root, args: ["rev-parse", "--show-prefix"])?.trimmingCharacters(in: .whitespacesAndNewlines),
           let status = runner.run(root: root, args: ["status", "--porcelain=v1", "-z", "--untracked-files=all"]) else { return nil }
     return parseGitPorcelain(status, prefix: prefix)
@@ -389,8 +398,9 @@ extension FilesViewModel {
         treeRefreshTask = nil
         // The next visible refresh covers every cached folder, so the carried set is dropped.
         inFlightRefreshDirs = []
-        // Drops a git status result still in flight so it cannot land on a hidden tab, and stops
-        // its git process so a hung git does not outlive the explorer.
+        // Drops a git status result still in flight so it cannot land on a hidden tab. Terminates its
+        // git process and frees the single-flight slot now: a git that ignores SIGTERM must not block
+        // the next refresh.
         gitGeneration &+= 1
         gitRefreshPending = false
         gitStatusRunner?.cancel()
@@ -416,15 +426,16 @@ extension FilesViewModel {
     /// that arrive while one runs collapse into a single trailing run.
     func refreshGitStatus() {
         gitGeneration &+= 1
-        guard !gitRefreshInFlight else {
+        guard gitStatusRunner == nil else {
             gitRefreshPending = true
             return
         }
         startGitStatusRun()
     }
 
+    /// `gitStatusRunner` is the single-flight slot and doubles as the run's token: cancelling clears
+    /// it, so a cancelled run that finishes later sees a different (or no) token and does nothing.
     private func startGitStatusRun() {
-        gitRefreshInFlight = true
         gitRefreshPending = false
         let generation = gitGeneration
         let root = self.root
@@ -434,9 +445,8 @@ extension FilesViewModel {
             let statuses = readGitStatuses(root: root, runner: runner) ?? [:]
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self else { return }
-                    self.gitRefreshInFlight = false
-                    if self.gitStatusRunner === runner { self.gitStatusRunner = nil }
+                    guard let self, self.gitStatusRunner === runner else { return }
+                    self.gitStatusRunner = nil
                     if self.gitGeneration == generation, self.gitStatuses != statuses {
                         self.gitStatuses = statuses
                     }

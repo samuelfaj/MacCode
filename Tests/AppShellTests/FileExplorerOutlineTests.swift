@@ -158,7 +158,8 @@ final class FileExplorerOutlineTests: XCTestCase {
         try "changed".write(to: root.appendingPathComponent("src/lib/stores/theme.js"), atomically: true, encoding: .utf8)
         try "new".write(to: root.appendingPathComponent("notes.md"), atomically: true, encoding: .utf8)
 
-        let statuses = try XCTUnwrap(readGitStatuses(root: root.path))
+        let gitRunner = GitStatusRunner(executable: URL(fileURLWithPath: "/usr/bin/git"))
+        let statuses = try XCTUnwrap(readGitStatuses(root: root.path, runner: gitRunner))
         XCTAssertEqual(statuses["src/lib/stores/theme.js"], .modified)
         XCTAssertEqual(statuses["notes.md"], .untracked)
         XCTAssertEqual(statuses["src"], .containsChanges)
@@ -166,7 +167,7 @@ final class FileExplorerOutlineTests: XCTestCase {
         XCTAssertNil(statuses["package.json"])
 
         // Workspace that is a subfolder of the repo: paths are relative to it.
-        let sub = try XCTUnwrap(readGitStatuses(root: root.appendingPathComponent("src").path))
+        let sub = try XCTUnwrap(readGitStatuses(root: root.appendingPathComponent("src").path, runner: gitRunner))
         XCTAssertEqual(sub["lib/stores/theme.js"], .modified)
         XCTAssertNil(sub["notes.md"], "paths outside the workspace are dropped")
     }
@@ -318,6 +319,67 @@ final class FileExplorerOutlineTests: XCTestCase {
         model.close()
         XCTAssertTrue(waitUntil(5) { kill(pid, 0) != 0 },
                       "closing the explorer must terminate the in-flight git status process")
+    }
+
+    /// WHY: a git stuck on a stalled mount can ignore SIGTERM, so cancelling it does not end the run.
+    /// The Files tab is reused across hide and show, so if that orphaned run kept the single-flight
+    /// slot, every later refresh would be queued forever and the git badges would stay stale until
+    /// MacCode restarts. A refresh after hide must start its own run and apply it; the orphan's late
+    /// result must be dropped.
+    func test_refreshAfterHideAppliesWhileOrphanedGitIgnoresSigterm() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fake-git-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fakeGit = dir.appendingPathComponent("git")
+        // The first `status` hangs: SIGTERM is ignored and its child holds stdout. Once the test
+        // kills that child it prints a stale result that must never reach the model.
+        try """
+        #!/bin/sh
+        dir='\(dir.path)'
+        case "$*" in
+          *rev-parse*) printf '\\n'; exit 0 ;;
+        esac
+        if [ ! -e "$dir/hung" ]; then
+          touch "$dir/hung"
+          echo $$ > "$dir/git.pid"
+          trap '' TERM
+          sleep 30 &
+          echo $! > "$dir/sleep.pid"
+          wait
+          printf ' D stale.txt\\000'
+          exit 0
+        fi
+        printf ' M tracked.txt\\000'
+        """.write(to: fakeGit, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeGit.path)
+
+        let model = makeModel()
+        model.gitExecutable = fakeGit
+        defer { model.close() }
+        let sleepPidFile = dir.appendingPathComponent("sleep.pid")
+        let gitPidFile = dir.appendingPathComponent("git.pid")
+        defer {
+            // Teardown: never leave the fake git or its sleep behind.
+            for file in [gitPidFile, sleepPidFile] {
+                if let text = try? String(contentsOf: file, encoding: .utf8),
+                   let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    kill(pid, SIGKILL)
+                }
+            }
+        }
+
+        model.refreshGitStatus()
+        XCTAssertTrue(waitUntil { FileManager.default.fileExists(atPath: sleepPidFile.path) }, "the hung git run must start")
+        model.stopExplorerWatching()
+        model.refreshGitStatus()
+        XCTAssertTrue(waitUntil(5) { model.gitStatuses["tracked.txt"] == .modified },
+                      "a refresh after hide must start a fresh run and apply it while the orphaned git is still alive")
+
+        let sleepPid = try XCTUnwrap(Int32((try String(contentsOf: sleepPidFile, encoding: .utf8)).trimmingCharacters(in: .whitespacesAndNewlines)))
+        kill(sleepPid, SIGKILL)
+        pump(1)
+        XCTAssertNil(model.gitStatuses["stale.txt"], "the orphaned run's late result must be ignored")
+        XCTAssertEqual(model.gitStatuses["tracked.txt"], .modified)
     }
 
     func test_copyIntoFolderNeverOverwrites() throws {
