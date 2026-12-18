@@ -464,12 +464,32 @@ private final class FakeChromeHostProcess: ManagedChromeHostProcess, @unchecked 
 private final class StubChromeHostClient: NativeChromeHostBrowsing, @unchecked Sendable {
     private struct Unused: Error {}
 
-    func open(botID: BotID, url: String, title: String?) throws -> ChromeDevToolsPageState {
+    func open(botID: BotID, url: String, title: String?) throws -> Bool {
         throw Unused()
     }
 
     func state(botID: BotID) throws -> ChromeDevToolsPageState {
         ChromeDevToolsPageState(url: "about:blank", title: "", isReady: true)
+    }
+
+    func navigationEntryID(botID: BotID) throws -> String {
+        throw Unused()
+    }
+
+    func beginNavigationWatch(botID: BotID) throws -> String {
+        throw Unused()
+    }
+
+    func armNavigationWatch(botID: BotID) throws {
+        throw Unused()
+    }
+
+    func navigationStarted(botID: BotID, mainFrameID: String) throws -> Bool {
+        throw Unused()
+    }
+
+    func navigationStopped(botID: BotID, mainFrameID: String) throws -> Bool {
+        throw Unused()
     }
 
     func snapshot(botID: BotID) throws -> ChromeDevToolsSnapshot {

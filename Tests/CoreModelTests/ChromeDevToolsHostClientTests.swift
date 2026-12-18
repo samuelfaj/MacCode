@@ -50,6 +50,133 @@ final class ChromeDevToolsHostClientTests: XCTestCase {
                        "The client must never activate a target to perform a browser action.")
     }
 
+    func test_navigationStartCountsOnlyTheMainFrame() throws {
+        // WHY: subframes (ads, embeds) load during clicks that change nothing on the
+        // page. Counting them would make such a click wait for a navigation that never
+        // commits and fail the bot's action.
+        let transport = FakeChromeDevToolsTransport()
+        transport.responses["Page.getFrameTree"] = ["result": ["frameTree": ["frame": ["id": "main-frame"]]]]
+        let client = ChromeDevToolsHostClient(endpointDiscovery: FakeEndpointDiscovery(), transport: transport)
+        let bot = BotID()
+
+        let mainFrameID = try client.beginNavigationWatch(botID: bot)
+        try client.armNavigationWatch(botID: bot)
+
+        XCTAssertEqual(mainFrameID, "main-frame")
+        XCTAssertTrue(transport.calls.contains { $0.method == "Page.enable" },
+                      "Load start events are only emitted after the Page domain is enabled.")
+        transport.loadEvents = [.started(frameID: "child-frame"), .stopped(frameID: "child-frame")]
+        XCTAssertFalse(try client.navigationStarted(botID: bot, mainFrameID: mainFrameID))
+        XCTAssertFalse(try client.navigationStopped(botID: bot, mainFrameID: mainFrameID))
+        transport.loadEvents = [.started(frameID: "main-frame"), .stopped(frameID: "main-frame")]
+        XCTAssertTrue(try client.navigationStarted(botID: bot, mainFrameID: mainFrameID))
+        XCTAssertTrue(try client.navigationStopped(botID: bot, mainFrameID: mainFrameID))
+    }
+
+    func test_latestMainFrameEventDecidesWhetherTheLoadIsStopped() throws {
+        // WHY: a stop of a superseded load can precede the next start in one batch.
+        // Only the latest main-frame event says whether the navigation has finished,
+        // so a restart after a stop must re-arm the wait.
+        let transport = FakeChromeDevToolsTransport()
+        transport.responses["Page.getFrameTree"] = ["result": ["frameTree": ["frame": ["id": "main-frame"]]]]
+        let client = ChromeDevToolsHostClient(endpointDiscovery: FakeEndpointDiscovery(), transport: transport)
+        let bot = BotID()
+        let mainFrameID = try client.beginNavigationWatch(botID: bot)
+        try client.armNavigationWatch(botID: bot)
+
+        transport.loadEvents = [.started(frameID: mainFrameID), .stopped(frameID: mainFrameID), .started(frameID: mainFrameID)]
+        XCTAssertTrue(try client.navigationStarted(botID: bot, mainFrameID: mainFrameID))
+        XCTAssertFalse(try client.navigationStopped(botID: bot, mainFrameID: mainFrameID),
+                       "A start after a stop must make the latest main-frame event a start.")
+        transport.loadEvents = []
+        XCTAssertFalse(try client.navigationStopped(botID: bot, mainFrameID: mainFrameID),
+                       "With no new events the latest main-frame event still decides.")
+        transport.loadEvents = [.stopped(frameID: mainFrameID)]
+        XCTAssertTrue(try client.navigationStopped(botID: bot, mainFrameID: mainFrameID))
+    }
+
+    func test_loadEventsBufferedBeforeArmingDoNotCountAsTheClicks() throws {
+        // WHY: a pre-click command can buffer the previous page's load events. If
+        // they counted, a click that navigates nothing would look like it finished
+        // a navigation at once.
+        let transport = FakeChromeDevToolsTransport()
+        transport.responses["Page.getFrameTree"] = ["result": ["frameTree": ["frame": ["id": "main-frame"]]]]
+        let client = ChromeDevToolsHostClient(endpointDiscovery: FakeEndpointDiscovery(), transport: transport)
+        let bot = BotID()
+        let mainFrameID = try client.beginNavigationWatch(botID: bot)
+        transport.loadEvents = [.started(frameID: mainFrameID), .stopped(frameID: mainFrameID)]
+
+        try client.armNavigationWatch(botID: bot)
+
+        XCTAssertFalse(try client.navigationStarted(botID: bot, mainFrameID: mainFrameID))
+        XCTAssertFalse(try client.navigationStopped(botID: bot, mainFrameID: mainFrameID))
+    }
+
+    func test_loadStartEventsArriveBeforeTheReplyAndAreKeptUntilTaken() throws {
+        // WHY: Chrome sends the navigation start as an event before the command reply.
+        // The transport must keep it; dropping it with the other events makes a
+        // navigating click indistinguishable from one that changes nothing.
+        let socket = FakeWebSocketTask()
+        socket.loadStartedFrameID = "main-frame"
+        socket.loadStoppedFrameID = "main-frame"
+        let transport = URLSessionChromeDevToolsTransport(timeout: 1) { _ in socket }
+        let url = URL(string: "ws://127.0.0.1:9222/devtools/page/target")!
+
+        _ = try transport.send(method: "Page.enable", parameters: [:], webSocketURL: url)
+
+        XCTAssertEqual(transport.takeLoadEvents(webSocketURL: url),
+                       [.started(frameID: "main-frame"), .stopped(frameID: "main-frame")],
+                       "Load events must keep arrival order; the act relies on it.")
+        XCTAssertEqual(transport.takeLoadEvents(webSocketURL: url), [])
+    }
+
+    func testNavigationEntryIDReadsTheCurrentEntryNotTheFirst() throws {
+        // WHY: the commit signal for a click is the id of the current history entry.
+        // Reading entries[0] instead of entries[currentIndex] would report a stale
+        // entry after the bot has moved on, and a real commit would look like none.
+        let transport = FakeChromeDevToolsTransport()
+        transport.responses["Target.createTarget"] = [
+            "result": [
+                "targetId": "target-one",
+                "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/target-one"
+            ]
+        ]
+        transport.responses["Page.getNavigationHistory"] = [
+            "result": [
+                "currentIndex": 1,
+                "entries": [["id": 10, "url": "https://a.test"], ["id": 11, "url": "https://b.test"]]
+            ]
+        ]
+        let client = ChromeDevToolsHostClient(
+            endpointDiscovery: FakeEndpointDiscovery(),
+            transport: transport
+        )
+
+        XCTAssertEqual(try client.navigationEntryID(botID: BotID()), "11")
+    }
+
+    func testFailedPageNavigateThrowsInsteadOfReadingAsSameDocument() throws {
+        // WHY: a failed navigation (DNS, TLS, refused) reports errorText and no
+        // loaderId. Treating that as a same-document navigation would report the
+        // bot's page as opened while Chrome still shows the previous page.
+        let transport = FakeChromeDevToolsTransport()
+        transport.responses["Target.createTarget"] = [
+            "result": [
+                "targetId": "target-one",
+                "webSocketDebuggerUrl": "ws://127.0.0.1:9222/devtools/page/target-one"
+            ]
+        ]
+        transport.responses["Page.navigate"] = ["result": ["frameId": "frame-1", "errorText": "net::ERR_NAME_NOT_RESOLVED"]]
+        let client = ChromeDevToolsHostClient(
+            endpointDiscovery: FakeEndpointDiscovery(),
+            transport: transport
+        )
+
+        XCTAssertThrowsError(try client.open(botID: BotID(), url: "https://missing.example")) { error in
+            XCTAssertTrue(error is ChromeDevToolsHostClientError)
+        }
+    }
+
     func testOpenStateAndActionsMapToCDPWithoutActivation() throws {
         // WHY: logical Desktop browser actions must not steal the user's tab or
         // foreground application while still exercising the page.
@@ -73,9 +200,11 @@ final class ChromeDevToolsHostClientTests: XCTestCase {
         )
         let bot = BotID()
 
-        let opened = try client.open(botID: bot, url: "https://example.com")
-        XCTAssertEqual(opened.url, "https://example.com")
+        transport.responses["Page.navigate"] = ["result": ["frameId": "frame-1", "loaderId": "loader-1"]]
+        let startsDocumentLoad = try client.open(botID: bot, url: "https://example.com")
+        XCTAssertTrue(startsDocumentLoad, "A loaderId reply means a new document load started.")
         let state = try client.state(botID: bot)
+        XCTAssertEqual(state.url, "https://example.com")
         XCTAssertTrue(state.isReady, "Native page state must carry CDP document readiness.")
         XCTAssertTrue(
             transport.calls.contains {
@@ -317,6 +446,10 @@ final class ChromeDevToolsHostClientTests: XCTestCase {
         private let lock = NSLock()
         private var createCount = 0
 
+        func takeLoadEvents(webSocketURL: URL) -> [ChromeDevToolsLoadEvent] {
+            []
+        }
+
         func send(
             method: String,
             parameters: [String: Any],
@@ -415,6 +548,13 @@ private final class FakeChromeDevToolsTransport: ChromeDevToolsTransport {
     var browserContextIDs: [String] = []
     var runtimeValue: [String: Any] = ["url": "https://example.com", "title": "Example"]
     var sendError: Error?
+    var loadEvents: [ChromeDevToolsLoadEvent] = []
+
+    func takeLoadEvents(webSocketURL: URL) -> [ChromeDevToolsLoadEvent] {
+        let events = loadEvents
+        loadEvents = []
+        return events
+    }
 
     func send(method: String, parameters: [String: Any], webSocketURL: URL) throws -> [String: Any] {
         calls.append(Call(method: method, parameters: parameters, webSocketURL: webSocketURL))
@@ -464,6 +604,8 @@ private final class FakeWebSocketTask: ChromeDevToolsWebSocketTasking {
     private(set) var resumeCount = 0
     private(set) var cancelCount = 0
     private(set) var commandIDs: [Int] = []
+    var loadStartedFrameID: String?
+    var loadStoppedFrameID: String?
     private let mismatchedReplyID: Bool
     private var queued: [Result<URLSessionWebSocketTask.Message, Error>] = []
     private var waitingReceiver: ((Result<URLSessionWebSocketTask.Message, Error>) -> Void)?
@@ -489,6 +631,12 @@ private final class FakeWebSocketTask: ChromeDevToolsWebSocketTasking {
         if commandID == 1 {
             if !mismatchedReplyID {
                 queued.append(.success(.string("{\"method\":\"Page.loadEventFired\"}")))
+            }
+            if let loadStartedFrameID {
+                queued.append(.success(.string("{\"method\":\"Page.frameStartedLoading\",\"params\":{\"frameId\":\"\(loadStartedFrameID)\"}}")))
+            }
+            if let loadStoppedFrameID {
+                queued.append(.success(.string("{\"method\":\"Page.frameStoppedLoading\",\"params\":{\"frameId\":\"\(loadStoppedFrameID)\"}}")))
             }
             let responseID = mismatchedReplyID ? 99 : commandID
             queued.append(.success(.string("{\"id\":\(responseID),\"result\":{\"ok\":true}}")))
