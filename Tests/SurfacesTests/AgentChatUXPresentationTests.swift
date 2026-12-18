@@ -749,7 +749,9 @@ final class AgentChatUXPresentationTests: XCTestCase {
         let turns = (0..<150).map { FinalOrderRow(id: "turn-\($0)", kind: .turn, text: "final-\($0)") }
         let tail = (0..<150).map { FinalOrderRow(id: "status-\($0)", kind: .assistant, text: "status update \($0)") }
         let entries = turns + tail
+        #if DEBUG
         AgentTranscriptOrder.FallbackComparisonProbe.reset()
+        #endif
 
         let fixed = AgentTranscriptOrder.placingMatchingFinalsAfterTurns(
             entries,
@@ -759,10 +761,12 @@ final class AgentChatUXPresentationTests: XCTestCase {
         )
 
         XCTAssertEqual(fixed.map(\.id), entries.map(\.id), "trailing messages must keep their position")
+        #if DEBUG
         XCTAssertEqual(
             AgentTranscriptOrder.FallbackComparisonProbe.callCount, 0,
             "no turn after a trailing message can lift it, so no fallback comparison may run"
         )
+        #endif
     }
 
     func test_workDisclosureLayout_paintSliceAndDiffPreview() {
