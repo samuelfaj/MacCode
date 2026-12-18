@@ -6894,8 +6894,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         try ctx.threadRepo.preflightWorkspaceThreadInsertion(workspaceId: workspace)
         let cwd = try workspaceCwd(workspace)
         // Holds the path from preparation through commit or rollback. Without it, a concurrent request
-        // could reuse the checkout while this request is about to remove it.
-        let gateKey = GitDiff.pullRequestRef(from: url).map { "\(cwd)\n\($0.number)" }
+        // could reuse the checkout while this request is about to remove it. Keyed by the standardized cwd because
+        // GitDiff derives the checkout path from it, so equivalent cwd strings share one gate.
+        let gateKey = GitDiff.pullRequestRef(from: url).map { "\(URL(fileURLWithPath: cwd).standardizedFileURL.path)\n\($0.number)" }
         if let gateKey { await acquirePullRequestWorktreeGate(gateKey) }
         defer { if let gateKey { releasePullRequestWorktreeGate(gateKey) } }
         let prep = await ProviderCLIProbe.runOffCooperativePool {

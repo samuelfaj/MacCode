@@ -1275,6 +1275,77 @@ final class AgentSurfaceThreadBindingRouterTests: XCTestCase {
         _ = GitDiff.removeRegisteredWorktree(in: repository.checkout, worktreePath: preparedPath)
     }
 
+    /// Two workspaces can name one checkout through equivalent cwd strings (`repo` and `repo/.`).
+    /// The gate must treat them as one checkout: otherwise the second request reuses the checkout while the
+    /// first request's rollback is about to remove it, and the PR thread it commits loses its files.
+    func test_preparePullRequestAliasedWorkspaceWaitsForRollbackBeforeReusingCheckout() async throws {
+        let repository = try makePullRequestRepository()
+        let preparedPath = defaultPullRequestWorktreePath(checkout: repository.checkout)
+        let worktreeRoot = URL(fileURLWithPath: preparedPath).deletingLastPathComponent().path
+        defer {
+            try? FileManager.default.removeItem(atPath: worktreeRoot)
+            try? FileManager.default.removeItem(atPath: repository.checkout)
+            try? FileManager.default.removeItem(atPath: repository.bare)
+        }
+        let dir = NSTemporaryDirectory() + "RC2Bind-PRAlias-" + UUID().uuidString
+        let (_, router) = try makeRouter(dir)
+        let firstWorkspace = try router.createWorkspace(name: "PR-ALIAS-A", cwd: repository.checkout)
+        let aliasWorkspace = try router.createWorkspace(name: "PR-ALIAS-B", cwd: repository.checkout + "/.")
+        defer {
+            closeAndUnregisterAgentSurfaces(workspace: firstWorkspace.id)
+            closeAndUnregisterAgentSurfaces(workspace: aliasWorkspace.id)
+        }
+        let url = "https://github.com/acme/widget/pull/7"
+
+        var commitCalls = 0
+        router.beforePullRequestThreadCommitForTesting = {
+            commitCalls += 1
+            if commitCalls == 1 { throw NSError(domain: "RC2Test", code: 1) }
+        }
+        defer { router.beforePullRequestThreadCommitForTesting = nil }
+        let cleanupEntered = expectation(description: "first rollback started")
+        var releaseCleanup: CheckedContinuation<Void, Never>?
+        router.beforePullRequestWorktreeCleanupForTesting = {
+            cleanupEntered.fulfill()
+            await withCheckedContinuation { releaseCleanup = $0 }
+        }
+        defer { router.beforePullRequestWorktreeCleanupForTesting = nil }
+
+        let first = Task {
+            try await router.prepareAgentThreadForPullRequest(
+                workspace: firstWorkspace.id, url: url, provider: .codex, model: "fake-model",
+                permissionMode: .supervised, reasoningEffort: .medium, serviceTier: .auto,
+                modelSelection: nil, providerInstanceId: nil
+            )
+        }
+        await fulfillment(of: [cleanupEntered], timeout: 60)
+        let second = Task {
+            try await router.prepareAgentThreadForPullRequest(
+                workspace: aliasWorkspace.id, url: url, provider: .codex, model: "fake-model",
+                permissionMode: .supervised, reasoningEffort: .medium, serviceTier: .auto,
+                modelSelection: nil, providerInstanceId: nil
+            )
+        }
+        try await Task.sleep(nanoseconds: 5_000_000_000)
+        XCTAssertEqual(commitCalls, 1,
+                       "the aliased request must not reach its thread commit while the first request still owns the checkout path")
+        releaseCleanup?.resume()
+
+        do {
+            _ = try await first.value
+            XCTFail("first request must surface its commit failure")
+        } catch {
+            XCTAssertEqual((error as NSError).domain, "RC2Test")
+        }
+        let created = try await second.value
+        XCTAssertEqual(created.worktreePath, preparedPath)
+        XCTAssertTrue(GitDiff.isRegisteredWorktree(in: repository.checkout, path: preparedPath),
+                      "the aliased request's checkout must stay registered after the first request's rollback")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: preparedPath + "/pr.txt"),
+                      "the aliased request's checkout files must survive the first request's rollback")
+        _ = GitDiff.removeRegisteredWorktree(in: repository.checkout, worktreePath: preparedPath)
+    }
+
     func test_preparePullRequestVictimDeleteFailureCleansOnlyCreatedWorktree() async throws {
         let repository = try makePullRequestRepository()
         let preparedPath = defaultPullRequestWorktreePath(checkout: repository.checkout)
