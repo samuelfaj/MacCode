@@ -60,16 +60,56 @@ final class ChromeDevToolsHostClientTests: XCTestCase {
         let bot = BotID()
 
         let mainFrameID = try client.beginNavigationWatch(botID: bot)
+        try client.armNavigationWatch(botID: bot)
 
         XCTAssertEqual(mainFrameID, "main-frame")
         XCTAssertTrue(transport.calls.contains { $0.method == "Page.enable" },
                       "Load start events are only emitted after the Page domain is enabled.")
-        transport.loadEvents = ChromeDevToolsLoadEvents(started: ["child-frame"], stopped: ["child-frame"])
+        transport.loadEvents = [.started(frameID: "child-frame"), .stopped(frameID: "child-frame")]
         XCTAssertFalse(try client.navigationStarted(botID: bot, mainFrameID: mainFrameID))
         XCTAssertFalse(try client.navigationStopped(botID: bot, mainFrameID: mainFrameID))
-        transport.loadEvents = ChromeDevToolsLoadEvents(started: ["main-frame"], stopped: ["main-frame"])
+        transport.loadEvents = [.started(frameID: "main-frame"), .stopped(frameID: "main-frame")]
         XCTAssertTrue(try client.navigationStarted(botID: bot, mainFrameID: mainFrameID))
         XCTAssertTrue(try client.navigationStopped(botID: bot, mainFrameID: mainFrameID))
+    }
+
+    func test_latestMainFrameEventDecidesWhetherTheLoadIsStopped() throws {
+        // WHY: a stop of a superseded load can precede the next start in one batch.
+        // Only the latest main-frame event says whether the navigation has finished,
+        // so a restart after a stop must re-arm the wait.
+        let transport = FakeChromeDevToolsTransport()
+        transport.responses["Page.getFrameTree"] = ["result": ["frameTree": ["frame": ["id": "main-frame"]]]]
+        let client = ChromeDevToolsHostClient(endpointDiscovery: FakeEndpointDiscovery(), transport: transport)
+        let bot = BotID()
+        let mainFrameID = try client.beginNavigationWatch(botID: bot)
+        try client.armNavigationWatch(botID: bot)
+
+        transport.loadEvents = [.started(frameID: mainFrameID), .stopped(frameID: mainFrameID), .started(frameID: mainFrameID)]
+        XCTAssertTrue(try client.navigationStarted(botID: bot, mainFrameID: mainFrameID))
+        XCTAssertFalse(try client.navigationStopped(botID: bot, mainFrameID: mainFrameID),
+                       "A start after a stop must make the latest main-frame event a start.")
+        transport.loadEvents = []
+        XCTAssertFalse(try client.navigationStopped(botID: bot, mainFrameID: mainFrameID),
+                       "With no new events the latest main-frame event still decides.")
+        transport.loadEvents = [.stopped(frameID: mainFrameID)]
+        XCTAssertTrue(try client.navigationStopped(botID: bot, mainFrameID: mainFrameID))
+    }
+
+    func test_loadEventsBufferedBeforeArmingDoNotCountAsTheClicks() throws {
+        // WHY: a pre-click command can buffer the previous page's load events. If
+        // they counted, a click that navigates nothing would look like it finished
+        // a navigation at once.
+        let transport = FakeChromeDevToolsTransport()
+        transport.responses["Page.getFrameTree"] = ["result": ["frameTree": ["frame": ["id": "main-frame"]]]]
+        let client = ChromeDevToolsHostClient(endpointDiscovery: FakeEndpointDiscovery(), transport: transport)
+        let bot = BotID()
+        let mainFrameID = try client.beginNavigationWatch(botID: bot)
+        transport.loadEvents = [.started(frameID: mainFrameID), .stopped(frameID: mainFrameID)]
+
+        try client.armNavigationWatch(botID: bot)
+
+        XCTAssertFalse(try client.navigationStarted(botID: bot, mainFrameID: mainFrameID))
+        XCTAssertFalse(try client.navigationStopped(botID: bot, mainFrameID: mainFrameID))
     }
 
     func test_loadStartEventsArriveBeforeTheReplyAndAreKeptUntilTaken() throws {
@@ -85,8 +125,9 @@ final class ChromeDevToolsHostClientTests: XCTestCase {
         _ = try transport.send(method: "Page.enable", parameters: [:], webSocketURL: url)
 
         XCTAssertEqual(transport.takeLoadEvents(webSocketURL: url),
-                       ChromeDevToolsLoadEvents(started: ["main-frame"], stopped: ["main-frame"]))
-        XCTAssertEqual(transport.takeLoadEvents(webSocketURL: url), ChromeDevToolsLoadEvents())
+                       [.started(frameID: "main-frame"), .stopped(frameID: "main-frame")],
+                       "Load events must keep arrival order; the act relies on it.")
+        XCTAssertEqual(transport.takeLoadEvents(webSocketURL: url), [])
     }
 
     func testNavigationEntryIDReadsTheCurrentEntryNotTheFirst() throws {
@@ -405,8 +446,8 @@ final class ChromeDevToolsHostClientTests: XCTestCase {
         private let lock = NSLock()
         private var createCount = 0
 
-        func takeLoadEvents(webSocketURL: URL) -> ChromeDevToolsLoadEvents {
-            ChromeDevToolsLoadEvents()
+        func takeLoadEvents(webSocketURL: URL) -> [ChromeDevToolsLoadEvent] {
+            []
         }
 
         func send(
@@ -507,11 +548,11 @@ private final class FakeChromeDevToolsTransport: ChromeDevToolsTransport {
     var browserContextIDs: [String] = []
     var runtimeValue: [String: Any] = ["url": "https://example.com", "title": "Example"]
     var sendError: Error?
-    var loadEvents = ChromeDevToolsLoadEvents()
+    var loadEvents: [ChromeDevToolsLoadEvent] = []
 
-    func takeLoadEvents(webSocketURL: URL) -> ChromeDevToolsLoadEvents {
+    func takeLoadEvents(webSocketURL: URL) -> [ChromeDevToolsLoadEvent] {
         let events = loadEvents
-        loadEvents = ChromeDevToolsLoadEvents()
+        loadEvents = []
         return events
     }
 

@@ -1,4 +1,10 @@
 import Foundation
+import os
+
+private let chromeHostBrowserLog = Logger(
+    subsystem: "io.remotecode.app",
+    category: "chrome-host-browser"
+)
 
 /// Process seam for the app-owned headless Chrome instance. Tests inject a
 /// recorder; the product launcher never asks the user to start debugging.
@@ -16,9 +22,11 @@ public protocol NativeChromeHostBrowsing: AnyObject, Sendable {
     func navigationEntryID(botID: BotID) throws -> String
     /// Enables load events for the Bot's target and returns its main frame id.
     func beginNavigationWatch(botID: BotID) throws -> String
-    /// True when the main frame started a document load since the watch began.
+    /// Starts a fresh main-frame load watch. Call after the last read before the click.
+    func armNavigationWatch(botID: BotID) throws
+    /// True when the main frame started a load since the watch was armed.
     func navigationStarted(botID: BotID, mainFrameID: String) throws -> Bool
-    /// True when the main frame stopped loading since the watch began.
+    /// True when the latest main-frame load event since the watch was armed is a stop.
     func navigationStopped(botID: BotID, mainFrameID: String) throws -> Bool
     func snapshot(botID: BotID) throws -> ChromeDevToolsSnapshot
     func perform(
@@ -357,7 +365,17 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
             let mainFrameID = try client.beginNavigationWatch(botID: botID)
             let priorEntryID = try client.navigationEntryID(botID: botID)
             // Best effort, as in open: an unanswering target leaves the document check off.
-            let priorDocumentID = (try? client.state(botID: botID))?.documentID
+            var priorDocumentID: String?
+            do {
+                priorDocumentID = try client.state(botID: botID).documentID
+            } catch {
+                chromeHostBrowserLog.error("bot_browser_act prior state read failed reason=\(String(describing: error), privacy: .public)")
+            }
+            if priorDocumentID == nil {
+                chromeHostBrowserLog.notice("bot_browser_act prior document id missing; a reload settles only on its load stop")
+            }
+            // Arm after the last pre-click read: load events those reads buffered belong to earlier documents.
+            try client.armNavigationWatch(botID: botID)
             _ = try client.perform(
                 botID: botID,
                 action: action,
@@ -480,11 +498,13 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
     /// Returns the page once the click's navigation has finished. A click that shows
     /// no navigation start or entry change inside the action window navigated
     /// nothing, and the current page is returned. Once a navigation starts, the page
-    /// is returned when it is ready and the history entry or document changed, or
-    /// when the main frame stopped loading with neither changed (no commit, such as
-    /// a download or HTTP 204). Only a load still running at the navigation deadline throws.
-    /// Known limit: a navigation that starts after the action window is not attributed
-    /// to the click and is not waited for.
+    /// is returned when it is ready and the history entry or document changed. It is
+    /// also returned when the latest main-frame event stays a stop, with neither
+    /// changed, for two consecutive polls (no commit, such as a download or HTTP 204).
+    /// A stop followed by a new start is not a finish. Only a load still running at
+    /// the navigation deadline throws.
+    /// Known limits: a navigation that starts after the action window is not attributed
+    /// to the click, and a start that arrives after the window's last poll is not seen.
     private func settleAction(
         client: any NativeChromeHostBrowsing,
         botID: BotID,
@@ -513,11 +533,15 @@ public final class ManagedChromeHostBrowserBridge: BotBrowserBridging, @unchecke
         }
         let attempts = max(0, Int(ceil(navigationTimeout / max(interval, 0.001))))
         attempt = 0
+        var quietPolls = 0
         while true {
             let documentChanged = priorDocumentID != nil && page.documentID != nil
                 && page.documentID != priorDocumentID
-            if page.isReady, entryID != priorEntryID || documentChanged { return page }
-            if stopped, entryID == priorEntryID, !documentChanged { return page }
+            let entryChanged = entryID != priorEntryID
+            if page.isReady, entryChanged || documentChanged { return page }
+            let quiet = stopped && page.isReady && !entryChanged && !documentChanged
+            quietPolls = quiet ? quietPolls + 1 : 0
+            if quietPolls >= 2 { return page }
             guard attempt < attempts else { throw ChromeDevToolsHostClientError.timeout }
             attempt += 1
             if interval > 0 { sleep(interval) }

@@ -95,14 +95,17 @@ public struct ClosureChromeDevToolsEndpointDiscovery: ChromeDevToolsEndpointDisc
 
 /// The small transport seam keeps CDP command mapping independent of URLSession
 /// and allows tests to assert every command without starting Chrome.
-public struct ChromeDevToolsLoadEvents: Equatable, Sendable {
-    public var started: Set<String>
-    public var stopped: Set<String>
+/// One load transition of a frame on a Bot's target, in the order Chrome emitted it.
+public enum ChromeDevToolsLoadEvent: Equatable, Sendable {
+    case started(frameID: String)
+    case stopped(frameID: String)
+}
 
-    public init(started: Set<String> = [], stopped: Set<String> = []) {
-        self.started = started
-        self.stopped = stopped
-    }
+/// Main-frame load state since the watch was armed, reduced in event order.
+/// `stopped` is true only when the latest main-frame event is a stop.
+struct ChromeDevToolsLoadWatch: Equatable {
+    var started = false
+    var stopped = false
 }
 
 public protocol ChromeDevToolsTransport: AnyObject {
@@ -111,9 +114,9 @@ public protocol ChromeDevToolsTransport: AnyObject {
         parameters: [String: Any],
         webSocketURL: URL
     ) throws -> [String: Any]
-    /// Returns the frame ids that started or stopped loading on this target since the
-    /// last call. Events are buffered by the socket until a command or call reads them.
-    func takeLoadEvents(webSocketURL: URL) -> ChromeDevToolsLoadEvents
+    /// Returns the frame load events read since the last call, in arrival order.
+    /// The socket buffers events until a command or call reads them.
+    func takeLoadEvents(webSocketURL: URL) -> [ChromeDevToolsLoadEvent]
 }
 
 public struct ChromeDevToolsTarget: Equatable, Sendable {
@@ -207,7 +210,7 @@ public final class ChromeDevToolsHostClient: @unchecked Sendable {
     private let lock = NSCondition()
     private var targets: [BotID: ChromeDevToolsTarget] = [:]
     private let loadWatchLock = NSLock()
-    private var loadWatches: [URL: ChromeDevToolsLoadEvents] = [:]
+    private var loadWatches: [URL: ChromeDevToolsLoadWatch] = [:]
     private var browserContexts: [BotID: String] = [:]
     private var references: [BotID: [String: Reference]] = [:]
     private var creatingTargets: Set<BotID> = []
@@ -291,35 +294,50 @@ public final class ChromeDevToolsHostClient: @unchecked Sendable {
               let frameID = frame["id"] as? String else {
             throw ChromeDevToolsHostClientError.protocolError("frame tree result is malformed")
         }
-        loadWatchLock.lock()
-        loadWatches[target.webSocketURL] = ChromeDevToolsLoadEvents()
-        loadWatchLock.unlock()
-        _ = transport.takeLoadEvents(webSocketURL: target.webSocketURL)
         return frameID
     }
 
-    /// True when the main frame started loading since the watch began. The result
-    /// stays true for the rest of the watch, so later polls cannot miss it.
+    /// Drops load events buffered before this call and starts a fresh main-frame
+    /// watch. Call after the last read before the click, so events from earlier
+    /// documents are not counted as this click's.
+    public func armNavigationWatch(botID: BotID) throws {
+        let target = try target(for: botID)
+        _ = transport.takeLoadEvents(webSocketURL: target.webSocketURL)
+        loadWatchLock.lock()
+        loadWatches[target.webSocketURL] = ChromeDevToolsLoadWatch()
+        loadWatchLock.unlock()
+    }
+
+    /// True when the main frame started loading since the watch was armed.
     public func navigationStarted(botID: BotID, mainFrameID: String) throws -> Bool {
-        try mainFrameLoadEvents(botID: botID).started.contains(mainFrameID)
+        try reduceLoadWatch(botID: botID, mainFrameID: mainFrameID).started
     }
 
-    /// True when the main frame stopped loading since the watch began. Like
-    /// `navigationStarted`, the result stays true for the rest of the watch.
+    /// True when the latest main-frame load event since the watch was armed is a stop.
+    /// A later start re-arms it, so a stop of a superseded load does not count.
     public func navigationStopped(botID: BotID, mainFrameID: String) throws -> Bool {
-        try mainFrameLoadEvents(botID: botID).stopped.contains(mainFrameID)
+        try reduceLoadWatch(botID: botID, mainFrameID: mainFrameID).stopped
     }
 
-    private func mainFrameLoadEvents(botID: BotID) throws -> ChromeDevToolsLoadEvents {
+    private func reduceLoadWatch(botID: BotID, mainFrameID: String) throws -> ChromeDevToolsLoadWatch {
         let target = try target(for: botID)
         let taken = transport.takeLoadEvents(webSocketURL: target.webSocketURL)
         loadWatchLock.lock()
         defer { loadWatchLock.unlock() }
-        var merged = loadWatches[target.webSocketURL] ?? ChromeDevToolsLoadEvents()
-        merged.started.formUnion(taken.started)
-        merged.stopped.formUnion(taken.stopped)
-        loadWatches[target.webSocketURL] = merged
-        return merged
+        var watch = loadWatches[target.webSocketURL] ?? ChromeDevToolsLoadWatch()
+        for event in taken {
+            switch event {
+            case .started(let frameID) where frameID == mainFrameID:
+                watch.started = true
+                watch.stopped = false
+            case .stopped(let frameID) where frameID == mainFrameID:
+                watch.stopped = true
+            default:
+                break
+            }
+        }
+        loadWatches[target.webSocketURL] = watch
+        return watch
     }
 
     /// Reads page state through Runtime.evaluate; no tab activation is needed.
@@ -813,7 +831,7 @@ private final class ChromeDevToolsPersistentWebSocket: @unchecked Sendable {
     private let timeout: TimeInterval
     private let lock = NSLock()
     private var nextCommandID = 1
-    private var loadEvents = ChromeDevToolsLoadEvents()
+    private var loadEvents: [ChromeDevToolsLoadEvent] = []
 
     init(task: any ChromeDevToolsWebSocketTasking, timeout: TimeInterval) {
         self.task = task
@@ -875,18 +893,18 @@ private final class ChromeDevToolsPersistentWebSocket: @unchecked Sendable {
               let params = event["params"] as? [String: Any],
               let frameID = params["frameId"] as? String else { return }
         if method == "Page.frameStartedLoading" {
-            loadEvents.started.insert(frameID)
+            loadEvents.append(.started(frameID: frameID))
         } else {
-            loadEvents.stopped.insert(frameID)
+            loadEvents.append(.stopped(frameID: frameID))
         }
     }
 
     /// Takes the load events read so far. Takes wait for an in-flight command, which is bounded by the timeout.
-    func takeLoadEvents() -> ChromeDevToolsLoadEvents {
+    func takeLoadEvents() -> [ChromeDevToolsLoadEvent] {
         lock.lock()
         defer { lock.unlock() }
         let events = loadEvents
-        loadEvents = ChromeDevToolsLoadEvents()
+        loadEvents = []
         return events
     }
 
@@ -1005,11 +1023,11 @@ public final class URLSessionChromeDevToolsTransport: ChromeDevToolsTransport, @
         }
     }
 
-    public func takeLoadEvents(webSocketURL: URL) -> ChromeDevToolsLoadEvents {
+    public func takeLoadEvents(webSocketURL: URL) -> [ChromeDevToolsLoadEvent] {
         socketsLock.lock()
         let socket = sockets[webSocketURL]
         socketsLock.unlock()
-        return socket?.takeLoadEvents() ?? ChromeDevToolsLoadEvents()
+        return socket?.takeLoadEvents() ?? []
     }
 
     private func persistentSocket(for url: URL) -> ChromeDevToolsPersistentWebSocket {

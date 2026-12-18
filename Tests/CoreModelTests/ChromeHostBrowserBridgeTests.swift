@@ -47,9 +47,15 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
 
         var opensDocumentLoad = true
         var entrySequence: [String] = []
-        // Poll numbers (1-based) at which the main frame's start and stop become visible.
+        // Main-frame load script. started is sticky from poll `startedAtPoll` on.
+        // stopScript gives the latest main-frame event per navigationStopped call
+        // (the last entry repeats). staleStopBeforeArm models a stop buffered by a
+        // pre-click read: it is reported until armNavigationWatch drops it.
         var startedAtPoll: Int?
-        var stoppedAtCall: Int?
+        var stopScript: [Bool] = []
+        var staleStopBeforeArm = false
+        var entryReads = 0
+        private var armed = false
         private var startPolls = 0
         private var stopCalls = 0
 
@@ -60,11 +66,18 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
         }
 
         func navigationEntryID(botID: BotID) throws -> String {
-            entrySequence.isEmpty ? "entry-1" : entrySequence.removeFirst()
+            entryReads += 1
+            return entrySequence.isEmpty ? "entry-1" : entrySequence.removeFirst()
         }
 
         func beginNavigationWatch(botID: BotID) throws -> String {
             "main-frame"
+        }
+
+        func armNavigationWatch(botID: BotID) throws {
+            armed = true
+            startPolls = 0
+            stopCalls = 0
         }
 
         func navigationStarted(botID: BotID, mainFrameID: String) throws -> Bool {
@@ -73,8 +86,10 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
         }
 
         func navigationStopped(botID: BotID, mainFrameID: String) throws -> Bool {
+            if staleStopBeforeArm, !armed { return true }
             stopCalls += 1
-            return stoppedAtCall.map { stopCalls >= $0 } ?? false
+            guard !stopScript.isEmpty else { return false }
+            return stopScript[min(stopCalls, stopScript.count) - 1]
         }
 
         func state(botID: BotID) throws -> ChromeDevToolsPageState {
@@ -142,8 +157,8 @@ final class ChromeHostBrowserBridgeTests: XCTestCase {
         private(set) var createdBrowserContextIDs: [String] = []
         private(set) var targetContextIDs: [String: String] = [:]
 
-        func takeLoadEvents(webSocketURL: URL) -> ChromeDevToolsLoadEvents {
-            ChromeDevToolsLoadEvents()
+        func takeLoadEvents(webSocketURL: URL) -> [ChromeDevToolsLoadEvent] {
+            []
         }
 
         func send(
@@ -1210,7 +1225,7 @@ server.serve_forever()
                 client.stateSequence = Array(repeating: "https://app.test/form", count: 10)
                 client.documentSequence = Array(repeating: "doc-1", count: 10)
                 client.startedAtPoll = 1
-                client.stoppedAtCall = 1
+                client.stopScript = [true]
                 clientBox.client = client
                 return client
             },
@@ -1239,6 +1254,103 @@ server.serve_forever()
         XCTAssertEqual(act["url"] as? String, "https://app.test/form")
         // The navigation deadline is 100 polls; a settle that waits for it reads the page far more often.
         XCTAssertLessThan(clientBox.client?.calls.filter { $0 == "state" }.count ?? Int.max, 10)
+    }
+
+    private func actBridge(
+        appSupport: URL,
+        clientBox: LockedClientBox,
+        actionSettleTimeout: TimeInterval = 0.05,
+        configure: @escaping (FakeNativeClient) -> Void
+    ) -> ManagedChromeHostBrowserBridge {
+        let activePort = ManagedChromeHostBrowserBridge.activePortFile(appSupport: appSupport)
+        return ManagedChromeHostBrowserBridge(
+            playwright: FakePlaywright(),
+            resolveExecutable: { URL(fileURLWithPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") },
+            launchProcess: { _, _ in FakeProcess() },
+            makeClient: { endpoint in
+                let client = FakeNativeClient(endpoint: endpoint)
+                configure(client)
+                clientBox.client = client
+                return client
+            },
+            readFile: { url in url == activePort ? Data("9223\n/devtools/browser/test\n".utf8) : nil },
+            createDirectory: { _ in },
+            removeFile: { _ in },
+            sleep: { _ in },
+            endpointTimeout: 0,
+            endpointPollInterval: 0,
+            navigationTimeout: 1,
+            navigationPollInterval: 0.01,
+            actionSettleTimeout: actionSettleTimeout
+        )
+    }
+
+    func test_clickThatStopsThenRestartsLoadingReturnsTheCommittedDocument() throws {
+        // WHY: Chrome can stop a superseded load and start the click's own load in
+        // the same window. Only the latest main-frame event may finish the wait; a
+        // stop that a later start superseded must not return the previous page while
+        // the new navigation is still running.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeActRestart-\(UUID().uuidString)", isDirectory: true)
+        let clientBox = LockedClientBox()
+        let bridge = actBridge(appSupport: appSupport, clientBox: clientBox) { client in
+            client.startedAtPoll = 1
+            // Stop at the first poll, then the restarted load reports no stop.
+            client.stopScript = [true, false]
+            client.entrySequence = ["entry-1", "entry-1", "entry-1", "entry-1", "entry-2"]
+            client.stateSequence = Array(repeating: "https://app.test/form", count: 4) + ["https://app.test/confirmed"]
+        }
+
+        let act = try bridge.perform(
+            botID: BotID(), route: .chromeHost, kind: "bot_browser_act", action: "click",
+            ref: "token-1.0", text: "", url: "", appSupport: appSupport
+        )
+
+        XCTAssertEqual(act["url"] as? String, "https://app.test/confirmed")
+    }
+
+    func test_clickIgnoresAStopBufferedBeforeTheClick() throws {
+        // WHY: a page still finishing its load when the bot clicks emits its stop
+        // during the pre-click reads. That stop belongs to the previous page; counting
+        // it returns the old page before the click's navigation commits.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeActStaleStop-\(UUID().uuidString)", isDirectory: true)
+        let clientBox = LockedClientBox()
+        let bridge = actBridge(appSupport: appSupport, clientBox: clientBox) { client in
+            client.staleStopBeforeArm = true
+            client.startedAtPoll = 2
+            client.entrySequence = ["entry-1", "entry-1", "entry-1", "entry-1", "entry-2"]
+            client.stateSequence = Array(repeating: "https://app.test/form", count: 4) + ["https://app.test/confirmed"]
+        }
+
+        let act = try bridge.perform(
+            botID: BotID(), route: .chromeHost, kind: "bot_browser_act", action: "click",
+            ref: "token-1.0", text: "", url: "", appSupport: appSupport
+        )
+
+        XCTAssertEqual(act["url"] as? String, "https://app.test/confirmed")
+    }
+
+    func test_clickWithNoNavigationIgnoresAStopBufferedBeforeTheClick() throws {
+        // WHY: a stale stop must not end a click that navigates nothing early. The
+        // non-navigating fallback keeps polling for its full action window.
+        let appSupport = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("RCChromeActStaleOnly-\(UUID().uuidString)", isDirectory: true)
+        let clientBox = LockedClientBox()
+        let bridge = actBridge(appSupport: appSupport, clientBox: clientBox) { client in
+            client.staleStopBeforeArm = true
+            client.stateSequence = Array(repeating: "https://app.test/form", count: 20)
+        }
+
+        let act = try bridge.perform(
+            botID: BotID(), route: .chromeHost, kind: "bot_browser_act", action: "click",
+            ref: "token-1.0", text: "", url: "", appSupport: appSupport
+        )
+
+        XCTAssertEqual(act["url"] as? String, "https://app.test/form")
+        // Prior read plus one read per poll of the 0.05 s window at 0.01 s polls.
+        XCTAssertGreaterThanOrEqual(clientBox.client?.entryReads ?? 0, 6,
+                                    "A click with no navigation must poll the whole action window.")
     }
 
     func test_oneBotsChromeWorkStaysSerialized_becauseItsActionsMustNotReorder() throws {
@@ -1438,6 +1550,8 @@ server.serve_forever()
         func beginNavigationWatch(botID: BotID) throws -> String {
             "main-frame"
         }
+
+        func armNavigationWatch(botID: BotID) throws {}
 
         func navigationStarted(botID: BotID, mainFrameID: String) throws -> Bool {
             false

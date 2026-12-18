@@ -480,6 +480,10 @@ private final class StubChromeHostClient: NativeChromeHostBrowsing, @unchecked S
         throw Unused()
     }
 
+    func armNavigationWatch(botID: BotID) throws {
+        throw Unused()
+    }
+
     func navigationStarted(botID: BotID, mainFrameID: String) throws -> Bool {
         throw Unused()
     }
