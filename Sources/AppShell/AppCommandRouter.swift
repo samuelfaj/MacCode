@@ -2920,9 +2920,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
            let agentDesc = neighbor.surfaces.first(where: { $0.type == .agentApp && $0.metadata["side_thread"] != nil }),
            let agent = SurfaceRegistry.shared.surface(agentDesc.id) as? AgentAppSurface {
             // The pane's previous side thread is replaced; close it as the pane close would.
-            if let replaced = agent.viewModel.selectedThreadId, replaced != threadId {
+            if let replaced = agent.sideThreadId, replaced != threadId {
                 Task { @MainActor in try? await self.closeSideThread(threadId: replaced) }
             }
+            agent.sideThreadId = threadId
             agent.viewModel.selectThread(threadId)
             updateSurfaceDescriptor(workspace: workspace, surface: agentDesc.id) { descriptor in
                 descriptor.title = L("Side chat")
@@ -2961,14 +2962,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         surface.onClose = { [weak self, weak surface] in
             previous?()
             self?.sideChatCloseRegistered.remove(surfaceID)
-            guard let self else { return }
-            // The layout descriptor is authoritative: reuse rewrites `side_thread`
-            // without updating the surface's init-time descriptor copy.
-            let metadataSide = (try? self.locateSurface(surfaceID))?.descriptor.metadata["side_thread"]
-                ?? surface?.descriptor.metadata["side_thread"]
-            let threadId = metadataSide.flatMap(UUID.init(uuidString:)).map(AgentThreadID.init)
-                ?? surface?.viewModel.selectedThreadId
-            guard let threadId else { return }
+            // Runs after the layout node is removed, so the surface's own side id is the only source.
+            guard let self, let threadId = surface?.sideThreadId else { return }
             Task { @MainActor in
                 try? await self.closeSideThread(threadId: threadId)
             }
