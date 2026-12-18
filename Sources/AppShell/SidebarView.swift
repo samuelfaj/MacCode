@@ -683,7 +683,7 @@ public final class SidebarViewModel: ObservableObject {
         context: AppContext,
         router: AppCommandRouter,
         updateChecker: AppUpdateChecking? = nil,
-        insomniaPower: InsomniaPowerManaging = MacOSInsomniaPowerManager(),
+        insomniaPower: InsomniaPowerManaging? = nil,
         powerMonitor: ExternalPowerMonitoring = MacOSExternalPowerMonitor(),
         insomniaBatteryPrompt: @escaping InsomniaBatteryPrompt = { completion in
             SidebarViewModel.defaultInsomniaBatteryPrompt(completion)
@@ -695,7 +695,7 @@ public final class SidebarViewModel: ObservableObject {
         self.updateChecker = updateChecker
         self.updateAvailability = updateChecker?.availability ?? .unknown
         self.settingsStore = SettingsStore(db: context.db)
-        self.insomniaPower = insomniaPower
+        self.insomniaPower = insomniaPower ?? MacOSInsomniaPowerManager()
         self.powerMonitor = powerMonitor
         self.insomniaBatteryPrompt = insomniaBatteryPrompt
         self.operationErrorPresenter = operationErrorPresenter
@@ -768,7 +768,7 @@ public final class SidebarViewModel: ObservableObject {
             if self.workspaceActivityCounts != workspaces { self.workspaceActivityCounts = workspaces }
         }
         reload()
-        insomniaPower.setDeferredActivationFailureHandler { [weak self] in
+        self.insomniaPower.setDeferredActivationFailureHandler { [weak self] in
             self?.handleDeferredInsomniaFailure()
         }
         reloadInsomnia()
@@ -821,7 +821,8 @@ public final class SidebarViewModel: ObservableObject {
             Task { @MainActor in PetActivityCountsProjection.shared.removeObserver(activityCountsObserver) }
         }
         powerMonitor.stop()
-        insomniaPower.releaseProcessAssertions()
+        let insomniaPower = insomniaPower
+        Task { @MainActor in insomniaPower.releaseProcessAssertions() }
     }
 
     private func reloadAuthorizedBotConversationRows() {
