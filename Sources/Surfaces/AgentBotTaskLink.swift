@@ -87,14 +87,16 @@ public struct AgentBotTaskLink: View {
                            sleep: (UInt64) async throws -> Void,
                            update: (AgentRunStatus?, Bool) -> Void) async {
         var status: AgentRunStatus?
+        var sawRow = false
         while !Task.isCancelled {
             do {
                 let loaded = try await loadStatus(task)
                 guard !Task.isCancelled else { return }
                 status = loaded
                 update(loaded, loaded == nil)
-                // A missing run row (its task thread was deleted) never turns into a status.
-                if loaded == nil { return }
+                // The capsule is appended before its run row is written, so a nil before the first row keeps polling.
+                // A row that existed and reads nil again was deleted with its task thread.
+                if loaded != nil { sawRow = true } else if sawRow { return }
             } catch {
                 guard !Task.isCancelled else { return }
                 update(status, true)

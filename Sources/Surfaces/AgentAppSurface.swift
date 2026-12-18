@@ -18259,8 +18259,9 @@ public struct AgentAppView: View {
                 } else if let task = BotParallelTask.parse(msg.content) {
                     AgentBotTaskLink(task: task, bot: mentionableBots.first { $0.id == task.botID },
                                      loadStatus: { task in
+                        // Throw, not nil: nil means the run row is absent and ends the poll once seen.
                         guard let source = vm.selectedThreadId,
-                              let load = vm.parallelTaskStatus else { return nil }
+                              let load = vm.parallelTaskStatus else { throw BotRunUnavailableError() }
                         return try await load(task, source)
                     }, open: vm.openParallelTask)
                 } else if let activity = BotPeerTranscript.parseActivity(msg.content) {

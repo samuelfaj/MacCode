@@ -12,21 +12,44 @@ final class AgentBotTaskLinkPollTests: XCTestCase {
                         runID: AgentRunID(), title: "task")
     }
 
-    func test_missingRunRow_endsPollAfterOneRead() async {
+    /// WHY: the capsule is appended before its run row is written, so a first nil is not proof the run is gone.
+    /// A row that already existed and then reads nil was deleted with its task thread; polling it again is wasted DB work.
+    func test_rowDeletedAfterBeingSeen_endsPollAfterTheNil() async {
         var reads = 0
         var sleeps = 0
         var updates: [(AgentRunStatus?, Bool)] = []
+        let script: [AgentRunStatus?] = [.running, nil]
         // Sleep throws after 5 calls only so a regression fails the assertions instead of hanging.
         await AgentBotTaskLink.pollStatus(task: makeTask(), loadStatus: { _ in
-            reads += 1
-            return nil
+            defer { reads += 1 }
+            return script[reads]
         }, sleep: { _ in
             sleeps += 1
             if sleeps > 5 { throw CancellationError() }
         }, update: { updates.append(($0, $1)) })
-        XCTAssertEqual(reads, 1)
-        XCTAssertEqual(sleeps, 0)
-        XCTAssertEqual(updates.last?.1, true)
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(sleeps, 1)
+        XCTAssertEqual(updates.map(\.1), [false, true])
+    }
+
+    /// WHY: a run whose row is not yet visible on the first read must still show its live status once the row lands.
+    /// Ending on the first nil froze such a live run as "Status unavailable" for its whole duration.
+    func test_rowNotYetWritten_keepsPollingUntilRowAppears() async {
+        var reads = 0
+        var sleeps = 0
+        var updates: [(AgentRunStatus?, Bool)] = []
+        let script: [AgentRunStatus?] = [nil, nil, .running, .completed]
+        await AgentBotTaskLink.pollStatus(task: makeTask(), loadStatus: { _ in
+            defer { reads += 1 }
+            return script[reads]
+        }, sleep: { _ in
+            sleeps += 1
+            if sleeps > 10 { throw CancellationError() }
+        }, update: { updates.append(($0, $1)) })
+        XCTAssertEqual(reads, 4)
+        XCTAssertEqual(sleeps, 3)
+        XCTAssertEqual(updates.map(\.0), [nil, nil, .running, .completed])
+        XCTAssertEqual(updates.map(\.1), [true, true, false, false])
     }
 
     /// WHY: a transient read error (for example a busy DB) must not leave the capsule stuck on "unavailable"; the next tick recovers.
