@@ -193,6 +193,38 @@ final class PrivilegedPMSetSleepDisablerTests: XCTestCase {
                       "the newer session must keep clamshell sleep disabled")
     }
 
+    func test_staleIOKitEnableUndoUsesIOKitWriteNotPrivilegedHelper() async throws {
+        // WHY: an enable that succeeded through the IOKit write needs no helper
+        // session. Undoing it through the helper can raise an admin prompt; if the
+        // user cancels, SleepDisabled stays on while Insomnia shows off.
+        let helper = FakePrivilegedHelper()
+        var clamshellDisabled = false
+        var clamshellWrites: [Bool] = []
+        var manager: MacOSInsomniaPowerManager?
+        let made = MacOSInsomniaPowerManager(seams: .init(
+            runPrivilegedPMSet: helper.runPrivilegedPMSet,
+            rootDomainSleepDisabled: { clamshellDisabled },
+            setClamshellSleepDisabled: { disabled in
+                clamshellWrites.append(disabled)
+                clamshellDisabled = disabled
+                // The session ends while its IOKit enable is in flight.
+                if disabled { manager?.deactivate() }
+                return true
+            }
+        ))
+        manager = made
+        defer { made.releaseProcessAssertions() }
+
+        made.activate(reason: "test", options: enableOptions)
+        await made.privilegedQueue?.value
+
+        XCTAssertEqual(clamshellWrites, [true, false],
+                       "the stale enable's undo must restore clamshell sleep through the IOKit write first")
+        XCTAssertEqual(helper.recordedRequests.filter { !$0.disabled }.count, 0,
+                       "the undo must not reach the privileged helper when the IOKit write restored sleep")
+        XCTAssertFalse(clamshellDisabled, "clamshell sleep must be restored after the stale enable")
+    }
+
     func test_newerSessionEnablesOnlyAfterOlderWatcherClearsSleep() async throws {
         // WHY: the watcher clears SleepDisabled about 500 ms after the stop signal.
         // A newer session that enables inside that window must wait, or the late

@@ -208,7 +208,7 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
             }
         } else if enabled {
             // The newer session's enable is queued behind this op, so undo ours first.
-            await runPrivilegedDeactivateAsync()
+            await disableClamshellSleep()
         }
     }
 
