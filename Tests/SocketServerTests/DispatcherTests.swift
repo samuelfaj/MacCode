@@ -392,7 +392,7 @@ class FakeRouter: CommandRouting, TerminalCommandRouting {
         return threadStore[idx]
     }
     var lastPreparedPullRequest: (WorkspaceID, String)?
-    func prepareAgentThreadForPullRequest(workspace: WorkspaceID, url: String, provider: AgentProvider, model: String, permissionMode: AgentPermissionMode, reasoningEffort: AgentReasoningEffort, serviceTier: AgentServiceTier, modelSelection: AgentModelSelection?, providerInstanceId: String?) throws -> AgentThread {
+    func prepareAgentThreadForPullRequest(workspace: WorkspaceID, url: String, provider: AgentProvider, model: String, permissionMode: AgentPermissionMode, reasoningEffort: AgentReasoningEffort, serviceTier: AgentServiceTier, modelSelection: AgentModelSelection?, providerInstanceId: String?) async throws -> AgentThread {
         lastPreparedPullRequest = (workspace, url)
         let thread = AgentThread(workspaceId: workspace, title: "PR #7: acme/widget", provider: provider,
                                  providerInstanceId: providerInstanceId,
