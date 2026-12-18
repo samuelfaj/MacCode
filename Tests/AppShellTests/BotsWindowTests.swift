@@ -8046,6 +8046,72 @@ final class BotsWindowTests: XCTestCase {
         await routingGate.open()
     }
 
+    func test_queuedFollowUpDrainsOnceWithStoredRouteWhenReplacementLoadSettles() async throws {
+        // WHY: a follow-up queued while the Desk run is live must still send when
+        // that run ends during a replacement route load. The drain waits for the
+        // load, so the load's settle must run it. Otherwise the message waits until
+        // an unrelated trigger, and a drain that ran on the placeholder would start
+        // the run on the default provider and model.
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .claude)
+        context.coordinator.replaceProvider(.claude, runner: runner)
+        router.rememberProviderSnapshotsForSend([
+            AgentProviderSnapshotFactory.snapshot(
+                provider: .claude,
+                models: [
+                    AgentModelDescriptor(id: "opus", label: "Opus", provider: .claude),
+                    AgentModelDescriptor(id: "haiku", label: "Haiku", provider: .claude),
+                ],
+                binaryPath: "/usr/bin/true",
+                authenticated: true,
+                id: "claude"
+            )
+        ])
+        let seedVM = BotsViewModel(context: context, router: router)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        let turnA = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 8)
+        let turnB = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 3)
+        var threadB = try XCTUnwrap(try context.threadRepo.get(id: turnB.run.threadId))
+        threadB.model = "haiku"
+        try context.threadRepo.upsert(threadB)
+        let conversationA = try XCTUnwrap(
+            try context.botStore.listConversations(botID: bot.id).first { $0.linkedAgentThreadID == turnA.run.threadId }
+        )
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context, router: router)
+        vm.reload()
+        vm.selectDeskThread(conversationA.id)
+        vm.composerText = "first"
+        XCTAssertTrue(vm.send())
+        let running = await waitUntil(timeout: 5) { runner.requests.count == 1 }
+        XCTAssertTrue(running)
+        XCTAssertTrue(vm.deskRunIsLive, "the first run must be live so the next send queues")
+        vm.composerText = "second"
+        XCTAssertTrue(vm.send(), "a send while the run is live is accepted into the queue")
+        XCTAssertEqual(vm.queuedFollowUps.map(\.text), ["second"])
+
+        try context.botStore.deleteConversation(id: conversationA.id)
+        let routingGate = DeskRailReadGate()
+        vm.deskRoutingLoadGateForTesting = { await routingGate.wait() }
+        vm.reload()
+        let held = await waitUntil(timeout: 5) { vm.deskRoutingLoadInFlightForTesting }
+        XCTAssertTrue(held, "the replacement's route read must be in flight")
+        XCTAssertEqual(runner.requests.count, 1, "the queued follow-up must wait for the route")
+
+        _ = runner.finish(runID: try XCTUnwrap(runner.requests.first).runId, status: .completed, reply: "first done")
+        await routingGate.open()
+        let drained = await waitUntil(timeout: 5) { runner.requests.count == 2 }
+        XCTAssertTrue(drained, "the queued follow-up must start once the stored route lands")
+        XCTAssertEqual(vm.lastDeskRunModelForTesting, "haiku", "the drained run must use B's stored model")
+        XCTAssertTrue(vm.queuedFollowUps.isEmpty)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(runner.requests.count, 2, "the queued follow-up must start exactly once")
+    }
+
     func test_replacementRouteFromPreviousBotIsDroppedAfterSwitchingBot() async throws {
         // WHY: a route read started for Bot X must not repaint or save onto Bot Y's
         // desk after the user switches bots. Otherwise Y's chips show X's thread

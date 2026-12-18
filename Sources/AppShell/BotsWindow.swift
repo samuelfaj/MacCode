@@ -10157,17 +10157,28 @@ public final class BotsViewModel: ObservableObject {
             guard self.deskRoutingLoadConversationID == conversationID,
                   self.selectedBotID == botID,
                   self.selectedConversation?.id == conversationID,
-                  self.deskRoutingByConversation[conversationID] == nil else { return }
+                  self.deskRoutingByConversation[conversationID] == nil else {
+                // Superseded by a route saved or a selection change: release the
+                // pending id, then settle the held send and queue for what is open now.
+                self.deskRoutingLoadConversationID = nil
+                self.resumeHeldDeskSend()
+                self.drainQueuedFollowUp()
+                return
+            }
             switch outcome {
             case let .success(thread?):
                 self.adoptStoredDeskRouting(BotDeskRouting(thread: thread), conversationID: conversationID)
+                self.resumeHeldDeskSend()
+                self.drainQueuedFollowUp()
             case .success(nil):
                 // No stored thread: the default route is the resolved route.
                 self.deskRoutingLoadConversationID = nil
                 self.resumeHeldDeskSend()
+                self.drainQueuedFollowUp()
             case let .failure(error):
-                self.deskRoutingLoadConversationID = nil
-                // The held send is not run with the placeholder; its draft stays in the composer.
+                // The route stays unresolved, so the pending id is kept: sends and the
+                // queue are held and never run with the placeholder. The held draft
+                // stays in the composer. A reload retries the load and settles this.
                 self.heldDeskSend = nil
                 self.errorMessage = String(describing: error)
             }
@@ -10182,7 +10193,6 @@ public final class BotsViewModel: ObservableObject {
         isApplyingDeskRouting = false
         deskRoutingHydrated = true
         captureDeskRouting(for: conversationID)
-        resumeHeldDeskSend()
     }
 
     /// True while the stored route of this conversation is still loading. Any
@@ -10213,7 +10223,6 @@ public final class BotsViewModel: ObservableObject {
             composerCursorOffset = draft.cursor
             attachments = draft.attachments
         }
-        drainQueuedFollowUp()
     }
 
     private func cancelDeskRoutingLoad() {
