@@ -7797,6 +7797,181 @@ final class BotsWindowTests: XCTestCase {
         )
     }
 
+    func test_adoptingExternalDeletionReadsReplacementRouteOffMainActor() async throws {
+        // WHY: another writer can delete the thread the Desk has open. Adoption
+        // then selects the remaining thread on the MainActor, and that thread has
+        // no saved route yet. Reading its thread row there would put a SQLite read
+        // on the main thread for every such deletion, so the route must arrive
+        // from the detached read instead.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        let turnA = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 8)
+        let turnB = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 3)
+        var threadB = try XCTUnwrap(try context.threadRepo.get(id: turnB.run.threadId))
+        threadB.model = "haiku"
+        try context.threadRepo.upsert(threadB)
+        let conversations = try context.botStore.listConversations(botID: bot.id)
+        let conversationA = try XCTUnwrap(conversations.first { $0.linkedAgentThreadID == turnA.run.threadId })
+        let conversationB = try XCTUnwrap(conversations.first { $0.linkedAgentThreadID == turnB.run.threadId })
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context)
+        vm.reload()
+        vm.selectDeskThread(conversationA.id)
+        let readsBefore = vm.deskThreadMainThreadReadCountForTesting
+
+        try context.botStore.deleteConversation(id: conversationA.id)
+        vm.reload()
+        let moved = await waitUntil(timeout: 5) {
+            !vm.deskRailRefreshInFlightForTesting && !vm.deskRoutingLoadInFlightForTesting
+                && vm.selectedConversation?.id == conversationB.id
+        }
+
+        XCTAssertTrue(moved, "reload must select the remaining thread")
+        XCTAssertEqual(
+            vm.deskThreadMainThreadReadCountForTesting - readsBefore,
+            0,
+            "adoption must not read the thread store on the MainActor"
+        )
+        let routed = await waitUntil(timeout: 5) { vm.deskRouting.model == "haiku" }
+        XCTAssertTrue(routed, "the replacement's stored route must arrive from the detached read")
+    }
+
+    func test_replacementRouteArrivingAfterUserMovedOnIsDropped() async throws {
+        // WHY: the replacement's stored route lands from a detached read. If the
+        // user already opened another thread, that late route must not repaint the
+        // Desk or be saved onto the replacement's row. Otherwise the chip shows a
+        // route for a thread the user is not looking at, and the replacement's
+        // real route is overwritten.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        _ = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 2)
+        _ = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 8)
+        let turnB = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 3)
+        var threadB = try XCTUnwrap(try context.threadRepo.get(id: turnB.run.threadId))
+        threadB.model = "haiku"
+        try context.threadRepo.upsert(threadB)
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context)
+        vm.reload()
+        // The warm selection is deleted. Only the replacement is still unread, so its route must load.
+        let deleted = try XCTUnwrap(vm.selectedConversation)
+        try context.botStore.deleteConversation(id: deleted.id)
+        let routingGate = DeskRailReadGate()
+        vm.deskRoutingLoadGateForTesting = { await routingGate.wait() }
+
+        vm.reload()
+        let held = await waitUntil(timeout: 5) { vm.deskRoutingLoadInFlightForTesting }
+        XCTAssertTrue(held, "the replacement's route read must be in flight")
+        // Desk order follows the store listing, so the replacement is read from the selection.
+        let replacement = try XCTUnwrap(vm.selectedConversation)
+        let movedOn = try XCTUnwrap(try context.botStore.listConversations(botID: bot.id).first {
+            $0.id != replacement.id && $0.linkedAgentThreadID != nil
+        })
+        let replacementModel = try XCTUnwrap(try context.threadRepo.get(
+            id: try XCTUnwrap(replacement.linkedAgentThreadID)
+        )).model
+        let movedOnModel = try XCTUnwrap(try context.threadRepo.get(
+            id: try XCTUnwrap(movedOn.linkedAgentThreadID)
+        )).model
+        XCTAssertNotEqual(replacementModel, BotDeskRouting().model, "the stored route must differ from the placeholder")
+
+        vm.selectDeskThread(movedOn.id)
+        await routingGate.open()
+        let settled = await waitUntil(timeout: 5) { !vm.deskRoutingLoadInFlightForTesting }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(vm.selectedConversation?.id, movedOn.id)
+        XCTAssertEqual(vm.deskRouting.model, movedOnModel, "the replacement's late route must not replace the open thread's route")
+
+        vm.selectDeskThread(replacement.id)
+        XCTAssertEqual(
+            vm.deskRouting.model,
+            replacementModel,
+            "the dropped read must not save a placeholder route over the replacement's stored route"
+        )
+    }
+
+    func test_userRouteEditDuringReplacementLoadIsNotOverwrittenByStoredRoute() async throws {
+        // WHY: the stored route of a replacement thread lands late. If the user
+        // already changed that thread's route, the late read must not overwrite it;
+        // the user's choice is what the next send runs with.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        let turnA = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 8)
+        let turnB = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 3)
+        var threadB = try XCTUnwrap(try context.threadRepo.get(id: turnB.run.threadId))
+        threadB.model = "haiku"
+        try context.threadRepo.upsert(threadB)
+        let conversationA = try XCTUnwrap(
+            try context.botStore.listConversations(botID: bot.id).first { $0.linkedAgentThreadID == turnA.run.threadId }
+        )
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context)
+        vm.reload()
+        vm.selectDeskThread(conversationA.id)
+        try context.botStore.deleteConversation(id: conversationA.id)
+        let routingGate = DeskRailReadGate()
+        vm.deskRoutingLoadGateForTesting = { await routingGate.wait() }
+
+        vm.reload()
+        let held = await waitUntil(timeout: 5) { vm.deskRoutingLoadInFlightForTesting }
+        XCTAssertTrue(held, "the replacement's route read must be in flight")
+        vm.deskRouting.model = "sonnet"
+        await routingGate.open()
+        let settled = await waitUntil(timeout: 5) { !vm.deskRoutingLoadInFlightForTesting }
+
+        XCTAssertTrue(settled)
+        XCTAssertEqual(vm.deskRouting.model, "sonnet", "the late stored route must not replace the user's edit")
+    }
+
+    func test_replacementRouteFromPreviousBotIsDroppedAfterSwitchingBot() async throws {
+        // WHY: a route read started for Bot X must not repaint or save onto Bot Y's
+        // desk after the user switches bots. Otherwise Y's chips show X's thread
+        // route and the next send from Y runs with the wrong model.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let botX = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        let botY = try seedVM.create(name: "Quill", title: "Scribe", provider: .claude)
+        let turnA = try seedLinkedTurn(context: context, bot: botX, extraReasoning: 8)
+        let turnB = try seedLinkedTurn(context: context, bot: botX, extraReasoning: 3)
+        var threadB = try XCTUnwrap(try context.threadRepo.get(id: turnB.run.threadId))
+        threadB.model = "haiku"
+        try context.threadRepo.upsert(threadB)
+        let conversationA = try XCTUnwrap(
+            try context.botStore.listConversations(botID: botX.id).first { $0.linkedAgentThreadID == turnA.run.threadId }
+        )
+        UserDefaults.standard.set(botX.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context)
+        vm.reload()
+        vm.selectDeskThread(conversationA.id)
+        try context.botStore.deleteConversation(id: conversationA.id)
+        let routingGate = DeskRailReadGate()
+        vm.deskRoutingLoadGateForTesting = { await routingGate.wait() }
+
+        vm.reload()
+        let held = await waitUntil(timeout: 5) { vm.deskRoutingLoadInFlightForTesting }
+        XCTAssertTrue(held, "the replacement's route read must be in flight")
+        vm.openDesk(botY)
+        await routingGate.open()
+        let settled = await waitUntil(timeout: 5) { !vm.deskRoutingLoadInFlightForTesting }
+
+        XCTAssertTrue(settled)
+        XCTAssertEqual(vm.selectedBotID, botY.id)
+        XCTAssertNil(vm.selectedConversation.flatMap { $0.botID == botX.id ? $0 : nil },
+                     "Bot X's conversation must not stay selected on Bot Y's desk")
+        XCTAssertNotEqual(vm.deskRouting.model, "haiku", "X's replacement route must not repaint Y's desk")
+    }
+
     func test_externalRowStillAppearsWhenUserSelectsAnotherThreadDuringRailRead() async throws {
         // WHY: the user can open another existing thread while the rail re-read
         // is in flight. That selection must not cancel the re-read, or a host-

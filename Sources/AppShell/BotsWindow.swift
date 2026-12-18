@@ -4061,6 +4061,16 @@ public final class BotsViewModel: ObservableObject {
     var interestedDeskThreadIDForTesting: AgentThreadID? { interestedDeskThread.get() }
     private var deskRailRefreshGeneration: UInt64 = 0
     private var deskRailRefreshTask: Task<Void, Never>?
+    /// Test seam: runs in the detached replacement-route read; lets a test hold it.
+    var deskRoutingLoadGateForTesting: (@Sendable () async -> Void)?
+    /// Test seam: true while a replacement-route read is in flight.
+    var deskRoutingLoadInFlightForTesting: Bool { deskRoutingLoadTask != nil }
+    /// Test seam: thread-route reads issued on the MainActor.
+    private(set) var deskThreadMainThreadReadCountForTesting = 0
+    private var deskRoutingLoadGeneration: UInt64 = 0
+    private var deskRoutingLoadTask: Task<Void, Never>?
+    /// Conversation whose stored route is still being read. Its placeholder route is never saved.
+    private var deskRoutingLoadConversationID: BotConversationID?
     /// Test seam: listAttention rereads. Acknowledge dest must not increment this.
     public private(set) var attentionListCountForTesting = 0
     private var cachedPreviewBrain: ContextAssemblyReceipt?
@@ -6195,6 +6205,12 @@ public final class BotsViewModel: ObservableObject {
     }
 
     public func selectDeskThread(_ id: BotConversationID) {
+        selectDeskThread(id, routingFromStore: true)
+    }
+
+    /// Refresh adoption passes `routingFromStore: false`: it runs on the MainActor
+    /// and must not read the thread store there.
+    private func selectDeskThread(_ id: BotConversationID, routingFromStore: Bool) {
         let conversation: BotConversation
         do {
             guard let resolved = try conversations.first(where: { $0.id == id })
@@ -6226,10 +6242,14 @@ public final class BotsViewModel: ObservableObject {
         selectedConversation = conversation
         publishInterestedDeskThreadID()
         selectedConversationByBot[conversation.botID] = conversation.id
-        applyDeskRouting(
-            for: conversation,
-            allowStoreLookup: !navigationFirstFrameDeferral
-        )
+        if routingFromStore {
+            applyDeskRouting(
+                for: conversation,
+                allowStoreLookup: !navigationFirstFrameDeferral
+            )
+        } else {
+            applyAdoptedDeskRouting(for: conversation)
+        }
         // Only patch a snapshot loaded from the store: a cold Desk has empty
         // placeholders (routines, skills) that must not be cached as truth.
         if studioSupportByBot[conversation.botID] != nil {
@@ -8865,11 +8885,11 @@ public final class BotsViewModel: ObservableObject {
         if let selected = selectedConversation, let kept = rail.first(where: { $0.id == selected.id }) {
             selectedConversation = kept
             selectedConversationByBot[botID] = kept.id
-            applyDeskRouting(for: kept)
+            applyAdoptedDeskRouting(for: kept)
         } else {
             retireDeskSelection(botID: botID)
             if let next = filteredDeskConversations.first {
-                selectDeskThread(next.id)
+                selectDeskThread(next.id, routingFromStore: false)
             }
         }
         rememberStudioSupport(for: botID)
@@ -10013,11 +10033,14 @@ public final class BotsViewModel: ObservableObject {
 
     private func persistDeskRoutingIfHydrated() {
         guard deskRoutingHydrated, !isApplyingDeskRouting else { return }
+        // A user edit supersedes the pending stored route; the late read is dropped.
+        cancelDeskRoutingLoad()
         captureDeskRouting()
     }
 
     private func captureDeskRouting(for conversationID: BotConversationID? = nil) {
-        guard let conversationID = conversationID ?? selectedConversation?.id else { return }
+        guard let conversationID = conversationID ?? selectedConversation?.id,
+              conversationID != deskRoutingLoadConversationID else { return }
         // Navigation recaptures the open route; only a real change writes.
         guard deskRoutingByConversation[conversationID] != deskRouting else { return }
         deskRoutingByConversation[conversationID] = deskRouting
@@ -10029,17 +10052,22 @@ public final class BotsViewModel: ObservableObject {
 
     private func applyDeskRouting(
         for conversation: BotConversation?,
-        allowStoreLookup: Bool = true
+        allowStoreLookup: Bool = true,
+        storedThread: AgentThread? = nil
     ) {
+        if conversation?.id != deskRoutingLoadConversationID {
+            cancelDeskRoutingLoad()
+        }
         let priorRouting = deskRouting
         isApplyingDeskRouting = true
         if let conversation, let saved = deskRoutingByConversation[conversation.id] {
             if deskRouting != saved {
                 deskRouting = saved
             }
-        } else if allowStoreLookup,
-                  let threadID = conversation?.linkedAgentThreadID,
-                  let thread = try? context.threadRepo.get(id: threadID) {
+        } else if let thread = storedThread ?? storeThreadForDeskRouting(
+            conversation,
+            allowStoreLookup: allowStoreLookup
+        ) {
             deskRouting = BotDeskRouting(thread: thread)
         } else {
             let fallback = BotDeskRouting()
@@ -10057,6 +10085,84 @@ public final class BotsViewModel: ObservableObject {
         if routingChanged, let conversationID = conversation?.id {
             captureDeskRouting(for: conversationID)
         }
+    }
+
+    /// Refresh adoption runs on the MainActor. A linked conversation without a
+    /// saved route shows the default route now; its stored route arrives from a
+    /// detached read that is applied only if the same conversation is still open.
+    private func applyAdoptedDeskRouting(for conversation: BotConversation?) {
+        guard let conversation, let threadID = conversation.linkedAgentThreadID,
+              deskRoutingByConversation[conversation.id] == nil else {
+            applyDeskRouting(for: conversation, allowStoreLookup: false)
+            return
+        }
+        isApplyingDeskRouting = true
+        deskRouting = BotDeskRouting()
+        isApplyingDeskRouting = false
+        loadStoredDeskRouting(
+            conversationID: conversation.id,
+            botID: conversation.botID,
+            threadID: threadID
+        )
+    }
+
+    private func loadStoredDeskRouting(
+        conversationID: BotConversationID,
+        botID: BotID,
+        threadID: AgentThreadID
+    ) {
+        cancelDeskRoutingLoad()
+        deskRoutingLoadConversationID = conversationID
+        let generation = deskRoutingLoadGeneration
+        let threadRepo = context.threadRepo
+        let gate = deskRoutingLoadGateForTesting
+        deskRoutingLoadTask = Task { @MainActor [weak self] in
+            let outcome: Result<AgentThread?, Error> = await Task.detached(priority: .userInitiated) {
+                await gate?()
+                return Result { try threadRepo.get(id: threadID) }
+            }.value
+            guard let self, self.deskRoutingLoadGeneration == generation else { return }
+            self.deskRoutingLoadTask = nil
+            guard self.deskRoutingLoadConversationID == conversationID,
+                  self.selectedBotID == botID,
+                  self.selectedConversation?.id == conversationID,
+                  self.deskRoutingByConversation[conversationID] == nil else { return }
+            switch outcome {
+            case let .success(thread?):
+                self.adoptStoredDeskRouting(BotDeskRouting(thread: thread), conversationID: conversationID)
+            case .success(nil):
+                self.deskRoutingLoadConversationID = nil
+            case let .failure(error):
+                self.deskRoutingLoadConversationID = nil
+                self.errorMessage = String(describing: error)
+            }
+        }
+    }
+
+    private func adoptStoredDeskRouting(_ routing: BotDeskRouting, conversationID: BotConversationID) {
+        deskRoutingLoadConversationID = nil
+        isApplyingDeskRouting = true
+        deskRouting = routing
+        normalizeDeskReasoning()
+        isApplyingDeskRouting = false
+        deskRoutingHydrated = true
+        captureDeskRouting(for: conversationID)
+    }
+
+    private func cancelDeskRoutingLoad() {
+        deskRoutingLoadGeneration &+= 1
+        deskRoutingLoadTask?.cancel()
+        deskRoutingLoadTask = nil
+        deskRoutingLoadConversationID = nil
+    }
+
+    private func storeThreadForDeskRouting(
+        _ conversation: BotConversation?,
+        allowStoreLookup: Bool
+    ) -> AgentThread? {
+        guard allowStoreLookup, let threadID = conversation?.linkedAgentThreadID else { return nil }
+        if Thread.isMainThread { deskThreadMainThreadReadCountForTesting += 1 }
+        return try? context.threadRepo.get(id: threadID)
     }
 
     /// An unlinked conversation's Main chip must show what its first send runs.
