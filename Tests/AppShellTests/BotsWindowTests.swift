@@ -6980,6 +6980,47 @@ final class BotsWindowTests: XCTestCase {
         let claudeRunner: ControlledBotHandoffRunner
     }
 
+    /// Adopts a replacement whose route read throws for the first `failures` reads.
+    private func makeFlakyReplacementRouteDesk(
+        failures: Int
+    ) throws -> (BotsViewModel, ControlledBotHandoffRunner) {
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .claude)
+        context.coordinator.replaceProvider(.claude, runner: runner)
+        router.rememberProviderSnapshotsForSend([
+            AgentProviderSnapshotFactory.snapshot(
+                provider: .claude,
+                models: [
+                    AgentModelDescriptor(id: "opus", label: "Opus", provider: .claude),
+                    AgentModelDescriptor(id: "haiku", label: "Haiku", provider: .claude),
+                ],
+                binaryPath: "/usr/bin/true",
+                authenticated: true,
+                id: "claude"
+            )
+        ])
+        let seedVM = BotsViewModel(context: context, router: router)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        _ = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 2)
+        let turnB = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 3)
+        var threadB = try XCTUnwrap(try context.threadRepo.get(id: turnB.run.threadId))
+        threadB.model = "haiku"
+        try context.threadRepo.upsert(threadB)
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        addTeardownBlock { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context, router: router)
+        vm.reload()
+        let deleted = try XCTUnwrap(vm.selectedConversation)
+        try context.botStore.deleteConversation(id: deleted.id)
+        let reads = FlakyRouteReads(failures: failures)
+        vm.deskRoutingLoadGateForTesting = { try await reads.next() }
+        vm.reload()
+        return (vm, runner)
+    }
+
     /// Desk on a Codex Bot whose catalog has no `review` skill; the Claude Bot's
     /// catalog has skill `review`.
     private func makeCrossRouteHarness() throws -> CrossRouteHarness {
@@ -7692,7 +7733,9 @@ final class BotsWindowTests: XCTestCase {
     func test_reloadingDeskDoesNotListFleetConversations_becauseRemountDestMustNotScanEveryTeammate() throws {
         // WHY: leaving Bots and coming back calls reload() on the same dest.
         // Remount dest used to list every teammate's conversations before
-        // dest dested Chat. Dest already has dest cache and dest inbox.
+        // dest dested Chat. The one read allowed is the open Bot's own rail,
+        // which must be fresh against rows written outside the desk; a read
+        // for any other teammate would add a second list and fail this count.
         let context = try makeContext()
         let vm = BotsViewModel(context: context)
         let piper = try vm.create(name: "Piper", title: "Scout", provider: .claude)
@@ -7707,9 +7750,609 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertEqual(vm.deskMessages.first?.text, "Summarize overnight")
         XCTAssertEqual(
             vm.conversationListCountForTesting,
-            afterDest,
-            "remount dest must not scan every teammate"
+            afterDest + 1,
+            "remount dest may re-read only the open teammate's rail, never every teammate"
         )
+    }
+
+    func test_reloadShowsThreadWrittenOutsideDesk_becauseHostCreatedThreadMustBeOpenable() async throws {
+        // WHY: the host tool botThreadCreate writes the conversation straight to
+        // the store, not through the desk. The desk keeps a warm inspector
+        // snapshot, so reload() must re-read this Bot's rail. Otherwise the new
+        // thread stays invisible until relaunch and the user cannot open it.
+        let context = try makeContext()
+        let vm = BotsViewModel(context: context)
+        let piper = try vm.create(name: "Piper", title: "Scout", provider: .claude)
+        vm.openDesk(piper)
+        XCTAssertTrue(vm.send("Summarize overnight"))
+        let hostConversation = BotConversation(botID: piper.id, title: "Host thread")
+        try context.botStore.upsertConversation(hostConversation)
+        XCTAssertFalse(vm.conversations.contains { $0.id == hostConversation.id })
+
+        vm.reload()
+
+        let shown = await waitUntil(timeout: 5) {
+            vm.conversations.contains { $0.id == hostConversation.id }
+        }
+        XCTAssertTrue(shown, "reload must re-read the open Bot's rail from the store")
+    }
+
+    func test_reloadAfterSelectedThreadDeletedOutside_movesTranscriptAndLiveToRemainingThread() async throws {
+        // WHY: when the open thread is deleted outside the desk, the rail moves to
+        // the remaining thread. Its work log, live timeline and live subscription
+        // must move with it. Otherwise the deleted thread's state shows under the
+        // other thread's title, and a send from there reaches the wrong thread.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        let turnA = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 8)
+        let turnB = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 300)
+        let conversations = try context.botStore.listConversations(botID: bot.id)
+        let conversationA = try XCTUnwrap(conversations.first { $0.linkedAgentThreadID == turnA.run.threadId })
+        let conversationB = try XCTUnwrap(conversations.first { $0.linkedAgentThreadID == turnB.run.threadId })
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+        let expectedB = AgentChatLiveTurnChrome
+            .timelineByReplaying(context.coordinator.latestStreamEvents(threadId: turnB.run.threadId))
+            .aggregateHotTextByteCount
+
+        let vm = BotsViewModel(context: context)
+        vm.reload()
+        vm.selectDeskThread(conversationA.id)
+        XCTAssertEqual(vm.deskWorkLog.map(\.runID), [turnA.run.id])
+
+        try context.botStore.deleteConversation(id: conversationA.id)
+        vm.reload()
+        let moved = await waitUntil(timeout: 5) {
+            !vm.deskRailRefreshInFlightForTesting && vm.selectedConversation?.id == conversationB.id
+        }
+
+        XCTAssertTrue(moved, "reload must select the remaining thread")
+        XCTAssertEqual(vm.deskWorkLog.map(\.runID), [turnB.run.id], "work log must belong to B")
+        XCTAssertEqual(vm.interestedDeskThreadIDForTesting, turnB.run.threadId, "live subscription must follow B")
+        let timelineMatches = await waitUntil(timeout: 5) {
+            vm.deskLiveTimeline.aggregateHotTextByteCount == expectedB
+        }
+        XCTAssertTrue(timelineMatches, "live timeline must be B's, not the deleted A's")
+    }
+
+    func test_reloadAfterLastDeskThreadDeletedOutside_clearsTranscriptAndWorkLog() async throws {
+        // WHY: deleting the only thread outside the desk must empty the Desk. A
+        // transcript or work log left on screen with no thread to show it under
+        // invites a send into a conversation the store no longer has.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        let turnA = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 8)
+        let conversationA = try XCTUnwrap(
+            try context.botStore.listConversations(botID: bot.id).first { $0.linkedAgentThreadID == turnA.run.threadId }
+        )
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context)
+        vm.reload()
+        vm.selectDeskThread(conversationA.id)
+        XCTAssertEqual(vm.deskWorkLog.map(\.runID), [turnA.run.id])
+
+        try context.botStore.deleteConversation(id: conversationA.id)
+        vm.reload()
+        let cleared = await waitUntil(timeout: 5) {
+            !vm.deskRailRefreshInFlightForTesting && vm.selectedConversation == nil
+        }
+
+        XCTAssertTrue(cleared, "reload must drop the deleted selection")
+        XCTAssertTrue(vm.deskMessages.isEmpty, "deleted thread's transcript must not stay on screen")
+        XCTAssertTrue(vm.deskWorkLog.isEmpty)
+        XCTAssertEqual(vm.deskLiveTimeline.aggregateHotTextByteCount, 0)
+        XCTAssertNil(vm.interestedDeskThreadIDForTesting)
+    }
+
+    func test_adoptingRailWithLocalThreadReadsItsRoutingOffMainActor_becauseDeskMustNotBlockOnStore() async throws {
+        // WHY: the rail refresh adopts on the MainActor. A thread the user opened
+        // after the background read has no cached routing yet. Reading it there
+        // would put a SQLite read on the main thread on every such adoption, so
+        // the routing must arrive through the detached fetch, not the adoption.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        _ = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 8)
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context)
+        vm.reload()
+        let warmed = await waitUntil(timeout: 5) { !vm.deskRailRefreshInFlightForTesting }
+        XCTAssertTrue(warmed)
+        let gate = DeskRailReadGate()
+        vm.deskRailReadGateForTesting = { await gate.wait() }
+
+        vm.reload()
+        await gate.waitUntilEntered()
+        let late = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 3)
+        let lateConversation = try XCTUnwrap(
+            try context.botStore.listConversations(botID: bot.id).first { $0.linkedAgentThreadID == late.run.threadId }
+        )
+        vm.selectDeskThread(lateConversation.id)
+        let mainReadsBefore = vm.deskRailMainThreadChromeReadCountForTesting
+        await gate.open()
+
+        let routed = await waitUntil(timeout: 5) {
+            !vm.deskRailRefreshInFlightForTesting
+                && vm.deskThreadRailRoutingCachedForTesting.contains(late.run.threadId)
+        }
+        XCTAssertTrue(routed, "the late thread's routing must arrive from the detached fetch")
+        XCTAssertEqual(
+            vm.deskRailMainThreadChromeReadCountForTesting - mainReadsBefore,
+            0,
+            "adoption must not read thread chrome on the MainActor"
+        )
+    }
+
+    func test_adoptingExternalDeletionReadsReplacementRouteOffMainActor() async throws {
+        // WHY: another writer can delete the thread the Desk has open. Adoption
+        // then selects the remaining thread on the MainActor, and that thread has
+        // no saved route yet. Reading its thread row there would put a SQLite read
+        // on the main thread for every such deletion, so the route must arrive
+        // from the detached read instead.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        let turnA = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 8)
+        let turnB = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 3)
+        var threadB = try XCTUnwrap(try context.threadRepo.get(id: turnB.run.threadId))
+        threadB.model = "haiku"
+        try context.threadRepo.upsert(threadB)
+        let conversations = try context.botStore.listConversations(botID: bot.id)
+        let conversationA = try XCTUnwrap(conversations.first { $0.linkedAgentThreadID == turnA.run.threadId })
+        let conversationB = try XCTUnwrap(conversations.first { $0.linkedAgentThreadID == turnB.run.threadId })
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context)
+        vm.reload()
+        vm.selectDeskThread(conversationA.id)
+        let readsBefore = vm.deskThreadMainThreadReadCountForTesting
+
+        try context.botStore.deleteConversation(id: conversationA.id)
+        vm.reload()
+        let moved = await waitUntil(timeout: 5) {
+            !vm.deskRailRefreshInFlightForTesting && !vm.deskRoutingLoadInFlightForTesting
+                && vm.selectedConversation?.id == conversationB.id
+        }
+
+        XCTAssertTrue(moved, "reload must select the remaining thread")
+        XCTAssertEqual(
+            vm.deskThreadMainThreadReadCountForTesting - readsBefore,
+            0,
+            "adoption must not read the thread store on the MainActor"
+        )
+        let routed = await waitUntil(timeout: 5) { vm.deskRouting.model == "haiku" }
+        XCTAssertTrue(routed, "the replacement's stored route must arrive from the detached read")
+    }
+
+    func test_replacementRouteArrivingAfterUserMovedOnIsDropped() async throws {
+        // WHY: the replacement's stored route lands from a detached read. If the
+        // user already opened another thread, that late route must not repaint the
+        // Desk or be saved onto the replacement's row. Otherwise the chip shows a
+        // route for a thread the user is not looking at, and the replacement's
+        // real route is overwritten.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        _ = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 2)
+        _ = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 8)
+        let turnB = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 3)
+        var threadB = try XCTUnwrap(try context.threadRepo.get(id: turnB.run.threadId))
+        threadB.model = "haiku"
+        try context.threadRepo.upsert(threadB)
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context)
+        vm.reload()
+        // The warm selection is deleted. Only the replacement is still unread, so its route must load.
+        let deleted = try XCTUnwrap(vm.selectedConversation)
+        try context.botStore.deleteConversation(id: deleted.id)
+        let routingGate = DeskRailReadGate()
+        vm.deskRoutingLoadGateForTesting = { await routingGate.wait() }
+
+        vm.reload()
+        let held = await waitUntil(timeout: 5) { vm.deskRoutingLoadInFlightForTesting }
+        XCTAssertTrue(held, "the replacement's route read must be in flight")
+        // Desk order follows the store listing, so the replacement is read from the selection.
+        let replacement = try XCTUnwrap(vm.selectedConversation)
+        let movedOn = try XCTUnwrap(try context.botStore.listConversations(botID: bot.id).first {
+            $0.id != replacement.id && $0.linkedAgentThreadID != nil
+        })
+        let replacementModel = try XCTUnwrap(try context.threadRepo.get(
+            id: try XCTUnwrap(replacement.linkedAgentThreadID)
+        )).model
+        let movedOnModel = try XCTUnwrap(try context.threadRepo.get(
+            id: try XCTUnwrap(movedOn.linkedAgentThreadID)
+        )).model
+        XCTAssertNotEqual(replacementModel, BotDeskRouting().model, "the stored route must differ from the placeholder")
+
+        vm.selectDeskThread(movedOn.id)
+        await routingGate.open()
+        let settled = await waitUntil(timeout: 5) { !vm.deskRoutingLoadInFlightForTesting }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(vm.selectedConversation?.id, movedOn.id)
+        XCTAssertEqual(vm.deskRouting.model, movedOnModel, "the replacement's late route must not replace the open thread's route")
+
+        vm.selectDeskThread(replacement.id)
+        XCTAssertEqual(
+            vm.deskRouting.model,
+            replacementModel,
+            "the dropped read must not save a placeholder route over the replacement's stored route"
+        )
+    }
+
+    func test_userRouteEditDuringReplacementLoadIsNotOverwrittenByStoredRoute() async throws {
+        // WHY: the stored route of a replacement thread lands late. If the user
+        // already changed that thread's route, the late read must not overwrite it;
+        // the user's choice is what the next send runs with.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        let turnA = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 8)
+        let turnB = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 3)
+        var threadB = try XCTUnwrap(try context.threadRepo.get(id: turnB.run.threadId))
+        threadB.model = "haiku"
+        try context.threadRepo.upsert(threadB)
+        let conversationA = try XCTUnwrap(
+            try context.botStore.listConversations(botID: bot.id).first { $0.linkedAgentThreadID == turnA.run.threadId }
+        )
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context)
+        vm.reload()
+        vm.selectDeskThread(conversationA.id)
+        try context.botStore.deleteConversation(id: conversationA.id)
+        let routingGate = DeskRailReadGate()
+        vm.deskRoutingLoadGateForTesting = { await routingGate.wait() }
+
+        vm.reload()
+        let held = await waitUntil(timeout: 5) { vm.deskRoutingLoadInFlightForTesting }
+        XCTAssertTrue(held, "the replacement's route read must be in flight")
+        vm.deskRouting.model = "sonnet"
+        await routingGate.open()
+        let settled = await waitUntil(timeout: 5) { !vm.deskRoutingLoadInFlightForTesting }
+
+        XCTAssertTrue(settled)
+        XCTAssertEqual(vm.deskRouting.model, "sonnet", "the late stored route must not replace the user's edit")
+    }
+
+    func test_sendWhileReplacementRouteLoadsWaitsForStoredRouteInsteadOfPlaceholder() async throws {
+        // WHY: the placeholder route is shown only while the stored route loads. A
+        // send that runs in that window would start the run on the default
+        // provider and model, not the thread's own route, and that run cannot be
+        // corrected after it starts. The send must wait for the stored route.
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        context.coordinator.replaceProvider(.claude, runner: ControlledBotHandoffRunner(provider: .claude))
+        router.rememberProviderSnapshotsForSend([
+            AgentProviderSnapshotFactory.snapshot(
+                provider: .claude,
+                models: [
+                    AgentModelDescriptor(id: "opus", label: "Opus", provider: .claude),
+                    AgentModelDescriptor(id: "haiku", label: "Haiku", provider: .claude),
+                ],
+                binaryPath: "/usr/bin/true",
+                authenticated: true,
+                id: "claude"
+            )
+        ])
+        let seedVM = BotsViewModel(context: context, router: router)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        let turnA = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 8)
+        let turnB = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 3)
+        var threadB = try XCTUnwrap(try context.threadRepo.get(id: turnB.run.threadId))
+        threadB.model = "haiku"
+        try context.threadRepo.upsert(threadB)
+        let conversationA = try XCTUnwrap(
+            try context.botStore.listConversations(botID: bot.id).first { $0.linkedAgentThreadID == turnA.run.threadId }
+        )
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context, router: router)
+        vm.reload()
+        vm.selectDeskThread(conversationA.id)
+        try context.botStore.deleteConversation(id: conversationA.id)
+        let routingGate = DeskRailReadGate()
+        vm.deskRoutingLoadGateForTesting = { await routingGate.wait() }
+
+        vm.reload()
+        let held = await waitUntil(timeout: 5) { vm.deskRoutingLoadInFlightForTesting }
+        XCTAssertTrue(held, "the replacement's route read must be in flight")
+        XCTAssertFalse(vm.send("check"), "a send must not start while the route is a placeholder")
+        XCTAssertNil(vm.lastDeskRunModelForTesting, "no run may start before the stored route arrives")
+
+        await routingGate.open()
+        let started = await waitUntil(timeout: 5) { vm.lastDeskRunModelForTesting != nil }
+        XCTAssertTrue(started, "the held send must run once the stored route lands")
+        XCTAssertEqual(vm.lastDeskRunProviderForTesting, .claude)
+        XCTAssertEqual(vm.lastDeskRunModelForTesting, "haiku", "the run must use the replacement's stored model")
+    }
+
+    func test_pairedHostSendDuringReplacementLoadUsesStoredRouteNotPlaceholder() async throws {
+        // WHY: a paired device sends to the selected conversation while its stored
+        // route is still loading. The host send resolves the conversation's route
+        // from the Desk snapshot, so during the load that snapshot must return the
+        // stored route, not the placeholder. Otherwise the run starts on the
+        // default provider and model and cannot be corrected afterwards.
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        context.coordinator.replaceProvider(.claude, runner: ControlledBotHandoffRunner(provider: .claude))
+        router.rememberProviderSnapshotsForSend([
+            AgentProviderSnapshotFactory.snapshot(
+                provider: .claude,
+                models: [
+                    AgentModelDescriptor(id: "opus", label: "Opus", provider: .claude),
+                    AgentModelDescriptor(id: "haiku", label: "Haiku", provider: .claude),
+                ],
+                binaryPath: "/usr/bin/true",
+                authenticated: true,
+                id: "claude"
+            )
+        ])
+        let seedVM = BotsViewModel(context: context, router: router)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        let turnA = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 8)
+        let turnB = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 3)
+        var threadB = try XCTUnwrap(try context.threadRepo.get(id: turnB.run.threadId))
+        threadB.model = "haiku"
+        try context.threadRepo.upsert(threadB)
+        let conversationA = try XCTUnwrap(
+            try context.botStore.listConversations(botID: bot.id).first { $0.linkedAgentThreadID == turnA.run.threadId }
+        )
+        let conversationB = try XCTUnwrap(
+            try context.botStore.listConversations(botID: bot.id).first { $0.linkedAgentThreadID == turnB.run.threadId }
+        )
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context, router: router)
+        vm.reload()
+        vm.selectDeskThread(conversationA.id)
+        try context.botStore.deleteConversation(id: conversationA.id)
+        let routingGate = DeskRailReadGate()
+        vm.deskRoutingLoadGateForTesting = { await routingGate.wait() }
+
+        vm.reload()
+        let held = await waitUntil(timeout: 5) { vm.deskRoutingLoadInFlightForTesting }
+        XCTAssertTrue(held, "the replacement's route read must be in flight")
+        XCTAssertEqual(vm.selectedConversation?.id, conversationB.id)
+
+        _ = try vm.enqueueHostMessage(
+            botID: bot.id, text: "check", conversationID: conversationB.id
+        )
+        let started = await waitUntil(timeout: 5) { vm.lastDeskRunModelForTesting != nil }
+        XCTAssertTrue(started, "the paired send must start a run")
+        XCTAssertEqual(vm.lastDeskRunProviderForTesting, .claude)
+        XCTAssertEqual(vm.lastDeskRunModelForTesting, "haiku", "the paired run must use B's stored model, not the placeholder")
+        await routingGate.open()
+    }
+
+    func test_queuedFollowUpDrainsOnceWithStoredRouteWhenReplacementLoadSettles() async throws {
+        // WHY: a follow-up queued while the Desk run is live must still send when
+        // that run ends during a replacement route load. The drain waits for the
+        // load, so the load's settle must run it. Otherwise the message waits until
+        // an unrelated trigger, and a drain that ran on the placeholder would start
+        // the run on the default provider and model.
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .claude)
+        context.coordinator.replaceProvider(.claude, runner: runner)
+        router.rememberProviderSnapshotsForSend([
+            AgentProviderSnapshotFactory.snapshot(
+                provider: .claude,
+                models: [
+                    AgentModelDescriptor(id: "opus", label: "Opus", provider: .claude),
+                    AgentModelDescriptor(id: "haiku", label: "Haiku", provider: .claude),
+                ],
+                binaryPath: "/usr/bin/true",
+                authenticated: true,
+                id: "claude"
+            )
+        ])
+        let seedVM = BotsViewModel(context: context, router: router)
+        let bot = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        let turnA = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 8)
+        let turnB = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 3)
+        var threadB = try XCTUnwrap(try context.threadRepo.get(id: turnB.run.threadId))
+        threadB.model = "haiku"
+        try context.threadRepo.upsert(threadB)
+        let conversationA = try XCTUnwrap(
+            try context.botStore.listConversations(botID: bot.id).first { $0.linkedAgentThreadID == turnA.run.threadId }
+        )
+        UserDefaults.standard.set(bot.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context, router: router)
+        vm.reload()
+        vm.selectDeskThread(conversationA.id)
+        vm.composerText = "first"
+        XCTAssertTrue(vm.send())
+        let running = await waitUntil(timeout: 5) { runner.requests.count == 1 }
+        XCTAssertTrue(running)
+        XCTAssertTrue(vm.deskRunIsLive, "the first run must be live so the next send queues")
+        vm.composerText = "second"
+        XCTAssertTrue(vm.send(), "a send while the run is live is accepted into the queue")
+        XCTAssertEqual(vm.queuedFollowUps.map(\.text), ["second"])
+
+        try context.botStore.deleteConversation(id: conversationA.id)
+        let routingGate = DeskRailReadGate()
+        vm.deskRoutingLoadGateForTesting = { await routingGate.wait() }
+        vm.reload()
+        let held = await waitUntil(timeout: 5) { vm.deskRoutingLoadInFlightForTesting }
+        XCTAssertTrue(held, "the replacement's route read must be in flight")
+        XCTAssertEqual(runner.requests.count, 1, "the queued follow-up must wait for the route")
+
+        _ = runner.finish(runID: try XCTUnwrap(runner.requests.first).runId, status: .completed, reply: "first done")
+        await routingGate.open()
+        let drained = await waitUntil(timeout: 5) { runner.requests.count == 2 }
+        XCTAssertTrue(drained, "the queued follow-up must start once the stored route lands")
+        XCTAssertEqual(vm.lastDeskRunModelForTesting, "haiku", "the drained run must use B's stored model")
+        XCTAssertTrue(vm.queuedFollowUps.isEmpty)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(runner.requests.count, 2, "the queued follow-up must start exactly once")
+    }
+
+    func test_sendAfterFailedReplacementReadRetriesRouteAndRunsWithStoredRoute() async throws {
+        // WHY: a transient store failure on the replacement's route read must not
+        // leave the Desk silently stuck. The next send re-reads the route, and the
+        // message still runs with the thread's stored route, not the placeholder.
+        let (vm, runner) = try makeFlakyReplacementRouteDesk(failures: 1)
+        let failed = await waitUntil(timeout: 5) { vm.errorMessage != nil }
+        XCTAssertTrue(failed, "the failed route read must surface an error")
+        XCTAssertFalse(vm.deskRoutingLoadInFlightForTesting)
+        vm.errorMessage = nil
+
+        XCTAssertFalse(vm.send("x"), "the send is held while the route is unresolved")
+        let started = await waitUntil(timeout: 5) { !runner.requests.isEmpty }
+        XCTAssertTrue(started, "the held send must run once the retried read succeeds")
+        XCTAssertEqual(runner.requests.count, 1, "the held send must start exactly once")
+        XCTAssertEqual(vm.lastDeskRunModelForTesting, "haiku", "the run must use the replacement's stored model")
+    }
+
+    func test_sendWhileRouteReadKeepsFailingSurfacesErrorAndNeverRunsPlaceholder() async throws {
+        // WHY: when the stored route cannot be read, the user must be told. A
+        // silent held send looks like a dead button, and a run on the placeholder
+        // would use the wrong provider and model.
+        let (vm, runner) = try makeFlakyReplacementRouteDesk(failures: 10)
+        let failed = await waitUntil(timeout: 5) { vm.errorMessage != nil }
+        XCTAssertTrue(failed)
+        vm.errorMessage = nil
+
+        XCTAssertFalse(vm.send("x"))
+        let failedAgain = await waitUntil(timeout: 5) { vm.errorMessage != nil }
+        XCTAssertTrue(failedAgain, "a retried read that fails again must set errorMessage again")
+        XCTAssertTrue(runner.requests.isEmpty, "no run may start on the placeholder route")
+    }
+
+    func test_replacementRouteFromPreviousBotIsDroppedAfterSwitchingBot() async throws {
+        // WHY: a route read started for Bot X must not repaint or save onto Bot Y's
+        // desk after the user switches bots. Otherwise Y's chips show X's thread
+        // route and the next send from Y runs with the wrong model.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let botX = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        let botY = try seedVM.create(name: "Quill", title: "Scribe", provider: .claude)
+        let turnA = try seedLinkedTurn(context: context, bot: botX, extraReasoning: 8)
+        let turnB = try seedLinkedTurn(context: context, bot: botX, extraReasoning: 3)
+        var threadB = try XCTUnwrap(try context.threadRepo.get(id: turnB.run.threadId))
+        threadB.model = "haiku"
+        try context.threadRepo.upsert(threadB)
+        let conversationA = try XCTUnwrap(
+            try context.botStore.listConversations(botID: botX.id).first { $0.linkedAgentThreadID == turnA.run.threadId }
+        )
+        UserDefaults.standard.set(botX.id.value.uuidString.lowercased(), forKey: "bots.selectedBotID")
+        defer { UserDefaults.standard.removeObject(forKey: "bots.selectedBotID") }
+
+        let vm = BotsViewModel(context: context)
+        vm.reload()
+        vm.selectDeskThread(conversationA.id)
+        try context.botStore.deleteConversation(id: conversationA.id)
+        let routingGate = DeskRailReadGate()
+        vm.deskRoutingLoadGateForTesting = { await routingGate.wait() }
+
+        vm.reload()
+        let held = await waitUntil(timeout: 5) { vm.deskRoutingLoadInFlightForTesting }
+        XCTAssertTrue(held, "the replacement's route read must be in flight")
+        vm.openDesk(botY)
+        await routingGate.open()
+        let settled = await waitUntil(timeout: 5) { !vm.deskRoutingLoadInFlightForTesting }
+
+        XCTAssertTrue(settled)
+        XCTAssertEqual(vm.selectedBotID, botY.id)
+        XCTAssertNil(vm.selectedConversation.flatMap { $0.botID == botX.id ? $0 : nil },
+                     "Bot X's conversation must not stay selected on Bot Y's desk")
+        XCTAssertNotEqual(vm.deskRouting.model, "haiku", "X's replacement route must not repaint Y's desk")
+    }
+
+    func test_externalRowStillAppearsWhenUserSelectsAnotherThreadDuringRailRead() async throws {
+        // WHY: the user can open another existing thread while the rail re-read
+        // is in flight. That selection must not cancel the re-read, or a host-
+        // created thread stays invisible until the next reload.
+        let context = try makeContext()
+        let vm = BotsViewModel(context: context)
+        let piper = try vm.create(name: "Piper", title: "Scout", provider: .claude)
+        vm.openDesk(piper)
+        XCTAssertTrue(vm.send("Summarize overnight"))
+        let first = try XCTUnwrap(vm.selectedConversation)
+        XCTAssertTrue(vm.createDeskThread())
+        let second = try XCTUnwrap(vm.selectedConversation)
+        vm.selectDeskThread(first.id)
+        let external = BotConversation(botID: piper.id, title: "Host thread")
+        try context.botStore.upsertConversation(external)
+        let gate = DeskRailReadGate()
+        vm.deskRailReadGateForTesting = { await gate.wait() }
+
+        vm.reload()
+        vm.selectDeskThread(second.id)
+        await gate.open()
+
+        let shown = await waitUntil(timeout: 5) {
+            !vm.deskRailRefreshInFlightForTesting && vm.conversations.contains { $0.id == external.id }
+        }
+        XCTAssertTrue(shown, "a selection during the re-read must not drop the external row")
+        XCTAssertEqual(vm.selectedConversation?.id, second.id)
+    }
+
+    func test_reloadDropsThreadDeletedOutsideDesk_andReadsRailOnce() async throws {
+        // WHY: a thread removed outside the desk must leave the rail on reload,
+        // or the user sees and opens a row the store no longer has. The rail is
+        // re-read exactly once per reload: a second list would double the
+        // SQLite work on every remount of the desk.
+        let context = try makeContext()
+        let vm = BotsViewModel(context: context)
+        let piper = try vm.create(name: "Piper", title: "Scout", provider: .claude)
+        vm.openDesk(piper)
+        XCTAssertTrue(vm.send("Summarize overnight"))
+        let deleted = try XCTUnwrap(vm.selectedConversation)
+        let before = vm.conversationListCountForTesting
+
+        try context.botStore.deleteConversation(id: deleted.id)
+        vm.reload()
+
+        let removed = await waitUntil(timeout: 5) {
+            !vm.conversations.contains { $0.id == deleted.id }
+        }
+        XCTAssertTrue(removed, "reload must drop the thread the store deleted")
+        XCTAssertEqual(vm.conversationListCountForTesting - before, 1)
+    }
+
+    func test_delayedRailReadForPreviousBot_doesNotReplaceSelectedBotRail() async throws {
+        // WHY: the rail read for Piper can finish after the user already opened
+        // Quinn. Adopting it would list Piper's threads under Quinn's desk, and
+        // a send from there would land in the wrong Bot's conversation.
+        let context = try makeContext()
+        let vm = BotsViewModel(context: context)
+        let piper = try vm.create(name: "Piper", title: "Scout", provider: .claude)
+        let quinn = try vm.create(name: "Quinn", title: "Reviewer", provider: .claude)
+        vm.openDesk(piper)
+        XCTAssertTrue(vm.send("Summarize overnight"))
+        vm.openDesk(quinn)
+        XCTAssertTrue(vm.send("Review the draft"))
+        vm.openDesk(piper)
+        let gate = DeskRailReadGate()
+        vm.deskRailReadGateForTesting = { await gate.wait() }
+
+        vm.reload()
+        vm.openDesk(quinn)
+        await gate.open()
+
+        let settled = await waitUntil(timeout: 5) { !vm.deskRailRefreshInFlightForTesting }
+        XCTAssertTrue(settled, "the delayed piper read must finish")
+        XCTAssertEqual(vm.selectedBotID, quinn.id)
+        XCTAssertFalse(vm.conversations.isEmpty)
+        XCTAssertTrue(vm.conversations.allSatisfy { $0.botID == quinn.id })
     }
 
     func test_reloadingDeskKeepsChatAndRoster_becauseStaleEmptyMustNotLookCurrent() throws {
@@ -20372,4 +21015,40 @@ private func botDeskPhysFootprintBytes() -> UInt64 {
         }
     }
     return result == KERN_SUCCESS ? info.phys_footprint : 0
+}
+
+private actor FlakyRouteReads {
+    private var remaining: Int
+
+    init(failures: Int) { remaining = failures }
+
+    func next() throws {
+        if remaining > 0 {
+            remaining -= 1
+            throw RouteReadFailure()
+        }
+    }
+}
+
+private struct RouteReadFailure: Error {}
+
+/// Holds the off-MainActor rail read until the test opens it.
+private actor DeskRailReadGate {
+    private var opened = false
+    private var entered = false
+
+    func open() { opened = true }
+
+    func wait() async {
+        entered = true
+        while !opened {
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
+
+    func waitUntilEntered() async {
+        while !entered {
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+    }
 }

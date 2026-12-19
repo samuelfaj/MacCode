@@ -4049,6 +4049,39 @@ public final class BotsViewModel: ObservableObject {
     public private(set) var lastDeskAgentSyncThreadReadCountForTesting = 0
     /// Test seam: listConversations rereads. Persist dest must not increment this.
     public private(set) var conversationListCountForTesting = 0
+    /// Test seam: runs before the off-MainActor rail read; lets a test hold it.
+    var deskRailReadGateForTesting: (@Sendable () async -> Void)?
+    /// Test seam: true while a rail re-read is in flight.
+    var deskRailRefreshInFlightForTesting: Bool { deskRailRefreshTask != nil }
+    /// Test seam: thread-chrome reads issued on the MainActor.
+    private(set) var deskRailMainThreadChromeReadCountForTesting = 0
+    /// Test seam: threads with a cached rail routing entry.
+    var deskThreadRailRoutingCachedForTesting: Set<AgentThreadID> { Set(deskThreadRailRoutingCache.keys) }
+    /// Test seam: thread whose live stream the Desk subscribes to.
+    var interestedDeskThreadIDForTesting: AgentThreadID? { interestedDeskThread.get() }
+    private var deskRailRefreshGeneration: UInt64 = 0
+    private var deskRailRefreshTask: Task<Void, Never>?
+    /// Test seam: runs in the detached replacement-route read; lets a test hold it.
+    /// Test seam: runs before the detached route read; a throw fails that read.
+    var deskRoutingLoadGateForTesting: (@Sendable () async throws -> Void)?
+    /// Test seam: true while a replacement-route read is in flight.
+    var deskRoutingLoadInFlightForTesting: Bool { deskRoutingLoadTask != nil }
+    /// Test seam: thread-route reads issued on the MainActor.
+    private(set) var deskThreadMainThreadReadCountForTesting = 0
+    private var deskRoutingLoadGeneration: UInt64 = 0
+    private var deskRoutingLoadTask: Task<Void, Never>?
+    /// Conversation whose stored route is still being read. Its placeholder route is never saved.
+    private var deskRoutingLoadConversationID: BotConversationID?
+    /// Send held until the selected conversation's stored route loads.
+    private var heldDeskSend: HeldDeskSend?
+
+    private struct HeldDeskSend {
+        let botID: BotID
+        let conversationID: BotConversationID
+        let text: String
+        let attachments: [AgentAttachment]
+        let fromComposer: Bool
+    }
     /// Test seam: listAttention rereads. Acknowledge dest must not increment this.
     public private(set) var attentionListCountForTesting = 0
     private var cachedPreviewBrain: ContextAssemblyReceipt?
@@ -5207,6 +5240,9 @@ public final class BotsViewModel: ObservableObject {
         // Dest already has this teammate's thread and dest cache.
         let selectedBotIDBeforeReload = selectedBotID
         let selectedConversationIDBeforeReload = selectedConversation?.id
+        // A warm snapshot can miss rows written outside the desk; re-read the
+        // rail once after the pass below, never per reloadSelectedBot call.
+        let railWasWarm = selectedBotID.map { studioSupportByBot[$0] != nil } ?? false
         if !bots.isEmpty, let selectedBotID {
             reloadSelectedBot(id: selectedBotID, fetchOffMain: true)
         }
@@ -5220,6 +5256,9 @@ public final class BotsViewModel: ObservableObject {
             if selectedBotID != selectedBotIDBeforeReload || conversationChanged {
                 reloadSelectedBot(id: selectedBotID, fetchOffMain: true)
             }
+        }
+        if railWasWarm, !bots.isEmpty, let selectedBotID {
+            refreshSelectedBotConversations(botID: selectedBotID)
         }
         // Dest first. First paint dest used to dest inbox
         // (listAttention) before dest dested Chat. Dest dests
@@ -6177,6 +6216,12 @@ public final class BotsViewModel: ObservableObject {
     }
 
     public func selectDeskThread(_ id: BotConversationID) {
+        selectDeskThread(id, routingFromStore: true)
+    }
+
+    /// Refresh adoption passes `routingFromStore: false`: it runs on the MainActor
+    /// and must not read the thread store there.
+    private func selectDeskThread(_ id: BotConversationID, routingFromStore: Bool) {
         let conversation: BotConversation
         do {
             guard let resolved = try conversations.first(where: { $0.id == id })
@@ -6208,10 +6253,14 @@ public final class BotsViewModel: ObservableObject {
         selectedConversation = conversation
         publishInterestedDeskThreadID()
         selectedConversationByBot[conversation.botID] = conversation.id
-        applyDeskRouting(
-            for: conversation,
-            allowStoreLookup: !navigationFirstFrameDeferral
-        )
+        if routingFromStore {
+            applyDeskRouting(
+                for: conversation,
+                allowStoreLookup: !navigationFirstFrameDeferral
+            )
+        } else {
+            applyAdoptedDeskRouting(for: conversation)
+        }
         // Only patch a snapshot loaded from the store: a cold Desk has empty
         // placeholders (routines, skills) that must not be cached as truth.
         if studioSupportByBot[conversation.botID] != nil {
@@ -7372,7 +7421,32 @@ public final class BotsViewModel: ObservableObject {
         lastHopUserTextForTesting = nil
         lastSupervisedRunUserTextForTesting = nil
         supervisedRunBotIDsForTesting = []
-        if deskRunIsLive, text == nil {
+        if let conversationID = selectedConversation?.id, deskRoutingLoadPending(for: conversationID) {
+            // The send runs with the stored route once it loads, never with the
+            // placeholder. The composer keeps the words until then. No load in
+            // flight means the last read failed: this press reads the route again.
+            if deskRoutingLoadTask == nil, let threadID = selectedConversation?.linkedAgentThreadID {
+                loadStoredDeskRouting(conversationID: conversationID, botID: bot.id, threadID: threadID)
+            }
+            heldDeskSend = HeldDeskSend(
+                botID: bot.id,
+                conversationID: conversationID,
+                text: message,
+                attachments: attached,
+                fromComposer: text == nil
+            )
+            return false
+        }
+        return dispatchDeskSend(bot: bot, message: message, attached: attached, fromComposer: text == nil)
+    }
+
+    private func dispatchDeskSend(
+        bot: BotDefinition,
+        message: String,
+        attached: [AgentAttachment],
+        fromComposer: Bool
+    ) -> Bool {
+        if deskRunIsLive, fromComposer {
             // The follow-up queue write cannot fail, so the words are already
             // accounted for and the composer may be consumed before it.
             consumeComposerForAcceptedSend()
@@ -8764,6 +8838,143 @@ public final class BotsViewModel: ObservableObject {
         }
     }
 
+    /// The warm inspector snapshot can predate rows written outside the desk
+    /// (host thread create, other writers), so reload re-reads the open Bot's
+    /// rail once. The SQLite read runs off MainActor. The result is adopted only
+    /// if the same Bot is still open and no desk write re-remembered the
+    /// snapshot meanwhile; that write is newer and must not be overwritten.
+    private func refreshSelectedBotConversations(botID: BotID) {
+        conversationListCountForTesting += 1
+        deskRailRefreshGeneration &+= 1
+        let generation = deskRailRefreshGeneration
+        deskRailRefreshTask?.cancel()
+        let store = botStore
+        let threadRepo = context.threadRepo
+        let gate = deskRailReadGateForTesting
+        // Rows in memory when the read starts. Rows added after this point were
+        // written locally and must survive adoption; rows absent here but present
+        // in the store came from outside the desk.
+        let startIDs = Set(conversations.map(\.id))
+        deskRailRefreshTask = Task { @MainActor [weak self] in
+            let outcome: Result<([BotConversation], [AgentThreadID: BotDeskThreadRailRouting]), Error>
+            do {
+                outcome = .success(try await Task.detached(priority: .userInitiated) {
+                    let listed = try store.listConversations(botID: botID)
+                    let threadIDs = listed.compactMap(\.linkedAgentThreadID)
+                    let routing: [AgentThreadID: BotDeskThreadRailRouting] = threadIDs.isEmpty
+                        ? [:]
+                        : try threadRepo.listChrome(ids: threadIDs).mapValues {
+                            BotDeskThreadRailRouting(provider: $0.provider, model: $0.model)
+                        }
+                    await gate?()
+                    return (listed, routing)
+                }.value)
+            } catch {
+                outcome = .failure(error)
+            }
+            guard let self, self.deskRailRefreshGeneration == generation else { return }
+            self.deskRailRefreshTask = nil
+            guard self.selectedBotID == botID else { return }
+            switch outcome {
+            case let .success((listed, routing)):
+                self.adoptRefreshedRail(listed, routing: routing, startIDs: startIDs, botID: botID)
+            case let .failure(error):
+                self.errorMessage = String(describing: error)
+            }
+        }
+    }
+
+    /// Store rows win over in-memory rows for the same id, by `updatedAt`. A row
+    /// in `startIDs` that the store no longer returns was deleted, so it is dropped.
+    /// A row added in memory after the read started is kept.
+    private func adoptRefreshedRail(
+        _ listed: [BotConversation],
+        routing: [AgentThreadID: BotDeskThreadRailRouting],
+        startIDs: Set<BotConversationID>,
+        botID: BotID
+    ) {
+        let stored = Dictionary(uniqueKeysWithValues: listed.map { ($0.id, $0) })
+        var rail: [BotConversation] = []
+        var seen = Set<BotConversationID>()
+        for local in conversations {
+            seen.insert(local.id)
+            if startIDs.contains(local.id) {
+                guard let row = stored[local.id] else { continue }
+                rail.append(row.updatedAt >= local.updatedAt ? row : local)
+            } else {
+                rail.append(local)
+            }
+        }
+        for row in listed where !seen.contains(row.id) && !startIDs.contains(row.id) {
+            rail.append(row)
+        }
+        rail.sort { $0.updatedAt > $1.updatedAt }
+
+        conversations = rail
+        // Keep routing already on the Desk; the background read fills only gaps.
+        let railThreadIDs = Set(rail.compactMap(\.linkedAgentThreadID))
+        deskThreadRailRoutingCache = deskThreadRailRoutingCache.filter { railThreadIDs.contains($0.key) }
+        for (id, value) in routing where railThreadIDs.contains(id) && deskThreadRailRoutingCache[id] == nil {
+            deskThreadRailRoutingCache[id] = value
+        }
+        let missingRouting = railThreadIDs.filter { deskThreadRailRoutingCache[$0] == nil }
+        if let selected = selectedConversation, let kept = rail.first(where: { $0.id == selected.id }) {
+            selectedConversation = kept
+            selectedConversationByBot[botID] = kept.id
+            applyAdoptedDeskRouting(for: kept)
+        } else {
+            retireDeskSelection(botID: botID)
+            if let next = filteredDeskConversations.first {
+                selectDeskThread(next.id, routingFromStore: false)
+            }
+        }
+        rememberStudioSupport(for: botID)
+        if !missingRouting.isEmpty {
+            loadMissingDeskRailRouting(missingRouting)
+        }
+    }
+
+    /// Rows added locally after the background read have no routing yet. The
+    /// chrome read runs detached, and it fills only threads still uncached.
+    private func loadMissingDeskRailRouting(_ threadIDs: Set<AgentThreadID>) {
+        let threadRepo = context.threadRepo
+        let ids = Array(threadIDs)
+        Task { @MainActor [weak self] in
+            let chrome = await Task.detached(priority: .userInitiated) {
+                (try? threadRepo.listChrome(ids: ids)) ?? [:]
+            }.value
+            guard let self else { return }
+            for (id, row) in chrome where self.deskThreadRailRoutingCache[id] == nil {
+                self.deskThreadRailRoutingCache[id] = BotDeskThreadRailRouting(
+                    provider: row.provider,
+                    model: row.model
+                )
+            }
+        }
+    }
+
+    /// Same transition as a local delete: the removed thread's live watch, cached
+    /// transcript and routing go, so nothing from it stays on the Desk.
+    private func retireDeskSelection(botID: BotID) {
+        guard let gone = selectedConversation else { return }
+        leaveDeskLiveWatch()
+        deskRoutingByConversation[gone.id] = nil
+        messagesByConversation[gone.id] = nil
+        if let threadID = gone.linkedAgentThreadID {
+            settledTerminalRunIDByThread[threadID] = nil
+        }
+        selectedConversation = nil
+        selectedConversationByBot[botID] = nil
+        deskMessages = []
+        messagesByBot[botID] = []
+        messagesConversationIDByBot[botID] = nil
+        deskWorkLog = []
+        deskLiveTimeline = AssistantTimelineState()
+        deskTimelineRejoinToken &+= 1
+        applyDeskRouting(for: nil)
+        publishInterestedDeskThreadID()
+    }
+
     private func applyStudioSupport(
         _ snapshot: BotStudioSupportSnapshot,
         prefetchRail: Bool = true
@@ -9064,6 +9275,7 @@ public final class BotsViewModel: ObservableObject {
             }
         }
         guard !missing.isEmpty else { return }
+        if Thread.isMainThread { deskRailMainThreadChromeReadCountForTesting += 1 }
         let chrome = (try? context.threadRepo.listChrome(ids: missing)) ?? [:]
         for (id, row) in chrome {
             deskThreadRailRoutingCache[id] = BotDeskThreadRailRouting(
@@ -9857,11 +10069,14 @@ public final class BotsViewModel: ObservableObject {
 
     private func persistDeskRoutingIfHydrated() {
         guard deskRoutingHydrated, !isApplyingDeskRouting else { return }
+        // A user edit supersedes the pending stored route; the late read is dropped.
+        cancelDeskRoutingLoad()
         captureDeskRouting()
     }
 
     private func captureDeskRouting(for conversationID: BotConversationID? = nil) {
-        guard let conversationID = conversationID ?? selectedConversation?.id else { return }
+        guard let conversationID = conversationID ?? selectedConversation?.id,
+              conversationID != deskRoutingLoadConversationID else { return }
         // Navigation recaptures the open route; only a real change writes.
         guard deskRoutingByConversation[conversationID] != deskRouting else { return }
         deskRoutingByConversation[conversationID] = deskRouting
@@ -9873,17 +10088,22 @@ public final class BotsViewModel: ObservableObject {
 
     private func applyDeskRouting(
         for conversation: BotConversation?,
-        allowStoreLookup: Bool = true
+        allowStoreLookup: Bool = true,
+        storedThread: AgentThread? = nil
     ) {
+        if conversation?.id != deskRoutingLoadConversationID {
+            cancelDeskRoutingLoad()
+        }
         let priorRouting = deskRouting
         isApplyingDeskRouting = true
         if let conversation, let saved = deskRoutingByConversation[conversation.id] {
             if deskRouting != saved {
                 deskRouting = saved
             }
-        } else if allowStoreLookup,
-                  let threadID = conversation?.linkedAgentThreadID,
-                  let thread = try? context.threadRepo.get(id: threadID) {
+        } else if let thread = storedThread ?? storeThreadForDeskRouting(
+            conversation,
+            allowStoreLookup: allowStoreLookup
+        ) {
             deskRouting = BotDeskRouting(thread: thread)
         } else {
             let fallback = BotDeskRouting()
@@ -9901,6 +10121,136 @@ public final class BotsViewModel: ObservableObject {
         if routingChanged, let conversationID = conversation?.id {
             captureDeskRouting(for: conversationID)
         }
+    }
+
+    /// Refresh adoption runs on the MainActor. A linked conversation without a
+    /// saved route shows the default route now; its stored route arrives from a
+    /// detached read that is applied only if the same conversation is still open.
+    private func applyAdoptedDeskRouting(for conversation: BotConversation?) {
+        guard let conversation, let threadID = conversation.linkedAgentThreadID,
+              deskRoutingByConversation[conversation.id] == nil else {
+            applyDeskRouting(for: conversation, allowStoreLookup: false)
+            return
+        }
+        isApplyingDeskRouting = true
+        deskRouting = BotDeskRouting()
+        isApplyingDeskRouting = false
+        loadStoredDeskRouting(
+            conversationID: conversation.id,
+            botID: conversation.botID,
+            threadID: threadID
+        )
+    }
+
+    private func loadStoredDeskRouting(
+        conversationID: BotConversationID,
+        botID: BotID,
+        threadID: AgentThreadID
+    ) {
+        cancelDeskRoutingLoad()
+        deskRoutingLoadConversationID = conversationID
+        let generation = deskRoutingLoadGeneration
+        let threadRepo = context.threadRepo
+        let gate = deskRoutingLoadGateForTesting
+        deskRoutingLoadTask = Task { @MainActor [weak self] in
+            let outcome: Result<AgentThread?, Error> = await Task.detached(priority: .userInitiated) {
+                do {
+                    try await gate?()
+                    return .success(try threadRepo.get(id: threadID))
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            guard let self, self.deskRoutingLoadGeneration == generation else { return }
+            self.deskRoutingLoadTask = nil
+            guard self.deskRoutingLoadConversationID == conversationID,
+                  self.selectedBotID == botID,
+                  self.selectedConversation?.id == conversationID,
+                  self.deskRoutingByConversation[conversationID] == nil else {
+                // Superseded by a route saved or a selection change: release the
+                // pending id, then settle the held send and queue for what is open now.
+                self.deskRoutingLoadConversationID = nil
+                self.resumeHeldDeskSend()
+                self.drainQueuedFollowUp()
+                return
+            }
+            switch outcome {
+            case let .success(thread?):
+                self.adoptStoredDeskRouting(BotDeskRouting(thread: thread), conversationID: conversationID)
+                self.resumeHeldDeskSend()
+                self.drainQueuedFollowUp()
+            case .success(nil):
+                // No stored thread: the default route is the resolved route.
+                self.deskRoutingLoadConversationID = nil
+                self.resumeHeldDeskSend()
+                self.drainQueuedFollowUp()
+            case let .failure(error):
+                // The route stays unresolved, so the pending id is kept: sends and the
+                // queue are held and never run with the placeholder. The held draft
+                // stays in the composer. A reload retries the load and settles this.
+                self.heldDeskSend = nil
+                self.errorMessage = String(describing: error)
+            }
+        }
+    }
+
+    private func adoptStoredDeskRouting(_ routing: BotDeskRouting, conversationID: BotConversationID) {
+        deskRoutingLoadConversationID = nil
+        isApplyingDeskRouting = true
+        deskRouting = routing
+        normalizeDeskReasoning()
+        isApplyingDeskRouting = false
+        deskRoutingHydrated = true
+        captureDeskRouting(for: conversationID)
+    }
+
+    /// True while the stored route of this conversation is still loading. Any
+    /// path that would freeze the route for it must wait for the load instead.
+    private func deskRoutingLoadPending(for conversationID: BotConversationID?) -> Bool {
+        guard let conversationID else { return false }
+        return deskRoutingLoadConversationID == conversationID
+    }
+
+    /// Runs the send held while the stored route loaded. The composer is
+    /// consumed only if the user did not edit the held draft meanwhile.
+    private func resumeHeldDeskSend() {
+        guard let held = heldDeskSend else { return }
+        heldDeskSend = nil
+        guard held.conversationID == selectedConversation?.id,
+              held.botID == selectedBotID, let bot = selectedBot else { return }
+        let draft = (text: composerText, cursor: composerCursorOffset, attachments: attachments)
+        let edited = draft.text.trimmingCharacters(in: .whitespacesAndNewlines) != held.text
+            || draft.attachments.count != held.attachments.count
+        _ = dispatchDeskSend(
+            bot: bot,
+            message: held.text,
+            attached: held.attachments,
+            fromComposer: held.fromComposer
+        )
+        if edited {
+            composerText = draft.text
+            composerCursorOffset = draft.cursor
+            attachments = draft.attachments
+        }
+    }
+
+    private func cancelDeskRoutingLoad() {
+        deskRoutingLoadGeneration &+= 1
+        deskRoutingLoadTask?.cancel()
+        deskRoutingLoadTask = nil
+        deskRoutingLoadConversationID = nil
+        // The held send is dropped, not run: the user changed the route or the
+        // conversation before the stored route arrived. Its draft stays in the composer.
+        heldDeskSend = nil
+    }
+
+    private func storeThreadForDeskRouting(
+        _ conversation: BotConversation?,
+        allowStoreLookup: Bool
+    ) -> AgentThread? {
+        guard allowStoreLookup, let threadID = conversation?.linkedAgentThreadID else { return nil }
+        if Thread.isMainThread { deskThreadMainThreadReadCountForTesting += 1 }
+        return try? context.threadRepo.get(id: threadID)
     }
 
     /// An unlinked conversation's Main chip must show what its first send runs.
@@ -11660,8 +12010,11 @@ public final class BotsViewModel: ObservableObject {
     /// Capture UI-owned choices before a paired list leaves MainActor.
     func deskRoutingSnapshot() -> @Sendable (BotConversation, AgentThreadRepository) -> BotDeskRouting {
         let selectedID = selectedConversation?.id
+        // While the selected route loads, deskRouting is only the placeholder. Fall
+        // through to the stored-route lookup for it instead.
+        let selectedRouteLoaded = !deskRoutingLoadPending(for: selectedID)
         return { [deskRouting, deskRoutingByConversation, providers, lastModelStore] conversation, threads in
-            if selectedID == conversation.id { return deskRouting }
+            if selectedRouteLoaded, selectedID == conversation.id { return deskRouting }
             if let threadID = conversation.linkedAgentThreadID {
                 if let saved = deskRoutingByConversation[conversation.id] { return saved }
                 if let thread = try? threads.get(id: threadID) { return BotDeskRouting(thread: thread) }
@@ -13507,6 +13860,8 @@ public final class BotsViewModel: ObservableObject {
     private func drainQueuedFollowUp() {
         guard let bot = selectedBot else { return }
         guard !deskRunIsLive else { return }
+        // Its route is still loading; the drain resumes once the load lands.
+        guard !deskRoutingLoadPending(for: selectedConversation?.id) else { return }
         guard let next = queuedFollowUpsByBot[bot.id]?.first else {
             syncQueuedFollowUps()
             return
