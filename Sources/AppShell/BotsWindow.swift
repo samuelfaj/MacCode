@@ -12614,8 +12614,10 @@ public final class BotsViewModel: ObservableObject {
         if next != deskThreadRuntime { deskThreadRuntime = next }
     }
 
-    /// Closes the Desk's side chat sheet and its ephemeral thread.
+    /// Closes the Desk's side chat sheet and its ephemeral thread. Also invalidates a
+    /// `/side` fork still in flight, so it closes its thread instead of opening a pane.
     public func closeDeskSideChat() {
+        deskSideChatRequest &+= 1
         guard let side = deskSideAgentVM else { return }
         deskSideAgentVM = nil
         let threadID = side.selectedThreadId

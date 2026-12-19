@@ -558,6 +558,57 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertEqual(user.agentMessageID != nil, true)
     }
 
+    /// WHY: a capsule for a task whose thread was deleted must stop polling. Reopening the transcript
+    /// would otherwise read the DB every 2 s for as long as it stays open.
+    func test_botTaskWhoseThreadWasDeletedReportsGoneForThePoll() async throws {
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .distill)
+        context.coordinator.replaceProvider(.distill, runner: runner)
+        router.rememberProviderSnapshotsForSend([
+            AgentProviderSnapshotFactory.snapshot(provider: .distill,
+                models: [AgentModelDescriptor(id: "main-model", label: "Grok 4.6", provider: .distill)],
+                binaryPath: "/usr/bin/true", authenticated: true, id: "distill")
+        ])
+        let bots = BotsViewModel(context: context, router: router)
+        router.botsViewModel = bots
+        let bot = try bots.create(name: "Task Bot", title: "Parallel work", provider: .distill)
+        let caller = try seedBotCaller(context: context, provider: .distill,
+            model: "main-model", permissionMode: .fullAccess)
+        let origin = BotConversation(botID: bot.id, title: "Original chat", linkedAgentThreadID: caller.thread.id)
+        try context.botStore.upsertConversation(origin)
+        try context.messageRepo.append(AgentMessage(threadId: caller.thread.id, role: .user,
+            content: "Inspect webhooks and review logs independently."))
+        _ = try await router.sendHostBot(botID: bot.id, text: "Inspect webhooks",
+            conversationID: nil, callerThread: caller.thread.id, callerRun: caller.run.id)
+        let started = await waitUntil(timeout: 5) { runner.requests.count == 1 }
+        XCTAssertTrue(started)
+        let request = try XCTUnwrap(runner.requests.first)
+        XCTAssertTrue(runner.finish(runID: request.runId, status: .completed, reply: "Webhook inspection complete."))
+        let settled = await waitUntil(timeout: 5) { (try? context.runRepo.status(of: request.runId)) == .completed }
+        XCTAssertTrue(settled)
+        let link = try XCTUnwrap(try context.messageRepo.listRecent(threadId: caller.thread.id, limit: 20)
+            .compactMap { BotParallelTask.parse($0.content) }.first)
+
+        let parent = AgentAppViewModel(workspaceID: BotsViewModel.botDeskWorkspaceID, cwd: directory,
+            coordinator: context.coordinator, threadRepo: context.threadRepo, messageRepo: context.messageRepo,
+            initialThreadId: caller.thread.id,
+            embedding: AgentAppEmbedding(pinnedThreadId: caller.thread.id, pinnedThread: caller.thread))
+        defer { parent.closeParallelTask(); parent.dispose() }
+        router.configureBotTaskLinks(on: parent)
+        let before = try await parent.parallelTaskStatus?(link, caller.thread.id)
+        XCTAssertEqual(before, .completed)
+
+        try context.threadRepo.delete(id: link.threadID)
+        XCTAssertNil(try context.runRepo.get(id: link.runID), "deleting the task thread cascades its run row")
+        do {
+            _ = try await parent.parallelTaskStatus?(link, caller.thread.id)
+            XCTFail("A deleted task must end the capsule poll, not return a nil that keeps polling")
+        } catch is BotTaskGoneError {
+        }
+    }
+
     func test_botParallelTasksKeepBothRunsAndOpenTheirExactSideConversation() async throws {
         let context = try makeContext()
         let router = AppCommandRouter(context: context)

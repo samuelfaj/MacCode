@@ -149,4 +149,35 @@ final class SideChatLifecycleTests: XCTestCase {
         let deleted = await waitUntil { (try? ctx.threadRepo.get(id: side.id)) == nil }
         XCTAssertTrue(deleted, "closing the pane must delete the side thread from its side_thread metadata")
     }
+
+    /// WHY: the router removes the side tab's layout node before the surface closes,
+    /// so the close handler lost the side thread id and deleted the view model's
+    /// current selection instead. Once the user moved that selection to a durable
+    /// thread, the side chat leaked and the durable thread was at risk.
+    func test_routerCloseSurfaceAfterSelectionMovedDeletesSideThreadOnly() async throws {
+        let (ctx, router) = try makeRouter(NSTemporaryDirectory() + "RC2SideLifecycleRouterClose-" + UUID().uuidString)
+        let ws = try router.createWorkspace(name: "SideRouterClose", cwd: NSTemporaryDirectory())
+        defer { closeAndUnregisterAgentSurfaces(workspace: ws.id) }
+        let seeded = Set(agentSurfaces(in: ws.id).map { $0.descriptor.id })
+        let main = try router.createAgentThread(workspace: ws.id, title: "Main", provider: .distill, model: "main-a", permissionMode: .supervised, reasoningEffort: .medium)
+        let sourceDesc = try router.createSurface(workspace: ws.id, type: .agentApp, paneID: nil, title: "Agent App")
+        let source = try XCTUnwrap(SurfaceRegistry.shared.surface(sourceDesc.id) as? AgentAppSurface)
+        source.viewModel.selectThread(main.id)
+        let side = AgentThread(workspaceId: ws.id, title: "Side chat", provider: .distill, model: "main-a", parentThreadId: main.id, isEphemeral: true)
+        try ctx.threadRepo.upsert(side)
+        router.openSideChatSplit(workspace: ws.id, sourceSurface: sourceDesc.id, threadId: side.id, seed: nil)
+        let sidePane = try XCTUnwrap(agentSurfaces(in: ws.id).first(where: {
+            !seeded.contains($0.descriptor.id) && $0.descriptor.id != sourceDesc.id
+        }), "precondition: the side chat pane opened")
+        XCTAssertEqual(sidePane.viewModel.selectedThreadId, side.id, "precondition: the pane shows the side thread")
+        let sideSurfaceID = sidePane.descriptor.id
+
+        sidePane.viewModel.selectThread(main.id)
+        XCTAssertNotEqual(sidePane.viewModel.selectedThreadId, side.id, "precondition: selection moved to the durable thread")
+        try router.closeSurface(workspace: ws.id, surface: sideSurfaceID)
+
+        let deleted = await waitUntil { (try? ctx.threadRepo.get(id: side.id)) == nil }
+        XCTAssertTrue(deleted, "closing the side tab must delete its side thread, not the view model's current selection")
+        XCTAssertNotNil(try ctx.threadRepo.get(id: main.id), "closing the side tab must never delete the durable thread the selection moved to")
+    }
 }

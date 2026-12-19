@@ -74,23 +74,65 @@ func parseGitPorcelain(_ output: String, prefix: String) -> [String: ExplorerGit
     return result
 }
 
-/// Runs git off the main thread; returns nil when the folder is not a repository.
-func readGitStatuses(root: String) -> [String: ExplorerGitStatus]? {
-    func run(_ args: [String]) -> String? {
+/// Runs the git commands of one explorer status refresh. `cancel()` terminates the child that is
+/// running so a hung git does not outlive the explorer; a cancelled run returns nil.
+final class GitStatusRunner: @unchecked Sendable {
+    private let lock = NSLock()
+    private let executable: URL
+    private var current: Process?
+    private var cancelled = false
+
+    init(executable: URL) {
+        self.executable = executable
+    }
+
+    func cancel() {
+        lock.lock()
+        defer { lock.unlock() }
+        cancelled = true
+        if let current, current.isRunning { current.terminate() }
+    }
+
+    func run(root: String, args: [String]) -> String? {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.executableURL = executable
         process.arguments = ["-C", root] + args
         let out = Pipe()
         process.standardOutput = out
         process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return nil }
+        guard start(process) else { return nil }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
+        lock.lock()
+        if current === process { current = nil }
+        lock.unlock()
         guard process.terminationStatus == 0 else { return nil }
         return String(data: data, encoding: .utf8)
     }
-    guard let prefix = run(["rev-parse", "--show-prefix"])?.trimmingCharacters(in: .whitespacesAndNewlines),
-          let status = run(["status", "--porcelain=v1", "-z", "--untracked-files=all"]) else { return nil }
+
+    private func start(_ process: Process) -> Bool {
+        lock.lock()
+        let alive = !cancelled
+        lock.unlock()
+        guard alive else { return false }
+        // Spawn outside the lock: cancel() runs on the MainActor and must not wait for fork/exec.
+        do { try process.run() } catch { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        // cancel() may have run during the spawn and could not see this process yet.
+        guard !cancelled else {
+            process.terminate()
+            return false
+        }
+        current = process
+        return true
+    }
+}
+
+/// Runs git off the main thread; returns nil when the folder is not a repository.
+func readGitStatuses(root: String, runner: GitStatusRunner) -> [String: ExplorerGitStatus]? {
+    guard let prefix = runner.run(root: root, args: ["rev-parse", "--show-prefix"])?.trimmingCharacters(in: .whitespacesAndNewlines),
+          let status = runner.run(root: root, args: ["status", "--porcelain=v1", "-z", "--untracked-files=all"]) else { return nil }
     return parseGitPorcelain(status, prefix: prefix)
 }
 
@@ -356,8 +398,13 @@ extension FilesViewModel {
         treeRefreshTask = nil
         // The next visible refresh covers every cached folder, so the carried set is dropped.
         inFlightRefreshDirs = []
-        // Drops a git status result still in flight so it cannot land on a hidden tab.
+        // Drops a git status result still in flight so it cannot land on a hidden tab. Terminates its
+        // git process and frees the single-flight slot now: a git that ignores SIGTERM must not block
+        // the next refresh.
         gitGeneration &+= 1
+        gitRefreshPending = false
+        gitStatusRunner?.cancel()
+        gitStatusRunner = nil
     }
 
     /// A hidden tab releases its FSEvents stream and any pending refresh.
@@ -375,17 +422,35 @@ extension FilesViewModel {
         refreshTreeOffMain(directories: Set(treeStore.cachedDirectoryPaths).union([currentDirectory]))
     }
 
-    /// Latest-wins git refresh; stale results are discarded.
+    /// Latest-wins git refresh; stale results are discarded. One git status run at a time: calls
+    /// that arrive while one runs collapse into a single trailing run.
     func refreshGitStatus() {
         gitGeneration &+= 1
+        guard gitStatusRunner == nil else {
+            gitRefreshPending = true
+            return
+        }
+        startGitStatusRun()
+    }
+
+    /// `gitStatusRunner` is the single-flight slot and doubles as the run's token: cancelling clears
+    /// it, so a cancelled run that finishes later sees a different (or no) token and does nothing.
+    private func startGitStatusRun() {
+        gitRefreshPending = false
         let generation = gitGeneration
         let root = self.root
+        let runner = GitStatusRunner(executable: gitExecutable)
+        gitStatusRunner = runner
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let statuses = readGitStatuses(root: root) ?? [:]
+            let statuses = readGitStatuses(root: root, runner: runner) ?? [:]
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self, self.gitGeneration == generation else { return }
-                    if self.gitStatuses != statuses { self.gitStatuses = statuses }
+                    guard let self, self.gitStatusRunner === runner else { return }
+                    self.gitStatusRunner = nil
+                    if self.gitGeneration == generation, self.gitStatuses != statuses {
+                        self.gitStatuses = statuses
+                    }
+                    if self.gitRefreshPending { self.startGitStatusRun() }
                 }
             }
         }

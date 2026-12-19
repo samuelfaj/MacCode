@@ -14359,28 +14359,64 @@ public struct AgentAppView: View {
     /// A persisted assistant row belongs to the newest turn that had already
     /// started when it was written. A row older than every turn has no run to
     /// attach to, so it never shadows a turn's final.
-    static func persistedMessage(_ message: AgentMessage, belongsToTurnStartingAt start: Int64, starts: [Int64]) -> Bool {
+    /// `starts` must be sorted. One binary search per row instead of a scan over turns.
+    static func persistedMessageOwnerStart(_ message: AgentMessage, starts: [Int64]) -> Int64? {
+        #if DEBUG
+        PersistedMessageOwnerProbe.increment()
+        #endif
         let created = Int64(message.createdAt.timeIntervalSince1970 * 1_000)
-        return starts.last(where: { $0 <= created }) == start
+        var low = 0
+        var high = starts.count
+        while low < high {
+            let mid = (low + high) / 2
+            if starts[mid] <= created { low = mid + 1 } else { high = mid }
+        }
+        return low > 0 ? starts[low - 1] : nil
+    }
+
+    /// Start that owns a turn's persisted rows; nil when the turn has no positive start.
+    static func turnOwnerStart(_ turn: AssistantTurnSnapshot) -> Int64? {
+        (turn.startedAtMs ?? turn.items.map(\.startedAtMs).filter { $0 > 0 }.min())
+            .flatMap { $0 > 0 ? $0 : nil }
+    }
+
+    /// Groups rows by the turn start that owns them. Turns sharing a start share the group.
+    static func persistedMessagesByTurnStart(_ messages: [AgentMessage], starts: [Int64]) -> [Int64: [AgentMessage]] {
+        var byStart: [Int64: [AgentMessage]] = [:]
+        for message in messages {
+            guard let owner = persistedMessageOwnerStart(message, starts: starts) else { continue }
+            byStart[owner, default: []].append(message)
+        }
+        return byStart
+    }
+
+    /// Persisted assistant texts per turn id, as the Agent App uses them for hide checks.
+    static func persistedAssistantTextsByTurnId(turns: [AssistantTurnSnapshot],
+                                                messages: [AgentMessage]) -> [String: [String]] {
+        let starts = turns.compactMap(turnOwnerStart).sorted()
+        let ownedByStart = persistedMessagesByTurnStart(
+            messages.filter { $0.role == .assistant },
+            starts: starts
+        )
+        var byTurn: [String: [String]] = [:]
+        for turn in turns {
+            guard let start = turnOwnerStart(turn) else { continue }
+            byTurn[turn.turnId] = (ownedByStart[start] ?? []).map(\.content)
+        }
+        return byTurn
     }
 
     static func hiddenPersistedAssistantMessageIDs(messages: [AgentMessage],
                                                    timelineTurns: [AssistantTurnSnapshot]) -> Set<AgentMessageID> {
         let assistantMessages = messages.filter { $0.role == .assistant && !$0.content.isEmpty }
         guard !assistantMessages.isEmpty, !timelineTurns.isEmpty else { return [] }
-        func turnStart(_ turn: AssistantTurnSnapshot) -> Int64? {
-            (turn.startedAtMs ?? turn.items.map(\.startedAtMs).filter { $0 > 0 }.min())
-                .flatMap { $0 > 0 ? $0 : nil }
-        }
-        let starts = timelineTurns.compactMap(turnStart).sorted()
+        let starts = timelineTurns.compactMap(turnOwnerStart).sorted()
+        let ownedByStart = persistedMessagesByTurnStart(assistantMessages, starts: starts)
         var hidden: Set<AgentMessageID> = []
         for turn in timelineTurns {
             // Only this turn's own persisted answer may shadow its live final.
-            guard let start = turnStart(turn) else { continue }
-            let turnMessages = assistantMessages.filter { message in
-                Self.persistedMessage(message, belongsToTurnStartingAt: start, starts: starts)
-            }
-            guard !turnMessages.isEmpty else { continue }
+            guard let start = turnOwnerStart(turn) else { continue }
+            guard let turnMessages = ownedByStart[start], !turnMessages.isEmpty else { continue }
             let lookup = AssistantTextLookup(messages: turnMessages)
             let visibleAssistantBodies = renderableAssistantItemBodies(in: turn)
             for body in visibleAssistantBodies {
@@ -14881,6 +14917,30 @@ public struct AgentAppView: View {
 
     #if DEBUG
     enum TranscriptPaintOrderedProbe {
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var count = 0
+
+        static var callCount: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return count
+        }
+
+        static func reset() {
+            lock.lock()
+            count = 0
+            lock.unlock()
+        }
+
+        static func increment() {
+            lock.lock()
+            count += 1
+            lock.unlock()
+        }
+    }
+
+    /// Counts owner lookups, one per persisted assistant row per hide-set pass.
+    enum PersistedMessageOwnerProbe {
         private static let lock = NSLock()
         nonisolated(unsafe) private static var count = 0
 
@@ -15955,23 +16015,11 @@ public struct AgentAppView: View {
         let key = "\(vm.messages.count)|\(vm.messages.last?.id.value.uuidString ?? "-")|"
             + "\(vm.timeline.turns.count)|\(lastTurn?.turnId ?? "-")|\(lastTurn?.finished == true)"
         if assistantTextsCache.turnKey != key {
-            func effectiveStart(_ turn: AssistantTurnSnapshot) -> Int64? {
-                (turn.startedAtMs ?? turn.items.map(\.startedAtMs).filter { $0 > 0 }.min())
-                    .flatMap { $0 > 0 ? $0 : nil }
-            }
-            let starts = vm.timeline.turns.compactMap(effectiveStart).sorted()
-            var byTurn: [String: [String]] = [:]
-            for turn in vm.timeline.turns {
-                guard let start = effectiveStart(turn) else { continue }
-                byTurn[turn.turnId] = vm.messages.compactMap { message in
-                    guard message.role == .assistant,
-                          Self.persistedMessage(message, belongsToTurnStartingAt: start, starts: starts)
-                    else { return nil }
-                    return message.content
-                }
-            }
             assistantTextsCache.turnKey = key
-            assistantTextsCache.turnTexts = byTurn
+            assistantTextsCache.turnTexts = Self.persistedAssistantTextsByTurnId(
+                turns: vm.timeline.turns,
+                messages: vm.messages
+            )
         }
         return assistantTextsCache.turnTexts[turn.turnId] ?? []
     }
@@ -18211,8 +18259,9 @@ public struct AgentAppView: View {
                 } else if let task = BotParallelTask.parse(msg.content) {
                     AgentBotTaskLink(task: task, bot: mentionableBots.first { $0.id == task.botID },
                                      loadStatus: { task in
+                        // Throw, not nil: nil means the run row is absent and ends the poll once seen.
                         guard let source = vm.selectedThreadId,
-                              let load = vm.parallelTaskStatus else { return nil }
+                              let load = vm.parallelTaskStatus else { throw BotRunUnavailableError() }
                         return try await load(task, source)
                     }, open: vm.openParallelTask)
                 } else if let activity = BotPeerTranscript.parseActivity(msg.content) {
@@ -21263,8 +21312,13 @@ public final class AgentAppSurface: NSObject, Surface {
     /// Called once by close() to release the EventBus subscription.
     /// Set by AppCommandRouter immediately after subscribe (mirrors Feed pattern).
     public var onClose: (() -> Void)?
+    /// Ephemeral thread this side chat was opened for. Owned by the surface, not the
+    /// view model selection, so closing it deletes the same thread after the layout
+    /// node is gone. Rebound by the router when a side pane reuses for a new thread.
+    public var sideThreadId: AgentThreadID?
 
     public init(workspaceID: WorkspaceID, cwd: String, coordinator: AgentRunCoordinator, threadRepo: AgentThreadRepository, messageRepo: AgentMessageRepository, draftRepo: AgentThreadDraftRepository? = nil, attachmentStore: AgentAttachmentStore? = nil, queuedMessageRepo: AgentQueuedMessageRepository? = nil, providerSessionRepo: ProviderSessionRuntimeRepository? = nil, pendingCallbackRepo: ProviderPendingCallbackRepository? = nil, proposedPlanRepo: AgentProposedPlanRepository? = nil, checkpointRepo: AgentTurnCheckpointRepository? = nil, promptHistoryStore: PromptHistoryStore? = nil, customModelStore: AgentCustomModelStore? = nil, planNotesStore: PlanNotesStore? = nil, title: String = L("Agent App"), initialThreadId: AgentThreadID? = nil, sideThreadId: AgentThreadID? = nil, orchestrationRuntime: AgentOrchestrationRuntime = AgentOrchestrationRuntime(), openAccountsSettings: (() -> Void)? = nil) {
+        self.sideThreadId = sideThreadId
         var metadata = ["workspace": workspaceID.value.uuidString, "cwd": cwd]
         if let binding = sideThreadId ?? initialThreadId { metadata["selected_thread"] = binding.value.uuidString }
         self.descriptor = SurfaceDescriptor(type: .agentApp, title: title, iconName: "sparkle", metadata: metadata)

@@ -708,6 +708,32 @@ public enum AgentTranscriptOrder {
         return out
     }
 
+    #if DEBUG
+    /// Fallback text comparisons made by `placingMatchingFinalsAfterTurns`. Tests bound the work with it.
+    enum FallbackComparisonProbe {
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var count = 0
+
+        static var callCount: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return count
+        }
+
+        static func reset() {
+            lock.lock()
+            count = 0
+            lock.unlock()
+        }
+
+        static func increment() {
+            lock.lock()
+            count += 1
+            lock.unlock()
+        }
+    }
+    #endif
+
     /// Chat rule: **Work so far** (turn row) → **final answer** (persisted assistant message).
     ///
     /// On open/hydration a durable assistant message can sort *before* its turn when
@@ -746,10 +772,22 @@ public enum AgentTranscriptOrder {
                   !text.isEmpty else { continue }
             let normalized = normalizedText(text)
             guard !normalized.isEmpty else { continue }
-            let matchIndex = lastTurnIndexByExactText[normalized]
-                ?? turnFinals.last(where: {
-                    normalizedFinalTextsMatch(normalized, $0.normalized)
-                })?.index
+            // Only a turn after the message can lift it, so the fallback scans later turns
+            // in reverse and stops at the first match. That is the same last match overall.
+            var fallbackMatchIndex: Int?
+            if lastTurnIndexByExactText[normalized] == nil {
+                for turn in turnFinals.reversed() {
+                    guard turn.index > index else { break }
+                    #if DEBUG
+                    FallbackComparisonProbe.increment()
+                    #endif
+                    if normalizedFinalTextsMatch(normalized, turn.normalized) {
+                        fallbackMatchIndex = turn.index
+                        break
+                    }
+                }
+            }
+            let matchIndex = lastTurnIndexByExactText[normalized] ?? fallbackMatchIndex
             guard let matchIndex else { continue }
             // Only lift messages that currently paint *above* their Work so far turn.
             if index < matchIndex {
