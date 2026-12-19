@@ -6980,8 +6980,6 @@ final class BotsWindowTests: XCTestCase {
         let claudeRunner: ControlledBotHandoffRunner
     }
 
-    /// Desk on a Codex Bot whose catalog has no `review` skill; the Claude Bot's
-    /// catalog has skill `review`.
     /// Adopts a replacement whose route read throws for the first `failures` reads.
     private func makeFlakyReplacementRouteDesk(
         failures: Int
@@ -7023,6 +7021,8 @@ final class BotsWindowTests: XCTestCase {
         return (vm, runner)
     }
 
+    /// Desk on a Codex Bot whose catalog has no `review` skill; the Claude Bot's
+    /// catalog has skill `review`.
     private func makeCrossRouteHarness() throws -> CrossRouteHarness {
         let context = try makeContext()
         let router = AppCommandRouter(context: context)
@@ -21017,7 +21017,6 @@ private func botDeskPhysFootprintBytes() -> UInt64 {
     return result == KERN_SUCCESS ? info.phys_footprint : 0
 }
 
-/// Holds the off-MainActor rail read until the test opens it.
 private actor FlakyRouteReads {
     private var remaining: Int
 
@@ -21033,6 +21032,7 @@ private actor FlakyRouteReads {
 
 private struct RouteReadFailure: Error {}
 
+/// Holds the off-MainActor rail read until the test opens it.
 private actor DeskRailReadGate {
     private var opened = false
     private var entered = false
