@@ -1816,7 +1816,7 @@ public enum AgentThreadTitle {
     private static let leadingFileReferencePatterns: [NSRegularExpression] = [
         #"^file://\S+"#,
         #"^\S[^\n]*?/agent-attachments/\S*"#,
-        #"^(?:~|/)[^\n]*?\.[A-Za-z0-9]{1,8}(?=\s|$)"#,
+        #"^(?:~|/)[^\n]*?\.(?=[A-Za-z0-9]{0,7}[A-Za-z])[A-Za-z0-9]{1,8}(?=\s|$)"#,
         #"^(?:~|/)\S+"#
     ].compactMap { try? NSRegularExpression(pattern: $0) }
 

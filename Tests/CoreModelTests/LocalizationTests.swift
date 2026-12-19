@@ -202,4 +202,24 @@ final class AgentThreadTitleFirstMessageTests: XCTestCase {
             "essa tela no mobile"
         )
     }
+
+    func test_screenshotPathWithTimestampDots_isSkipped() {
+        // macOS screenshot names contain dotted timestamps (`10.09.51`). Those
+        // digit-only segments must not end the path, or the title becomes
+        // "AM.png" and the user's real next line is lost.
+        XCTAssertEqual(
+            AgentThreadTitle.titleFromFirstMessage(
+                "/Users/x/Desktop/Screenshot 2026-12-18 at 10.09.51 AM.png\n\nAqui nao deve aparecer"
+            ),
+            "Aqui nao deve aparecer"
+        )
+        XCTAssertEqual(
+            AgentThreadTitle.titleFromFirstMessage("/Users/x/Desktop/Screenshot 2026-12-18 at 2.43.12 PM.png fix this"),
+            "fix this"
+        )
+        XCTAssertEqual(
+            AgentThreadTitle.titleFromFirstMessage("/Users/x/Downloads/WhatsApp Image 2026-12-15 at 5.40.12 PM.jpeg"),
+            AgentThreadTitle.defaultTitle
+        )
+    }
 }
