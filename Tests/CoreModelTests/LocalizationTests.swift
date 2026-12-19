@@ -222,4 +222,15 @@ final class AgentThreadTitleFirstMessageTests: XCTestCase {
             AgentThreadTitle.defaultTitle
         )
     }
+
+    func test_slashCommandFirstMessage_keepsCommandInTitle() {
+        // WHY: the provider receives `/goal ship it` verbatim. A single-segment
+        // `/word` is a slash command, not a file path, so the thread title must
+        // keep it, matching the Bot desk contract in BotsDeskChatFlowTests.
+        XCTAssertEqual(AgentThreadTitle.titleFromFirstMessage("/goal ship it"), "/goal ship it")
+        XCTAssertEqual(AgentThreadTitle.titleFromFirstMessage("/sam-design fix the header"), "/sam-design fix the header")
+        XCTAssertEqual(AgentThreadTitle.titleFromFirstMessage("/goal fix screenshot.png now"), "/goal fix screenshot.png now")
+        // Guard: a real absolute path at the start is still stripped.
+        XCTAssertEqual(AgentThreadTitle.titleFromFirstMessage("/Users/x/Desktop/a.png fix this"), "fix this")
+    }
 }

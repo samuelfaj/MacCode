@@ -1812,12 +1812,13 @@ public enum AgentThreadTitle {
 
     /// Leading composer attachment references. Absolute paths may contain spaces
     /// (`Application Support`), so each pattern consumes the whole path up to the
-    /// next prose token instead of splitting on whitespace.
+    /// next prose token instead of splitting on whitespace. A bare `/word` is a
+    /// slash command, so root paths need a second `/` before any whitespace.
     private static let leadingFileReferencePatterns: [NSRegularExpression] = [
         #"^file://\S+"#,
         #"^\S[^\n]*?/agent-attachments/\S*"#,
-        #"^(?:~|/)[^\n]*?\.(?=[A-Za-z0-9]{0,7}[A-Za-z])[A-Za-z0-9]{1,8}(?=\s|$)"#,
-        #"^(?:~|/)\S+"#
+        #"^(?:~|/[^\s/]*/)[^\n]*?\.(?=[A-Za-z0-9]{0,7}[A-Za-z])[A-Za-z0-9]{1,8}(?=\s|$)"#,
+        #"^(?:~|/[^\s/]*/)\S+"#
     ].compactMap { try? NSRegularExpression(pattern: $0) }
 
     private static func strippingLeadingFileReferences(_ line: String) -> String {
