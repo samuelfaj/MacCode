@@ -2397,7 +2397,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     @objc private func newAgentApp() { newSurface(type: .agentApp) }
 
     private func newSurface(type: SurfaceType) {
-        guard let wid = context.state.window.selectedWorkspaceID else { NSSound.beep(); return }
+        let keyWindow = keyWindowProviderForTests?() ?? NSApp.keyWindow
+        guard let wid = windowController?.tabNavigationWorkspace(in: keyWindow) else { NSSound.beep(); return }
         _ = try? router.createSurface(workspace: wid, type: type, paneID: nil, title: nil)
     }
 
@@ -2466,7 +2467,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     }
 
     @objc private func reopenClosedTab() {
-        guard let wid = context?.state.window.selectedWorkspaceID,
+        let keyWindow = keyWindowProviderForTests?() ?? NSApp.keyWindow
+        guard let wid = windowController?.tabNavigationWorkspace(in: keyWindow),
               let router else { NSSound.beep(); return }
         do {
             // Returns nil when the closed-tab buffer is empty; beep in that case.
@@ -2479,7 +2481,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     }
 
     @objc private func focusNextPane() {
-        guard let wid = context?.state.window.selectedWorkspaceID,
+        let keyWindow = keyWindowProviderForTests?() ?? NSApp.keyWindow
+        guard let wid = windowController?.tabNavigationWorkspace(in: keyWindow),
               let ws = context?.state.workspaces[wid] else { NSSound.beep(); return }
         let paneIDs = ws.layout.paneIDs()
         guard paneIDs.count > 1 else { NSSound.beep(); return }
