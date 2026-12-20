@@ -21,27 +21,27 @@ final class TitioNoticeContextBox: @unchecked Sendable {
 /// Settings source shared by the notice hooks. `SettingsStore` caches per
 /// instance and invalidates only the writer, so a save made through any other
 /// instance is picked up here only when the process-wide revision moves.
+/// The first read happens in `current()`, not at construction: AppContext
+/// builds these on the MainActor and a SQLite read there blocks launch.
 final class TitioNoticeSettingsReader: @unchecked Sendable {
     private let lock = NSLock()
     private let store: SettingsStore
-    private var revision: UInt64
-    private var cached: AppSettings
+    private var revision: UInt64 = 0
+    private var cached: AppSettings?
 
     init(store: SettingsStore) {
         self.store = store
-        self.revision = SettingsStore.revision
-        self.cached = store.load()
     }
 
     func current() -> AppSettings {
         lock.lock()
         defer { lock.unlock() }
         let now = SettingsStore.revision
-        if now != revision {
-            cached = store.reload()
-            revision = now
-        }
-        return cached
+        if let cached, now == revision { return cached }
+        let fresh = store.reload()
+        cached = fresh
+        revision = now
+        return fresh
     }
 }
 
