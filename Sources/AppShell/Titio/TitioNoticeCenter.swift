@@ -404,7 +404,7 @@ public actor TitioNoticeCenter {
     private let observations: TitioNoticeObservationRepository
     private let messageRepo: AgentMessageRepository
     private let threadRepo: AgentThreadRepository
-    private let settingsStore: SettingsStore
+    private let settingsReader: TitioNoticeSettingsReader
     private let botStore: BotStore
     private let hooks: TitioNoticeHooks
     private let scheduler: TitioNoticeScheduling
@@ -482,7 +482,7 @@ public actor TitioNoticeCenter {
         self.observations = TitioNoticeObservationRepository(db: db)
         self.messageRepo = AgentMessageRepository(db: db)
         self.threadRepo = AgentThreadRepository(db: db)
-        self.settingsStore = SettingsStore(db: db)
+        self.settingsReader = TitioNoticeSettingsReader(store: SettingsStore(db: db))
         self.botStore = botStore
         self.hooks = hooks
         self.scheduler = scheduler
@@ -708,7 +708,7 @@ public actor TitioNoticeCenter {
     /// The kill switch, read where every producer converges (§0.5): hooks,
     /// pet/terminal events, the bot-attention projector, startup and retries.
     private func hubEnabled() -> Bool {
-        settingsStore.load().titioNotificationsEnabled
+        settingsReader.current().titioNotificationsEnabled
     }
 
     @discardableResult
@@ -835,7 +835,7 @@ public actor TitioNoticeCenter {
     /// The Settings choice (`titioLanguage`), read fresh: another store
     /// instance (Settings window, `settings.set`) may have written it.
     private func languageSetting() -> String {
-        settingsStore.reload().titioLanguage
+        settingsReader.current().titioLanguage
     }
 
     /// Locale for host metadata; conversational text comes from the writer.
@@ -1205,7 +1205,7 @@ public actor TitioNoticeCenter {
         if let id = row.source.botId.flatMap(UUID.init(uuidString:)).map(BotID.init),
            let bot = try? botStore.get(id: id), !bot.notificationsEnabled { return false }
         return RemoteCodeNotificationContent.AgentAppPushPolicy.allowsNotification(
-            isAction: row.urgency != .info, workspaceId: row.source.workspaceId, settings: settingsStore.load()
+            isAction: row.urgency != .info, workspaceId: row.source.workspaceId, settings: settingsReader.current()
         )
     }
 
@@ -1820,7 +1820,7 @@ public actor TitioNoticeCenter {
     // MARK: Direct reply banner (§2)
 
     private func handleDirectReply(_ reply: DirectReply) async {
-        let settings = settingsStore.load()
+        let settings = settingsReader.current()
         let conversation = try? botStore.conversation(id: reply.conversationID)
         let workspaceID = conversation?.linkedAgentThreadID.flatMap { try? threadRepo.get(id: $0)?.workspaceId }
         guard (try? botStore.get(id: reply.botID))?.notificationsEnabled != false,
@@ -1885,7 +1885,7 @@ public actor TitioNoticeCenter {
         // The same gates as every hook (§2, §0.5): the kill switch, the
         // action/completion toggles and workspace mutes. Resolutions above
         // still run, so a muted or disabled hub never leaves a stale row.
-        let settings = settingsStore.load()
+        let settings = settingsReader.current()
         guard settings.titioNotificationsEnabled else { return false }
         let key: String
         switch terminal.kind {
@@ -1990,7 +1990,7 @@ public actor TitioNoticeCenter {
         }
         // Kill switch and the action toggle gate new Bot notices (§0.5, §2);
         // items acknowledged elsewhere still resolve above.
-        let settings = settingsStore.load()
+        let settings = settingsReader.current()
         guard settings.titioNotificationsEnabled else { return }
         for candidate in plan.ingest {
             var source = candidate.source

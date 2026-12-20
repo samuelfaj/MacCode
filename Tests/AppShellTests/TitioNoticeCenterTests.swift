@@ -213,6 +213,73 @@ final class TitioNoticeCenterTests: XCTestCase {
         XCTAssertEqual(try f.repo.get(key: muted.key)?.state, .posted)
     }
 
+    func test_workspaceMuteWrittenByAnotherStoreSilencesAWarmedCenterUntilUnmuted() async throws {
+        // WHY: a workspace muted in Settings must stop banners, pushes and speech
+        // from a center that already cached settings, but the notice still reaches
+        // the inbox; unmuting must restore delivery without a relaunch.
+        let f = try makeFixture()
+        f.center.ingest(completion("warm", at: f.scheduler))
+        await f.scheduler.advance(by: TitioNoticeTiming.infoWindow, center: f.center)
+        await waitForPushes(f.recorder, count: 1)
+        await f.center.idle()
+        let banners = f.recorder.banners.count, pushes = f.recorder.pushes.count, speech = f.recorder.speech.count
+
+        let workspace = UUID().uuidString
+        SettingsStore(db: f.db).update { $0.notificationMutedWorkspaceIDs = [workspace] }
+        var muted = completion("muted", at: f.scheduler)
+        muted.source.workspaceId = workspace
+        f.center.ingest(muted)
+        await f.scheduler.advance(by: TitioNoticeTiming.infoWindow, center: f.center)
+        await f.center.idle()
+        XCTAssertEqual(try threadMessages(f).count, 2, "the muted notice still reaches the inbox")
+        XCTAssertEqual(f.recorder.banners.count, banners, "a muted workspace posts no banner")
+        XCTAssertEqual(f.recorder.pushes.count, pushes, "a muted workspace sends no push")
+        XCTAssertEqual(f.recorder.speech.count, speech, "a muted workspace is not spoken")
+
+        SettingsStore(db: f.db).update { $0.notificationMutedWorkspaceIDs = [] }
+        var allowed = completion("unmuted", at: f.scheduler)
+        allowed.source.workspaceId = workspace
+        f.center.ingest(allowed)
+        await f.scheduler.advance(by: TitioNoticeTiming.infoWindow, center: f.center)
+        await waitForPushes(f.recorder, count: pushes + 1)
+        XCTAssertEqual(f.recorder.pushes.map(\.identifier).last, "run.unmuted.completed", "unmuting resumes push delivery")
+    }
+
+    func test_killSwitchWrittenByAnotherStoreStopsTheNextNotice() async throws {
+        // WHY: the Settings window saves through its own SettingsStore. The
+        // center kept its first cached read, so switching Titio off did not
+        // stop the next completion from posting a notice until relaunch.
+        let f = try makeFixture()
+        f.center.ingest(completion("warm", at: f.scheduler))
+        await f.scheduler.advance(by: TitioNoticeTiming.infoWindow, center: f.center)
+        await waitForPushes(f.recorder, count: 1)
+        XCTAssertEqual(try threadMessages(f).count, 1)
+
+        SettingsStore(db: f.db).update { $0.titioNotificationsEnabled = false }
+        f.center.ingest(completion("off", at: f.scheduler))
+        await f.scheduler.advance(by: TitioNoticeTiming.infoWindow, center: f.center)
+        XCTAssertEqual(try threadMessages(f).count, 1)
+        XCTAssertEqual(f.recorder.pushes.map(\.identifier), ["run.warm.completed"])
+    }
+
+    func test_reEnablingInAnotherStoreResumesDeliveryWithoutRelaunch() async throws {
+        // WHY: a switch turned back on in Settings must deliver the next
+        // notice; a stale "off" cache kept the hub silent until relaunch.
+        let f = try makeFixture()
+        SettingsStore(db: f.db).update { $0.titioNotificationsEnabled = false }
+        f.center.ingest(completion("off", at: f.scheduler))
+        await f.center.idle()
+        await f.scheduler.advance(by: TitioNoticeTiming.infoWindow, center: f.center)
+        XCTAssertTrue(try threadMessages(f).isEmpty, "a disabled hub posts nothing")
+
+        SettingsStore(db: f.db).update { $0.titioNotificationsEnabled = true }
+        f.center.ingest(completion("on", at: f.scheduler))
+        await f.scheduler.advance(by: TitioNoticeTiming.infoWindow, center: f.center)
+        await waitForPushes(f.recorder, count: 1)
+        XCTAssertEqual(try threadMessages(f).count, 1)
+        XCTAssertEqual(f.recorder.pushes.map(\.identifier), ["run.on.completed"])
+    }
+
     func test_runCompletionPostsOneMessageOneBannerOnePushWithTheRunIdentifier() async throws {
         // WHY: the key reuses today's banner identifier so the relay and
         // SystemNotifier dedupe a re-post; exactly one of each must go out.
@@ -747,6 +814,18 @@ final class TitioNoticeCenterTests: XCTestCase {
                        "an unknown count must not clear the conversation's needs-attention state")
     }
 
+    func test_settingsReaderDoesNoSettingsReadWhenBuiltOnTheMainActor() throws {
+        // WHY: AppContext builds the center and the notice hooks on the MainActor
+        // at launch. A read at construction put SQLite access and JSON decoding on
+        // the main thread; the first read must wait for the first delivery gate.
+        let repo = CountingSettingsRepository()
+        let reader = TitioNoticeSettingsReader(store: SettingsStore(repo: repo))
+        XCTAssertEqual(repo.readCount, 0, "construction must not read settings")
+        _ = reader.current()
+        _ = reader.current()
+        XCTAssertEqual(repo.readCount, 1, "one read, then cached until a revision moves")
+    }
+
     func test_settingsReaderSeesASoundChangeWrittenByAnotherInstance() throws {
         // WHY: the notice hooks captured one SettingsStore. After its first read
         // the cache was returned forever, so changing the sound in any other
@@ -928,4 +1007,16 @@ final class TitioNoticeHookTests: XCTestCase {
         XCTAssertFalse(context.ingestTitioRequest(threadId: titioThread.id, runId: AgentRunID(), requestId: "R2",
                                                   facts: facts, chrome: nil, legacy: legacy()))
     }
+}
+
+/// Counts settings reads to prove when `TitioNoticeSettingsReader` touches SQLite.
+final class CountingSettingsRepository: SettingsWriteRepository, @unchecked Sendable {
+    private let lock = NSLock()
+    private var reads = 0
+    var readCount: Int { lock.withLock { reads } }
+    func get(_ key: String) throws -> String? {
+        lock.withLock { reads += 1 }
+        return nil
+    }
+    func set(_ key: String, _ value: String) throws {}
 }
