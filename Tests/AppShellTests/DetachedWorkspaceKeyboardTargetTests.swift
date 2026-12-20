@@ -99,6 +99,84 @@ final class DetachedWorkspaceKeyboardTargetTests: XCTestCase {
             "⌘⇧] must step the tabs of the window the user is looking at"
         )
     }
+
+    func test_newTerminalShortcut_withDetachedWindowKey_addsTheTabToTheDetachedWorkspace() throws {
+        let fixture = try DetachedKeyboardFixture(prefix: "new-terminal")
+        defer { fixture.cleanup() }
+
+        let mainBefore = fixture.surfaceIDs(in: fixture.mainWorkspaceID)
+        let detachedBefore = fixture.surfaceIDs(in: fixture.detachedWorkspaceID)
+
+        XCTAssertTrue(
+            NSApp.sendAction(NSSelectorFromString("newTerminal"), to: fixture.delegate, from: nil),
+            "⌘T must stay reachable through the AppDelegate responder"
+        )
+        fixture.drainMainQueue()
+
+        XCTAssertEqual(
+            fixture.surfaceIDs(in: fixture.mainWorkspaceID), mainBefore,
+            "⌘T over the detached window must not add a tab to the main window's workspace, which the user cannot see"
+        )
+        XCTAssertEqual(
+            fixture.surfaceIDs(in: fixture.detachedWorkspaceID).count, detachedBefore.count + 1,
+            "⌘T must add the new tab to the window the user is looking at"
+        )
+    }
+
+    func test_reopenClosedTabShortcut_withDetachedWindowKey_reopensInTheDetachedWorkspace_andKeepsTheMainBuffer() throws {
+        let fixture = try DetachedKeyboardFixture(prefix: "reopen")
+        defer { fixture.cleanup() }
+
+        // Close a main tab first so the main workspace has its own closed-tab
+        // history. A wrongly routed ⌘⇧T would pop that entry instead.
+        fixture.delegate.keyWindowProviderForTests = { fixture.main.window }
+        XCTAssertTrue(NSApp.sendAction(NSSelectorFromString("closeActiveTabOrWindow"), to: fixture.delegate, from: nil))
+        fixture.drainMainQueue()
+        fixture.delegate.keyWindowProviderForTests = { fixture.detachedWindow }
+        let mainAfterClose = fixture.surfaceIDs(in: fixture.mainWorkspaceID)
+        let detachedBefore = fixture.surfaceIDs(in: fixture.detachedWorkspaceID)
+        XCTAssertEqual(mainAfterClose.count, 1, "precondition: the main workspace must have a closed tab in its buffer")
+
+        XCTAssertTrue(NSApp.sendAction(NSSelectorFromString("closeActiveTabOrWindow"), to: fixture.delegate, from: nil))
+        fixture.drainMainQueue()
+        XCTAssertEqual(fixture.surfaceIDs(in: fixture.detachedWorkspaceID).count, detachedBefore.count - 1, "precondition: ⌘W must close one detached tab")
+
+        XCTAssertTrue(NSApp.sendAction(NSSelectorFromString("reopenClosedTab"), to: fixture.delegate, from: nil))
+        fixture.drainMainQueue()
+
+        XCTAssertEqual(
+            fixture.surfaceIDs(in: fixture.detachedWorkspaceID).count, detachedBefore.count,
+            "⌘⇧T from the detached window must reopen its closed tab in that workspace"
+        )
+        XCTAssertEqual(
+            fixture.surfaceIDs(in: fixture.mainWorkspaceID), mainAfterClose,
+            "⌘⇧T from the detached window must not reopen or consume the main workspace's closed tab"
+        )
+    }
+
+    func test_focusNextPaneShortcut_withDetachedWindowKey_movesFocusInsideTheDetachedWorkspace() throws {
+        let fixture = try DetachedKeyboardFixture(prefix: "focus-pane")
+        defer { fixture.cleanup() }
+
+        XCTAssertTrue(NSApp.sendAction(NSSelectorFromString("splitFocusedPaneRight"), to: fixture.delegate, from: nil))
+        fixture.drainMainQueue()
+        XCTAssertEqual(fixture.paneIDs(in: fixture.detachedWorkspaceID).count, 2, "precondition: the detached workspace needs two panes to move focus between")
+
+        let mainFocusBefore = fixture.focusedPaneID(in: fixture.mainWorkspaceID)
+        let detachedFocusBefore = fixture.focusedPaneID(in: fixture.detachedWorkspaceID)
+
+        XCTAssertTrue(NSApp.sendAction(NSSelectorFromString("focusNextPane"), to: fixture.delegate, from: nil))
+        fixture.drainMainQueue()
+
+        XCTAssertNotEqual(
+            fixture.focusedPaneID(in: fixture.detachedWorkspaceID), detachedFocusBefore,
+            "the next-pane shortcut from the detached window must move focus in that workspace"
+        )
+        XCTAssertEqual(
+            fixture.focusedPaneID(in: fixture.mainWorkspaceID), mainFocusBefore,
+            "the next-pane shortcut from the detached window must not move focus in the main workspace"
+        )
+    }
 }
 
 @MainActor
@@ -171,6 +249,10 @@ private final class DetachedKeyboardFixture {
         return try XCTUnwrap(workspace.layout.find(paneID: paneID)?.selectedSurfaceID)
     }
 
+    func focusedPaneID(in workspaceID: WorkspaceID) -> PaneID? {
+        context.state.workspaces[workspaceID]?.focusedPaneID
+    }
+
     func surfaceIDs(in workspaceID: WorkspaceID) -> [SurfaceID] {
         guard let workspace = context.state.workspaces[workspaceID] else { return [] }
         return workspace.layout.paneIDs().flatMap { workspace.layout.find(paneID: $0)?.surfaces.map(\.id) ?? [] }
@@ -184,6 +266,7 @@ private final class DetachedKeyboardFixture {
         main.window.orderOut(nil)
         for workspaceID in context.state.workspaces.keys {
             main.workspaceWindow(for: workspaceID)?.orderOut(nil)
+            trackSurfaces(in: workspaceID)
         }
         for surfaceID in trackedSurfaceIDs {
             SurfaceRegistry.shared.surface(surfaceID)?.close()

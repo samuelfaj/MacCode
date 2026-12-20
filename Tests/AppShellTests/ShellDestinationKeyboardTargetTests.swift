@@ -232,4 +232,80 @@ final class ShellDestinationKeyboardTargetTests: XCTestCase {
             "⌘⇧] must refuse to step tabs while Bots owns the shell: those tabs belong to a workspace the user cannot see"
         )
     }
+
+    func test_newTerminalShortcut_isRefusedWhileBotsOwnsTheShell_becauseTheNewTabWouldBeOffScreen() throws {
+        let (ctx, router, wc) = try makeController(prefix: "bots-new-terminal")
+        let delegate = AppDelegate(channel: .debug, appSupportOverride: NSTemporaryDirectory() + "RC2ShellDestinationNew-\(UUID().uuidString)")
+        delegate.context = ctx
+        delegate.router = router
+        delegate.windowController = wc
+        delegate.keyWindowProviderForTests = { wc.window }
+
+        let ws = try router.createWorkspace(name: "hidden-new", cwd: NSTemporaryDirectory())
+        wc.refreshFromState()
+        drainMainQueue()
+        try assertWorkspacePanesAreMounted(wc)
+
+        wc.presentBotsInMainContent()
+        drainMainQueue(0.2)
+
+        let surfaceCount = { () -> Int in
+            let workspace = ctx.state.workspaces[ws.id]
+            return workspace?.layout.paneIDs().reduce(0) { $0 + (workspace?.layout.find(paneID: $1)?.surfaces.count ?? 0) } ?? -1
+        }
+        let before = surfaceCount()
+
+        XCTAssertTrue(
+            NSApp.sendAction(NSSelectorFromString("newTerminal"), to: delegate, from: nil),
+            "⌘T must stay reachable through the AppDelegate responder"
+        )
+        drainMainQueue()
+
+        XCTAssertEqual(
+            surfaceCount(), before,
+            "⌘T must refuse while Bots owns the shell: the new tab would land in a workspace the user cannot see"
+        )
+    }
+
+    func test_reopenClosedTabShortcut_isRefusedWhileBotsOwnsTheShell() throws {
+        let (ctx, router, wc) = try makeController(prefix: "bots-reopen")
+        let delegate = AppDelegate(channel: .debug, appSupportOverride: NSTemporaryDirectory() + "RC2ShellDestinationReopen-\(UUID().uuidString)")
+        delegate.context = ctx
+        delegate.router = router
+        delegate.windowController = wc
+        delegate.keyWindowProviderForTests = { wc.window }
+
+        let ws = try router.createWorkspace(name: "hidden-reopen", cwd: NSTemporaryDirectory())
+        _ = try router.createSurface(workspace: ws.id, type: .browser, paneID: nil, title: "hidden-2")
+        wc.refreshFromState()
+        drainMainQueue()
+        try assertWorkspacePanesAreMounted(wc)
+
+        XCTAssertTrue(
+            NSApp.sendAction(NSSelectorFromString("closeActiveTabOrWindow"), to: delegate, from: nil),
+            "⌘W must stay reachable through the AppDelegate responder"
+        )
+        drainMainQueue()
+
+        let surfaceCount = { () -> Int in
+            let workspace = ctx.state.workspaces[ws.id]
+            return workspace?.layout.paneIDs().reduce(0) { $0 + (workspace?.layout.find(paneID: $1)?.surfaces.count ?? 0) } ?? -1
+        }
+        XCTAssertEqual(surfaceCount(), 1, "precondition: the closed tab must sit in the closed-tab buffer")
+
+        wc.presentBotsInMainContent()
+        drainMainQueue(0.2)
+        let before = surfaceCount()
+
+        XCTAssertTrue(
+            NSApp.sendAction(NSSelectorFromString("reopenClosedTab"), to: delegate, from: nil),
+            "⌘⇧T must stay reachable through the AppDelegate responder"
+        )
+        drainMainQueue()
+
+        XCTAssertEqual(
+            surfaceCount(), before,
+            "⌘⇧T must refuse while Bots owns the shell: the reopened tab would land in a workspace the user cannot see"
+        )
+    }
 }

@@ -104,6 +104,48 @@ final class BotWindowKeyboardTargetTests: XCTestCase {
             "⌘2 over a bot window must not select a tab of the main window's workspace"
         )
     }
+
+    func test_newTerminalShortcut_withABotWindowFocused_leavesTheMainWorkspaceAlone() throws {
+        let fixture = try BotWindowKeyboardFixture(prefix: "new-terminal")
+        defer { fixture.cleanup() }
+
+        let before = fixture.mainSurfaceIDs
+        XCTAssertTrue(
+            NSApp.sendAction(NSSelectorFromString("newTerminal"), to: fixture.delegate, from: nil),
+            "⌘T must stay reachable through the AppDelegate responder"
+        )
+        fixture.drainMainQueue()
+
+        XCTAssertEqual(
+            fixture.mainSurfaceIDs, before,
+            "⌘T over a bot window must not add a tab to the main window's workspace, which the user cannot see"
+        )
+    }
+
+    func test_reopenClosedTabShortcut_withABotWindowFocused_leavesTheMainWorkspaceAlone() throws {
+        let fixture = try BotWindowKeyboardFixture(prefix: "reopen")
+        defer { fixture.cleanup() }
+
+        // Put a tab in the main workspace's closed-tab buffer, then focus the
+        // bot window: ⌘⇧T there must not pop that entry back into the main workspace.
+        fixture.delegate.keyWindowProviderForTests = { fixture.main.window }
+        XCTAssertTrue(NSApp.sendAction(NSSelectorFromString("closeActiveTabOrWindow"), to: fixture.delegate, from: nil))
+        fixture.drainMainQueue()
+        fixture.delegate.keyWindowProviderForTests = { fixture.botWindow }
+        let before = fixture.mainSurfaceIDs
+        XCTAssertEqual(before.count, 1, "precondition: the main workspace must have a closed tab in its buffer")
+
+        XCTAssertTrue(
+            NSApp.sendAction(NSSelectorFromString("reopenClosedTab"), to: fixture.delegate, from: nil),
+            "⌘⇧T must stay reachable through the AppDelegate responder"
+        )
+        fixture.drainMainQueue()
+
+        XCTAssertEqual(
+            fixture.mainSurfaceIDs, before,
+            "⌘⇧T over a bot window must not reopen a tab in the main window's workspace"
+        )
+    }
 }
 
 @MainActor
