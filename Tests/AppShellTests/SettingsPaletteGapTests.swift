@@ -247,6 +247,7 @@ final class SettingsPaletteGapTests: XCTestCase {
             "insomniaEnabled", "insomniaAllowDisplaySleep",
             "insomniaAllowSystemSleepWhenDisplayClosed",
             "insomniaAllowScreenSaverAfter45MinutesOfInactivity",
+            "insomniaAllowDisplaySleepOnBattery",
             "terminalFontSize",
             "petEnabled", "petAnimationsEnabled", "petReadyCounterEnabled",
             "petPosition", "petSize", "petAttentionFilter", "petReduceMotion",

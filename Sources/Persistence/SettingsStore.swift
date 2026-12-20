@@ -40,6 +40,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
     public var insomniaAllowDisplaySleep: Bool
     public var insomniaAllowSystemSleepWhenDisplayClosed: Bool
     public var insomniaAllowScreenSaverAfter45MinutesOfInactivity: Bool
+    public var insomniaAllowDisplaySleepOnBattery: Bool
     /// Global kill switch for automatic scheduled-task occurrences. When false,
     /// due ticks do not claim or run tasks (travel / temporary pause). Per-task
     /// Pause still applies independently. Default true.
@@ -129,6 +130,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
                 insomniaAllowDisplaySleep: Bool = true,
                 insomniaAllowSystemSleepWhenDisplayClosed: Bool = false,
                 insomniaAllowScreenSaverAfter45MinutesOfInactivity: Bool = true,
+                insomniaAllowDisplaySleepOnBattery: Bool = true,
                 scheduledTasksActive: Bool = true,
                 notificationActionAlertsEnabled: Bool = true,
                 notificationCompletionAlertsEnabled: Bool = true,
@@ -163,6 +165,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         self.insomniaAllowDisplaySleep = insomniaAllowDisplaySleep
         self.insomniaAllowSystemSleepWhenDisplayClosed = insomniaAllowSystemSleepWhenDisplayClosed
         self.insomniaAllowScreenSaverAfter45MinutesOfInactivity = insomniaAllowScreenSaverAfter45MinutesOfInactivity
+        self.insomniaAllowDisplaySleepOnBattery = insomniaAllowDisplaySleepOnBattery
         self.scheduledTasksActive = scheduledTasksActive
         self.notificationActionAlertsEnabled = notificationActionAlertsEnabled
         self.notificationCompletionAlertsEnabled = notificationCompletionAlertsEnabled
@@ -200,6 +203,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         case insomniaAllowDisplaySleep
         case insomniaAllowSystemSleepWhenDisplayClosed
         case insomniaAllowScreenSaverAfter45MinutesOfInactivity
+        case insomniaAllowDisplaySleepOnBattery
         case scheduledTasksActive
         case notificationActionAlertsEnabled
         case notificationCompletionAlertsEnabled
@@ -238,6 +242,7 @@ public struct AppSettings: Codable, Sendable, Equatable {
         insomniaAllowDisplaySleep = try c.decodeIfPresent(Bool.self, forKey: .insomniaAllowDisplaySleep) ?? true
         insomniaAllowSystemSleepWhenDisplayClosed = try c.decodeIfPresent(Bool.self, forKey: .insomniaAllowSystemSleepWhenDisplayClosed) ?? false
         insomniaAllowScreenSaverAfter45MinutesOfInactivity = try c.decodeIfPresent(Bool.self, forKey: .insomniaAllowScreenSaverAfter45MinutesOfInactivity) ?? true
+        insomniaAllowDisplaySleepOnBattery = try c.decodeIfPresent(Bool.self, forKey: .insomniaAllowDisplaySleepOnBattery) ?? true
         scheduledTasksActive = try c.decodeIfPresent(Bool.self, forKey: .scheduledTasksActive) ?? true
         notificationActionAlertsEnabled = try c.decodeIfPresent(Bool.self, forKey: .notificationActionAlertsEnabled) ?? true
         notificationCompletionAlertsEnabled = try c.decodeIfPresent(Bool.self, forKey: .notificationCompletionAlertsEnabled) ?? true

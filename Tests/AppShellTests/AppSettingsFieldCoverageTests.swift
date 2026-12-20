@@ -38,6 +38,7 @@ final class AppSettingsFieldCoverageTests: XCTestCase {
             "insomniaAllowDisplaySleep",
             "insomniaAllowSystemSleepWhenDisplayClosed",
             "insomniaAllowScreenSaverAfter45MinutesOfInactivity",
+            "insomniaAllowDisplaySleepOnBattery",
             "terminalFontSize",
             "petEnabled",
             "petAnimationsEnabled",
@@ -131,6 +132,10 @@ final class AppSettingsFieldCoverageTests: XCTestCase {
         vm.setInsomniaAllowScreenSaverAfter45MinutesOfInactivity(false)
         XCTAssertFalse(vm.appSettings.insomniaAllowScreenSaverAfter45MinutesOfInactivity)
         XCTAssertFalse(SettingsStore(db: ctx.db).load().insomniaAllowScreenSaverAfter45MinutesOfInactivity)
+
+        vm.setInsomniaAllowDisplaySleepOnBattery(false)
+        XCTAssertFalse(vm.appSettings.insomniaAllowDisplaySleepOnBattery)
+        XCTAssertFalse(SettingsStore(db: ctx.db).load().insomniaAllowDisplaySleepOnBattery)
 
         vm.setPetEnabled(true)
         vm.setPetAnimationsEnabled(false)

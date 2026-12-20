@@ -8,21 +8,25 @@ public struct InsomniaPowerOptions: Equatable, Sendable {
     public static let defaultSession = InsomniaPowerOptions(
         allowDisplaySleep: true,
         allowSystemSleepWhenDisplayClosed: false,
-        allowScreenSaverAfter45MinutesOfInactivity: true
+        allowScreenSaverAfter45MinutesOfInactivity: true,
+        allowDisplaySleepOnBattery: true
     )
 
     public let allowDisplaySleep: Bool
     public let allowSystemSleepWhenDisplayClosed: Bool
     public let allowScreenSaverAfter45MinutesOfInactivity: Bool
+    public let allowDisplaySleepOnBattery: Bool
 
     public init(
         allowDisplaySleep: Bool,
         allowSystemSleepWhenDisplayClosed: Bool,
-        allowScreenSaverAfter45MinutesOfInactivity: Bool
+        allowScreenSaverAfter45MinutesOfInactivity: Bool,
+        allowDisplaySleepOnBattery: Bool
     ) {
         self.allowDisplaySleep = allowDisplaySleep
         self.allowSystemSleepWhenDisplayClosed = allowSystemSleepWhenDisplayClosed
         self.allowScreenSaverAfter45MinutesOfInactivity = allowScreenSaverAfter45MinutesOfInactivity
+        self.allowDisplaySleepOnBattery = allowDisplaySleepOnBattery
     }
 }
 
@@ -33,7 +37,8 @@ public protocol InsomniaPowerManaging: AnyObject {
     func deactivate()
     func releaseProcessAssertions()
     /// Tells the manager the Mac's current power source. Battery drops the
-    /// display-sleep assertion; system sleep stays prevented.
+    /// display-sleep assertion unless the option disables that drop; system
+    /// sleep stays prevented.
     func setOnBattery(_ onBattery: Bool)
     /// Reports a privileged enable that failed after activate() had already
     /// returned true. Fires on the main actor only for the session still active.
@@ -384,6 +389,7 @@ public final class MacOSInsomniaPowerManager: InsomniaPowerManaging {
             insomniaEnabled: true,
             onBattery: onBattery,
             allowDisplaySleep: options.allowDisplaySleep,
+            allowDisplaySleepOnBattery: options.allowDisplaySleepOnBattery,
             allowScreenSaverAfter45MinutesOfInactivity: options.allowScreenSaverAfter45MinutesOfInactivity,
             inactiveLongEnoughForScreenSaver: inactiveLongEnoughForScreenSaver()
         )
@@ -463,16 +469,19 @@ enum InsomniaPollDecider {
 // MARK: - Display-sleep policy (pure, testable)
 
 /// Whether Insomnia may hold `PreventUserIdleDisplaySleep`. On battery the
-/// display always sleeps; only the system-sleep assertions stay.
+/// display sleeps by default; only the system-sleep assertions stay, unless
+/// `allowDisplaySleepOnBattery` is false.
 enum InsomniaDisplaySleepPolicy {
     nonisolated static func shouldPreventDisplaySleep(
         insomniaEnabled: Bool,
         onBattery: Bool,
         allowDisplaySleep: Bool,
+        allowDisplaySleepOnBattery: Bool,
         allowScreenSaverAfter45MinutesOfInactivity: Bool,
         inactiveLongEnoughForScreenSaver: Bool
     ) -> Bool {
-        guard insomniaEnabled, !onBattery else { return false }
+        guard insomniaEnabled else { return false }
+        if onBattery, allowDisplaySleepOnBattery { return false }
         if allowDisplaySleep { return false }
         if allowScreenSaverAfter45MinutesOfInactivity, inactiveLongEnoughForScreenSaver {
             return false

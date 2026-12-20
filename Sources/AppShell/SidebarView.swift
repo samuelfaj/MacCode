@@ -608,6 +608,7 @@ public final class SidebarViewModel: ObservableObject {
     @Published public var updateAvailability: AppUpdateAvailability = .unknown
     @Published public private(set) var insomniaEnabled: Bool = false
     @Published public private(set) var insomniaAllowDisplaySleep: Bool = true
+    @Published public private(set) var insomniaAllowDisplaySleepOnBattery: Bool = true
     @Published public private(set) var insomniaAllowSystemSleepWhenDisplayClosed: Bool = false
     @Published public private(set) var insomniaAllowScreenSaverAfter45MinutesOfInactivity: Bool = true
     /// Provider account usage (Claude + Codex + Grok) for the sidebar card.
@@ -1764,6 +1765,7 @@ public final class SidebarViewModel: ObservableObject {
     private func applyInsomniaSettings(_ settings: AppSettings) {
         insomniaEnabled = settings.insomniaEnabled
         insomniaAllowDisplaySleep = settings.insomniaAllowDisplaySleep
+        insomniaAllowDisplaySleepOnBattery = settings.insomniaAllowDisplaySleepOnBattery
         insomniaAllowSystemSleepWhenDisplayClosed = settings.insomniaAllowSystemSleepWhenDisplayClosed
         insomniaAllowScreenSaverAfter45MinutesOfInactivity = settings.insomniaAllowScreenSaverAfter45MinutesOfInactivity
         applyInsomniaPower()
@@ -1842,6 +1844,12 @@ public final class SidebarViewModel: ObservableObject {
     public func setInsomniaAllowDisplaySleep(_ enabled: Bool) {
         insomniaAllowDisplaySleep = enabled
         settingsStore.update { $0.insomniaAllowDisplaySleep = enabled }
+        applyInsomniaPower()
+    }
+
+    public func setInsomniaAllowDisplaySleepOnBattery(_ enabled: Bool) {
+        insomniaAllowDisplaySleepOnBattery = enabled
+        settingsStore.update { $0.insomniaAllowDisplaySleepOnBattery = enabled }
         applyInsomniaPower()
     }
 
@@ -1954,7 +1962,8 @@ public final class SidebarViewModel: ObservableObject {
         InsomniaPowerOptions(
             allowDisplaySleep: insomniaAllowDisplaySleep,
             allowSystemSleepWhenDisplayClosed: insomniaAllowSystemSleepWhenDisplayClosed,
-            allowScreenSaverAfter45MinutesOfInactivity: insomniaAllowScreenSaverAfter45MinutesOfInactivity
+            allowScreenSaverAfter45MinutesOfInactivity: insomniaAllowScreenSaverAfter45MinutesOfInactivity,
+            allowDisplaySleepOnBattery: insomniaAllowDisplaySleepOnBattery
         )
     }
 
@@ -3470,6 +3479,10 @@ public struct SidebarRootView: View {
             Toggle(L("Allow display sleep"), isOn: Binding(
                 get: { vm.insomniaAllowDisplaySleep },
                 set: { vm.setInsomniaAllowDisplaySleep($0) }
+            ))
+            Toggle(L("Allow display sleep on battery"), isOn: Binding(
+                get: { vm.insomniaAllowDisplaySleepOnBattery },
+                set: { vm.setInsomniaAllowDisplaySleepOnBattery($0) }
             ))
             Toggle(L("Allow system sleep when display is closed"), isOn: Binding(
                 get: { vm.insomniaAllowSystemSleepWhenDisplayClosed },

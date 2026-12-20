@@ -39,6 +39,7 @@ public struct AppSettingsKeys {
         "insomniaAllowDisplaySleep",
         "insomniaAllowSystemSleepWhenDisplayClosed",
         "insomniaAllowScreenSaverAfter45MinutesOfInactivity",
+        "insomniaAllowDisplaySleepOnBattery",
         "terminalFontSize",
         "petEnabled",
         "petAnimationsEnabled",
@@ -822,6 +823,12 @@ public final class SettingsViewModel: ObservableObject {
     public func setInsomniaAllowScreenSaverAfter45MinutesOfInactivity(_ on: Bool) {
         appSettings.insomniaAllowScreenSaverAfter45MinutesOfInactivity = on
         settingsStore.update { $0.insomniaAllowScreenSaverAfter45MinutesOfInactivity = on }
+        NotificationCenter.default.post(name: .rc2InsomniaSettingChanged, object: nil)
+    }
+
+    public func setInsomniaAllowDisplaySleepOnBattery(_ on: Bool) {
+        appSettings.insomniaAllowDisplaySleepOnBattery = on
+        settingsStore.update { $0.insomniaAllowDisplaySleepOnBattery = on }
         NotificationCenter.default.post(name: .rc2InsomniaSettingChanged, object: nil)
     }
 
@@ -2113,6 +2120,14 @@ public struct SettingsView: View {
                     ))
                     .labelsHidden()
                     .accessibilityIdentifier("settings.insomnia.allowDisplaySleep.toggle")
+                }
+                settingRow(L("Allow display to sleep on battery")) {
+                    Toggle("", isOn: Binding(
+                        get: { vm.appSettings.insomniaAllowDisplaySleepOnBattery },
+                        set: { vm.setInsomniaAllowDisplaySleepOnBattery($0) }
+                    ))
+                    .labelsHidden()
+                    .accessibilityIdentifier("settings.insomnia.allowDisplaySleepOnBattery.toggle")
                 }
                 settingRow(L("Allow system sleep when lid closed")) {
                     Toggle("", isOn: Binding(

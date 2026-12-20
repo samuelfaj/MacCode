@@ -88,7 +88,8 @@ private final class FakePrivilegedHelper {
 private let enableOptions = InsomniaPowerOptions(
     allowDisplaySleep: true,
     allowSystemSleepWhenDisplayClosed: false,
-    allowScreenSaverAfter45MinutesOfInactivity: false
+    allowScreenSaverAfter45MinutesOfInactivity: false,
+    allowDisplaySleepOnBattery: true
 )
 
 @MainActor

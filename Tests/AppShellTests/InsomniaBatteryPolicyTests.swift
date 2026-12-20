@@ -6,7 +6,8 @@ import Persistence
 
 /// WHY: Insomnia on battery used to hold PreventUserIdleDisplaySleep, so the
 /// screen stayed lit and drained the MacBook. Only the system-sleep
-/// assertions may survive on battery; the display must sleep.
+/// assertions may survive on battery by default; the user may opt into
+/// keeping the display awake on battery too.
 final class InsomniaBatteryPolicyTests: XCTestCase {
     private let awakeInputs = (
         allowDisplaySleep: false,
@@ -19,6 +20,7 @@ final class InsomniaBatteryPolicyTests: XCTestCase {
             insomniaEnabled: true,
             onBattery: false,
             allowDisplaySleep: awakeInputs.allowDisplaySleep,
+            allowDisplaySleepOnBattery: true,
             allowScreenSaverAfter45MinutesOfInactivity: awakeInputs.allowScreenSaverAfter45MinutesOfInactivity,
             inactiveLongEnoughForScreenSaver: awakeInputs.inactiveLongEnoughForScreenSaver
         ), "on AC an active Insomnia session keeps the display awake")
@@ -26,9 +28,47 @@ final class InsomniaBatteryPolicyTests: XCTestCase {
             insomniaEnabled: true,
             onBattery: true,
             allowDisplaySleep: awakeInputs.allowDisplaySleep,
+            allowDisplaySleepOnBattery: true,
             allowScreenSaverAfter45MinutesOfInactivity: awakeInputs.allowScreenSaverAfter45MinutesOfInactivity,
             inactiveLongEnoughForScreenSaver: awakeInputs.inactiveLongEnoughForScreenSaver
-        ), "on battery the display must be allowed to sleep")
+        ), "on battery the display must be allowed to sleep by default")
+    }
+
+    func test_displayPreventionOnBatteryOptInKeepsDisplayAwake() {
+        XCTAssertTrue(InsomniaDisplaySleepPolicy.shouldPreventDisplaySleep(
+            insomniaEnabled: true,
+            onBattery: true,
+            allowDisplaySleep: false,
+            allowDisplaySleepOnBattery: false,
+            allowScreenSaverAfter45MinutesOfInactivity: false,
+            inactiveLongEnoughForScreenSaver: false
+        ), "unchecking allow-display-sleep-on-battery keeps the display awake on battery")
+        XCTAssertFalse(InsomniaDisplaySleepPolicy.shouldPreventDisplaySleep(
+            insomniaEnabled: true,
+            onBattery: true,
+            allowDisplaySleep: true,
+            allowDisplaySleepOnBattery: false,
+            allowScreenSaverAfter45MinutesOfInactivity: false,
+            inactiveLongEnoughForScreenSaver: false
+        ), "the existing allow-display-sleep opt-out still wins on battery")
+        XCTAssertFalse(InsomniaDisplaySleepPolicy.shouldPreventDisplaySleep(
+            insomniaEnabled: true,
+            onBattery: true,
+            allowDisplaySleep: false,
+            allowDisplaySleepOnBattery: false,
+            allowScreenSaverAfter45MinutesOfInactivity: true,
+            inactiveLongEnoughForScreenSaver: true
+        ), "the 45-minute screen saver setting still releases the display assertion on battery")
+        for flag in [true, false] {
+            XCTAssertTrue(InsomniaDisplaySleepPolicy.shouldPreventDisplaySleep(
+                insomniaEnabled: true,
+                onBattery: false,
+                allowDisplaySleep: false,
+                allowDisplaySleepOnBattery: flag,
+                allowScreenSaverAfter45MinutesOfInactivity: false,
+                inactiveLongEnoughForScreenSaver: false
+            ), "on AC the battery option is irrelevant")
+        }
     }
 
     func test_displayPreventionKeepsExistingOptOuts() {
@@ -37,6 +77,7 @@ final class InsomniaBatteryPolicyTests: XCTestCase {
             insomniaEnabled: base.insomniaEnabled,
             onBattery: base.onBattery,
             allowDisplaySleep: true,
+            allowDisplaySleepOnBattery: true,
             allowScreenSaverAfter45MinutesOfInactivity: false,
             inactiveLongEnoughForScreenSaver: false
         ))
@@ -44,6 +85,7 @@ final class InsomniaBatteryPolicyTests: XCTestCase {
             insomniaEnabled: base.insomniaEnabled,
             onBattery: base.onBattery,
             allowDisplaySleep: false,
+            allowDisplaySleepOnBattery: true,
             allowScreenSaverAfter45MinutesOfInactivity: true,
             inactiveLongEnoughForScreenSaver: true
         ), "the 45-minute screen saver setting still releases the display assertion")
@@ -51,6 +93,7 @@ final class InsomniaBatteryPolicyTests: XCTestCase {
             insomniaEnabled: false,
             onBattery: false,
             allowDisplaySleep: false,
+            allowDisplaySleepOnBattery: true,
             allowScreenSaverAfter45MinutesOfInactivity: false,
             inactiveLongEnoughForScreenSaver: false
         ), "an inactive session never holds an assertion")

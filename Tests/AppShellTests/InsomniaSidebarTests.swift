@@ -587,15 +587,29 @@ final class InsomniaSidebarTests: XCTestCase {
         XCTAssertEqual(power.activateOptions.last, InsomniaPowerOptions(
             allowDisplaySleep: false,
             allowSystemSleepWhenDisplayClosed: true,
-            allowScreenSaverAfter45MinutesOfInactivity: false
+            allowScreenSaverAfter45MinutesOfInactivity: false,
+            allowDisplaySleepOnBattery: true
         ))
 
         vm.setInsomniaAllowDisplaySleep(true)
         XCTAssertEqual(power.activateOptions.last, InsomniaPowerOptions(
             allowDisplaySleep: true,
             allowSystemSleepWhenDisplayClosed: true,
-            allowScreenSaverAfter45MinutesOfInactivity: false
+            allowScreenSaverAfter45MinutesOfInactivity: false,
+            allowDisplaySleepOnBattery: true
         ), "adjusting options while active must immediately restart the active keep-awake assertion")
+    }
+
+    func test_allowDisplaySleepOnBatteryPersistsAndReachesActiveSession() throws {
+        let (ctx, _, vm, power) = try make(seedSettings: AppSettings(insomniaEnabled: true))
+        XCTAssertTrue(vm.insomniaAllowDisplaySleepOnBattery,
+                      "keeping battery display sleep must stay the default")
+        XCTAssertEqual(power.activateOptions.last?.allowDisplaySleepOnBattery, true)
+
+        vm.setInsomniaAllowDisplaySleepOnBattery(false)
+        XCTAssertFalse(SettingsStore(db: ctx.db).load().insomniaAllowDisplaySleepOnBattery)
+        XCTAssertEqual(power.activateOptions.last?.allowDisplaySleepOnBattery, false,
+                       "unchecking the battery option must restart the active session with it off")
     }
 
     func test_windowlessOperationErrorDoesNotStarveMainQueue() async {
