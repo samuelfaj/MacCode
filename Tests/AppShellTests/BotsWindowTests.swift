@@ -183,6 +183,7 @@ final class BotsWindowTests: XCTestCase {
         let vm = BotsViewModel(context: context, router: router)
         let bot = try vm.create(name: "Piper", title: "Scout")
         vm.openDesk(bot)
+        seedDeskAttachmentsProvider(vm)
         let file = (directory as NSString).appendingPathComponent("brief.pdf")
         FileManager.default.createFile(atPath: file, contents: Data("hi".utf8))
         vm.addAttachments([file])
@@ -362,6 +363,7 @@ final class BotsWindowTests: XCTestCase {
         let vm = BotsViewModel(context: context, router: router)
         let bot = try vm.create(name: "Piper", title: "Scout")
         vm.openDesk(bot)
+        seedDeskAttachmentsProvider(vm)
         let file = (directory as NSString).appendingPathComponent("shot.png")
         FileManager.default.createFile(atPath: file, contents: Data([0x89, 0x50, 0x4E, 0x47]))
         vm.addAttachments([file])
@@ -7146,6 +7148,75 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertTrue(drained)
         XCTAssertEqual(h.vm.lastSupervisedRunUserTextForTesting, "$review go")
         let second = try XCTUnwrap(h.claudeRunner.requests.last)
+        XCTAssertTrue(h.claudeRunner.finish(runID: second.runId, status: .completed, reply: "second done"))
+    }
+
+    func test_queuedHostFollowUpKeepsAttachmentsAndStoredRoutingThroughDrain() async throws {
+        // WHY: the Bot queue must match the Agent thread queue: a queued follow-up
+        // is user work, so the attachments it carries and the route it was accepted
+        // on must survive queue persistence and reach the drained provider start,
+        // not be reduced to its text.
+        let h = try makeCrossRouteHarness()
+        let attachmentCapable = AgentProviderSnapshotFactory.snapshot(
+            provider: .claude,
+            models: [AgentModelDescriptor(id: "opus", label: "Opus", provider: .claude)],
+            binaryPath: "/usr/bin/true",
+            authenticated: true,
+            id: "claude",
+            capabilitiesOverride: AgentProviderCapabilities(
+                supportsAttachments: true,
+                supportedAttachmentKinds: [.file, .image],
+                supportedAttachmentMediaTypes: ["*/*", "text/plain", "image/png"],
+                supportsApprovals: true,
+                supportsUserInput: true,
+                supportsStreaming: true
+            )
+        )
+        h.vm.replaceProvidersForTests([attachmentCapable])
+        (h.context.router as? AppCommandRouter)?.rememberProviderSnapshotsForSend([attachmentCapable])
+        let claudeRoute = BotDeskRouting(provider: .claude, providerInstanceID: "claude", model: "opus")
+        let first = try h.vm.enqueueHostMessage(
+            botID: h.claudeBot.id, text: "first", conversationID: nil, routing: claudeRoute
+        )
+        let firstStarted = await waitUntil(timeout: 5) { h.claudeRunner.requests.count == 1 }
+        XCTAssertTrue(firstStarted)
+        let firstRun = try XCTUnwrap(h.claudeRunner.requests.first)
+        let conversationID = BotConversationID(
+            try XCTUnwrap(first.objectValue?["conversation_id"]?.stringValue.flatMap(UUID.init))
+        )
+        let sourceFile = (directory as NSString).appendingPathComponent("queued-notes.txt")
+        FileManager.default.createFile(atPath: sourceFile, contents: Data("queued notes".utf8))
+        let store = AgentAttachmentStore(
+            root: h.context.appSupportDirectory.appendingPathComponent("agent-attachments", isDirectory: true)
+        )
+        let attachment = try store.stage(path: sourceFile)
+        let queued = try h.vm.enqueueHostMessage(
+            botID: h.claudeBot.id,
+            text: "second with file",
+            conversationID: conversationID,
+            attachments: [attachment],
+            routing: claudeRoute
+        )
+        XCTAssertEqual(queued.objectValue?["queued_follow_up"]?.boolValue, true)
+        let record = try XCTUnwrap(
+            try h.context.botStore.listQueuedFollowUps(botID: h.claudeBot.id)
+                .first { $0.text == "second with file" }
+        )
+        let payload = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(record.payloadJSON.utf8)) as? [String: Any]
+        )
+        let storedAttachments = try XCTUnwrap(payload["attachments"] as? [[String: Any]])
+        XCTAssertEqual(storedAttachments.compactMap { $0["path"] as? String }, [attachment.path], "the stored queue row must keep the attachment")
+        let storedRouting = try XCTUnwrap(payload["routing"] as? [String: Any])
+        XCTAssertEqual(storedRouting["model"] as? String, "opus", "the stored queue row must keep the accepted route")
+
+        XCTAssertTrue(h.claudeRunner.finish(runID: firstRun.runId, status: .completed, reply: "first done"))
+        let drained = await waitUntil(timeout: 5) { h.claudeRunner.requests.count == 2 }
+        XCTAssertTrue(drained)
+        let second = try XCTUnwrap(h.claudeRunner.requests.last)
+        XCTAssertEqual(second.attachments, [attachment], "drain must pass the queued attachments to the provider")
+        XCTAssertEqual(second.provider, .claude)
+        XCTAssertEqual(second.model, "opus", "drain must run on the route stored with the queued follow-up")
         XCTAssertTrue(h.claudeRunner.finish(runID: second.runId, status: .completed, reply: "second done"))
     }
 
@@ -16164,6 +16235,7 @@ final class BotsWindowTests: XCTestCase {
         let vm = BotsViewModel(context: context)
         let bot = try vm.create(name: "Piper", title: "Scout", provider: .claude)
         vm.openDesk(bot)
+        seedDeskAttachmentsProvider(vm)
         let file = (directory as NSString).appendingPathComponent("retry-me.txt")
         FileManager.default.createFile(atPath: file, contents: Data("keep me".utf8))
         vm.addAttachments([file])
@@ -16280,6 +16352,53 @@ final class BotsWindowTests: XCTestCase {
         let data = try XCTUnwrap(UserDefaults.standard.data(forKey: "bots.composerDrafts"))
         let stored = try JSONDecoder().decode([String: BotComposerDraft].self, from: data)
         XCTAssertEqual(stored[bot.id.value.uuidString.lowercased()]?.text, "xxxxxx")
+    }
+
+    func test_composerDraftsAreScopedPerBotConversation_becauseSwitchingThreadsMustNotShareDraft() throws {
+        // WHY: the Bot Desk composer used to key drafts by BotID only, so typing in
+        // one Bot conversation leaked that draft into another. Drafts must follow
+        // (BotID, conversation), and a legacy bare-BotID draft must stay with the
+        // no-conversation Desk instead of leaking into a conversation.
+        let context = try makeContext()
+        let vm = BotsViewModel(context: context)
+        let bot = try vm.create(name: "Piper", title: "Scout", provider: .claude)
+        let conversationA = BotConversation(botID: bot.id, title: "Thread A")
+        let conversationB = BotConversation(botID: bot.id, title: "Thread B")
+        try context.botStore.upsertConversation(conversationA)
+        try context.botStore.upsertConversation(conversationB)
+        vm.openDesk(bot)
+        vm.selectDeskThread(conversationA.id)
+        vm.composerText = "draft A"
+        vm.flushDraftPersistenceForTesting()
+
+        vm.selectDeskThread(conversationB.id)
+        XCTAssertEqual(vm.composerText, "", "switching conversations must not show A's draft")
+        vm.composerText = "draft B"
+        vm.flushDraftPersistenceForTesting()
+
+        vm.selectDeskThread(conversationA.id)
+        XCTAssertEqual(vm.composerText, "draft A", "returning to A must restore A's own draft")
+        vm.selectDeskThread(conversationB.id)
+        XCTAssertEqual(vm.composerText, "draft B", "returning to B must restore B's own draft")
+
+        let data = try XCTUnwrap(UserDefaults.standard.data(forKey: "bots.composerDrafts"))
+        let stored = try JSONDecoder().decode([String: BotComposerDraft].self, from: data)
+        let botKey = bot.id.value.uuidString.lowercased()
+        XCTAssertEqual(stored["\(botKey)|\(conversationA.id.value.uuidString.lowercased())"]?.text, "draft A")
+        XCTAssertEqual(stored["\(botKey)|\(conversationB.id.value.uuidString.lowercased())"]?.text, "draft B")
+
+        // Legacy bare-BotID draft: readable for the no-conversation Desk only.
+        let legacy = ["\(botKey)": BotComposerDraft(text: "legacy bare draft")]
+        UserDefaults.standard.set(try JSONEncoder().encode(legacy), forKey: "bots.composerDrafts")
+        context.botDraftPersistenceAuthority.reloadFromUserDefaultsForTesting()
+        XCTAssertEqual(
+            context.botDraftPersistenceAuthority.composerDraft(for: bot.id, conversationID: nil)?.text,
+            "legacy bare draft"
+        )
+        XCTAssertNil(
+            context.botDraftPersistenceAuthority.composerDraft(for: bot.id, conversationID: conversationA.id),
+            "a conversation must not inherit the legacy bare-BotID draft"
+        )
     }
 
     func test_searchTextCoalescesUntilDeadline_becauseTypingMustNotWritePerKey() throws {
@@ -18593,7 +18712,10 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertTrue(liveChrome.contains("Work so far"))
         XCTAssertTrue(bots.contains("stopDeskRun"))
         XCTAssertTrue(bots.contains("attachments: attached") || bots.contains("attachments: attached,"))
-        XCTAssertTrue(bots.contains("attachmentStore().stage"))
+        XCTAssertTrue(
+            bots.contains("AgentAttachmentIntake.stage"),
+            "Bots Desk attachments must go through the shared Agent App intake pipeline"
+        )
         XCTAssertTrue(chatChrome.contains("agent.attach"))
         XCTAssertTrue(chatChrome.contains("agent.workingPhase"))
         XCTAssertTrue(chatChrome.contains("agent.composer.stop"))
@@ -20517,6 +20639,26 @@ final class BotsWindowTests: XCTestCase {
 
     private func makeContext() throws -> AppContext {
         try AppContext(channel: .debug, appSupportOverride: directory)
+    }
+
+    private func seedDeskAttachmentsProvider(_ vm: BotsViewModel) {
+        let provider = vm.deskRouting.provider
+        let snapshot = AgentProviderSnapshotFactory.snapshot(
+            provider: provider,
+            models: [AgentModelDescriptor(id: "attach-model", label: "Attach Model", provider: provider)],
+            binaryPath: "/usr/bin/true",
+            authenticated: true,
+            id: vm.deskRouting.providerInstanceID,
+            capabilitiesOverride: AgentProviderCapabilities(
+                supportsAttachments: true,
+                supportedAttachmentKinds: [.file, .image],
+                supportedAttachmentMediaTypes: ["*/*", "image/png", "image/jpeg"],
+                supportsApprovals: true,
+                supportsUserInput: true,
+                supportsStreaming: true
+            )
+        )
+        vm.replaceProvidersForTests([snapshot])
     }
 
     private func seedBotCaller(

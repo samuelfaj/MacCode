@@ -433,6 +433,20 @@ class FakeRouter: CommandRouting, TerminalCommandRouting {
             composerInsertionText: "/Users/dev/demo-api/\(relativePath)"
         )
     }
+    var botImportCalls: [(BotID, String, String)] = []
+    func importBotAgentAttachment(botID: BotID, rootHandle: String, handle: String) async throws -> AgentAttachmentUploadResult {
+        botImportCalls.append((botID, rootHandle, handle))
+        let id = String(repeating: "c", count: 64)
+        return AgentAttachmentUploadResult(
+            id: id,
+            displayName: "report.md",
+            kind: .file,
+            mimeType: "text/plain",
+            sha256: id,
+            sizeBytes: 10,
+            composerInsertionText: "/tmp/remote-code-fake-attachments/composer-paths/\(id)/report.md"
+        )
+    }
     var selectedThread: AgentThreadID?
     var lastSelectSurfaceID: SurfaceID?
     func selectAgentThread(thread: AgentThreadID, surfaceID: SurfaceID?) throws {

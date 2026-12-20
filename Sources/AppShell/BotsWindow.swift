@@ -3501,7 +3501,31 @@ struct BotDraftPersistenceMetrics: Equatable {
 final class BotDraftPersistenceAuthority {
     private static let delayNanoseconds: UInt64 = 250_000_000
 
-    private(set) var composerDraftsByBot: [BotID: BotComposerDraft] = [:]
+    /// Composer drafts are keyed per (BotID, conversation): the bare BotID is
+    /// the no-conversation/legacy slot and `<botID>|<conversationID>` scopes
+    /// each Bot thread, so switching conversations never shares one draft.
+    private(set) var composerDraftsByKey: [String: BotComposerDraft] = [:]
+    /// Bare-key view of the no-conversation slot, kept for existing callers.
+    var composerDraftsByBot: [BotID: BotComposerDraft] {
+        Dictionary(uniqueKeysWithValues: composerDraftsByKey.compactMap { raw, draft in
+            guard !raw.contains("|"), let botID = Self.botID(fromDraftKey: raw) else { return nil }
+            return (botID, draft)
+        })
+    }
+
+    static func composerDraftKey(botID: BotID, conversationID: BotConversationID?) -> String {
+        let bot = botID.value.uuidString.lowercased()
+        guard let conversationID else { return bot }
+        return "\(bot)|\(conversationID.value.uuidString.lowercased())"
+    }
+
+    static func botID(fromDraftKey raw: String) -> BotID? {
+        let parts = raw.split(separator: "|", omittingEmptySubsequences: false)
+        guard parts.count == 1 || parts.count == 2 else { return nil }
+        if parts.count == 2, UUID(uuidString: String(parts[1])) == nil { return nil }
+        guard let uuid = UUID(uuidString: String(parts[0])) else { return nil }
+        return BotID(uuid)
+    }
     private(set) var inspectorDraftsByBot: [BotID: BotInspectorDraft] = [:]
     private(set) var studioDraftsByBot: [BotID: BotStudioDraft] = [:]
     private var metrics = BotDraftPersistenceMetrics()
@@ -3543,10 +3567,17 @@ final class BotDraftPersistenceAuthority {
         }
     }
 
-    func updateComposer(_ draft: BotComposerDraft?, for botID: BotID) {
-        composerDraftsByBot[botID] = draft.flatMap { $0.isEmpty ? nil : $0 }
+    func updateComposer(_ draft: BotComposerDraft?, for botID: BotID, conversationID: BotConversationID? = nil) {
+        let key = Self.composerDraftKey(botID: botID, conversationID: conversationID)
+        composerDraftsByKey[key] = draft.flatMap { $0.isEmpty ? nil : $0 }
         composerDirty = true
         scheduleFlush()
+    }
+
+    /// Exact (bot, conversation) lookup. A conversation never falls back to the
+    /// bare BotID slot: the legacy draft belongs to the no-conversation Desk.
+    func composerDraft(for botID: BotID, conversationID: BotConversationID?) -> BotComposerDraft? {
+        composerDraftsByKey[Self.composerDraftKey(botID: botID, conversationID: conversationID)]
     }
 
     func updateInspector(_ draft: BotInspectorDraft?, for botID: BotID) {
@@ -3574,7 +3605,8 @@ final class BotDraftPersistenceAuthority {
     var currentSearchText: String { searchText }
 
     func removeDrafts(for botID: BotID) {
-        if composerDraftsByBot.removeValue(forKey: botID) != nil {
+        if composerDraftsByKey.contains(where: { Self.botID(fromDraftKey: $0.key) == botID }) {
+            composerDraftsByKey = composerDraftsByKey.filter { Self.botID(fromDraftKey: $0.key) != botID }
             composerDirty = true
         }
         if inspectorDraftsByBot.removeValue(forKey: botID) != nil {
@@ -3590,9 +3622,11 @@ final class BotDraftPersistenceAuthority {
 
     @discardableResult
     func retainComposerDrafts(for liveBotIDs: Set<BotID>) -> Bool {
-        let next = composerDraftsByBot.filter { liveBotIDs.contains($0.key) }
-        guard next.count != composerDraftsByBot.count else { return false }
-        composerDraftsByBot = next
+        let next = composerDraftsByKey.filter { raw, _ in
+            Self.botID(fromDraftKey: raw).map(liveBotIDs.contains) ?? false
+        }
+        guard next.count != composerDraftsByKey.count else { return false }
+        composerDraftsByKey = next
         composerDirty = true
         scheduleFlush()
         return true
@@ -3685,10 +3719,7 @@ final class BotDraftPersistenceAuthority {
 
     private func persistComposerDrafts() {
         composerDirty = false
-        let payload = Dictionary(uniqueKeysWithValues: composerDraftsByBot.map {
-            ($0.key.value.uuidString.lowercased(), $0.value)
-        })
-        persist(payload, key: BotsViewModel.composerDraftsDefaultsKey)
+        persist(composerDraftsByKey, key: BotsViewModel.composerDraftsDefaultsKey)
     }
 
     private func persistInspectorDrafts() {
@@ -3732,10 +3763,7 @@ final class BotDraftPersistenceAuthority {
     }
 
     private func reloadFromUserDefaults() {
-        composerDraftsByBot = decodeDraftMap(
-            BotComposerDraft.self,
-            key: BotsViewModel.composerDraftsDefaultsKey
-        ).filter { !$0.value.isEmpty }
+        composerDraftsByKey = decodeComposerDrafts()
         inspectorDraftsByBot = decodeDraftMap(
             BotInspectorDraft.self,
             key: BotsViewModel.inspectorDraftsDefaultsKey
@@ -3751,6 +3779,18 @@ final class BotDraftPersistenceAuthority {
             studioDraftsByBot = [botID: draft]
         }
         searchText = UserDefaults.standard.string(forKey: BotsViewModel.searchTextDefaultsKey) ?? ""
+    }
+
+    private func decodeComposerDrafts() -> [String: BotComposerDraft] {
+        guard let data = UserDefaults.standard.data(forKey: BotsViewModel.composerDraftsDefaultsKey),
+              let payload = try? BotsViewModel.decodeJSON([String: BotComposerDraft].self, from: data)
+        else { return [:] }
+        var decoded: [String: BotComposerDraft] = [:]
+        for (raw, draft) in payload where !draft.isEmpty {
+            guard Self.botID(fromDraftKey: raw) != nil else { continue }
+            decoded[raw] = draft
+        }
+        return decoded
     }
 
     private func decodeDraftMap<T: Decodable>(_ type: T.Type, key: String) -> [BotID: T] {
@@ -4118,6 +4158,19 @@ public final class BotsViewModel: ObservableObject {
             if let inbox = titioInboxConversationID,
                selectedConversation?.id == inbox, oldValue?.id != inbox {
                 onTitioInboxSelected?(inbox)
+            }
+            // Composer drafts belong to the (bot, conversation) pair. On a
+            // conversation switch within the selected Bot, save the outgoing
+            // draft under its own thread before loading the incoming one.
+            if oldValue?.id != selectedConversation?.id,
+               composerHydrated,
+               !isApplyingComposerDraft,
+               let botID = selectedConversation?.botID ?? oldValue?.botID,
+               botID == selectedBotID {
+                if oldValue?.botID == botID {
+                    captureComposerDraft(for: botID, conversationID: oldValue?.id)
+                }
+                applyComposerDraft(for: botID, conversationID: selectedConversation?.id)
             }
         }
     }
@@ -6995,14 +7048,18 @@ public final class BotsViewModel: ObservableObject {
     }
 
     public func addAttachments(_ paths: [String]) {
-        do {
-            let staged = try attachmentStore().stage(paths: paths)
-            var known = Set(attachments.map(\.path))
-            for attachment in staged where known.insert(attachment.path).inserted {
-                attachments.append(attachment)
-            }
-        } catch {
-            errorMessage = String(describing: error)
+        let outcome = AgentAttachmentIntake.stage(
+            paths: paths,
+            existing: attachments,
+            snapshot: selectedDeskSnapshot,
+            permissionMode: effectiveDeskPermissionMode,
+            interactionMode: .default,
+            store: attachmentStore()
+        )
+        if let error = outcome.error {
+            errorMessage = error
+        } else {
+            attachments = outcome.attachments
         }
     }
 
@@ -7492,6 +7549,14 @@ public final class BotsViewModel: ObservableObject {
         composerText = ""
         composerCursorOffset = nil
         attachments = []
+        if let botID = selectedBotID {
+            // A send can create/select its conversation after the draft was saved
+            // under the no-conversation slot; clear both so committed words never
+            // come back as a draft in either scope.
+            composerDraftsByBot[botID] = nil
+            draftPersistenceAuthority.updateComposer(nil, for: botID, conversationID: selectedConversation?.id)
+            draftPersistenceAuthority.updateComposer(nil, for: botID, conversationID: nil)
+        }
         flushPendingDraftPersistence()
     }
 
@@ -9674,22 +9739,39 @@ public final class BotsViewModel: ObservableObject {
         applyInspectorDraft(for: id)
     }
 
-    private func captureComposerDraft(for botID: BotID? = nil) {
-        guard let botID = botID ?? selectedBotID else { return }
+    private func captureComposerDraft() {
+        guard let botID = selectedBotID else { return }
+        captureComposerDraft(for: botID, conversationID: selectedConversation?.id)
+    }
+
+    private func captureComposerDraft(for botID: BotID, conversationID: BotConversationID?) {
         let draft = BotComposerDraft(text: composerText, attachments: attachments)
         if draft.isEmpty {
             composerDraftsByBot[botID] = nil
         } else {
             composerDraftsByBot[botID] = draft
         }
-        draftPersistenceAuthority.updateComposer(draft, for: botID)
+        draftPersistenceAuthority.updateComposer(draft, for: botID, conversationID: conversationID)
     }
 
     private func applyComposerDraft(for botID: BotID?) {
-        let draft = botID.flatMap { draftPersistenceAuthority.composerDraftsByBot[$0] }
-        if let botID {
-            composerDraftsByBot[botID] = draft
+        guard let botID else {
+            isApplyingComposerDraft = true
+            composerText = ""
+            composerCursorOffset = nil
+            attachments = []
+            isApplyingComposerDraft = false
+            composerHydrated = true
+            return
         }
+        // A draft from another Bot's conversation must not key this Bot's load.
+        let conversationID = selectedConversation?.botID == botID ? selectedConversation?.id : nil
+        applyComposerDraft(for: botID, conversationID: conversationID)
+    }
+
+    private func applyComposerDraft(for botID: BotID, conversationID: BotConversationID?) {
+        let draft = draftPersistenceAuthority.composerDraft(for: botID, conversationID: conversationID)
+        composerDraftsByBot[botID] = draft
         isApplyingComposerDraft = true
         composerText = draft?.text ?? ""
         composerCursorOffset = nil

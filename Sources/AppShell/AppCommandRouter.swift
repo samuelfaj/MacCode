@@ -10376,20 +10376,59 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                   FileManager.default.isReadableFile(atPath: target.path) else {
                 throw JSONRPCError(code: -32602, message: "Attachment import target is not a readable workspace file.")
             }
-            let attributes = try? FileManager.default.attributesOfItem(atPath: target.path)
-            if let size = (attributes?[.size] as? NSNumber)?.int64Value,
-               size > Int64(AgentAttachmentStore.maximumSizeBytes) {
-                throw JSONRPCError(code: -32602, message: "Attachment exceeds the 25 MB limit.")
-            }
             // Prefer the original workspace path for composer insertion so agents
             // see a stable project path. Still stage a managed copy for any legacy
             // structured-attachment consumers of the opaque id.
-            let attachment = try store.stage(path: target.path)
-            guard let reference = AgentAttachmentReference(attachment) else {
-                throw JSONRPCError(code: -32000, message: "Attachment import produced incomplete metadata.")
-            }
-            return AgentAttachmentUploadResult(reference, composerInsertionText: target.path)
+            return try Self.stageImportedAttachment(target: target, store: store) { _, _ in target.path }
         }.value
+    }
+
+    /// Bot form of `agent.attachment.import`: resolves the Bot file through the
+    /// `bot.attachment.import` authority and returns the same result shape.
+    /// The composer text is a `composer-paths` hardlink because Bot files live
+    /// under the app-support Bot home, not a project the agent knows.
+    public func importBotAgentAttachment(botID: BotID, rootHandle: String, handle: String) async throws -> AgentAttachmentUploadResult {
+        let resolved: URL
+        do {
+            resolved = try pairedBotAuthority().resolveAttachmentImportURL(
+                botID: botID, rootHandle: rootHandle, handle: handle
+            )
+        } catch let error as BotRemoteControlAuthority.Error {
+            throw JSONRPCError(code: error.code, message: error.message)
+        }
+        let store = try agentAttachmentStore()
+        return try await Task.detached(priority: .userInitiated) {
+            let target = resolved.standardizedFileURL.resolvingSymlinksInPath()
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: target.path, isDirectory: &isDirectory),
+                  !isDirectory.boolValue,
+                  FileManager.default.isReadableFile(atPath: target.path) else {
+                throw JSONRPCError(code: -32602, message: "Attachment import target is not a readable Bot file.")
+            }
+            return try Self.stageImportedAttachment(target: target, store: store) { attachment, store in
+                (try? Self.composerInsertionPath(for: attachment, store: store)) ?? attachment.path
+            }
+        }.value
+    }
+
+    private nonisolated static func stageImportedAttachment(
+        target: URL,
+        store: AgentAttachmentStore,
+        composerInsertionText: (AgentAttachment, AgentAttachmentStore) -> String
+    ) throws -> AgentAttachmentUploadResult {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: target.path)
+        if let size = (attributes?[.size] as? NSNumber)?.int64Value,
+           size > Int64(AgentAttachmentStore.maximumSizeBytes) {
+            throw JSONRPCError(code: -32602, message: "Attachment exceeds the 25 MB limit.")
+        }
+        let attachment = try store.stage(path: target.path)
+        guard let reference = AgentAttachmentReference(attachment) else {
+            throw JSONRPCError(code: -32000, message: "Attachment import produced incomplete metadata.")
+        }
+        return AgentAttachmentUploadResult(
+            reference,
+            composerInsertionText: composerInsertionText(attachment, store)
+        )
     }
 
     private func agentAttachmentStore() throws -> AgentAttachmentStore {

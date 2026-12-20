@@ -221,6 +221,7 @@ public protocol CommandRouting: AnyObject {
     func prepareAgentThreadForPullRequest(workspace: WorkspaceID, url: String, provider: AgentProvider, model: String, permissionMode: AgentPermissionMode, reasoningEffort: AgentReasoningEffort, serviceTier: AgentServiceTier, modelSelection: AgentModelSelection?, providerInstanceId: String?) async throws -> AgentThread
     func uploadAgentAttachment(workspace: WorkspaceID, filename: String, mimeType: String?, dataBase64: String) async throws -> AgentAttachmentUploadResult
     func importAgentAttachment(workspace: WorkspaceID, relativePath: String) async throws -> AgentAttachmentUploadResult
+    func importBotAgentAttachment(botID: BotID, rootHandle: String, handle: String) async throws -> AgentAttachmentUploadResult
     func selectAgentThread(thread: AgentThreadID, surfaceID: SurfaceID?) throws
     func listAgentMessages(thread: AgentThreadID, limit: Int) throws -> [AgentMessage]
     func listAgentMessagesOffMain(thread: AgentThreadID, limit: Int) async throws -> [AgentMessage]
@@ -541,6 +542,9 @@ public enum SSHRemoteFileOperation: Sendable, Equatable {
 }
 
 public extension CommandRouting {
+    func importBotAgentAttachment(botID: BotID, rootHandle: String, handle: String) async throws -> AgentAttachmentUploadResult {
+        throw JSONRPCError.notSupported("agent.attachment.import")
+    }
     func filesAIComplete(sessionID: String, draftRevision: Int, caretUTF16: Int) async throws -> JSONValue {
         throw JSONRPCError.notSupported("files.ai.complete")
     }
@@ -4616,6 +4620,27 @@ public final class JSONRPCDispatcher {
                 ]))
                 return .init(id: id, result: encode(uploaded))
             case "agent.attachment.import":
+                // Exactly one target form: workspace (workspace_id + relative_path)
+                // or Bot (bot_id + root_handle + handle). Mixed forms are rejected.
+                let hasWorkspaceForm = params["workspace_id"] != nil || params["relative_path"] != nil
+                let hasBotForm = params["bot_id"] != nil || params["root_handle"] != nil || params["handle"] != nil
+                guard hasWorkspaceForm != hasBotForm else { throw JSONRPCError.invalidParams }
+                if hasBotForm {
+                    guard let botID = params["bot_id"]?.stringValue.flatMap(UUID.init).map(BotID.init),
+                          let rootHandle = params["root_handle"]?.stringValue, !rootHandle.isEmpty,
+                          let handle = params["handle"]?.stringValue, !handle.isEmpty else {
+                        throw JSONRPCError.invalidParams
+                    }
+                    let imported = try await router.importBotAgentAttachment(botID: botID, rootHandle: rootHandle, handle: handle)
+                    EventBus.shared.publish(kind: .agentAttachmentUploaded, payload: .object([
+                        "workspace_id": .string(botID.value.uuidString),
+                        "id": .string(imported.id),
+                        "display_name": .string(imported.displayName),
+                        "sha256": .string(imported.sha256),
+                        "size_bytes": .number(Double(imported.sizeBytes))
+                    ]))
+                    return .init(id: id, result: encode(imported))
+                }
                 guard let wid = params["workspace_id"]?.stringValue.flatMap(UUID.init).map(WorkspaceID.init),
                       let relativePath = params["relative_path"]?.stringValue else { throw JSONRPCError.invalidParams }
                 let imported = try await router.importAgentAttachment(workspace: wid, relativePath: relativePath)

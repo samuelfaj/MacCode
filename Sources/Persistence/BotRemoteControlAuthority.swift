@@ -2991,30 +2991,11 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         let rootHandle = string(params, "root_handle") ?? ""
         let handle = string(params, "handle") ?? ""
         guard !rootHandle.isEmpty, !handle.isEmpty else { throw Error.invalidParams }
-        let rootEntry = try resolveFileEntry(bot: bot, handle: rootHandle)
-        let entry = try resolveFileEntry(bot: bot, handle: handle)
-        let root = (entry["root"] as? String) ?? (filesLocation[id(bot)] ?? "bot_home")
-        let currentGeneration = fileGeneration(botID: id(bot), root: root)
-        let currentCAS = fileCASValue(botID: id(bot), root: root)
-        guard let expectedGeneration = int(params, "expected_generation"),
-              let expectedCAS = string(params, "expected_cas"),
-              root == (filesLocation[id(bot)] ?? "bot_home"),
-              rootEntry["host_id"] as? String == hostID,
-              rootEntry["root"] as? String == root,
-              rootEntry["kind"] as? String == "root",
-              rootEntry["generation"] as? Int == currentGeneration,
-              rootEntry["cas"] as? String == currentCAS,
-              entry["host_id"] as? String == hostID,
-              entry["kind"] as? String == "file",
-              entry["generation"] as? Int == currentGeneration,
-              entry["cas"] as? String == currentCAS,
-              expectedGeneration == currentGeneration,
-              expectedCAS == currentCAS else { throw Error.crossTarget }
-        let path = entry["path"] as? String ?? ""
-        let rootURL = root == "docker_home"
-            ? BotGuestHome.url(appSupport: appSupport, botID: try store.guestResourceID(botID: bot.id))
-            : botHome(bot).root
-        let url = try secureContainedURL(root: rootURL, path: path)
+        let url = try resolveBotFileURL(
+            bot: bot, hostID: hostID, rootHandle: rootHandle, handle: handle,
+            expectedGeneration: int(params, "expected_generation"),
+            expectedCAS: string(params, "expected_cas")
+        )
         guard FileManager.default.isReadableFile(atPath: url.path),
               let attachment = try onImportFile?(bot.id, url),
               let reference = AgentAttachmentReference(attachment) else {
@@ -3031,6 +3012,56 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             mimeType: reference.mimeType
         )
         return receipt(requestID: requestID, status: .completed, botID: id(bot), readback: grant)
+    }
+
+    /// Composer import for a Bot file: the `bot.attachment.import` resolver
+    /// without a grant. Used by `agent.attachment.import`, whose caller is
+    /// gated by the same `write` capability as the Bot RPCs.
+    public func resolveAttachmentImportURL(botID: BotID, rootHandle: String, handle: String) throws -> URL {
+        guard !rootHandle.isEmpty, !handle.isEmpty else { throw Error.invalidParams }
+        return try withDispatchLock {
+            let bot = try requireBot(["bot_id": botID.value.uuidString.lowercased()])
+            let hostID = try requireFileHost(params: [:], botID: id(bot))
+            return try resolveBotFileURL(
+                bot: bot, hostID: hostID, rootHandle: rootHandle, handle: handle,
+                expectedGeneration: nil, expectedCAS: nil
+            )
+        }
+    }
+
+    private func resolveBotFileURL(
+        bot: BotDefinition,
+        hostID: String,
+        rootHandle: String,
+        handle: String,
+        expectedGeneration: Int?,
+        expectedCAS: String?
+    ) throws -> URL {
+        let rootEntry = try resolveFileEntry(bot: bot, handle: rootHandle)
+        let entry = try resolveFileEntry(bot: bot, handle: handle)
+        let root = (entry["root"] as? String) ?? (filesLocation[id(bot)] ?? "bot_home")
+        let currentGeneration = fileGeneration(botID: id(bot), root: root)
+        let currentCAS = fileCASValue(botID: id(bot), root: root)
+        if expectedGeneration != nil || expectedCAS != nil {
+            guard let expectedGeneration, let expectedCAS,
+                  expectedGeneration == currentGeneration,
+                  expectedCAS == currentCAS else { throw Error.crossTarget }
+        }
+        guard root == (filesLocation[id(bot)] ?? "bot_home"),
+              rootEntry["host_id"] as? String == hostID,
+              rootEntry["root"] as? String == root,
+              rootEntry["kind"] as? String == "root",
+              rootEntry["generation"] as? Int == currentGeneration,
+              rootEntry["cas"] as? String == currentCAS,
+              entry["host_id"] as? String == hostID,
+              entry["kind"] as? String == "file",
+              entry["generation"] as? Int == currentGeneration,
+              entry["cas"] as? String == currentCAS else { throw Error.crossTarget }
+        let path = entry["path"] as? String ?? ""
+        let rootURL = root == "docker_home"
+            ? BotGuestHome.url(appSupport: appSupport, botID: try store.guestResourceID(botID: bot.id))
+            : botHome(bot).root
+        return try secureContainedURL(root: rootURL, path: path)
     }
 
     private func storeAttachmentGrant(

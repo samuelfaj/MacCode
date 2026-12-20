@@ -615,7 +615,14 @@ public enum HostMutationContract {
         case "agent.plan.notes.save": return [.uuid("thread_id"), .string("notes")]
         case "agent.checkpoint.revert": return [.uuid("thread_id"), .firstPresentInt(["turn_count", "checkpoint_turn_count"])]
         case "agent.attachment.upload": return [.uuid("workspace_id"), .string("filename"), .anyString(["data_base64", "dataBase64"])]
-        case "agent.attachment.import": return [.uuid("workspace_id"), .string("relative_path", nonempty: true)]
+        // Two target forms: workspace (workspace_id + relative_path) or Bot
+        // (bot_id + root_handle + handle). The dispatcher rejects mixed forms.
+        case "agent.attachment.import":
+            return [
+                .anyUUID(["workspace_id", "bot_id"]),
+                .anyString(["relative_path", "root_handle"], nonempty: true),
+                .optionalString("handle"),
+            ]
         case "host.bot.create": return [.string("name", nonempty: true)]
         case "host.bot.open": return [.uuid("bot_id")]
         case "host.bot.send": return [.uuid("bot_id"), .string("text", nonempty: true)]

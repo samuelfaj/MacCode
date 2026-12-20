@@ -8815,39 +8815,22 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     }
 
     public func addAttachments(_ paths: [String]) {
-        do {
-            try AgentProviderRunPreflight.validate(
-                snapshot: selectedProviderSnapshot,
-                interactionMode: interactionMode,
-                permissionMode: permissionMode,
-                attachments: []
-            )
-            guard paths.isEmpty || selectedProviderSnapshot?.effectiveCapabilities.supportsAttachments == true else {
-                throw AgentProviderRunPreflightError.attachmentsUnsupported(
-                    selectedProviderSnapshot?.displayName ?? provider.rawValue.capitalized
-                )
-            }
-            let staged = try attachmentStore?.stage(paths: paths) ?? AgentAttachmentResolver.resolve(paths: paths)
-            try AgentProviderRunPreflight.validate(
-                snapshot: selectedProviderSnapshot,
-                interactionMode: interactionMode,
-                permissionMode: permissionMode,
-                attachments: attachments + staged
-            )
-            let deduplicationKey: (AgentAttachment) -> String = { attachment in
-                if let digest = attachment.sha256, !digest.isEmpty { return "sha256:\(digest)" }
-                return attachment.id ?? attachment.path
-            }
-            var known = Set(attachments.map(deduplicationKey))
-            for attachment in staged where known.insert(deduplicationKey(attachment)).inserted {
-                attachments.append(attachment)
-            }
+        let outcome = AgentAttachmentIntake.stage(
+            paths: paths,
+            existing: attachments,
+            snapshot: selectedProviderSnapshot,
+            permissionMode: permissionMode,
+            interactionMode: interactionMode,
+            store: attachmentStore
+        )
+        if let error = outcome.error {
+            attachmentInputError = error
+            statusMessage = attachmentInputError ?? L("Attachment failed.")
+        } else {
+            attachments = outcome.attachments
             attachmentInputError = nil
             statusMessage = ""
             if let selectedThreadId { persistComposerDraft(for: selectedThreadId) }
-        } catch {
-            attachmentInputError = String(describing: error)
-            statusMessage = attachmentInputError ?? L("Attachment failed.")
         }
     }
     public func insertDroppedFilePaths(_ paths: [String]) {
