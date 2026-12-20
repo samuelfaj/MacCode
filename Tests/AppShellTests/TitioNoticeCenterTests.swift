@@ -213,6 +213,41 @@ final class TitioNoticeCenterTests: XCTestCase {
         XCTAssertEqual(try f.repo.get(key: muted.key)?.state, .posted)
     }
 
+    func test_killSwitchWrittenByAnotherStoreStopsTheNextNotice() async throws {
+        // WHY: the Settings window saves through its own SettingsStore. The
+        // center kept its first cached read, so switching Titio off did not
+        // stop the next completion from posting a notice until relaunch.
+        let f = try makeFixture()
+        f.center.ingest(completion("warm", at: f.scheduler))
+        await f.scheduler.advance(by: TitioNoticeTiming.infoWindow, center: f.center)
+        await waitForPushes(f.recorder, count: 1)
+        XCTAssertEqual(try threadMessages(f).count, 1)
+
+        SettingsStore(db: f.db).update { $0.titioNotificationsEnabled = false }
+        f.center.ingest(completion("off", at: f.scheduler))
+        await f.scheduler.advance(by: TitioNoticeTiming.infoWindow, center: f.center)
+        XCTAssertEqual(try threadMessages(f).count, 1)
+        XCTAssertEqual(f.recorder.pushes.map(\.identifier), ["run.warm.completed"])
+    }
+
+    func test_reEnablingInAnotherStoreResumesDeliveryWithoutRelaunch() async throws {
+        // WHY: a switch turned back on in Settings must deliver the next
+        // notice; a stale "off" cache kept the hub silent until relaunch.
+        let f = try makeFixture()
+        SettingsStore(db: f.db).update { $0.titioNotificationsEnabled = false }
+        f.center.ingest(completion("off", at: f.scheduler))
+        await f.center.idle()
+        await f.scheduler.advance(by: TitioNoticeTiming.infoWindow, center: f.center)
+        XCTAssertTrue(try threadMessages(f).isEmpty, "a disabled hub posts nothing")
+
+        SettingsStore(db: f.db).update { $0.titioNotificationsEnabled = true }
+        f.center.ingest(completion("on", at: f.scheduler))
+        await f.scheduler.advance(by: TitioNoticeTiming.infoWindow, center: f.center)
+        await waitForPushes(f.recorder, count: 1)
+        XCTAssertEqual(try threadMessages(f).count, 1)
+        XCTAssertEqual(f.recorder.pushes.map(\.identifier), ["run.on.completed"])
+    }
+
     func test_runCompletionPostsOneMessageOneBannerOnePushWithTheRunIdentifier() async throws {
         // WHY: the key reuses today's banner identifier so the relay and
         // SystemNotifier dedupe a re-post; exactly one of each must go out.
