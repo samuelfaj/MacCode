@@ -539,6 +539,7 @@ enum AppDiagnostics {
                 sample: sample,
                 scanState: "skipped_in_flight"
             )
+            lifecycleRecorder?.recordHeartbeat(reason: reason, managedScan: "skipped_in_flight")
             return
         }
 
@@ -588,6 +589,8 @@ enum AppDiagnostics {
                         sidecarRSSKB: sidecarRSSKB,
                         orphanSidecars: scan.map { aggregateProviderStats(processes: $0.sidecarProcesses).orphanCount } ?? 0
                     )
+                } else {
+                    lifecycleRecorder?.recordHeartbeat(reason: reason, managedScan: scanState)
                 }
             }
         }

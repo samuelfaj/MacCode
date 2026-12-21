@@ -171,7 +171,9 @@ public final class AppLifecycleRecorder {
     /// Periodic liveness + memory sample, written to the FILE (not just unified
     /// logging, which drops `.info`). A gap between the last heartbeat and an
     /// unclean exit localizes a main-thread hang; a climbing rssKB localizes an
-    /// out-of-memory kill.
+    /// out-of-memory kill. Every periodic tick must call this, even when the
+    /// process scan was skipped or incomplete (`managedScan` says why), or a
+    /// tick with no line reads as a hang that never happened.
     public func recordHeartbeat(
         reason: String,
         providerProcesses: Int? = nil,
@@ -179,7 +181,8 @@ public final class AppLifecycleRecorder {
         orphanProviders: Int? = nil,
         sidecarProcesses: Int? = nil,
         sidecarRSSKB: Int? = nil,
-        orphanSidecars: Int? = nil
+        orphanSidecars: Int? = nil,
+        managedScan: String? = nil
     ) {
         heartbeatSeq += 1
         var fields = [
@@ -187,6 +190,7 @@ public final class AppLifecycleRecorder {
             "reason=\(reason)",
             "rssKB=\(Self.footprintKB())"
         ]
+        if let managedScan { fields.append("managedScan=\(managedScan)") }
         if let providerProcesses { fields.append("providerProcesses=\(providerProcesses)") }
         if let providerRSSKB { fields.append("providerRSSKB=\(providerRSSKB)") }
         if let orphanProviders { fields.append("orphanProviders=\(orphanProviders)") }
