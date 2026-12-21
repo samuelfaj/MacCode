@@ -210,6 +210,71 @@ final class DiffPanelGitClientSeamTests: XCTestCase {
             "the committed file's earlier diff must not reappear after the clear")
     }
 
+    // MARK: - open diff follows the repo
+
+    private func changedFiles(_ paths: [String]) -> GitSummary {
+        GitSummary(isGitRepo: true, branch: "main", dirty: true,
+                   files: paths.map { GitFileEntry(path: $0, oldPath: nil, status: .modified,
+                                                   additions: 1, deletions: 0, binary: false) },
+                   totalAdditions: paths.count, totalDeletions: 0)
+    }
+
+    /// WHY: an agent edit (FSEvents refresh) or a branch change must not leave
+    /// the open file showing its old patch. The body has to follow the disk,
+    /// and it must do so without the spinner, which would hide the diff the
+    /// user is reading.
+    func test_refreshReloadsOpenFileDiffWithoutSpinner() {
+        let fake = FakeGitClient(summary: changedFiles(["x.txt"]), diff: "A")
+        let vm = DiffPanelViewModel(cwd: "/fake", gitClient: fake)
+        var sawLoading = false
+        let loadingSink = vm.$isLoading.sink { if $0 { sawLoading = true } }
+
+        vm.selectFile("x.txt")
+        waitUntil("diff A lands") { vm.rawDiff == "A" }
+        sawLoading = false
+
+        fake.stubbedDiff = "B"
+        vm.refresh()
+        waitUntil("diff B lands after refresh") { vm.rawDiff == "B" }
+
+        XCTAssertFalse(sawLoading,
+            "a background diff re-read must not toggle isLoading, or the open diff is replaced by the spinner")
+        withExtendedLifetime(loadingSink) {}
+    }
+
+    /// WHY: when the open file is no longer changed (committed, reverted or
+    /// switched away), the panel must not keep showing its patch with a file
+    /// selection that no longer exists in the list.
+    func test_refreshClearsSelectionWhenOpenFileLeavesTheList() {
+        let fake = FakeGitClient(summary: changedFiles(["x.txt"]), diff: "A")
+        let vm = DiffPanelViewModel(cwd: "/fake", gitClient: fake)
+
+        vm.selectFile("x.txt")
+        waitUntil("diff A lands") { vm.rawDiff == "A" }
+
+        fake.stubbedSummary = changedFiles([])
+        vm.refresh()
+        waitUntil("refresh lands the empty list") { vm.summary.files.isEmpty }
+
+        XCTAssertNil(vm.selectedPath, "a file that left the change list must be deselected")
+        XCTAssertEqual(vm.rawDiff, "", "the deselected file's patch must not stay on screen")
+    }
+
+    /// WHY: a branch checkout or pull changes the patch of the open file even
+    /// though the user did not touch it. The action's post-op refresh must
+    /// reload the body, not only the file list.
+    func test_gitActionReloadsOpenFileDiff() {
+        let fake = FakeGitClient(summary: changedFiles(["x.txt"]), diff: "A")
+        let vm = DiffPanelViewModel(cwd: "/fake", gitClient: fake)
+
+        vm.selectFile("x.txt")
+        waitUntil("diff A lands") { vm.rawDiff == "A" }
+
+        fake.stubbedDiff = "B"
+        vm.switchBranch("feature")
+        waitUntil("diff B lands after checkout") { vm.rawDiff == "B" }
+    }
+
     // MARK: - slow-repo spinner
 
     /// WHY: isLoading must be true while a fake diff is "in flight" and false

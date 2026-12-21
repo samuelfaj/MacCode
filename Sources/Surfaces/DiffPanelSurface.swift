@@ -616,6 +616,16 @@ public final class DiffPanelViewModel: ObservableObject {
             lastError = nil
             lastErrorRaw = nil
         }
+        // The open file's patch can change without a selection change (agent
+        // edit, checkout, pull). Re-read it, or drop the selection if the file
+        // left the list.
+        if let path = selectedPath {
+            if s.files.contains(where: { $0.path == path }) {
+                reloadDiff(showsLoading: false)
+            } else {
+                selectFile(nil)
+            }
+        }
     }
 
     /// Refresh-button entry point: one background pass that reloads
@@ -735,7 +745,9 @@ public final class DiffPanelViewModel: ObservableObject {
     /// Re-fetch the diff for whatever is currently selected. Called on
     /// selection change and whenever the ignore-whitespace toggle flips,
     /// so the toggle has a visible effect instead of being inert.
-    public func reloadDiff() {
+    /// `showsLoading: false` is for background re-reads after a summary lands:
+    /// the spinner stays off and the current diff stays visible until the new one lands.
+    public func reloadDiff(showsLoading: Bool = true) {
         let cwd = self.cwd
         let ws = self.ignoreWhitespace
         let path = self.selectedPath
@@ -750,7 +762,7 @@ public final class DiffPanelViewModel: ObservableObject {
         diffGeneration &+= 1
         let gen = diffGeneration
         let gc = gitClient
-        let loading = beginLoading()
+        let loading = showsLoading ? beginLoading() : nil
         DispatchQueue.global().async { [weak self] in
             let d: String
             if let p = path {
@@ -778,9 +790,10 @@ public final class DiffPanelViewModel: ObservableObject {
             }
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.finishLoading(loading)
+                if let loading { self.finishLoading(loading) }
                 guard gen == self.diffGeneration else { return }
-                self.rawDiff = d
+                // Equal text would re-run the styled rebuild on every FSEvent refresh.
+                if self.rawDiff != d { self.rawDiff = d }
             }
         }
     }
