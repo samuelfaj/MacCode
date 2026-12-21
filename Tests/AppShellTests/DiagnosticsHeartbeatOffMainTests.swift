@@ -180,7 +180,8 @@ final class DiagnosticsHeartbeatOffMainTests: XCTestCase {
         let dir = try makeLifecycleDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let ownership = dir.appendingPathComponent("ownership.json")
-        ProviderProcessOwnership.shared.configure(fileURL: ownership)
+        let restoreOwnership = configureOwnership(at: ownership)
+        defer { restoreOwnership() }
         // pgid 999_001 is above macOS pid_max, so its start identity cannot be
         // read and the managed root stays incomplete.
         try ProviderProcessOwnershipStore(fileURL: ownership).replace([
@@ -216,7 +217,8 @@ final class DiagnosticsHeartbeatOffMainTests: XCTestCase {
     func test_heartbeatWritesLifecycleLineWhenManagedScanFails() async throws {
         let dir = try makeLifecycleDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        ProviderProcessOwnership.shared.configure(fileURL: dir.appendingPathComponent("ownership.json"))
+        let restoreOwnership = configureOwnership(at: dir.appendingPathComponent("ownership.json"))
+        defer { restoreOwnership() }
 
         AppDiagnostics.heartbeat(
             reason: "periodic",
@@ -239,7 +241,8 @@ final class DiagnosticsHeartbeatOffMainTests: XCTestCase {
         let dir = try makeLifecycleDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let ownership = dir.appendingPathComponent("ownership.json")
-        ProviderProcessOwnership.shared.configure(fileURL: ownership)
+        let restoreOwnership = configureOwnership(at: ownership)
+        defer { restoreOwnership() }
         try ProviderProcessOwnershipStore(fileURL: ownership).replace([])
 
         AppDiagnostics.heartbeat(
@@ -278,6 +281,22 @@ final class DiagnosticsHeartbeatOffMainTests: XCTestCase {
                                  "a skipped tick must still append its lifecycle line before returning")
         XCTAssertTrue(line.contains("managedScan=skipped_in_flight"))
         XCTAssertFalse(line.contains("providerProcesses="))
+    }
+
+    /// Points the process-wide ownership store at `fileURL` and returns the step
+    /// that restores the previous store. WHY: a test that leaves the shared store on
+    /// a deleted temp directory breaks later tests that record provider ownership.
+    private func configureOwnership(at fileURL: URL) -> () -> Void {
+        let previous = ProviderProcessOwnership.shared.store()?.fileURL
+        ProviderProcessOwnership.shared.configure(fileURL: fileURL)
+        return {
+            // No API clears the store, so an unconfigured previous state is restored
+            // as a fresh path that is never deleted by these tests.
+            ProviderProcessOwnership.shared.configure(
+                fileURL: previous ?? FileManager.default.temporaryDirectory
+                    .appendingPathComponent("provider-processes-unconfigured-\(UUID().uuidString).json")
+            )
+        }
     }
 
     private func makeLifecycleDirectory() throws -> URL {
