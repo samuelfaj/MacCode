@@ -1,6 +1,7 @@
 import XCTest
 @testable import AppShell
 @testable import AgentRuntime
+@testable import AppLifecycleSupport
 import CoreModel
 
 /// Tests for the off-main-thread diagnostics heartbeat refactor.
@@ -164,6 +165,160 @@ final class DiagnosticsHeartbeatOffMainTests: XCTestCase {
         )
         XCTAssertEqual(try terminating(), expected)
         XCTAssertEqual(loads.read(), 2, "will_terminate must preserve the direct post-sweep process scan")
+    }
+
+    // MARK: - Lifecycle heartbeat written on every tick
+
+    private enum ScanFailure: Error { case psUnavailable }
+
+    /// WHY: lifecycle.log is the liveness record. A tick that writes nothing
+    /// reads as a main-thread hang to whoever inspects it after a crash, so an
+    /// incomplete process scan must still leave a heartbeat line, with the
+    /// reason in `managedScan=` instead of provider fields.
+    @MainActor
+    func test_heartbeatWritesLifecycleLineWhenManagedScanIncomplete() async throws {
+        let dir = try makeLifecycleDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ownership = dir.appendingPathComponent("ownership.json")
+        let restoreOwnership = configureOwnership(at: ownership)
+        defer { restoreOwnership() }
+        // pgid 999_001 is above macOS pid_max, so its start identity cannot be
+        // read and the managed root stays incomplete.
+        try ProviderProcessOwnershipStore(fileURL: ownership).replace([
+            SpawnedProcessTag(
+                pgid: 999_001,
+                spawnedAt: Date(),
+                provider: .codex,
+                executablePath: "/opt/codex",
+                startIdentity: ProviderProcessStartIdentity(seconds: 1, microseconds: 0),
+                isolatedProcessGroup: 999_001
+            )
+        ])
+        let rows = [ProviderRuntimeProcess(pid: 999_001, ppid: 1, pgid: 999_001, rssKB: 64, command: "/opt/codex")]
+
+        AppDiagnostics.heartbeat(
+            reason: "periodic",
+            activeAgentThreads: 0,
+            profile: ManagedProcessMemoryProfile.resolve(physicalMemoryBytes: eightGiB),
+            lifecycleRecorder: AppLifecycleRecorder(directory: dir),
+            processList: { rows }
+        )
+        let line = try await awaitHeartbeatLine(in: dir)
+
+        XCTAssertTrue(line.contains("managedScan=incomplete_ownership"),
+                      "an incomplete scan must say why the provider fields are missing")
+        XCTAssertFalse(line.contains("providerProcesses="),
+                       "an incomplete scan must not report provider counts that undercount live providers")
+    }
+
+    /// WHY: a failed `ps` read is the same liveness gap as an incomplete scan;
+    /// the tick must still be visible in lifecycle.log with `managedScan=failed`.
+    @MainActor
+    func test_heartbeatWritesLifecycleLineWhenManagedScanFails() async throws {
+        let dir = try makeLifecycleDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let restoreOwnership = configureOwnership(at: dir.appendingPathComponent("ownership.json"))
+        defer { restoreOwnership() }
+
+        AppDiagnostics.heartbeat(
+            reason: "periodic",
+            activeAgentThreads: 0,
+            profile: ManagedProcessMemoryProfile.resolve(physicalMemoryBytes: eightGiB),
+            lifecycleRecorder: AppLifecycleRecorder(directory: dir),
+            processList: { throw ScanFailure.psUnavailable }
+        )
+        let line = try await awaitHeartbeatLine(in: dir)
+
+        XCTAssertTrue(line.contains("managedScan=failed"),
+                      "a failed process scan must be recorded as failed, not as a silent gap")
+        XCTAssertFalse(line.contains("providerProcesses="))
+    }
+
+    /// WHY: a complete tick keeps the provider and sidecar counts that the
+    /// memory timeline is read from; `managedScan=` is only for incomplete ticks.
+    @MainActor
+    func test_heartbeatCompleteTickKeepsProviderFieldsWithoutScanState() async throws {
+        let dir = try makeLifecycleDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ownership = dir.appendingPathComponent("ownership.json")
+        let restoreOwnership = configureOwnership(at: ownership)
+        defer { restoreOwnership() }
+        try ProviderProcessOwnershipStore(fileURL: ownership).replace([])
+
+        AppDiagnostics.heartbeat(
+            reason: "periodic",
+            activeAgentThreads: 0,
+            profile: ManagedProcessMemoryProfile.resolve(physicalMemoryBytes: eightGiB),
+            lifecycleRecorder: AppLifecycleRecorder(directory: dir),
+            processList: { [] }
+        )
+        let line = try await awaitHeartbeatLine(in: dir)
+
+        XCTAssertTrue(line.contains("providerProcesses=0"),
+                      "a complete tick must keep provider counts in lifecycle.log")
+        XCTAssertFalse(line.contains("managedScan="),
+                       "managedScan is only written when the provider fields are absent")
+    }
+
+    /// WHY: an overlapping tick is skipped to avoid a second `ps`, but it is
+    /// still a sign of life; it must write its own lifecycle line synchronously.
+    @MainActor
+    func test_heartbeatWritesLifecycleLineWhenScanSkippedInFlight() throws {
+        let dir = try makeLifecycleDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        XCTAssertEqual(AppDiagnostics.beginProviderScanForTests(), .start)
+        defer { AppDiagnostics.finishProviderScanForTests() }
+
+        AppDiagnostics.heartbeat(
+            reason: "periodic",
+            activeAgentThreads: 0,
+            profile: ManagedProcessMemoryProfile.resolve(physicalMemoryBytes: eightGiB),
+            lifecycleRecorder: AppLifecycleRecorder(directory: dir),
+            processList: { [] }
+        )
+
+        let line = try XCTUnwrap(heartbeatLine(in: dir),
+                                 "a skipped tick must still append its lifecycle line before returning")
+        XCTAssertTrue(line.contains("managedScan=skipped_in_flight"))
+        XCTAssertFalse(line.contains("providerProcesses="))
+    }
+
+    /// Points the process-wide ownership store at `fileURL` and returns the step
+    /// that restores the previous store. WHY: a test that leaves the shared store on
+    /// a deleted temp directory breaks later tests that record provider ownership.
+    private func configureOwnership(at fileURL: URL) -> () -> Void {
+        let previous = ProviderProcessOwnership.shared.store()?.fileURL
+        ProviderProcessOwnership.shared.configure(fileURL: fileURL)
+        return {
+            // No API clears the store, so an unconfigured previous state is restored
+            // as a fresh path that is never deleted by these tests.
+            ProviderProcessOwnership.shared.configure(
+                fileURL: previous ?? FileManager.default.temporaryDirectory
+                    .appendingPathComponent("provider-processes-unconfigured-\(UUID().uuidString).json")
+            )
+        }
+    }
+
+    private func makeLifecycleDirectory() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("heartbeat-lifecycle-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// The complete and failed ticks append from a detached scan, so poll for the line.
+    private func awaitHeartbeatLine(in dir: URL) async throws -> String {
+        for _ in 0..<300 {
+            if let line = heartbeatLine(in: dir) { return line }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("no heartbeat line appended to lifecycle.log within 3 s")
+        return ""
+    }
+
+    private func heartbeatLine(in dir: URL) -> String? {
+        let log = (try? String(contentsOf: dir.appendingPathComponent("lifecycle.log"), encoding: .utf8)) ?? ""
+        return log.split(separator: "\n").map(String.init).first { $0.contains("heartbeat seq=") }
     }
 
     func test_lowMemoryProfileBoundsProvidersAndIdleRelease() {
