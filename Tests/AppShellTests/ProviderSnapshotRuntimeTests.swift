@@ -1323,6 +1323,106 @@ final class ProviderSnapshotRuntimeTests: XCTestCase {
         XCTAssertEqual(try ctx.runRepo.get(id: futureRunID)?.threadId, thread.id)
     }
 
+    /// WHY: listing the catalog spawns provider processes; a first send must
+    /// not sit on that for seconds only because the cache aged out.
+    func test_sendWithStaleCatalogDoesNotAwaitListingAndRefreshesBehind() async throws {
+        try await withStaleCatalogSend(cachedSignedIn: true, listedSignedIn: false) { router, send in
+            let status = try await send().status
+            XCTAssertEqual(status, .started)
+            XCTAssertFalse(router.preflightListedProviderSnapshotsForTesting)
+            let refreshed = await waitUntil(timeout: 2) {
+                router.cachedProviderSnapshotsForSend().first?.authenticated == false
+            }
+            XCTAssertTrue(refreshed, "the stale cache must still be replaced")
+        }
+    }
+
+    /// WHY: a burst of first sends must not spawn one provider probe each.
+    func test_sendsWithStaleCatalogShareOneListing() async throws {
+        try await withStaleCatalogSend(cachedSignedIn: true, listedSignedIn: true) { router, send in
+            // The new agent surface lists once on its own; let it finish first.
+            try await Task.sleep(nanoseconds: 500_000_000)
+            router.expireProviderSnapshotCacheForTesting()
+            let barrier = QueueDrainAsyncBarrier()
+            router.providerSnapshotsOverrideGateForTesting = { await barrier.enterAndWait() }
+            let listings = router.listAgentProviderSnapshotsCallCountForTesting
+            _ = try await send()
+            await barrier.waitUntilEntered()
+            _ = try await send()
+            for _ in 0..<50 { await Task.yield() }
+            XCTAssertEqual(router.listAgentProviderSnapshotsCallCountForTesting, listings + 1)
+            await barrier.release()
+        }
+    }
+
+    /// WHY: a provider signed in since the last listing must not be refused.
+    func test_sendRefusedByStaleCatalogAwaitsTheListingAndPasses() async throws {
+        try await withStaleCatalogSend(cachedSignedIn: false, listedSignedIn: true) { router, send in
+            let status = try await send().status
+            XCTAssertEqual(status, .started)
+            XCTAssertTrue(router.preflightListedProviderSnapshotsForTesting)
+        }
+    }
+
+    /// WHY: with nothing cached there is nothing safe to validate against.
+    func test_sendWithEmptyCatalogStillAwaitsListing() async throws {
+        try await withStaleCatalogSend(cachedSignedIn: nil, listedSignedIn: true) { router, send in
+            let status = try await send().status
+            XCTAssertEqual(status, .started)
+            XCTAssertTrue(router.preflightListedProviderSnapshotsForTesting)
+        }
+    }
+
+    private func withStaleCatalogSend(
+        cachedSignedIn: Bool?,
+        listedSignedIn: Bool,
+        _ body: (AppCommandRouter, () async throws -> AgentMessageSendResult) async throws -> Void
+    ) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let workspaceDir = root.appendingPathComponent("workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspaceDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        defer { closeAndUnregisterAllSurfaces() }
+        let ctx = try AppContext(channel: .debug, appSupportOverride: root.appendingPathComponent("support").path)
+        let router = AppCommandRouter(context: ctx)
+        ctx.router = router
+        ctx.coordinator.replaceProvider(.codex, runner: RequestCaptureRunner(provider: .codex))
+        func snapshot(signedIn: Bool) -> AgentProviderSnapshot {
+            AgentProviderSnapshotFactory.snapshot(
+                provider: .codex,
+                models: [AgentModelDescriptor(id: "gpt-5.5", label: "GPT-5.5", provider: .codex)],
+                binaryPath: "/usr/bin/true",
+                authenticated: signedIn,
+                id: AgentProvider.codex.rawValue
+            )
+        }
+        router.providerSnapshotsOverrideForTesting = [snapshot(signedIn: listedSignedIn)]
+        let workspace = try router.createWorkspace(name: "stale-catalog", cwd: workspaceDir.path)
+        let thread = try router.createAgentThread(
+            workspace: workspace.id,
+            title: "stale catalog",
+            provider: .codex,
+            model: "gpt-5.5",
+            permissionMode: .supervised,
+            reasoningEffort: .medium
+        )
+        // Seeded last, with no suspension before the send reaches preflight.
+        if let cachedSignedIn {
+            router.rememberProviderSnapshotsForSend([snapshot(signedIn: cachedSignedIn)])
+            router.expireProviderSnapshotCacheForTesting()
+        }
+        try await body(router) {
+            try await router.sendAgentMessage(
+                thread: thread.id,
+                text: "hello",
+                provider: nil,
+                model: nil,
+                permissionMode: nil,
+                reasoningEffort: nil
+            )
+        }
+    }
+
     func test_preallocatedQueuedRunIdentitySurvivesQueueDrainUnchanged() async throws {
         // WHY: a busy Agent App thread queues the host continuation. Its queue
         // row UUID is the already-bound future run UUID, so draining must not

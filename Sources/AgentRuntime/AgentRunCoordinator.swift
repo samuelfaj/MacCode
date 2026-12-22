@@ -2010,7 +2010,9 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     ) async throws -> (request: AgentRunRequest, autoRoute: AgentOrchestrationRoute?) {
         let routingSnapshot: AgentOrchestrationRoutingSnapshot
         if let suppliedSnapshot {
-            if suppliedSnapshot.providerSnapshots.isEmpty,
+            // WHY: listing takes seconds and only Auto admission reads it.
+            if suppliedSnapshot.configuration.mode == .auto,
+               suppliedSnapshot.providerSnapshots.isEmpty,
                let providerSnapshotSupplier {
                 routingSnapshot = AgentOrchestrationRoutingSnapshot(
                     configuration: suppliedSnapshot.configuration,
