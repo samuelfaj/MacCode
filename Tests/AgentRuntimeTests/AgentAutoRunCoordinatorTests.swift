@@ -144,6 +144,48 @@ final class AgentAutoRunCoordinatorTests: XCTestCase {
                        "Manual runs must not consult Auto routing dependencies.")
     }
 
+    /// WHY: sends pass a routing snapshot with an empty list when the catalog
+    /// cache is stale. A manual turn never reads it, so it must not wait on a listing.
+    func testSuppliedSnapshotListsProvidersOnlyForAutoRouting() async throws {
+        let (db, root) = try database()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let threadRepo = AgentThreadRepository(db: db)
+        let runtime = AgentOrchestrationRuntime(
+            repository: AgentOrchestrationRepository(db: db),
+            packageVerification: { true },
+            killSwitch: { false },
+            costEstimator: { _, usage in usage?.totalTokens }
+        )
+        let supplier = SnapshotSupplierProbe(snapshots: [liveSnapshot()])
+        let coordinator = AgentRunCoordinator(
+            runRepo: AgentRunRepository(db: db),
+            messageRepo: AgentMessageRepository(db: db),
+            threadRepo: threadRepo,
+            orchestrationRuntime: runtime,
+            providerSnapshotSupplier: { try supplier.load() },
+            providers: [
+                .claude: RecordingProviderRunner(provider: .claude),
+                .codex: RecordingProviderRunner(provider: .codex),
+            ]
+        )
+        let auto = autoConfiguration(runtime: runtime)
+        var manual = auto
+        manual.mode = .manual
+
+        for (configuration, listings) in [(manual, 0), (auto, 1)] {
+            let thread = AgentThread(title: "supplied", provider: .claude, model: "claude-manual")
+            try threadRepo.upsert(thread)
+            _ = try await coordinator.startRun(
+                request(threadId: thread.id, model: "claude-sonnet-4-6"),
+                routingSnapshot: AgentOrchestrationRoutingSnapshot(
+                    configuration: configuration,
+                    providerSnapshots: []
+                )
+            )
+            XCTAssertEqual(supplier.loadCount, listings, "\(configuration.mode)")
+        }
+    }
+
     func testAutoRoutingAdmitsAndDispatchesTheReturnedRouteWithTheOriginalRunIdentity() async throws {
         let (db, root) = try database()
         defer { try? FileManager.default.removeItem(atPath: root) }

@@ -1169,9 +1169,13 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     var listAgentProviderSnapshotsCallCountForTesting = 0
     /// Tests: answer provider probes with these snapshots instead of the real CLIs.
     var providerSnapshotsOverrideForTesting: [AgentProviderSnapshot]?
+    /// Tests: hold the overridden listing as long as a real probe would.
+    var providerSnapshotsOverrideGateForTesting: (() async -> Void)?
     var preflightListedProviderSnapshotsForTesting = false
     private var cachedProviderSnapshots: [AgentProviderSnapshot] = []
     private var cachedProviderSnapshotsAt: Date?
+    /// One catalog listing shared by sends that found the cache stale.
+    private var providerSnapshotRefresh: Task<[AgentProviderSnapshot], Never>?
     var codexForkProtocolSupportProbe: @Sendable (String, [String: String]) -> Bool = { binary, environment in
         CodexForkProtocolSupport.probe(binary: binary, environment: environment).isSupported
     }
@@ -7637,12 +7641,18 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         // to re-list every provider (Grok ACP + Anthropic + Codex) here and
         // wait on that before startRun.
         let snapshots: [AgentProviderSnapshot]
+        var staleRefresh: Task<[AgentProviderSnapshot], Never>?
         if !cachedProviderSnapshots.isEmpty, providerSnapshotsAreFresh {
             snapshots = cachedProviderSnapshots
         } else if !cachedProviderSnapshots.isEmpty, !allowProviderCatalogListing {
             snapshots = cachedProviderSnapshots
         } else if !allowProviderCatalogListing {
             return
+        } else if !cachedProviderSnapshots.isEmpty {
+            // WHY: listing spawns provider processes and takes seconds. A send
+            // must not wait on it just because the cache aged out.
+            snapshots = cachedProviderSnapshots
+            staleRefresh = refreshProviderSnapshotsForSend()
         } else {
             preflightListedProviderSnapshotsForTesting = true
             snapshots = await listAgentProviderSnapshots()
@@ -7650,21 +7660,41 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         // Match AgentAppViewModel.selectedProviderSnapshot: prefer exact
         // instance+provider, then same provider. Do not fail closed on
         // "grok-cli" vs "grok" / stale instance ids when a live snapshot exists.
-        let snapshot = AgentProviderSnapshotSelection.resolve(
-            snapshots: snapshots,
-            provider: desiredProvider,
-            instanceId: desiredInstance
-        )
-        do {
+        func validate(_ snapshots: [AgentProviderSnapshot]) throws {
             try AgentProviderRunPreflight.validate(
-                snapshot: snapshot,
+                snapshot: AgentProviderSnapshotSelection.resolve(
+                    snapshots: snapshots,
+                    provider: desiredProvider,
+                    instanceId: desiredInstance
+                ),
                 interactionMode: interactionMode,
                 permissionMode: permissionMode,
                 attachments: attachments
             )
+        }
+        do {
+            do {
+                try validate(snapshots)
+            } catch {
+                guard let staleRefresh else { throw error }
+                // WHY: a stale cache must never refuse a send. The provider
+                // may have been installed or signed in since.
+                preflightListedProviderSnapshotsForTesting = true
+                try validate(await staleRefresh.value)
+            }
         } catch {
             throw JSONRPCError(code: -32013, message: String(describing: error))
         }
+    }
+
+    private func refreshProviderSnapshotsForSend() -> Task<[AgentProviderSnapshot], Never> {
+        if let providerSnapshotRefresh { return providerSnapshotRefresh }
+        let task = Task {
+            defer { providerSnapshotRefresh = nil }
+            return await listAgentProviderSnapshots()
+        }
+        providerSnapshotRefresh = task
+        return task
     }
 
     private func sendAgentMessage(thread: AgentThreadID, text: String, provider: AgentProvider?, model: String?, permissionMode: AgentPermissionMode?, reasoningEffort: AgentReasoningEffort?, serviceTier: AgentServiceTier?, interactionMode: AgentInteractionMode?, modelSelection: AgentModelSelection?, providerInstanceId: String?, attachments: [AgentAttachment], queueMessageId: AgentQueuedMessageID?, queueAcceptancePermit: AgentRunAcceptancePermit? = nil, routingConfiguration: AgentRoutingConfiguration? = nil, routingSnapshot: AgentQueuedMessageRoutingSnapshot? = nil, requestedRunID: AgentRunID? = nil, orchestrationRoutingSnapshot: AgentOrchestrationRoutingSnapshot? = nil, nestedRunContext: AgentNestedRunContext? = nil, executionCwdOverride: String? = nil, allowProviderCatalogListingDuringPreflight: Bool = true, preflightRejectionIsDefinite: Bool = false, queueBehindBusyBotVM: Bool = true, compilesBotPrompt: Bool = false, attachToProviderPromptId: String? = nil, resumeInterrupted: Bool = false) async throws -> AgentMessageSendResult {
@@ -9354,6 +9384,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         return cachedProviderSnapshots
     }
 
+    func expireProviderSnapshotCacheForTesting() {
+        cachedProviderSnapshotsAt = .distantPast
+    }
+
     private var providerSnapshotsAreFresh: Bool {
         !ModelListTTLDecision.shouldRefetch(
             lastFetchedAt: cachedProviderSnapshotsAt,
@@ -9507,6 +9541,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     public func listAgentProviderSnapshots(runAsUser: AgentRunAsUser?, forceCatalogRefresh: Bool = false) async -> [AgentProviderSnapshot] {
         listAgentProviderSnapshotsCallCountForTesting += 1
         if let providerSnapshotsOverrideForTesting {
+            await providerSnapshotsOverrideGateForTesting?()
             rememberProviderSnapshotsForSend(providerSnapshotsOverrideForTesting)
             return providerSnapshotsOverrideForTesting
         }
