@@ -4402,9 +4402,9 @@ public final class AgentRunCoordinator: @unchecked Sendable {
 
     public func readThread(threadId: AgentThreadID) async throws -> [AssistantEvent] {
         let adapter = try adapterForThread(threadId)
+        try await recoverAdapterSessionIfNeeded(threadId: threadId, adapter: adapter)
         // A starting run has no session to replay yet; the stored history is the whole answer.
         if !adapter.hasSession(threadId: threadId), hasPendingProviderStart(threadId: threadId) { return [] }
-        try await recoverAdapterSessionIfNeeded(threadId: threadId, adapter: adapter)
         return Self.boundedHotReplay(try await adapter.readThread(threadId: threadId))
     }
 

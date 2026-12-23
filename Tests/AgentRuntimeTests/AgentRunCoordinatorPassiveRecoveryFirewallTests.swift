@@ -515,10 +515,11 @@ final class AgentRunCoordinatorPassiveRecoveryFirewallTests: XCTestCase {
         let start = await slow.send(self)
 
         releaseEnvironment.finish()
-        _ = await read.result
+        let replay = try await read.value
         slow.releaseOpen.finish()
         _ = await start.result
 
+        XCTAssertTrue(replay.isEmpty, "nothing to replay yet is not an unavailable provider")
         try assertOnlyTheFailedStartRan(slow)
     }
 
