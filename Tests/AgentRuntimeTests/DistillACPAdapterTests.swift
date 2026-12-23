@@ -389,14 +389,58 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
         let adapter = DistillACPAdapter(binaryNameOverride: harness.path, discoveryCwd: root.path)
 
         async let running = adapter.discoveryResult()
-        while starts() < 1 { try await Task.sleep(nanoseconds: 10_000_000) }
+        await waitForStarts(1, starts)
         async let refreshed = adapter.discoveryResult(forceRefresh: true)
-        while starts() < 2 { try await Task.sleep(nanoseconds: 10_000_000) }
+        await waitForStarts(2, starts)
         let joined = await adapter.discoveryResult()
 
         let all = await [running, refreshed, joined]
         XCTAssertTrue(all.allSatisfy { !$0.isFallback })
         XCTAssertEqual(starts(), 2, "a caller after the refresh joins the refresh, not the older discovery")
+    }
+
+    func test_aStuckDiscoveryDoesNotHoldLaterCallers() async throws {
+        // WHY: `session/new` waits for as long as Distill reports it is still loading, so one
+        // discovery can hang. Sharing it forever would leave the model list dead until relaunch.
+        let root = try makeTempRoot("distill-acp-discovery-stuck")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (harness, starts) = try writeSlowDiscoveryHarness(root: root, delay: 1)
+        let window = DistillACPAdapter.discoverySharingWindow
+        DistillACPAdapter.discoverySharingWindow = 0.2
+        defer { DistillACPAdapter.discoverySharingWindow = window }
+        let adapter = DistillACPAdapter(binaryNameOverride: harness.path, discoveryCwd: root.path)
+
+        async let stuck = adapter.discoveryResult()
+        await waitForStarts(1, starts)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        async let later = adapter.discoveryResult()
+        await waitForStarts(2, starts)
+
+        XCTAssertEqual(starts(), 2, "a caller past the sharing window starts its own discovery")
+        _ = await (stuck, later)
+    }
+
+    func test_anotherMacUserGetsTheirOwnCatalog() async throws {
+        // WHY: the Agent App passes the run-as user without a HOME. Another account's models must
+        // not come from the discovery, or the cache, of the user who asked first.
+        let root = try makeTempRoot("distill-acp-discovery-users")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (harness, _) = try writeSlowDiscoveryHarness(root: root, delay: 0.2)
+        let other = AgentRunAsUser(generatedUID: "other-user", shortName: "nobody-here", uid: 4_000_000, gid: 20, homePath: root.path)
+
+        async let mine = DistillACPAdapter(binaryNameOverride: harness.path, discoveryCwd: root.path).discoveryResult()
+        async let theirs = DistillACPAdapter(binaryNameOverride: harness.path, discoveryCwd: root.path, discoveryRunAsUser: other).discoveryResult()
+        let (owner, foreign) = await (mine, theirs)
+
+        XCTAssertFalse(owner.isFallback)
+        XCTAssertNotEqual(owner.discoveryCacheKey, foreign.discoveryCacheKey, "each macOS user has its own catalog identity")
+        XCTAssertTrue(foreign.isFallback, "a user this Mac cannot launch as must not be shown the owner's catalog")
+    }
+
+    private func waitForStarts(_ count: Int, _ starts: () -> Int, file: StaticString = #filePath, line: UInt = #line) async {
+        let deadline = Date().addingTimeInterval(10)
+        while starts() < count, Date() < deadline { try? await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertGreaterThanOrEqual(starts(), count, "discovery process did not start", file: file, line: line)
     }
 
     func test_discoveryClientStoppedByDeferIsStillKilledAtAppTermination() async throws {

@@ -357,7 +357,10 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
     /// Discoveries under way, by cache key and generation. Opening a surface asks for the same
     /// catalog several times before the first answer is cached, and each live answer starts a
     /// whole Distill process with its MCP servers.
-    private static var runningDiscoveries: [String: Task<DistillACPDiscoveryResult, Never>] = [:]
+    private static var runningDiscoveries: [String: (task: Task<DistillACPDiscoveryResult, Never>, startedAt: Date)] = [:]
+    /// A discovery older than this is stuck (one normally takes seconds, and `session/new` has no
+    /// limit of its own): the next caller starts a new one instead of waiting with it.
+    static var discoverySharingWindow: TimeInterval = 30
     private var sessions: [AgentThreadID: Session] = [:]
     // Clients already stopped and unmapped from `sessions`. Quit reaches a
     // TERM-ignoring tree only through this list; its SIGKILL escalation never runs.
@@ -467,27 +470,34 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
 
     /// Refresh this account's catalog across working directories after account or routing changes.
     public func discoveryResult(forceRefresh: Bool = false) async -> DistillACPDiscoveryResult {
+        // Another macOS user has another account catalog, also when the caller sets no HOME.
+        var identity = discoveryEnvironment
+        if let user = discoveryRunAsUser, !user.isCurrentAccount { identity["HOME"] = user.homePath }
         let cacheKey = Self.discoveryCacheKey(
             binary: binaryNameOverride ?? DistillProvisioner.binaryName,
             cwd: discoveryCwd,
-            environment: discoveryEnvironment
+            environment: identity
         )
         let scope = Self.discoveryCacheKey(
             binary: binaryNameOverride ?? DistillProvisioner.binaryName,
             cwd: "",
-            environment: discoveryEnvironment.filter { Self.discoveryAccountEnvironmentKeys.contains($0.key) }
+            environment: identity.filter { Self.discoveryAccountEnvironmentKeys.contains($0.key) }
         )
         let generation = Self.discoveryCacheGeneration(for: scope, invalidating: forceRefresh)
         let runningKey = "\(cacheKey)#\(generation)"
         let discovery = Self.discoveryCacheLock.withLock { () -> Task<DistillACPDiscoveryResult, Never> in
-            if let running = Self.runningDiscoveries[runningKey] { return running }
-            let started = Task {
+            let startedAt = Date()
+            if let running = Self.runningDiscoveries[runningKey],
+               startedAt.timeIntervalSince(running.startedAt) < Self.discoverySharingWindow { return running.task }
+            let task = Task {
                 let result = await self.discover(cacheKey: cacheKey, scope: scope, generation: generation, forceRefresh: forceRefresh)
-                _ = Self.discoveryCacheLock.withLock { Self.runningDiscoveries.removeValue(forKey: runningKey) }
+                Self.discoveryCacheLock.withLock {
+                    if Self.runningDiscoveries[runningKey]?.startedAt == startedAt { Self.runningDiscoveries[runningKey] = nil }
+                }
                 return result
             }
-            Self.runningDiscoveries[runningKey] = started
-            return started
+            Self.runningDiscoveries[runningKey] = (task, startedAt)
+            return task
         }
         return await discovery.value
     }
