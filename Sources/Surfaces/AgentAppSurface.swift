@@ -404,20 +404,83 @@ public enum AgentErrorRecoveryAction: String, Sendable, Equatable {
         pattern: "\\[fresh-session:[^\\]]*\\]\\s*",
         options: [.caseInsensitive]
     )
+    private static let machineTagRegex = try! NSRegularExpression(
+        pattern: "\\[(?:(?:fresh-session|start-fresh|retryable):[^\\]]*|auth-required)\\]\\s*",
+        options: [.caseInsensitive]
+    )
 
     /// Case-insensitive, like the classifier (which lowercases the message).
     public static func hasFreshSessionMarker(_ message: String) -> Bool {
         message.range(of: freshSessionMarkerPrefix, options: .caseInsensitive) != nil
     }
 
-    /// Error text for people: the fresh-session marker is a machine tag, so it
-    /// is removed. Classify on the raw message, never on this text.
-    public static func displayText(_ message: String) -> String {
+    /// Error text for paired clients: they translate some errors themselves and
+    /// find them by the host's wording, so only the fresh-session tag goes.
+    public static func wireText(_ message: String) -> String {
         guard hasFreshSessionMarker(message) else { return message }
+        return removing(freshSessionMarkerRegex, from: message)
+    }
+
+    /// Error text for people on this Mac, without machine tags. Classify on
+    /// the raw message, never on this text.
+    public static func displayText(_ message: String) -> String {
+        accountRouteText(message) ?? removing(machineTagRegex, from: message)
+    }
+
+    private static func removing(_ regex: NSRegularExpression, from message: String) -> String {
         let range = NSRange(message.startIndex..<message.endIndex, in: message)
-        return freshSessionMarkerRegex.stringByReplacingMatches(
-            in: message, options: [], range: range, withTemplate: ""
-        )
+        return regex.stringByReplacingMatches(in: message, options: [], range: range, withTemplate: "")
+    }
+
+    private static let accountRouteSummaries = [
+        "No available account route for this session", "Saved account route is unavailable",
+        "Selected model has no available account"
+    ]
+
+    /// Distill words "no account can serve this session" as "Authentication required".
+    public static func isAccountRouteFailure(_ message: String) -> Bool {
+        accountRouteSummaries.contains { message.range(of: $0, options: .caseInsensitive) != nil }
+    }
+
+    /// The account route failure in plain words, one line per account when
+    /// Distill named the reasons (`account: reason; account: reason`).
+    private static func accountRouteText(_ message: String) -> String? {
+        guard let summary = accountRouteSummaries.lazy.compactMap({
+            message.range(of: $0, options: .caseInsensitive)
+        }).first else { return nil }
+        let rest = message[summary.upperBound...]
+        guard rest.hasPrefix(": ") else {
+            return L("None of your AI accounts can answer right now. Try again, or check Accounts & Auto in Settings.")
+        }
+        let reasons = rest.dropFirst(2)
+        if reasons == "every account that can run this model has used up its quota" {
+            return L("Every account that can run this model has used up its quota. Choose Auto or another model.")
+        }
+        let lines = reasons.components(separatedBy: "; ").map { entry -> String in
+            guard let colon = entry.range(of: ": ", options: .backwards) else { return "• " + entry }
+            return "• " + entry[..<colon.upperBound] + accountReason(String(entry[colon.upperBound...]))
+        }
+        return ([L("None of your AI accounts can answer right now:")] + lines).joined(separator: "\n")
+    }
+
+    /// Distill's fixed wording (`usable_option` in account_routing.rs); anything else is shown as it came.
+    private static func accountReason(_ reason: String) -> String {
+        func value(after prefix: String = "", before suffix: String = "") -> String? {
+            guard reason.hasPrefix(prefix), reason.hasSuffix(suffix),
+                  reason.count > prefix.count + suffix.count else { return nil }
+            return String(reason.dropFirst(prefix.count).dropLast(suffix.count))
+        }
+        switch reason {
+        case "signed out": return L("signed out")
+        case "quota used up": return L("quota used up")
+        case "its sign-in could not be renewed": return L("the sign-in could not be renewed")
+        case "its saved account cannot be read": return L("the saved account can't be read")
+        default: break
+        }
+        if let time = value(after: "quota used up, resets ") { return L("quota used up, resets %1$@", time) }
+        if let model = value(before: " is not available right now") { return L("%1$@ is not available right now", model) }
+        if let model = value(after: "this account cannot run ") { return L("this account can't run %1$@", model) }
+        return reason
     }
 
     /// Paired-client `recovery_action` for a failed run, from the same
@@ -3317,9 +3380,8 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 guard !self.isDisposed,
                       self.selectedThreadId == id,
                       self.selectThreadOpenGeneration == openGeneration else { return }
-                let threadHasProviderContext = self.threads.first(where: { $0.id == id })?.providerThreadId?.isEmpty == false
-                    || !persistedEvents.isEmpty
-                guard threadHasProviderContext else { return }
+                // A thread the provider never opened (its first run failed to start) has nothing to refresh.
+                guard self.threads.first(where: { $0.id == id })?.providerThreadId?.isEmpty == false else { return }
                 self.providerThreadSnapshotStatusMessage = Self.providerThreadSnapshotFailureMessage(
                     lastConfirmedAt: self.providerThreadSnapshotConfirmedAtByThread[id]
                 )
@@ -3862,10 +3924,13 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     }
 
     nonisolated public static func providerThreadSnapshotFailureMessage(lastConfirmedAt: Date?) -> String {
-        let confirmed = lastConfirmedAt.map {
-            $0.formatted(date: .omitted, time: .standard)
-        } ?? L("not yet confirmed this session")
-        return L("Provider snapshot unavailable. Showing persisted local state; last provider confirmation: %1$@.", confirmed)
+        guard let lastConfirmedAt else {
+            return L("Couldn't refresh this conversation from the AI provider. You see the copy saved on this Mac.")
+        }
+        return L(
+            "Couldn't refresh this conversation from the AI provider. You see the copy saved on this Mac, last checked at %1$@.",
+            lastConfirmedAt.formatted(date: .omitted, time: .shortened)
+        )
     }
 
     /// An interrupted session must remain disconnected until the user chooses
@@ -10633,10 +10698,10 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         if resumeInvalidMarkers.contains(where: normalized.contains) {
             return .startFresh
         }
-        // Distill words a used-up account route as "Authentication required";
-        // signing in cannot fix it, so offer no Sign in.
-        if normalized.contains("no available account route") || normalized.contains("saved account route is unavailable") {
-            return nil
+        // Signing in does not bring back a spent quota or a model list that did
+        // not load; another try can.
+        if AgentErrorRecoveryAction.isAccountRouteFailure(message) {
+            return .retry
         }
         let authMarkers = [
             "[auth-required]", "401", "403", "unauthorized", "unauthenticated",
