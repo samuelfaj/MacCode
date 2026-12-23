@@ -354,6 +354,20 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
     private static let discoveryAccountEnvironmentKeys = ["HOME", "DISTILL_HOME", "GROK_HOME", "REMOTE_CODE_INSTANCE"]
     private static var sharedDiscoveryCache: [String: (result: DistillACPDiscoveryResult, fetchedAt: Date, scope: String)] = [:]
     private static var discoveryCacheGenerations: [String: UInt64] = [:]
+    /// All inputs of a discovery. The cache key is published and leaves environment values out;
+    /// this one stays in memory, so only callers that would launch the same process share it.
+    private struct DiscoveryRequest: Hashable {
+        let cacheKey: String
+        let generation: UInt64
+        let environment: [String: String]
+        let otherUser: AgentRunAsUser?
+    }
+    /// Opening a surface asks for the same catalog several times before the first answer is
+    /// cached, and each live answer starts a whole Distill process with its MCP servers.
+    private static var runningDiscoveries: [DiscoveryRequest: (task: Task<DistillACPDiscoveryResult, Never>, startedAt: Date)] = [:]
+    /// A discovery older than this is stuck (one normally takes seconds, and `session/new` has no
+    /// limit of its own): the next caller starts a new one instead of waiting with it.
+    static var discoverySharingWindow: TimeInterval = 30
     private var sessions: [AgentThreadID: Session] = [:]
     // Clients already stopped and unmapped from `sessions`. Quit reaches a
     // TERM-ignoring tree only through this list; its SIGKILL escalation never runs.
@@ -463,18 +477,42 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
 
     /// Refresh this account's catalog across working directories after account or routing changes.
     public func discoveryResult(forceRefresh: Bool = false) async -> DistillACPDiscoveryResult {
-        let now = Date()
+        // Another macOS user has another account catalog, also when the caller sets no HOME. Some
+        // callers name the current user and some pass nil; both launch the same process.
+        let otherUser = discoveryRunAsUser.flatMap { $0.isCurrentAccount ? nil : $0 }
+        var identity = discoveryEnvironment
+        if let otherUser { identity["HOME"] = otherUser.homePath }
         let cacheKey = Self.discoveryCacheKey(
             binary: binaryNameOverride ?? DistillProvisioner.binaryName,
             cwd: discoveryCwd,
-            environment: discoveryEnvironment
+            environment: identity
         )
         let scope = Self.discoveryCacheKey(
             binary: binaryNameOverride ?? DistillProvisioner.binaryName,
             cwd: "",
-            environment: discoveryEnvironment.filter { Self.discoveryAccountEnvironmentKeys.contains($0.key) }
+            environment: identity.filter { Self.discoveryAccountEnvironmentKeys.contains($0.key) }
         )
         let generation = Self.discoveryCacheGeneration(for: scope, invalidating: forceRefresh)
+        let request = DiscoveryRequest(cacheKey: cacheKey, generation: generation, environment: discoveryEnvironment, otherUser: otherUser)
+        let discovery = Self.discoveryCacheLock.withLock { () -> Task<DistillACPDiscoveryResult, Never> in
+            let startedAt = Date()
+            if let running = Self.runningDiscoveries[request],
+               startedAt.timeIntervalSince(running.startedAt) < Self.discoverySharingWindow { return running.task }
+            let task = Task {
+                let result = await self.discover(cacheKey: cacheKey, scope: scope, generation: generation, forceRefresh: forceRefresh)
+                Self.discoveryCacheLock.withLock {
+                    if Self.runningDiscoveries[request]?.startedAt == startedAt { Self.runningDiscoveries[request] = nil }
+                }
+                return result
+            }
+            Self.runningDiscoveries[request] = (task, startedAt)
+            return task
+        }
+        return await discovery.value
+    }
+
+    private func discover(cacheKey: String, scope: String, generation: UInt64, forceRefresh: Bool) async -> DistillACPDiscoveryResult {
+        let now = Date()
         if !forceRefresh, let cached = Self.cachedDiscovery(for: cacheKey),
            now.timeIntervalSince(cached.fetchedAt) < modelCacheTTL {
             return cached.result

@@ -1,0 +1,18 @@
+# distill-discovery-shared - seeded defects, typed by hand from real runs
+# command: scripts/isolated-sandbox.sh test --filter 'DistillACPAdapterTests/test_(concurrentDiscoveries|aRefreshDuring|aStuckDiscovery|anotherMacUser|callersWithAnotherEnvironment)'
+# defect 1: DistillACPAdapter.swift of fba16d90c, where every caller that misses the cache starts its own discovery.
+Tests/AgentRuntimeTests/DistillACPAdapterTests.swift:382: error: -[AgentRuntimeTests.DistillACPAdapterTests test_concurrentDiscoveriesOfOneCatalogShareOneProcess] : XCTAssertEqual failed: ("6") is not equal to ("1") - six callers of one catalog must start one Distill process
+Tests/AgentRuntimeTests/DistillACPAdapterTests.swift:399: error: -[AgentRuntimeTests.DistillACPAdapterTests test_aRefreshDuringADiscoveryStartsItsOwn_becauseTheRunningOneMayPredateTheAccountChange] : XCTAssertEqual failed: ("3") is not equal to ("2") - a caller after the refresh joins the refresh, not the older discovery
+# defect 2: sharing without a time window and without the run-as user in the identity.
+Tests/AgentRuntimeTests/DistillACPAdapterTests.swift:417: error: -[AgentRuntimeTests.DistillACPAdapterTests test_aStuckDiscoveryDoesNotHoldLaterCallers] : XCTAssertGreaterThanOrEqual failed: ("1") is less than ("2") - discovery process did not start
+Tests/AgentRuntimeTests/DistillACPAdapterTests.swift:419: error: -[AgentRuntimeTests.DistillACPAdapterTests test_aStuckDiscoveryDoesNotHoldLaterCallers] : XCTAssertEqual failed: ("1") is not equal to ("2") - a caller past the sharing window starts its own discovery
+Tests/AgentRuntimeTests/DistillACPAdapterTests.swift:435: error: -[AgentRuntimeTests.DistillACPAdapterTests test_anotherMacUserGetsTheirOwnCatalog] : XCTAssertFalse failed
+Tests/AgentRuntimeTests/DistillACPAdapterTests.swift:436: error: -[AgentRuntimeTests.DistillACPAdapterTests test_anotherMacUserGetsTheirOwnCatalog] : XCTAssertNotEqual failed: ("distill-acp-v1-8f13799f7c552e93") is equal to ("distill-acp-v1-8f13799f7c552e93") - each macOS user has its own catalog identity
+ Executed 4 tests, with 4 failures (0 unexpected) in 15.092 (15.093) seconds
+# defect 3: sharing by the published key, which leaves environment values out.
+Tests/AgentRuntimeTests/DistillACPAdapterTests.swift:451: error: -[AgentRuntimeTests.DistillACPAdapterTests test_callersWithAnotherEnvironmentDoNotShareADiscovery] : XCTAssertEqual failed: ("1") is not equal to ("2") - each configuration asks its own Distill
+ Executed 5 tests, with 1 failure (0 unexpected) in 7.383 (7.383) seconds
+# defect 4: a caller that names the current user does not share with one that passes none.
+Tests/AgentRuntimeTests/DistillACPAdapterTests.swift:384: error: -[AgentRuntimeTests.DistillACPAdapterTests test_concurrentDiscoveriesOfOneCatalogShareOneProcess] : XCTAssertEqual failed: ("2") is not equal to ("1") - six callers of one catalog must start one Distill process
+ Executed 5 tests, with 1 failure (0 unexpected) in 9.857 (9.858) seconds
+FAIL AgentRuntimeTests.DistillACPAdapterTests (seeded defects above)
