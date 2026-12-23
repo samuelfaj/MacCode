@@ -6213,6 +6213,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             }
             return try await router.forceAgentQueuedMessageNow(id: messageID)
         }
+        viewModel.onQueuedMessageEdited = { [weak context] in context?.router?.publishEditedCopy(ofQueued: $0) }
         viewModel.acquireQueueDrainSuppression = { [weak context] threadID in
             guard let context else { return UUID() }
             return await context.acquireQueueDrainSuppression(threadId: threadID)
@@ -7120,12 +7121,28 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         } catch {
             throw DefiniteMutationRejection(error)
         }
-        guard let updated = try ctx.queuedMessageRepo.update(id: id, text: text, attachments: resolved) else {
+        guard let updated = try ctx.queuedMessageRepo.update(
+            id: id, text: text, attachments: resolved,
+            line: AgentChatTranscriptChrome.displayUserLine(text: text, attachments: resolved)
+        ) else {
             throw DefiniteMutationRejection(Self.queuedMessageGone)
         }
         publishQueuedMessage(kind: "agent.message.queue.updated", updated)
+        publishEditedCopy(ofQueued: updated)
         refreshAgentSurfaces(thread: updated.threadId)
         return updated
+    }
+
+    /// An edit also changes the copy a failed start left in the conversation: repaint
+    /// it in the open views and send it to paired devices.
+    private func publishEditedCopy(ofQueued queued: AgentQueuedMessage) {
+        guard let ctx = context, let copy = try? ctx.messageRepo.userMessage(ofQueued: queued) else { return }
+        let revision = (try? ctx.messageRepo.bodyRevision(id: copy.id)) ?? 1
+        EventBus.shared.publish(
+            kind: .agentMessageAppended,
+            payload: AgentMessageTransport.appendedEventPayload(from: copy, bodyRevision: revision)
+        )
+        projectTitioInboxMessage(copy)
     }
 
     /// iOS shows a bare "Invalid params" as an app/host version mismatch; name the real cause.
@@ -7308,7 +7325,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 ) {
                     publishQueuedMessage(kind: "agent.message.queue.drained", drained)
                 }
-                if acceptancePermit.outcome == .notAccepted {
+                // A start that failed by itself leaves the row for the next Force.
+                if acceptancePermit.outcome == .notAccepted,
+                   !ctx.coordinator.isStartFailure(threadId: queued.threadId, runId: dispatchRunId) {
                     ctx.ensureQueueDrainWaiterIfNeeded(threadId: queued.threadId)
                 }
             } else if let drained = try? finalizeQueueDispatchAfterProviderStart(
@@ -8039,7 +8058,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         req.attachToProviderPromptId = attachToProviderPromptId
         let runId: AgentRunID
         do {
-            runId = try await ctx.coordinator.startRun(req, routingSnapshot: coordinatorSnapshot, recordUserMessage: !resumeInterrupted)
+            runId = try await ctx.coordinator.startRun(req, routingSnapshot: coordinatorSnapshot, recordUserMessage: !resumeInterrupted, isQueueDispatch: queueMessageId != nil)
             vmRunStarted = true
         } catch {
             if nestedReceiptRegistered {
@@ -8304,6 +8323,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                     threadId: lease.message.threadId,
                     ownerId: lease.message.id
                 )
+                // The user forced another message meanwhile: that one starts now.
+                if promotedId != nil { context.ensureQueueDrainWaiterIfNeeded(threadId: lease.message.threadId) }
             }
             return nil
         }
@@ -8317,6 +8338,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 ownerId: lease.message.id,
                 threadId: lease.message.threadId
             )
+            // The finish of this start still saw the row waiting and left the queue alone.
+            context.ensureQueueDrainWaiterIfNeeded(threadId: lease.message.threadId)
             return acknowledged
         }
         return nil

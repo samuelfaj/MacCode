@@ -4365,6 +4365,285 @@ final class ProviderSnapshotRuntimeTests: XCTestCase {
         XCTAssertEqual(try ctx.queuedMessageRepo.dispatch(id: queued.id)?.state, .queued)
     }
 
+    func test_queuedStartThatFailedWaitsForOneForceInsteadOfRepeating() async throws {
+        // WHY: with Docker or Distill down, the queued message started again the
+        // moment its own start failed, without an end: launches, failure events
+        // and notices until the user removed it. It has to wait for one explicit
+        // Force. The error is one the coordinator retries for a direct send: the
+        // queue row still holds this prompt, so that retry would run it twice.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let workspaceDir = root.appendingPathComponent("workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspaceDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        defer { closeAndUnregisterAllSurfaces() }
+
+        let ctx = try AppContext(channel: .debug, appSupportOverride: root.appendingPathComponent("support").path)
+        let router = AppCommandRouter(context: ctx)
+        ctx.router = router
+        ctx.coordinator.networkRetryDelays = [0, 0, 0]
+        let workspace = try router.createWorkspace(name: "queue-start-loop", cwd: workspaceDir.path)
+        var thread = try router.createAgentThread(workspace: workspace.id, title: "queue", provider: .distill, model: "test-model", permissionMode: .supervised, reasoningEffort: .medium)
+        thread.status = .completed
+        try ctx.threadRepo.upsert(thread)
+        let queued = try ctx.queuedMessageRepo.enqueue(threadId: thread.id, text: "start me once", attachments: [], interactionMode: .default)
+        let failing = ThrowingStartRunner(provider: .distill)
+        ctx.coordinator.replaceProvider(.distill, runner: failing)
+        let descriptor = try router.createSurface(workspace: workspace.id, type: .agentApp, paneID: nil, title: "Agent App")
+        let surface = try XCTUnwrap(SurfaceRegistry.shared.surface(descriptor.id) as? AgentAppSurface)
+        surface.viewModel.selectThread(thread.id)
+        // The window hears of the failure before the coordinator releases the start.
+        let hostFinish = ctx.coordinator.onRunFinished
+        ctx.coordinator.onRunFinished = { threadId, runId, status in
+            hostFinish?(threadId, runId, status)
+            if !Thread.isMainThread { DispatchQueue.main.sync {} }
+        }
+
+        do {
+            try await router.drainNextQueuedAgentMessage(thread: thread.id)
+            XCTFail("provider start must fail")
+        } catch {}
+        let repeated = await waitUntil(timeout: 0.5) { failing.startCount > 1 }
+        XCTAssertFalse(repeated, "a queued message whose start failed must not start again by itself")
+        XCTAssertEqual(try ctx.queuedMessageRepo.dispatch(id: queued.id)?.state, .queued)
+        XCTAssertEqual(surface.viewModel.status, .failed, "the header must not keep the status of the run before")
+
+        failing.reportsRunning = true
+        let startsBeforeForce = failing.startCount
+        do {
+            _ = try await router.forceAgentQueuedMessageNow(id: queued.id)
+            XCTFail("the explicit retry must surface the provider failure")
+        } catch {}
+        let repeatedAfterForce = await waitUntil(timeout: 0.5) { failing.startCount > startsBeforeForce + 1 }
+        XCTAssertFalse(repeatedAfterForce, "one Force must start the message once")
+        XCTAssertEqual(try ctx.queuedMessageRepo.dispatch(id: queued.id)?.state, .queued)
+        XCTAssertEqual(surface.viewModel.status, .failed, "the header must not say running while the message waits for the user")
+    }
+
+    func test_editedMessageRunsAndShowsTheTextTheUserSaved() async throws {
+        // WHY: the start that failed already put the message in the conversation.
+        // Edited and forced, the agent got the new text while the conversation kept
+        // the old one, and Retry after a later failure sent the old one again.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let workspaceDir = root.appendingPathComponent("workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspaceDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        defer { closeAndUnregisterAllSurfaces() }
+
+        let ctx = try AppContext(channel: .debug, appSupportOverride: root.appendingPathComponent("support").path)
+        let router = AppCommandRouter(context: ctx)
+        ctx.router = router
+        rememberSignedInSnapshot(.distill, router: router)
+        let workspace = try router.createWorkspace(name: "queue-edit-after-failure", cwd: workspaceDir.path)
+        var thread = try router.createAgentThread(workspace: workspace.id, title: "queue", provider: .distill, model: "test-model", permissionMode: .supervised, reasoningEffort: .medium)
+        thread.status = .completed
+        try ctx.threadRepo.upsert(thread)
+        let queued = try ctx.queuedMessageRepo.enqueue(threadId: thread.id, text: "deploy to staging", attachments: [], interactionMode: .default)
+        ctx.coordinator.replaceProvider(.distill, runner: ThrowingStartRunner(provider: .distill))
+        do {
+            try await router.drainNextQueuedAgentMessage(thread: thread.id)
+            XCTFail("provider start must fail")
+        } catch {}
+        let messageID = AgentMessageID(queued.id.value)
+        XCTAssertEqual(try ctx.messageRepo.get(id: messageID)?.content, "deploy to staging")
+        let descriptor = try router.createSurface(workspace: workspace.id, type: .agentApp, paneID: nil, title: "Agent App")
+        let vm = try XCTUnwrap(SurfaceRegistry.shared.surface(descriptor.id) as? AgentAppSurface).viewModel
+        vm.selectThread(thread.id)
+        let shown = await waitUntil(timeout: 10) { vm.messages.contains { $0.id == messageID } }
+        XCTAssertTrue(shown)
+
+        // Edited in the window, then from a paired device: window and devices follow both.
+        let sent = AppendedMessageRecorder(messageID: messageID)
+        let subscription = EventBus.shared.subscribe(since: EventBus.shared.currentSeq) { sent.record($0) }
+        defer { EventBus.shared.unsubscribe(subscription) }
+        vm.reloadQueuedMessages()
+        vm.editQueuedMessage(try XCTUnwrap(vm.queuedMessages.first))
+        vm.queuedMessageDraft = "deploy to production"
+        vm.saveQueuedMessageEdit()
+        XCTAssertEqual(vm.messages.first { $0.id == messageID }?.content, "deploy to production")
+        _ = try await router.updateAgentQueuedMessage(id: queued.id, text: "deploy to canary", attachments: [])
+        XCTAssertEqual(vm.messages.first { $0.id == messageID }?.content, "deploy to canary")
+        let announced = await waitUntil(timeout: 10) { sent.rows.count >= 2 }
+        XCTAssertTrue(announced, "a paired device must get the text the agent will get")
+        XCTAssertEqual(sent.rows.map { $0.content }, ["deploy to production", "deploy to canary"])
+        XCTAssertEqual(sent.rows.map { $0.revision }, [2, 3], "a device keeps its old text unless the revision grows")
+
+        let accepting = RequestCaptureRunner(provider: .distill)
+        ctx.coordinator.replaceProvider(.distill, runner: accepting)
+        _ = try await router.forceAgentQueuedMessageNow(id: queued.id)
+        XCTAssertEqual(accepting.lastRequest?.prompt, "deploy to canary")
+        XCTAssertEqual(try ctx.messageRepo.get(id: messageID)?.content, "deploy to canary",
+                       "the conversation must show what the agent got")
+        XCTAssertEqual(try ctx.messageRepo.list(threadId: thread.id).filter { $0.role == .user }.count, 1)
+    }
+
+    func test_queueMovesOnWhenAStartFailsAfterTheProviderTookThePrompt() async throws {
+        // WHY: the provider has the first message, so nothing waits for the user
+        // any more. The message behind it had no trigger left.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let workspaceDir = root.appendingPathComponent("workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspaceDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        defer { closeAndUnregisterAllSurfaces() }
+
+        let ctx = try AppContext(channel: .debug, appSupportOverride: root.appendingPathComponent("support").path)
+        let router = AppCommandRouter(context: ctx)
+        ctx.router = router
+        let workspace = try router.createWorkspace(name: "queue-after-taken-prompt", cwd: workspaceDir.path)
+        var thread = try router.createAgentThread(workspace: workspace.id, title: "queue", provider: .distill, model: "test-model", permissionMode: .supervised, reasoningEffort: .medium)
+        thread.status = .completed
+        try ctx.threadRepo.upsert(thread)
+        _ = try ctx.queuedMessageRepo.enqueue(threadId: thread.id, text: "first", attachments: [], interactionMode: .default)
+        let second = try ctx.queuedMessageRepo.enqueue(threadId: thread.id, text: "second", attachments: [], interactionMode: .default)
+        let failing = ThrowingStartRunner(provider: .distill)
+        failing.takesPromptBeforeThrow = true
+        ctx.coordinator.replaceProvider(.distill, runner: failing)
+
+        ctx.ensureQueueDrainWaiterIfNeeded(threadId: thread.id)
+        let movedOn = await waitUntil(timeout: 10) { failing.startCount > 1 }
+        XCTAssertTrue(movedOn, "the message behind a taken prompt must start")
+        XCTAssertEqual(failing.startedRunIDs.last, AgentRunID(second.id.value))
+    }
+
+    func test_messageForcedWhileAQueuedStartFailsStillStarts() async throws {
+        // WHY: a failed start leaves the queue waiting for the user, but this user
+        // already asked: the app said the second message starts now.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let workspaceDir = root.appendingPathComponent("workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspaceDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        defer { closeAndUnregisterAllSurfaces() }
+
+        let ctx = try AppContext(channel: .debug, appSupportOverride: root.appendingPathComponent("support").path)
+        let router = AppCommandRouter(context: ctx)
+        ctx.router = router
+        let workspace = try router.createWorkspace(name: "queue-force-during-failure", cwd: workspaceDir.path)
+        var thread = try router.createAgentThread(workspace: workspace.id, title: "queue", provider: .distill, model: "test-model", permissionMode: .supervised, reasoningEffort: .medium)
+        thread.status = .failed
+        try ctx.threadRepo.upsert(thread)
+        let first = try ctx.queuedMessageRepo.enqueue(threadId: thread.id, text: "first", attachments: [], interactionMode: .default)
+        let second = try ctx.queuedMessageRepo.enqueue(threadId: thread.id, text: "second", attachments: [], interactionMode: .default)
+        let failing = ThrowingStartRunner(provider: .distill)
+        ctx.coordinator.replaceProvider(.distill, runner: failing)
+        // The failure is stored, but the first row is not released yet.
+        let hostFinish = ctx.coordinator.onRunFinished
+        ctx.coordinator.onRunFinished = { threadId, runId, status in
+            hostFinish?(threadId, runId, status)
+            guard runId == AgentRunID(first.id.value) else { return }
+            let forced = DispatchSemaphore(value: 0)
+            Task { @MainActor in
+                let result = try? await router.forceAgentQueuedMessageNow(id: second.id)
+                XCTAssertEqual(result?.status, .queued)
+                forced.signal()
+            }
+            _ = forced.wait(timeout: .now() + 10)
+        }
+
+        ctx.ensureQueueDrainWaiterIfNeeded(threadId: thread.id)
+        let started = await waitUntil(timeout: 10) { failing.startCount > 1 }
+        XCTAssertTrue(started, "the forced message must start once the failed one settled")
+        XCTAssertNotNil(try ctx.runRepo.get(id: AgentRunID(second.id.value)))
+    }
+
+    func test_queueStaysBehindADirectPromptWhoseFailedStartIsRetried() async throws {
+        // WHY: the queued follow-up started while the first prompt waited for its
+        // automatic start retry. That start cancelled the retry, so the agent
+        // never got the first prompt. A turn that did start and then failed must
+        // still move the queue on.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let workspaceDir = root.appendingPathComponent("workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspaceDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        defer { closeAndUnregisterAllSurfaces() }
+
+        let ctx = try AppContext(channel: .debug, appSupportOverride: root.appendingPathComponent("support").path)
+        let router = AppCommandRouter(context: ctx)
+        ctx.router = router
+        rememberSignedInSnapshot(.distill, router: router)
+        ctx.coordinator.networkRetryDelays = [1]
+        let workspace = try router.createWorkspace(name: "queue-behind-retry", cwd: workspaceDir.path)
+        let thread = try router.createAgentThread(workspace: workspace.id, title: "queue", provider: .distill, model: "test-model", permissionMode: .supervised, reasoningEffort: .medium)
+        let queued = try ctx.queuedMessageRepo.enqueue(threadId: thread.id, text: "follow-up", attachments: [], interactionMode: .default)
+        ctx.coordinator.replaceProvider(.distill, runner: ThrowingStartRunner(provider: .distill))
+
+        do {
+            _ = try await router.sendAgentMessage(thread: thread.id, text: "first prompt", provider: nil, model: nil, permissionMode: nil, reasoningEffort: nil)
+            XCTFail("the first start must fail")
+        } catch {}
+        let recovered = DelayedCancelQueueRunner(provider: .distill)
+        ctx.coordinator.replaceProvider(.distill, runner: recovered)
+
+        await recovered.waitForStartCount(1)
+        XCTAssertNotEqual(recovered.startedRunIDs.first, AgentRunID(queued.id.value),
+                          "the first prompt must reach the agent before the queued follow-up")
+        recovered.finishRun(ordinal: 1, status: .failed)
+        await recovered.waitForStartCount(2)
+        XCTAssertEqual(recovered.startedRunIDs.last, AgentRunID(queued.id.value),
+                       "a turn that started and failed must still let the queue move on")
+        recovered.finishRun(ordinal: 2, status: .completed)
+    }
+
+    func test_queueMovesOnWhenTheAutomaticRetryOfADirectPromptIsDropped() async throws {
+        // WHY: the Bot's VM can be taken while a failed start waits for its retry.
+        // The retry is dropped without a finish, and the follow-up stayed behind it.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let workspaceDir = root.appendingPathComponent("workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspaceDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        defer { closeAndUnregisterAllSurfaces() }
+
+        let ctx = try AppContext(channel: .debug, appSupportOverride: root.appendingPathComponent("support").path)
+        let router = AppCommandRouter(context: ctx)
+        ctx.router = router
+        rememberSignedInSnapshot(.distill, router: router)
+        let workspace = try router.createWorkspace(name: "queue-after-dropped-retry", cwd: workspaceDir.path)
+        let thread = try router.createAgentThread(workspace: workspace.id, title: "queue", provider: .distill, model: "test-model", permissionMode: .supervised, reasoningEffort: .medium)
+        ctx.coordinator.networkRetryDelays = [0.2]
+        ctx.coordinator.autoContinuationClaimsBotVM = { _, _ in false }
+        let queued = try ctx.queuedMessageRepo.enqueue(threadId: thread.id, text: "follow-up", attachments: [], interactionMode: .default)
+        ctx.coordinator.replaceProvider(.distill, runner: ThrowingStartRunner(provider: .distill))
+        do {
+            _ = try await router.sendAgentMessage(thread: thread.id, text: "first prompt", provider: nil, model: nil, permissionMode: nil, reasoningEffort: nil)
+            XCTFail("the first start must fail")
+        } catch {}
+        let recovered = DelayedCancelQueueRunner(provider: .distill)
+        ctx.coordinator.replaceProvider(.distill, runner: recovered)
+
+        await recovered.waitForStartCount(1)
+        XCTAssertEqual(recovered.startedRunIDs, [AgentRunID(queued.id.value)])
+        recovered.finishRun(ordinal: 1, status: .completed)
+    }
+
+    func test_queueMovesOnOnceWhenADirectPromptIsNotRetriedAnyMore() async throws {
+        // WHY: a prompt whose automatic retry failed too is not coming back, so
+        // the follow-up must not wait behind it. It gets its one start.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let workspaceDir = root.appendingPathComponent("workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspaceDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        defer { closeAndUnregisterAllSurfaces() }
+
+        let ctx = try AppContext(channel: .debug, appSupportOverride: root.appendingPathComponent("support").path)
+        let router = AppCommandRouter(context: ctx)
+        ctx.router = router
+        rememberSignedInSnapshot(.distill, router: router)
+        ctx.coordinator.networkRetryDelays = [0.2, 0.2]
+        let workspace = try router.createWorkspace(name: "queue-after-last-retry", cwd: workspaceDir.path)
+        let thread = try router.createAgentThread(workspace: workspace.id, title: "queue", provider: .distill, model: "test-model", permissionMode: .supervised, reasoningEffort: .medium)
+        let queued = try ctx.queuedMessageRepo.enqueue(threadId: thread.id, text: "follow-up", attachments: [], interactionMode: .default)
+        let failing = ThrowingStartRunner(provider: .distill)
+        ctx.coordinator.replaceProvider(.distill, runner: failing)
+
+        do {
+            _ = try await router.sendAgentMessage(thread: thread.id, text: "first prompt", provider: nil, model: nil, permissionMode: nil, reasoningEffort: nil)
+            XCTFail("the first start must fail")
+        } catch {}
+        let movedOn = await waitUntil(timeout: 10) { failing.startCount >= 4 }
+        XCTAssertTrue(movedOn, "the prompt, its two retries, then the follow-up")
+        XCTAssertEqual(failing.startedRunIDs.firstIndex(of: AgentRunID(queued.id.value)), 3)
+        let repeated = await waitUntil(timeout: 0.5) { failing.startCount > 4 }
+        XCTAssertFalse(repeated, "the follow-up starts once, then waits for the user")
+    }
+
     func test_forceQueue_requeuesDefiniteFailureButPreservesAmbiguousTimeout() async throws {
         let startErrors: [(label: String, error: Error, claimsWrite: Bool, expectedState: AgentQueuedMessageDispatchState)] = [
             ("failure", AgentRunError.spawnFailed("intentional queue-start failure"), false, .queued),
@@ -6676,8 +6955,11 @@ private final class ThrowingStartRunner: AgentProviderRunner, @unchecked Sendabl
     let provider: AgentProvider
     let error: Error
     let claimAcceptanceBeforeThrow: Bool
+    /// Distill reports nothing when it cannot launch; a Bot VM start reports a stage first.
+    var reportsRunning = false
+    var takesPromptBeforeThrow = false
     private let lock = NSLock()
-    private var starts = 0
+    private var runIDs: [AgentRunID] = []
     init(
         provider: AgentProvider,
         error: Error = AgentRunError.spawnFailed("intentional queue-start failure"),
@@ -6687,10 +6969,13 @@ private final class ThrowingStartRunner: AgentProviderRunner, @unchecked Sendabl
         self.error = error
         self.claimAcceptanceBeforeThrow = claimAcceptanceBeforeThrow
     }
-    var startCount: Int { lock.withLock { starts } }
+    var startedRunIDs: [AgentRunID] { lock.withLock { runIDs } }
+    var startCount: Int { startedRunIDs.count }
     func listModels() async -> [AgentModelDescriptor] { [] }
     func startRun(_ request: AgentRunRequest, onEvent: @escaping @Sendable (AgentRunEvent) -> Void) async throws -> AgentRunHandle {
-        lock.withLock { starts += 1 }
+        lock.withLock { runIDs.append(request.runId) }
+        if reportsRunning { onEvent(.status(.running)) }
+        if takesPromptBeforeThrow { try request.acceptancePermit?.withAcceptance {} }
         if claimAcceptanceBeforeThrow, let acceptancePermit = request.acceptancePermit {
             try acceptancePermit.withAcceptance { throw error }
         }
@@ -7115,6 +7400,21 @@ private final class QueueFailureCounter: @unchecked Sendable {
             }
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
+    }
+}
+
+private final class AppendedMessageRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private let messageID: String
+    private var recorded: [(content: String?, revision: Int?)] = []
+
+    init(messageID: AgentMessageID) { self.messageID = messageID.value.uuidString }
+    var rows: [(content: String?, revision: Int?)] { lock.withLock { recorded } }
+
+    func record(_ event: EventBus.Event) {
+        guard event.kind == "agent.message.appended", let row = event.payload.objectValue,
+              row["id"]?.objectValue?["value"]?.stringValue == messageID else { return }
+        lock.withLock { recorded.append((row["content"]?.stringValue, row["body_revision"]?.intValue)) }
     }
 }
 

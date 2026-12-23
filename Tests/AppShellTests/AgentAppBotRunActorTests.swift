@@ -271,6 +271,46 @@ final class AgentAppBotRunActorTests: XCTestCase {
         XCTAssertEqual(queued.cwd, f.workspaceCwd, "workspace thread keeps the workspace cwd, not the bot home")
     }
 
+    func test_editedMessageOnABotThreadShowsTheLineTheBotGets() async throws {
+        // WHY: a queued start on a Bot thread stores the line with its attachment
+        // marks. An edit after a failed start must keep them: the bubble shows only
+        // the line, so without its mark the image looks lost.
+        let f = try makeFixture()
+        try await runFirstBotTurn(f)
+        let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))
+        let image = try AgentAttachmentStore(
+            root: f.ctx.appSupportDirectory.appendingPathComponent("agent-attachments", isDirectory: true)
+        ).stage(data: png, displayName: "shot.png", kind: .image, mimeType: "image/png")
+        let queued = try f.ctx.queuedMessageRepo.enqueue(
+            threadId: f.thread.id, text: "check staging", attachments: [image], interactionMode: .default
+        )
+        f.ctx.coordinator.replaceProvider(.codex, runner: UnlaunchableBotRunner())
+        do {
+            try await f.router.drainNextQueuedAgentMessage(thread: f.thread.id)
+            XCTFail("provider start must fail")
+        } catch {}
+        let messageID = AgentMessageID(queued.id.value)
+        XCTAssertEqual(try f.ctx.messageRepo.get(id: messageID)?.content, "check staging\n\n[Image #1]")
+
+        f.vm.reloadQueuedMessages()
+        f.vm.editQueuedMessage(try XCTUnwrap(f.vm.queuedMessages.first))
+        f.vm.queuedMessageDraft = "check production"
+        f.vm.saveQueuedMessageEdit()
+
+        let edited = "check production\n\n[Image #1]"
+        XCTAssertEqual(try f.ctx.messageRepo.get(id: messageID)?.content, edited)
+        XCTAssertEqual(f.vm.messages.first { $0.id == messageID }?.content, edited)
+
+        let accepting = ControlledBotHandoffRunner(provider: .codex)
+        f.ctx.coordinator.replaceProviderAdapter(.codex, adapter: TerminalRetiringOneShotAdapter(runner: accepting))
+        _ = try await f.router.forceAgentQueuedMessageNow(id: queued.id)
+        let request = try XCTUnwrap(accepting.requests.first)
+        XCTAssertTrue(request.prompt.contains("check production"))
+        XCTAssertEqual(request.userMessageContent, edited, "the conversation shows the line of this start")
+        XCTAssertEqual(try f.ctx.messageRepo.get(id: messageID)?.content, edited)
+        XCTAssertTrue(accepting.finish(runID: request.runId, status: .completed, reply: "done"))
+    }
+
     func test_deletedBotBlocksSendWithRecoveryMessage() async throws {
         let f = try makeFixture()
         f.vm.setRunActor(.bot(f.bot.id))
@@ -759,4 +799,12 @@ private final class LockedPayloads: @unchecked Sendable {
     private var stored: [[String: JSONValue]?] = []
     func append(_ value: [String: JSONValue]?) { lock.withLock { stored.append(value) } }
     var values: [[String: JSONValue]?] { lock.withLock { stored } }
+}
+
+private final class UnlaunchableBotRunner: AgentProviderRunner, @unchecked Sendable {
+    let provider: AgentProvider = .codex
+    func listModels() async -> [AgentModelDescriptor] { [] }
+    func startRun(_ request: AgentRunRequest, onEvent: @escaping @Sendable (AgentRunEvent) -> Void) async throws -> AgentRunHandle {
+        throw AgentRunError.spawnFailed("intentional Bot start failure")
+    }
 }
