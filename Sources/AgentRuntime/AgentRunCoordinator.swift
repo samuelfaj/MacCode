@@ -751,6 +751,9 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     /// whose continuation did not start.
     public var autoContinuationClaimsBotVM: (@Sendable (AgentThreadID, AgentRunID) async -> Bool)?
     public var autoContinuationReleasesBotVM: (@Sendable (AgentRunID) async -> Void)?
+    /// The automatic retry of a failed start ended without a start: no finish
+    /// follows for the messages queued behind it.
+    public var onStartRetryDropped: ((AgentThreadID) -> Void)?
     /// Provider-native terminal acknowledgement used to wake queued work
     /// causally instead of polling resident adapter sessions.
     public var onProviderIdle: ((AgentThreadID) -> Void)?
@@ -1135,6 +1138,12 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         return pendingAutoRetryThreads.contains(threadId)
     }
 
+    /// True when `runId` failed before the provider took its prompt: no turn ran.
+    public func isStartFailure(threadId: AgentThreadID, runId: AgentRunID) -> Bool {
+        let lastEvent = try? providerSessionRepo?.lastEventKind(of: threadId, runId: runId)
+        return lastEvent == "run.start_failed" || lastEvent == "run.resume_start_failed"
+    }
+
     /// Returns the raw bearer only when the in-memory owner, durable receipt,
     /// exact thread/run binding, and lease expiry all still agree.
     public func activeDelegationCapability(
@@ -1294,7 +1303,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         _ request: AgentRunRequest,
         routingSnapshot: AgentOrchestrationRoutingSnapshot? = nil,
         isAutoContinuation: Bool = false,
-        recordUserMessage: Bool = true
+        recordUserMessage: Bool = true,
+        isQueueDispatch: Bool = false
     ) async throws -> AgentRunID {
         var normalizedRequest = request
         if let thread = try threadRepo.get(id: request.threadId).map({ try threadRepo.reconcileBotExecutionTarget($0) }),
@@ -1809,7 +1819,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
                 runId: runId,
                 adapterKey: adapterKey,
                 binaryIdentity: binaryIdentity,
-                preserveRecoverableSession: recoveryContext?.resumeCursor?.isEmpty == false
+                preserveRecoverableSession: recoveryContext?.resumeCursor?.isEmpty == false,
+                isQueueDispatch: isQueueDispatch
             )
             throw error
         }
@@ -1833,7 +1844,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
                 runId: runId,
                 adapterKey: adapterKey,
                 binaryIdentity: binaryIdentity,
-                preserveRecoverableSession: recoveryContext?.resumeCursor?.isEmpty == false
+                preserveRecoverableSession: recoveryContext?.resumeCursor?.isEmpty == false,
+                isQueueDispatch: isQueueDispatch
             )
             throw error
         }
@@ -4263,10 +4275,11 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         }
     }
 
-    private func clearPendingAutoRetry(threadId: AgentThreadID, token: Int) {
-        lock.lock()
-        if autoContinuationTokens[threadId] == token { pendingAutoRetryThreads.remove(threadId) }
-        lock.unlock()
+    /// False when a newer start or retry owns the thread, or its finish cleared the flag.
+    @discardableResult
+    private func clearPendingAutoRetry(threadId: AgentThreadID, token: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return autoContinuationTokens[threadId] == token && pendingAutoRetryThreads.remove(threadId) != nil
     }
 
     /// Same guard as the background-await nudge, but the thread must still be
@@ -4329,7 +4342,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         runId: AgentRunID,
         adapterKey: String,
         binaryIdentity: String?,
-        preserveRecoverableSession: Bool
+        preserveRecoverableSession: Bool,
+        isQueueDispatch: Bool
     ) {
         let message = String(describing: error)
         // RUN-LIFECYCLE-STREAM-002: if a DIFFERENT run is already live on this
@@ -4369,6 +4383,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             adapterKey: adapterKey,
             binaryIdentity: binaryIdentity,
             preserveRecoverableSession: preserveRecoverableSession,
+            isQueueDispatch: isQueueDispatch,
             otherRunActive: otherRunActive,
             message: message,
             event: event,
@@ -7411,13 +7426,17 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     private func maybeScheduleStartFailureRetry(_ pending: PendingStartFailure) {
         let original = pending.request
         let threadId = original.threadId
-        // Distill prompts are never Auto-wrapped, so a second admission
-        // cannot wrap them twice.
-        guard original.provider == .distill,
-              TransientNetworkRetry.isRetryableInterruption(pending.message) else { return }
         lock.lock()
         let attempt = (networkRetryCounts[threadId] ?? 0) + 1
-        guard attempt <= networkRetryDelays.count else {
+        // A queued message is still in its row, which waits for one explicit
+        // retry: resending it from here as well would run it twice.
+        // Distill prompts are never Auto-wrapped, so a second admission
+        // cannot wrap them twice.
+        guard !pending.isQueueDispatch, original.provider == .distill,
+              TransientNetworkRetry.isRetryableInterruption(pending.message),
+              attempt <= networkRetryDelays.count else {
+            // This start may have been the last retry: nothing is pending any more.
+            pendingAutoRetryThreads.remove(threadId)
             lock.unlock()
             return
         }
@@ -7453,7 +7472,12 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         agentRunLog.info("run.startFailureRetry.scheduled thread=\(threadId.value.uuidString, privacy: .public) attempt=\(attempt, privacy: .public)")
         Task { [weak self] in
             guard let self else { return }
-            defer { self.clearPendingAutoRetry(threadId: threadId, token: token) }
+            var started = false
+            defer {
+                if self.clearPendingAutoRetry(threadId: threadId, token: token), !started {
+                    self.onStartRetryDropped?(threadId)
+                }
+            }
             if delay > 0 {
                 try? await Task.sleep(nanoseconds: UInt64((delay * 1_000_000_000).rounded()))
             }
@@ -7463,6 +7487,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             }
             do {
                 _ = try await self.startRun(request, isAutoContinuation: true, recordUserMessage: false)
+                started = true
             } catch {
                 await self.autoContinuationReleasesBotVM?(request.runId)
             }
@@ -8695,6 +8720,7 @@ private struct PendingStartFailure {
     var adapterKey: String
     var binaryIdentity: String?
     var preserveRecoverableSession: Bool
+    var isQueueDispatch = false
     var otherRunActive: Bool
     var message: String
     var event: AssistantEvent

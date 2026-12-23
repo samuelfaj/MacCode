@@ -873,6 +873,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     /// thread's worktree; nil keeps the surface's own cwd.
     public var prepareExecutionCwd: (@MainActor (AgentThreadID) async throws -> String?)?
     public var onQueuedMessageEvent: ((String, AgentQueuedMessage) -> Void)?
+    public var onQueuedMessageEdited: ((AgentQueuedMessage) -> Void)?
     /// Canonical host queue mutation. Local Force must cross the same acceptance
     /// permit and durable dispatch state machine as RPC/iOS Force.
     public var forceQueuedMessage: ((AgentQueuedMessageID) async throws -> AgentMessageSendResult)?
@@ -3531,14 +3532,19 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         let text = queuedMessageDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !editingQueuedMessage.attachments.isEmpty else { return }
         do {
-            if let updated = try queuedMessageRepo.update(id: editingQueuedMessage.id, text: text, attachments: editingQueuedMessage.attachments) {
+            if let updated = try queuedMessageRepo.update(
+                id: editingQueuedMessage.id, text: text, attachments: editingQueuedMessage.attachments,
+                line: AgentChatTranscriptChrome.displayUserLine(text: text, attachments: editingQueuedMessage.attachments)
+            ) {
                 setQueueStatus(nil, threadId: editingQueuedMessage.threadId)
                 self.editingQueuedMessage = nil
                 queuedMessageDraft = ""
-                // Queue edits stay in the queue UI only. The transcript bubble is
-                // created when the message drains and the provider turn starts.
+                // The transcript bubble is created when the message drains and the
+                // provider turn starts. Only a start that failed left one to update.
                 reloadQueuedMessages()
+                if let copy = try? messageRepo.userMessage(ofQueued: updated) { applyHostWrittenMessage(copy) }
                 onQueuedMessageEvent?(AgentQueueEventKinds.updated, updated)
+                onQueuedMessageEdited?(updated)
             } else {
                 self.editingQueuedMessage = nil
                 queuedMessageDraft = ""
@@ -10555,6 +10561,15 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 limit: AgentMessageRepository.maxMessagesPerThread
             ).last(where: { $0.role == .user })
         }
+        // A queued message whose start failed is still in the queue: its row is
+        // the retry, a copy would run it again when the queue moves on.
+        if forceQueuedMessage != nil, let failedMessage, let queued = queuedMessages.first(where: {
+            $0.id.value == failedMessage.id.value && ($0.durableState ?? .queued) == .queued
+        }) {
+            clearVisibleErrorForNewUserMessage()
+            await forceQueuedMessageNow(queued)
+            return
+        }
         let last = failedMessage.map(Self.retryPrompt) ?? promptHistory.last
         guard let last, !last.isEmpty else { return }
         let persistedAttachments = failedMessage?.attachments ?? []
@@ -11786,7 +11801,11 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                     // waits until the coordinator releases active ownership.
                     self.terminalRunIds = Self.boundedTerminalRunIds(existing: self.terminalRunIds, adding: runId)
                     self.runThreads[runId] = nil
-                    if !self.coordinator.activeThreadIdsSnapshot().contains(threadId) {
+                    // A failed start reports its end while it is still registered as
+                    // pending, and often before anything else made it the current run.
+                    let ownStartEnded = (self.currentRunId ?? runId) == runId
+                        && self.coordinator.activeRunId(threadId: threadId) == nil
+                    if ownStartEnded || !self.coordinator.activeThreadIdsSnapshot().contains(threadId) {
                         self.status = status
                         self.currentRunId = nil
                         self.runStartedAt = nil

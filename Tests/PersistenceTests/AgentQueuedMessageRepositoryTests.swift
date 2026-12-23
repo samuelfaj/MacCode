@@ -197,5 +197,27 @@ final class AgentQueuedMessageRepositoryTests: XCTestCase {
         let updated = try repo.update(id: msg.id, text: "revised", attachments: [])
         XCTAssertEqual(updated?.text, "revised",
             "update() must persist the new text so an edited queued message sends the corrected prompt")
+        let messages = AgentMessageRepository(db: db)
+        XCTAssertNil(try messages.get(id: AgentMessageID(msg.id.value)),
+            "a message that never started is not in the conversation")
+
+        // WHY: a start that failed left its message in the conversation; the next start keeps that row.
+        let attachment = AgentAttachment(path: "/tmp/a.png", displayName: "a.png", kind: .image)
+        let sentAt = Date(timeIntervalSince1970: 1_700_000_000)
+        try messages.append(AgentMessage(id: AgentMessageID(msg.id.value), threadId: thread.id, role: .user, content: "revised", createdAt: sentAt))
+        _ = try repo.update(id: msg.id, text: "final", attachments: [attachment])
+        let copy = try XCTUnwrap(try messages.get(id: AgentMessageID(msg.id.value)))
+        XCTAssertEqual(copy.content, "final", "the conversation must show what the agent will get")
+        XCTAssertEqual(copy.attachments, [attachment])
+        XCTAssertEqual(copy.createdAt, sentAt, "an edit must not move the message in the conversation")
+        XCTAssertEqual(try messages.bodyRevision(id: copy.id), 2)
+
+        // WHY: a consulted Bot's task link in another thread has the id of the Bot's run.
+        let other = try makeThread(db: db)
+        let linked = try repo.enqueue(threadId: thread.id, text: "ask", attachments: [], interactionMode: .default)
+        try messages.append(AgentMessage(id: AgentMessageID(linked.id.value), threadId: other.id, role: .assistant, content: "task link"))
+        _ = try repo.update(id: linked.id, text: "ask again", attachments: [])
+        XCTAssertEqual(try messages.get(id: AgentMessageID(linked.id.value))?.content, "task link")
+        XCTAssertEqual(try messages.get(id: AgentMessageID(linked.id.value))?.threadId, other.id)
     }
 }

@@ -3589,6 +3589,14 @@ public final class AgentMessageRepository: @unchecked Sendable {
         return (try st.step()) ? message(from: st) : nil
     }
 
+    /// The copy of a queued message that a failed start left in its conversation.
+    /// A Bot task link in another thread can have the same id.
+    public func userMessage(ofQueued queued: AgentQueuedMessage) throws -> AgentMessage? {
+        guard let message = try get(id: AgentMessageID(queued.id.value)),
+              message.threadId == queued.threadId, message.role == .user else { return nil }
+        return message
+    }
+
     /// Reads one bounded UTF-8 body page directly from SQLite. Offset zero is
     /// the only page that crosses message metadata/attachment JSON. Later pages
     /// select immutable body identity plus `substr(CAST(content AS BLOB), …)`.
@@ -4725,8 +4733,9 @@ public final class AgentQueuedMessageRepository {
         return try st.step() ? decodeRow(st, durableStateColumn: 8) : nil
     }
 
-    public func update(id: AgentQueuedMessageID, text: String, attachments: [AgentAttachment]) throws -> AgentQueuedMessage? {
-        try db.performSync { database in
+    /// `line` is the message as the conversation shows it, when that is not the plain `text`.
+    public func update(id: AgentQueuedMessageID, text: String, attachments: [AgentAttachment], line: String? = nil) throws -> AgentQueuedMessage? {
+        try db.performSync { database in try database.transaction {
             let update = try database.prepare("""
                 UPDATE agent_queued_messages
                 SET text = ?, attachments_json = ?, updated_at = ?
@@ -4737,9 +4746,17 @@ public final class AgentQueuedMessageRepository {
             try update.bind(3, iso.string(from: Date()))
             try update.bind(4, id.value.uuidString)
             _ = try update.step()
-            guard try changedRowCount() == 1 else { return nil }
-            return try get(id: id)
-        }
+            guard try changedRowCount() == 1, let updated = try get(id: id) else { return nil }
+            // The next start sends the new text but keeps the row a failed start stored.
+            let messages = AgentMessageRepository(db: database)
+            if let copy = try messages.userMessage(ofQueued: updated) {
+                try messages.append(AgentMessage(
+                    id: copy.id, threadId: copy.threadId, role: .user, content: line ?? text,
+                    createdAt: copy.createdAt, attachments: attachments
+                ))
+            }
+            return updated
+        } }
     }
 
     public func delete(id: AgentQueuedMessageID) throws -> AgentQueuedMessage? {
@@ -8708,6 +8725,18 @@ public final class ProviderSessionRuntimeRepository {
         )
         try statement.bind(1, threadId.value.uuidString)
         try statement.bind(2, resumeCursor)
+        guard try statement.step() else { return nil }
+        return statement.columnText(0)
+    }
+
+    /// Cheap start-failure probe for the finish path and a failed Force: the
+    /// last event the session recorded, only when `runId` is its last run.
+    public func lastEventKind(of threadId: AgentThreadID, runId: AgentRunID) throws -> String? {
+        let statement = try db.prepare(
+            "SELECT last_event_kind FROM provider_session_runtime WHERE thread_id = ? AND last_run_id = ? LIMIT 1;"
+        )
+        try statement.bind(1, threadId.value.uuidString)
+        try statement.bind(2, runId.value.uuidString)
         guard try statement.step() else { return nil }
         return statement.columnText(0)
     }
