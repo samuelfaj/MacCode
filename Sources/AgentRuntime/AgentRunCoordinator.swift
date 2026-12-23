@@ -751,6 +751,9 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     /// whose continuation did not start.
     public var autoContinuationClaimsBotVM: (@Sendable (AgentThreadID, AgentRunID) async -> Bool)?
     public var autoContinuationReleasesBotVM: (@Sendable (AgentRunID) async -> Void)?
+    /// The automatic retry of a failed start ended without a start: no finish
+    /// follows for the messages queued behind it.
+    public var onStartRetryDropped: ((AgentThreadID) -> Void)?
     /// Provider-native terminal acknowledgement used to wake queued work
     /// causally instead of polling resident adapter sessions.
     public var onProviderIdle: ((AgentThreadID) -> Void)?
@@ -1137,9 +1140,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
 
     /// True when `runId` failed before the provider took its prompt: no turn ran.
     public func isStartFailure(threadId: AgentThreadID, runId: AgentRunID) -> Bool {
-        guard let session = try? providerSessionRepo?.get(threadId: threadId),
-              session.lastRunId == runId else { return false }
-        return session.lastEventKind == "run.start_failed" || session.lastEventKind == "run.resume_start_failed"
+        let lastEvent = try? providerSessionRepo?.lastEventKind(of: threadId, runId: runId)
+        return lastEvent == "run.start_failed" || lastEvent == "run.resume_start_failed"
     }
 
     /// Returns the raw bearer only when the in-memory owner, durable receipt,
@@ -1301,7 +1303,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         _ request: AgentRunRequest,
         routingSnapshot: AgentOrchestrationRoutingSnapshot? = nil,
         isAutoContinuation: Bool = false,
-        recordUserMessage: Bool = true
+        recordUserMessage: Bool = true,
+        isQueueDispatch: Bool = false
     ) async throws -> AgentRunID {
         var normalizedRequest = request
         if let thread = try threadRepo.get(id: request.threadId).map({ try threadRepo.reconcileBotExecutionTarget($0) }),
@@ -1373,8 +1376,6 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         reconcileGhostLiveProviderSessionIfDurableTerminal(threadId: request.threadId)
 
         let runId = request.runId
-        // Set by queue dispatches: the queue row keeps the message if the start fails.
-        let isQueueDispatch = request.acceptancePermit != nil
         let pendingProviderStart = PendingProviderStart(
             runId: runId,
             acceptancePermit: request.acceptancePermit ?? AgentRunAcceptancePermit()
@@ -4274,10 +4275,11 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         }
     }
 
-    private func clearPendingAutoRetry(threadId: AgentThreadID, token: Int) {
-        lock.lock()
-        if autoContinuationTokens[threadId] == token { pendingAutoRetryThreads.remove(threadId) }
-        lock.unlock()
+    /// False when a newer start or retry owns the thread, or its finish cleared the flag.
+    @discardableResult
+    private func clearPendingAutoRetry(threadId: AgentThreadID, token: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return autoContinuationTokens[threadId] == token && pendingAutoRetryThreads.remove(threadId) != nil
     }
 
     /// Same guard as the background-await nudge, but the thread must still be
@@ -7470,7 +7472,12 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         agentRunLog.info("run.startFailureRetry.scheduled thread=\(threadId.value.uuidString, privacy: .public) attempt=\(attempt, privacy: .public)")
         Task { [weak self] in
             guard let self else { return }
-            defer { self.clearPendingAutoRetry(threadId: threadId, token: token) }
+            var started = false
+            defer {
+                if self.clearPendingAutoRetry(threadId: threadId, token: token), !started {
+                    self.onStartRetryDropped?(threadId)
+                }
+            }
             if delay > 0 {
                 try? await Task.sleep(nanoseconds: UInt64((delay * 1_000_000_000).rounded()))
             }
@@ -7480,6 +7487,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             }
             do {
                 _ = try await self.startRun(request, isAutoContinuation: true, recordUserMessage: false)
+                started = true
             } catch {
                 await self.autoContinuationReleasesBotVM?(request.runId)
             }

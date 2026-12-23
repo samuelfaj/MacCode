@@ -301,6 +301,7 @@ final class AgentAppQueuedMessageAndHelperTests: XCTestCase {
         let stored = try queuedRepo.list(threadId: threadId)
         XCTAssertEqual(stored.first?.text, "updated text",
                        "saveQueuedMessageEdit must trim and persist the updated text, not the raw draft")
+        XCTAssertTrue(vm.messages.isEmpty, "a message that never started stays out of the conversation")
     }
 
     // MARK: - T007: forceQueuedMessageNow when thread is idle

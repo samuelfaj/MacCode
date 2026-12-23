@@ -1512,6 +1512,9 @@ public final class AppContext {
                 )
             }
         }
+        coordinator.onStartRetryDropped = { [weak self] threadId in
+            Task { @MainActor [weak self] in self?.ensureQueueDrainWaiterIfNeeded(threadId: threadId) }
+        }
         coordinator.onProviderIdle = { [weak self] threadId in
             Task { @MainActor [weak self] in
                 guard let self else { return }
