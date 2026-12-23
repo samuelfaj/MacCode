@@ -366,6 +366,37 @@ final class AgentAppQueuedMessageAndHelperTests: XCTestCase {
                        "the host's per-thread lifecycle status must survive the post-error queue reload")
     }
 
+    func test_retryAfterAFailedQueuedStartForcesItsRowInsteadOfSendingACopy() async throws {
+        // WHY: a queued message whose start failed is still in the queue, and its
+        // text is the last prompt Retry sends. A copy plus the row made the agent
+        // run the same message twice.
+        let (vm, repo) = try makeVM(withQueue: true)
+        let queuedRepo = try XCTUnwrap(repo)
+        vm.createThread(title: "t")
+        let threadId = try XCTUnwrap(vm.selectedThreadId)
+        let queued = AgentQueuedMessage(threadId: threadId, text: "deploy once", position: 1)
+        try queuedRepo.upsert(queued)
+        try vm.messageRepo.append(AgentMessage(
+            id: AgentMessageID(queued.id.value), threadId: threadId, role: .user, content: "deploy once"
+        ))
+        vm.reloadQueuedMessages()
+        var forced: [AgentQueuedMessageID] = []
+        vm.forceQueuedMessage = { id in
+            forced.append(id)
+            _ = try queuedRepo.delete(id: id)
+            return AgentMessageSendResult(status: .started, runId: AgentRunID(id.value))
+        }
+
+        await vm.retryLastPrompt()
+
+        XCTAssertEqual(forced, [queued.id], "Retry must start the queued row itself")
+        XCTAssertEqual(
+            try vm.messageRepo.list(threadId: threadId).filter { $0.role == .user }.map(\.content),
+            ["deploy once"],
+            "Retry must not send a second copy of a message that is still queued"
+        )
+    }
+
     func test_queueLifecycleEventsSurfaceTimeoutAndClearOnLateDrainForSelectedThread() throws {
         let (vm, _) = try makeVM(withQueue: true)
         vm.createThread(title: "selected")

@@ -7308,7 +7308,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 ) {
                     publishQueuedMessage(kind: "agent.message.queue.drained", drained)
                 }
-                if acceptancePermit.outcome == .notAccepted {
+                // A start that failed by itself leaves the row for the next Force.
+                if acceptancePermit.outcome == .notAccepted,
+                   !ctx.coordinator.isStartFailure(threadId: queued.threadId, runId: dispatchRunId) {
                     ctx.ensureQueueDrainWaiterIfNeeded(threadId: queued.threadId)
                 }
             } else if let drained = try? finalizeQueueDispatchAfterProviderStart(
@@ -8304,6 +8306,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                     threadId: lease.message.threadId,
                     ownerId: lease.message.id
                 )
+                // The user forced another message meanwhile: that one starts now.
+                if promotedId != nil { context.ensureQueueDrainWaiterIfNeeded(threadId: lease.message.threadId) }
             }
             return nil
         }

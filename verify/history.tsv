@@ -345,3 +345,11 @@ ts	id	event	commit	hash	note	result
 2026-12-23T09:34:03Z	distill-path-same-adapter	run	6abf2193e	d0500bf68feca2e6	exit 0, 83.2 s	holds
 2026-12-23T09:36:54Z	distill-discovery-shared	run	6abf2193e	d9a035e43ca04240	exit 0, 14.5 s	holds
 2026-12-23T09:43:05Z	distill-discovery-shared	sync	6abf2193e	d9a035e43ca04240	Read the diff: the Distill path became a locked property of the adapter, still read at call time into the discovery identity and the launch. Only Settings changes it, on the app's run adapter, which never runs a discovery (each listing builds its own adapter). The five discovery tests pass.	holds
+2026-12-23T11:40:28Z	queue-start-failure-loop	add	4f7aecefe	63be56f132d8bcd2	A queued message whose provider start fails starts once, stays in the queue and waits for one explicit Force or Retry, which start that message and not a copy; the header shows the failure. A message the user forced meanwhile still starts, and the queue stays behind a direct prompt only while the failed start of that prompt is still retried automatically.	unchecked
+2026-12-23T11:40:43Z	queue-start-failure-loop	run	4f7aecefe	63be56f132d8bcd2	exit 0, 169.1 s	holds
+2026-12-23T11:43:32Z	reaper-race	run	4f7aecefe	5e52b0b8435b1be4	exit 0, 10.5 s	holds
+2026-12-23T11:43:43Z	recovery-beside-start	run	4f7aecefe	5e52b0b8435b1be4	exit 0, 6 s	holds
+2026-12-23T11:43:49Z	receipt-writer-queue	run	4f7aecefe	5d8b5c96f10dc2a8	exit 0, 16 s	holds
+2026-12-23T11:44:57Z	reaper-race	sync	4f7aecefe	5e52b0b8435b1be4	Read the diff: the coordinator got a read-only check for a failed start, a flag that marks queue dispatches, and clears the retry-pending flag when nothing retries. What counts as an active, pending or reserved thread is unchanged.	holds
+2026-12-23T11:44:57Z	recovery-beside-start	sync	4f7aecefe	5e52b0b8435b1be4	Read the diff: registration and release of a pending start and the session recovery are unchanged; the failure path only carries one more flag, which decides whether the coordinator resends the prompt.	holds
+2026-12-23T11:44:57Z	receipt-writer-queue	sync	4f7aecefe	5d8b5c96f10dc2a8	Read the diff: only the finish handler changed, which now decides whether a failed start drains the message queue. The persister wiring, both writer queues and the quit flush are unchanged.	holds

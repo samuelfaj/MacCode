@@ -1356,6 +1356,13 @@ public final class AppContext {
             // Read before the hop: closing a side chat stops its run and deletes
             // the row right after this callback returns.
             let isSideThread = (try? self?.threadRepo.isEphemeral(of: tid)) ?? false
+            // Same here: the next start on this thread overwrites the evidence.
+            var failedPromptStillWaits = false
+            if let self, status == .failed, self.coordinator.isStartFailure(threadId: tid, runId: rid) {
+                failedPromptStillWaits = self.coordinator.isAutoRetryPending(threadId: tid)
+                    || (try? self.queuedMessageRepo.get(id: AgentQueuedMessageID(rid.value))) != nil
+            }
+            let drainsQueue = !failedPromptStillWaits
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 // The hand-off starts the next thread (VM preflight, guest
@@ -1413,8 +1420,11 @@ public final class AppContext {
                 // makes the adapter idle. Wait through that bounded cancellation
                 // window; otherwise Force gets one premature drain and the promoted
                 // message remains stranded with no later lifecycle callback.
+                // A start that failed is the exception while its prompt still waits:
+                // a queued message waits for one explicit retry (draining it again
+                // loops), a direct prompt for the coordinator's automatic retry.
                 self.cancelQueueDrainWaiter(threadId: tid)
-                self.ensureQueueDrainWaiterIfNeeded(threadId: tid)
+                if drainsQueue { self.ensureQueueDrainWaiterIfNeeded(threadId: tid) }
                 if let router = self.router { await router.startPendingProviderWake(threadId: tid) }
                 // The host stopped a bot that asked the user to step in: the phone already
                 // has "Waiting for you", so the same pause sends no "Thread cancelled".

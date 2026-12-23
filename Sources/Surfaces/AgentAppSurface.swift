@@ -10555,6 +10555,15 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 limit: AgentMessageRepository.maxMessagesPerThread
             ).last(where: { $0.role == .user })
         }
+        // A queued message whose start failed is still in the queue: its row is
+        // the retry, a copy would run it again when the queue moves on.
+        if forceQueuedMessage != nil, let failedMessage, let queued = queuedMessages.first(where: {
+            $0.id.value == failedMessage.id.value && ($0.durableState ?? .queued) == .queued
+        }) {
+            clearVisibleErrorForNewUserMessage()
+            await forceQueuedMessageNow(queued)
+            return
+        }
         let last = failedMessage.map(Self.retryPrompt) ?? promptHistory.last
         guard let last, !last.isEmpty else { return }
         let persistedAttachments = failedMessage?.attachments ?? []
@@ -11786,7 +11795,9 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                     // waits until the coordinator releases active ownership.
                     self.terminalRunIds = Self.boundedTerminalRunIds(existing: self.terminalRunIds, adding: runId)
                     self.runThreads[runId] = nil
-                    if !self.coordinator.activeThreadIdsSnapshot().contains(threadId) {
+                    // A failed start reports its end while it is still registered as pending.
+                    let ownStartEnded = self.currentRunId == runId && self.coordinator.activeRunId(threadId: threadId) == nil
+                    if ownStartEnded || !self.coordinator.activeThreadIdsSnapshot().contains(threadId) {
                         self.status = status
                         self.currentRunId = nil
                         self.runStartedAt = nil

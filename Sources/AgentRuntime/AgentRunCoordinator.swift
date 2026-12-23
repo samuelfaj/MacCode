@@ -1135,6 +1135,13 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         return pendingAutoRetryThreads.contains(threadId)
     }
 
+    /// True when `runId` failed before the provider took its prompt: no turn ran.
+    public func isStartFailure(threadId: AgentThreadID, runId: AgentRunID) -> Bool {
+        guard let session = try? providerSessionRepo?.get(threadId: threadId),
+              session.lastRunId == runId else { return false }
+        return session.lastEventKind == "run.start_failed" || session.lastEventKind == "run.resume_start_failed"
+    }
+
     /// Returns the raw bearer only when the in-memory owner, durable receipt,
     /// exact thread/run binding, and lease expiry all still agree.
     public func activeDelegationCapability(
@@ -1366,6 +1373,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         reconcileGhostLiveProviderSessionIfDurableTerminal(threadId: request.threadId)
 
         let runId = request.runId
+        // Set by queue dispatches: the queue row keeps the message if the start fails.
+        let isQueueDispatch = request.acceptancePermit != nil
         let pendingProviderStart = PendingProviderStart(
             runId: runId,
             acceptancePermit: request.acceptancePermit ?? AgentRunAcceptancePermit()
@@ -1809,7 +1818,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
                 runId: runId,
                 adapterKey: adapterKey,
                 binaryIdentity: binaryIdentity,
-                preserveRecoverableSession: recoveryContext?.resumeCursor?.isEmpty == false
+                preserveRecoverableSession: recoveryContext?.resumeCursor?.isEmpty == false,
+                isQueueDispatch: isQueueDispatch
             )
             throw error
         }
@@ -1833,7 +1843,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
                 runId: runId,
                 adapterKey: adapterKey,
                 binaryIdentity: binaryIdentity,
-                preserveRecoverableSession: recoveryContext?.resumeCursor?.isEmpty == false
+                preserveRecoverableSession: recoveryContext?.resumeCursor?.isEmpty == false,
+                isQueueDispatch: isQueueDispatch
             )
             throw error
         }
@@ -4329,7 +4340,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         runId: AgentRunID,
         adapterKey: String,
         binaryIdentity: String?,
-        preserveRecoverableSession: Bool
+        preserveRecoverableSession: Bool,
+        isQueueDispatch: Bool
     ) {
         let message = String(describing: error)
         // RUN-LIFECYCLE-STREAM-002: if a DIFFERENT run is already live on this
@@ -4369,6 +4381,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             adapterKey: adapterKey,
             binaryIdentity: binaryIdentity,
             preserveRecoverableSession: preserveRecoverableSession,
+            isQueueDispatch: isQueueDispatch,
             otherRunActive: otherRunActive,
             message: message,
             event: event,
@@ -7411,13 +7424,17 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     private func maybeScheduleStartFailureRetry(_ pending: PendingStartFailure) {
         let original = pending.request
         let threadId = original.threadId
-        // Distill prompts are never Auto-wrapped, so a second admission
-        // cannot wrap them twice.
-        guard original.provider == .distill,
-              TransientNetworkRetry.isRetryableInterruption(pending.message) else { return }
         lock.lock()
         let attempt = (networkRetryCounts[threadId] ?? 0) + 1
-        guard attempt <= networkRetryDelays.count else {
+        // A queued message is still in its row, which waits for one explicit
+        // retry: resending it from here as well would run it twice.
+        // Distill prompts are never Auto-wrapped, so a second admission
+        // cannot wrap them twice.
+        guard !pending.isQueueDispatch, original.provider == .distill,
+              TransientNetworkRetry.isRetryableInterruption(pending.message),
+              attempt <= networkRetryDelays.count else {
+            // This start may have been the last retry: nothing is pending any more.
+            pendingAutoRetryThreads.remove(threadId)
             lock.unlock()
             return
         }
@@ -8695,6 +8712,7 @@ private struct PendingStartFailure {
     var adapterKey: String
     var binaryIdentity: String?
     var preserveRecoverableSession: Bool
+    var isQueueDispatch = false
     var otherRunActive: Bool
     var message: String
     var event: AssistantEvent
