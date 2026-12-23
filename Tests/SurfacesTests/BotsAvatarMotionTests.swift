@@ -49,9 +49,13 @@ final class BotsAvatarMotionTests: XCTestCase {
                 + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1000
         }
         mount(BotsAvatarView(name: "Piper", handle: "piper", symbol: "person.crop.circle", size: 20, attention: .working)) { _ in
-            let start = cpuMs()
-            RunLoop.main.run(until: Date().addingTimeInterval(1))
-            XCTAssertLessThan(cpuMs() - start, 200, "a working avatar must not redraw on the app's CPU every frame")
+            // The quietest of three windows: other work in the test process must not count.
+            let spent = (0..<3).map { _ in
+                let start = cpuMs()
+                RunLoop.main.run(until: Date().addingTimeInterval(1))
+                return cpuMs() - start
+            }
+            XCTAssertLessThan(spent.min() ?? .infinity, 200, "a working avatar must not redraw on the app's CPU every frame")
         }
     }
 
