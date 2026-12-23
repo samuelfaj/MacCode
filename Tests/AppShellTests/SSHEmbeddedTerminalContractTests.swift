@@ -1093,6 +1093,8 @@ final class SSHEmbeddedTerminalContractTests: XCTestCase {
         XCTAssertEqual(surface.snapshot()["ssh_status"], "connected")
         XCTAssertEqual(surface.remoteEntryNamesForTesting, ["app.conf"])
         XCTAssertEqual(surface.selectedRemoteIDsForTesting, ["/srv/app/app.conf"])
+        surface.runRemoteDeleteForTesting(path: "/srv/app/app.conf", isDirectory: false)
+        XCTAssertTrue(surface.transferLogForTesting.contains { $0.contains("app.conf") }, "a listed file can still be deleted")
     }
 
     /// Connected to `host`; the remote pane shows one selected file and the error of a later listing.
