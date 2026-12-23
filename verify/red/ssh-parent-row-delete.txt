@@ -1,0 +1,6 @@
+# ssh-parent-row-delete - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'SSHEmbeddedTerminalContractTests/testDeleteOnTheParentRowRunsNothing'
+# defect: the Sources of main 7a5412091. Delete on the ".." row of the remote pane starts rm -rf on the parent folder.
+Tests/AppShellTests/SSHEmbeddedTerminalContractTests.swift:1121: error: -[AppShellTests.SSHEmbeddedTerminalContractTests testDeleteOnTheParentRowRunsNothing] : XCTAssertEqual failed: ("["Ready", "Connected", "Local site: /var/folders/wp/st3y6js14rs708k9pgyxr7jr0000gn/T/", "Remote site: /srv/app", "Remote: The operation couldn’t be completed. (RemoteListFailed error 1.)", "Remote site: /srv/app", "Remote delete: /srv"]") is not equal to ("["Ready", "Connected", "Local site: /var/folders/wp/st3y6js14rs708k9pgyxr7jr0000gn/T/", "Remote site: /srv/app", "Remote: The operation couldn’t be completed. (RemoteListFailed error 1.)", "Remote site: /srv/app"]") - Delete on the parent row must not start
+ Executed 1 test, with 1 failure (0 unexpected) in 4.799 (4.800) seconds
+FAIL AppShellTests.SSHEmbeddedTerminalContractTests (1 failure, seeded defect above)
