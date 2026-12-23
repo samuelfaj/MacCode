@@ -1251,7 +1251,9 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     }
 
     private func runRemoteDelete(path: String, isDirectory: Bool) {
-        guard let profile = viewModel.selectedHost else { return }
+        // A row menu can stay open while the tab connects to another host.
+        guard let profile = viewModel.selectedHost,
+              viewModel.remoteEntries.contains(where: { $0.path == path }) else { return }
         let argv = SSHRemoteManagementCommand.deleteArguments(profile: profile, path: path, isDirectory: isDirectory)
         let password = profile.password
         viewModel.addTransferLog(L("Remote delete: %1$@", path))

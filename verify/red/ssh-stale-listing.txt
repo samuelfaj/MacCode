@@ -7,4 +7,9 @@ Tests/AppShellTests/SSHEmbeddedTerminalContractTests.swift:1052: error: -[AppShe
 Tests/AppShellTests/SSHEmbeddedTerminalContractTests.swift:1053: error: -[AppShellTests.SSHEmbeddedTerminalContractTests testConnectingToAnotherHostClearsThePreviousHostsRemoteFiles] : XCTAssertNil failed: "The operation couldn’t be completed. (RemoteListFailed error 1.)" - host A's listing error must not be shown for host B
 Tests/AppShellTests/SSHEmbeddedTerminalContractTests.swift:1060: error: -[AppShellTests.SSHEmbeddedTerminalContractTests testConnectingToAnotherHostClearsThePreviousHostsRemoteFiles] : XCTAssertEqual failed: ("["app.conf"]") is not equal to ("[]") - the pane shows the error only when it has no rows
 	 Executed 3 tests, with 5 failures (0 unexpected) in 4.681 (4.683) seconds
+# defect 2: Delete without the check that its row is still listed, and a changed port or jump host not compared.
+Tests/AppShellTests/SSHEmbeddedTerminalContractTests.swift:1055: error: -[AppShellTests.SSHEmbeddedTerminalContractTests testConnectingToAnotherHostClearsThePreviousHostsRemoteFiles] : XCTAssertFalse failed - Delete in a row menu opened on host A must not reach host B
+Tests/AppShellTests/SSHEmbeddedTerminalContractTests.swift:1080: error: -[AppShellTests.SSHEmbeddedTerminalContractTests testConnectingAfterTheHostAddressWasEditedClearsTheOldServersFiles] : XCTAssertEqual failed: ("["app.conf"]") is not equal to ("[]") - another jump host can be another server
+Tests/AppShellTests/SSHEmbeddedTerminalContractTests.swift:1080: error: -[AppShellTests.SSHEmbeddedTerminalContractTests testConnectingAfterTheHostAddressWasEditedClearsTheOldServersFiles] : XCTAssertEqual failed: ("["app.conf"]") is not equal to ("[]") - another port can be another server
+ Executed 3 tests, with 3 failures (0 unexpected) in 4.518 (4.519) seconds
 FAIL AppShellTests.SSHEmbeddedTerminalContractTests (5 failures, seeded defect above)

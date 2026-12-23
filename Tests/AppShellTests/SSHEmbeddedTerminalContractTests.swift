@@ -1051,6 +1051,9 @@ final class SSHEmbeddedTerminalContractTests: XCTestCase {
         XCTAssertEqual(surface.remoteEntryNamesForTesting, [], "host A's files must not be shown as host B's")
         XCTAssertEqual(surface.selectedRemoteIDsForTesting, [], "a row selected on host A must not stay selected on host B")
         XCTAssertNil(surface.remoteListErrorForTesting, "host A's listing error must not be shown for host B")
+        surface.runRemoteDeleteForTesting(path: "/srv/app/app.conf", isDirectory: false)
+        XCTAssertFalse(surface.transferLogForTesting.contains { $0.contains("app.conf") },
+                       "Delete in a row menu opened on host A must not reach host B")
 
         let listingStarted = await waitUntilAsync(timeout: 2) { listing != nil }
         XCTAssertTrue(listingStarted)
@@ -1063,13 +1066,19 @@ final class SSHEmbeddedTerminalContractTests: XCTestCase {
     func testConnectingAfterTheHostAddressWasEditedClearsTheOldServersFiles() async throws {
         // WHY: an edited host keeps its id but can point to another server. The
         // files on screen are then not on the server that Delete acts on.
-        var host = SSHHostProfile(label: "A", destination: "a.invalid")
-        let surface = try await makeSurfaceShowingRemoteFile(on: host)
+        let host = SSHHostProfile(label: "A", destination: "a.invalid", port: 22)
+        for (field, edit) in [
+            ("address", { $0.destination = "b.invalid" }),
+            ("port", { $0.port = 2222 }),
+            ("jump host", { $0.options = ["ProxyJump=c.invalid"] })
+        ] as [(String, (inout SSHHostProfile) -> Void)] {
+            let surface = try await makeSurfaceShowingRemoteFile(on: host)
+            var edited = host
+            edit(&edited)
+            await surface.connectImmediatelyForTesting(edited)
 
-        host.destination = "b.invalid"
-        await surface.connectImmediatelyForTesting(host)
-
-        XCTAssertEqual(surface.remoteEntryNamesForTesting, [], "the old server's files must not be shown as the new one's")
+            XCTAssertEqual(surface.remoteEntryNamesForTesting, [], "another \(field) can be another server")
+        }
     }
 
     func testReconnectingToTheSameHostKeepsItsRemoteFiles() async throws {
@@ -1081,6 +1090,7 @@ final class SSHEmbeddedTerminalContractTests: XCTestCase {
         surface.disconnectForTesting()
         await surface.connectImmediatelyForTesting(host)
 
+        XCTAssertEqual(surface.snapshot()["ssh_status"], "connected")
         XCTAssertEqual(surface.remoteEntryNamesForTesting, ["app.conf"])
         XCTAssertEqual(surface.selectedRemoteIDsForTesting, ["/srv/app/app.conf"])
     }
