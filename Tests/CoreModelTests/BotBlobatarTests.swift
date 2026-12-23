@@ -227,4 +227,17 @@ final class BotBlobatarTests: XCTestCase {
         let hop = stride(from: 0.0, through: 1.2, by: 1.0 / 30.0).contains { BotBlobatarMotion.sampleWorking(name: "Piper", time: $0).bobY < -2.5 }
         XCTAssertTrue(hop, "a working avatar must hop within every 1.2 s cycle")
     }
+
+    func test_workingLoopClosesOnItself_becauseTheAvatarReplaysOneRecordedLap() {
+        for seed in ["Piper", "ceo", "elephant-developer"] {
+            for time in stride(from: 0.0, through: 2.4, by: 0.1) {
+                let first = BotBlobatarMotion.sampleWorking(name: seed, time: time)
+                let next = BotBlobatarMotion.sampleWorking(name: seed, time: time + BotBlobatarMotion.workingLoopSeconds)
+                XCTAssertEqual(first.bobY, next.bobY, accuracy: 0.0001)
+                XCTAssertEqual(first.breatheY, next.breatheY, accuracy: 0.0001)
+                XCTAssertEqual(first.blink, next.blink, accuracy: 0.0001)
+                XCTAssertEqual(first.glanceX, next.glanceX, accuracy: 0.0001)
+            }
+        }
+    }
 }

@@ -309,3 +309,5 @@ ts	id	event	commit	hash	note	result
 2026-12-20T04:08:50Z	waived-sources-appshell-botswindow-swift	waive	90617924b		addAttachments delegates to shared AgentAttachmentIntake; test fixtures seed provider snapshot	waived
 2026-12-20T04:08:50Z	codex-model-replacement	run	90617924b	9d735e3b176fbef0	exit 0, 101.5 s	holds
 2026-12-20T04:10:51Z	codex-model-replacement	sync	90617924b	9d735e3b176fbef0	read addAttachments change: delegates to shared AgentAttachmentIntake with same preflight, staging, validation, dedup; attachment tests green	holds
+2026-12-23T04:51:31Z	working-avatar-cpu	add	fba16d90c	7514708a4d7e1b08	A working Bot avatar shows the same poses as the Canvas drawing (outline, hop, blink, glance) in a loop that closes on itself, and costs under 200 ms of app CPU per second	unchecked
+2026-12-23T04:59:36Z	working-avatar-cpu	run	fba16d90c	7514708a4d7e1b08	exit 0, 33.3 s	holds
