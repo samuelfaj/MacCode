@@ -5459,8 +5459,9 @@ public final class AgentRunCoordinator: @unchecked Sendable {
 
     /// Reloads the provider session of a finished thread so its in-process scheduler (Distill `/loop`) re-arms.
     public func resumeSessionForScheduler(threadId: AgentThreadID) async throws {
-        // The starting run reloads the session, which re-arms the scheduler.
-        guard !hasPendingProviderStart(threadId: threadId) else { return }
+        // A starting run loads the session itself; there is something to resume only if that start fails.
+        let pendingStart = lock.withLock { pendingProviderStarts[threadId] }
+        _ = await pendingStart?.wait(until: Date().addingTimeInterval(60))
         let adapter = try adapterForThread(threadId)
         try await recoverAdapterSessionIfNeeded(threadId: threadId, adapter: adapter, allowTerminalStatus: true)
         // Guest (bot) recovery opens nothing, so success alone does not prove the scheduler re-armed.
@@ -5508,6 +5509,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         let recoveryRunID = AgentRunID()
         let recoveryEventRunId = try recoveryEventRunId(session: session, thread: thread, threadId: threadId)
         var environment = await recoveryEnvironmentProvider?(thread.provider, threadId) ?? [:]
+        // The user can send while the environment is prepared.
+        guard !adapter.hasSession(threadId: threadId), !hasPendingProviderStart(threadId: threadId) else { return }
         environment["REMOTE_CODE_AGENT_PROVIDER"] = thread.provider.rawValue
         // Resume bypasses providerEnvironment; stamp the attempt identity so
         // nested worker inheritance matches a normal startRun path.

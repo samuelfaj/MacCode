@@ -424,55 +424,119 @@ final class AgentRunCoordinatorPassiveRecoveryFirewallTests: XCTestCase {
 
     // MARK: - A starting run owns its provider session
 
-    /// WHY: live 2026-12-23 04:03Z, a send whose Distill took 25 s to answer got a second Distill
-    /// process on the same session when its conversation was opened. The send failed, and 9 s later
-    /// the second process finished loading and reported the failed run as started again.
-    func test_openingAConversationWhileItsRunStarts_doesNotRecoverASecondSession() async throws {
+    private struct SlowStart {
         struct OpenFailed: Error {}
-        let (threadRepo, messageRepo, runRepo, sessionRepo, tmp) = try makeRepos("recovery-beside-start")
-        let thread = AgentThread(title: "slow start", provider: .claude, model: "fake-model", status: .failed)
+        let threadId: AgentThreadID
+        let threadRepo: AgentThreadRepository
+        let coordinator: AgentRunCoordinator
+        let adapter: InjectingRecoverAdapter
+        let recorder = LifecycleRecorder()
+        let request: AgentRunRequest
+        let opening: XCTestExpectation
+        let releaseOpen: AsyncStream<Void>.Continuation
+
+        /// Sends, and returns once the provider is opening the session. The open fails when released.
+        func send(_ test: XCTestCase) async -> Task<AgentRunID, Error> {
+            let start = Task { try await coordinator.startRun(request) }
+            await test.fulfillment(of: [opening], timeout: 5)
+            return start
+        }
+    }
+
+    /// A conversation whose last run ended and whose next run takes long to open its session.
+    private func makeSlowStart(_ name: String) throws -> SlowStart {
+        let (threadRepo, messageRepo, runRepo, sessionRepo, tmp) = try makeRepos(name)
+        let thread = AgentThread(title: "slow start", provider: .claude, model: "fake-model", status: .interrupted)
         try threadRepo.upsert(thread)
         let previous = AgentRun(threadId: thread.id, provider: .claude, model: "fake-model",
-                                status: .failed, finishedAt: Date().addingTimeInterval(-60))
+                                status: .interrupted, finishedAt: Date().addingTimeInterval(-60))
         try runRepo.upsert(previous)
         try sessionRepo.upsert(ProviderSessionRuntime(
-            threadId: thread.id, provider: .claude, status: .failed, resumeCursor: "provider-slow",
+            threadId: thread.id, provider: .claude, status: .interrupted, resumeCursor: "provider-slow",
             cwd: tmp, model: "fake-model", lastRunId: previous.id
         ))
-
         let opening = expectation(description: "provider is opening the session")
-        let (release, releaseContinuation) = AsyncStream.makeStream(of: Void.self)
+        let (release, releaseOpen) = AsyncStream.makeStream(of: Void.self)
         let adapter = InjectingRecoverAdapter(initialRecoveryEvents: syntheticLifecycleEvents(), opening: {
             opening.fulfill()
             for await _ in release {}
-            throw OpenFailed()
+            throw SlowStart.OpenFailed()
         })
         let coordinator = AgentRunCoordinator(
             runRepo: runRepo, messageRepo: messageRepo, threadRepo: threadRepo,
             providerSessionRepo: sessionRepo, providerAdapters: [.claude: adapter]
         )
-        let recorder = LifecycleRecorder()
-        coordinator.addObserver(recorder)
+        let slow = SlowStart(
+            threadId: thread.id, threadRepo: threadRepo, coordinator: coordinator, adapter: adapter,
+            request: AgentRunRequest(threadId: thread.id, provider: .claude, model: "fake-model", cwd: tmp,
+                                     prompt: "continue", providerThreadId: "provider-slow"),
+            opening: opening, releaseOpen: releaseOpen
+        )
+        coordinator.addObserver(slow.recorder)
+        return slow
+    }
 
-        let start = Task {
-            try await coordinator.startRun(AgentRunRequest(
-                threadId: thread.id, provider: .claude, model: "fake-model", cwd: tmp,
-                prompt: "continue", providerThreadId: "provider-slow"
-            ))
-        }
-        await fulfillment(of: [opening], timeout: 5)
+    private func assertOnlyTheFailedStartRan(_ slow: SlowStart, line: UInt = #line) throws {
+        XCTAssertEqual(slow.adapter.recoverCalls, 0, "one conversation, one provider process: the start opens the session", line: line)
+        XCTAssertFalse(slow.adapter.hasSession(threadId: slow.threadId), "a failed start leaves no provider session behind", line: line)
+        XCTAssertFalse(slow.recorder.events.contains { if case .threadStarted = $0.1 { true } else { false } },
+                       "a run that failed to start is never reported as started", line: line)
+        XCTAssertEqual(try slow.threadRepo.get(id: slow.threadId)?.status, .failed, line: line)
+    }
 
-        let replay = try await coordinator.readThread(threadId: thread.id)
-        try await coordinator.resumeSessionForScheduler(threadId: thread.id)
-        releaseContinuation.finish()
+    /// WHY: live 2026-12-23 04:03Z, a send whose Distill took 25 s to answer got a second Distill
+    /// process on the same session when its conversation was opened. The send failed, and 9 s later
+    /// the second process finished loading and reported the failed run as started again.
+    func test_openingAConversationWhileItsRunStarts_doesNotRecoverASecondSession() async throws {
+        let slow = try makeSlowStart("recovery-beside-start")
+        let start = await slow.send(self)
+
+        let replay = try await slow.coordinator.readThread(threadId: slow.threadId)
+        slow.releaseOpen.finish()
         _ = await start.result
 
-        XCTAssertEqual(adapter.recoverCalls, 0, "one conversation, one provider process: the start opens the session")
         XCTAssertTrue(replay.isEmpty, "nothing to replay yet is not an unavailable provider")
-        XCTAssertFalse(adapter.hasSession(threadId: thread.id), "a failed start leaves no provider session behind")
-        XCTAssertFalse(recorder.events.contains { if case .threadStarted = $0.1 { true } else { false } },
-                       "a run that failed to start is never reported as started")
-        XCTAssertEqual(try threadRepo.get(id: thread.id)?.status, .failed)
+        try assertOnlyTheFailedStartRan(slow)
+    }
+
+    /// WHY: the same second process when the user opens the conversation and sends right away: the
+    /// recovery was already past its first check, still preparing the environment.
+    func test_sendingWhileARecoveryPrepares_leavesTheSessionToTheStart() async throws {
+        let slow = try makeSlowStart("recovery-before-start")
+        let preparing = expectation(description: "recovery is preparing its environment")
+        let (release, releaseEnvironment) = AsyncStream.makeStream(of: Void.self)
+        slow.coordinator.recoveryEnvironmentProvider = { _, _ in
+            preparing.fulfill()
+            for await _ in release {}
+            return [:]
+        }
+        let read = Task { try await slow.coordinator.readThread(threadId: slow.threadId) }
+        await fulfillment(of: [preparing], timeout: 5)
+        let start = await slow.send(self)
+
+        releaseEnvironment.finish()
+        _ = await read.result
+        slow.releaseOpen.finish()
+        _ = await start.result
+
+        try assertOnlyTheFailedStartRan(slow)
+    }
+
+    /// WHY: Resume on a `/loop` must not claim success for a session that never came up. It waits for
+    /// the starting run, and reloads the session itself only when that start fails.
+    func test_resumingALoopWhileARunStarts_reloadsTheSessionOnlyAfterTheStartFails() async throws {
+        let slow = try makeSlowStart("loop-resume-beside-start")
+        let start = await slow.send(self)
+        let resume = Task { try await slow.coordinator.resumeSessionForScheduler(threadId: slow.threadId) }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(slow.adapter.recoverCalls, 0, "the start still owns the session")
+
+        slow.releaseOpen.finish()
+        _ = await start.result
+        try await resume.value
+
+        XCTAssertEqual(slow.adapter.recoverCalls, 1)
+        XCTAssertTrue(slow.adapter.hasSession(threadId: slow.threadId), "the loop has a session to run in")
     }
 
     // MARK: - Live pending/running lastRunId still receives recovery lifecycle
