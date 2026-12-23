@@ -1252,8 +1252,9 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
 
     private func runRemoteDelete(path: String, isDirectory: Bool) {
         // A row menu can stay open while the tab connects to another host.
+        // The ".." row carries the path of the parent folder.
         guard let profile = viewModel.selectedHost,
-              viewModel.remoteEntries.contains(where: { $0.path == path }) else { return }
+              viewModel.remoteEntries.contains(where: { $0.path == path && $0.name != ".." }) else { return }
         let argv = SSHRemoteManagementCommand.deleteArguments(profile: profile, path: path, isDirectory: isDirectory)
         let password = profile.password
         viewModel.addTransferLog(L("Remote delete: %1$@", path))
@@ -3509,10 +3510,12 @@ private struct SSHTransferSidebarView: View {
                                             vm.onRemoteMkdir?((parent as NSString).appendingPathComponent("new_folder"))
                                         }
                                         .accessibilityIdentifier("ssh.remote.mkdir")
-                                        Button(L("Delete"), role: .destructive) {
-                                            vm.onRemoteDelete?(entry.path, entry.isDirectory)
+                                        if entry.name != ".." {
+                                            Button(L("Delete"), role: .destructive) {
+                                                vm.onRemoteDelete?(entry.path, entry.isDirectory)
+                                            }
+                                            .accessibilityIdentifier("ssh.remote.delete")
                                         }
-                                        .accessibilityIdentifier("ssh.remote.delete")
                                     }
                                 }
                             }

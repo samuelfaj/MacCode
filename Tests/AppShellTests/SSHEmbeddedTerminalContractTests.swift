@@ -1097,6 +1097,33 @@ final class SSHEmbeddedTerminalContractTests: XCTestCase {
         XCTAssertTrue(surface.transferLogForTesting.contains { $0.contains("app.conf") }, "a listed file can still be deleted")
     }
 
+    func testDeleteOnTheParentRowRunsNothing() async throws {
+        // WHY: ".." is the way up, and its path is the parent folder. Delete asks
+        // nothing, so in /srv/app it would run rm -rf on all of /srv on the server.
+        let surface = try await makeSurfaceShowingRemoteFile(
+            on: SSHHostProfile(label: "A", destination: "a.invalid")
+        )
+        surface.remoteListingForTesting = { _ in
+            .object([
+                "path": .string("/srv/app"),
+                "entries": .array([
+                    .object(["name": .string(".."), "path": .string("/srv"), "kind": .string("directory")]),
+                    .object(["name": .string("app.conf"), "path": .string("/srv/app/app.conf"), "kind": .string("file")])
+                ])
+            ])
+        }
+        surface.openRemoteDirectoryForTesting(path: "/srv/app")
+        let listed = await waitUntilAsync(timeout: 2) { surface.remoteEntryNamesForTesting == ["..", "app.conf"] }
+        XCTAssertTrue(listed)
+        let log = surface.transferLogForTesting
+
+        surface.runRemoteDeleteForTesting(path: "/srv", isDirectory: true)
+        XCTAssertEqual(surface.transferLogForTesting, log, "Delete on the parent row must not start")
+
+        surface.runRemoteDeleteForTesting(path: "/srv/app/app.conf", isDirectory: false)
+        XCTAssertTrue(surface.transferLogForTesting.contains { $0.contains("app.conf") }, "a listed file can still be deleted")
+    }
+
     /// Connected to `host`; the remote pane shows one selected file and the error of a later listing.
     private func makeSurfaceShowingRemoteFile(on host: SSHHostProfile) async throws -> SSHSurface {
         let surface = try makeSurface()
