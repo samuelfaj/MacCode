@@ -437,6 +437,20 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
         XCTAssertTrue(foreign.isFallback, "a user this Mac cannot launch as must not be shown the owner's catalog")
     }
 
+    func test_callersWithAnotherEnvironmentDoNotShareADiscovery() async throws {
+        // WHY: a provider instance can carry its own variables (endpoint, key). The published key
+        // leaves their values out, so sharing by it would answer one instance with another's models.
+        let root = try makeTempRoot("distill-acp-discovery-environment")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (harness, starts) = try writeSlowDiscoveryHarness(root: root, delay: 0.5)
+
+        async let one = DistillACPAdapter(binaryNameOverride: harness.path, discoveryCwd: root.path, discoveryEnvironment: ["ENDPOINT": "a"]).discoveryResult()
+        async let two = DistillACPAdapter(binaryNameOverride: harness.path, discoveryCwd: root.path, discoveryEnvironment: ["ENDPOINT": "b"]).discoveryResult()
+        _ = await (one, two)
+
+        XCTAssertEqual(starts(), 2, "each configuration asks its own Distill")
+    }
+
     private func waitForStarts(_ count: Int, _ starts: () -> Int, file: StaticString = #filePath, line: UInt = #line) async {
         let deadline = Date().addingTimeInterval(10)
         while starts() < count, Date() < deadline { try? await Task.sleep(nanoseconds: 10_000_000) }
