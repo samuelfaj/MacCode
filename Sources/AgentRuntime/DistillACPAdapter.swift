@@ -360,7 +360,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         let cacheKey: String
         let generation: UInt64
         let environment: [String: String]
-        let runAsUser: AgentRunAsUser?
+        let otherUser: AgentRunAsUser?
     }
     /// Opening a surface asks for the same catalog several times before the first answer is
     /// cached, and each live answer starts a whole Distill process with its MCP servers.
@@ -477,9 +477,11 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
 
     /// Refresh this account's catalog across working directories after account or routing changes.
     public func discoveryResult(forceRefresh: Bool = false) async -> DistillACPDiscoveryResult {
-        // Another macOS user has another account catalog, also when the caller sets no HOME.
+        // Another macOS user has another account catalog, also when the caller sets no HOME. Some
+        // callers name the current user and some pass nil; both launch the same process.
+        let otherUser = discoveryRunAsUser.flatMap { $0.isCurrentAccount ? nil : $0 }
         var identity = discoveryEnvironment
-        if let user = discoveryRunAsUser, !user.isCurrentAccount { identity["HOME"] = user.homePath }
+        if let otherUser { identity["HOME"] = otherUser.homePath }
         let cacheKey = Self.discoveryCacheKey(
             binary: binaryNameOverride ?? DistillProvisioner.binaryName,
             cwd: discoveryCwd,
@@ -491,7 +493,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
             environment: identity.filter { Self.discoveryAccountEnvironmentKeys.contains($0.key) }
         )
         let generation = Self.discoveryCacheGeneration(for: scope, invalidating: forceRefresh)
-        let request = DiscoveryRequest(cacheKey: cacheKey, generation: generation, environment: discoveryEnvironment, runAsUser: discoveryRunAsUser)
+        let request = DiscoveryRequest(cacheKey: cacheKey, generation: generation, environment: discoveryEnvironment, otherUser: otherUser)
         let discovery = Self.discoveryCacheLock.withLock { () -> Task<DistillACPDiscoveryResult, Never> in
             let startedAt = Date()
             if let running = Self.runningDiscoveries[request],

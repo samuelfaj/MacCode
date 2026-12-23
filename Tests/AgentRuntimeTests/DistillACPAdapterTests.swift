@@ -369,9 +369,11 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
         let (harness, starts) = try writeSlowDiscoveryHarness(root: root, delay: 0.5)
 
         let catalogs = await withTaskGroup(of: [String].self) { group in
-            for _ in 0..<6 {
+            for caller in 0..<6 {
                 group.addTask {
-                    await DistillACPAdapter(binaryNameOverride: harness.path, discoveryCwd: root.path)
+                    // The Agent App names the current user, the router passes none.
+                    await DistillACPAdapter(binaryNameOverride: harness.path, discoveryCwd: root.path,
+                                            discoveryRunAsUser: caller.isMultiple(of: 2) ? .current() : nil)
                         .discoveryResult().models.map(\.id)
                 }
             }

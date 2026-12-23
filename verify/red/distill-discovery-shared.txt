@@ -12,4 +12,7 @@ Tests/AgentRuntimeTests/DistillACPAdapterTests.swift:436: error: -[AgentRuntimeT
 # defect 3: sharing by the published key, which leaves environment values out.
 Tests/AgentRuntimeTests/DistillACPAdapterTests.swift:451: error: -[AgentRuntimeTests.DistillACPAdapterTests test_callersWithAnotherEnvironmentDoNotShareADiscovery] : XCTAssertEqual failed: ("1") is not equal to ("2") - each configuration asks its own Distill
  Executed 5 tests, with 1 failure (0 unexpected) in 7.383 (7.383) seconds
+# defect 4: a caller that names the current user does not share with one that passes none.
+Tests/AgentRuntimeTests/DistillACPAdapterTests.swift:384: error: -[AgentRuntimeTests.DistillACPAdapterTests test_concurrentDiscoveriesOfOneCatalogShareOneProcess] : XCTAssertEqual failed: ("2") is not equal to ("1") - six callers of one catalog must start one Distill process
+ Executed 5 tests, with 1 failure (0 unexpected) in 9.857 (9.858) seconds
 FAIL AgentRuntimeTests.DistillACPAdapterTests (seeded defects above)
