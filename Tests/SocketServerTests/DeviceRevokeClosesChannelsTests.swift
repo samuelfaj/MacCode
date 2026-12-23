@@ -1,5 +1,6 @@
 import CryptoKit
 import Darwin
+import Persistence
 import XCTest
 @testable import SocketServer
 
@@ -18,6 +19,11 @@ private final class RevokeAuth: DirectAuthProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var byToken: [String: Device]
     private var byId: [String: Device]
+    /// Runs inside `revokeDevice`, after the notification was posted.
+    var afterRevokeNotification: (() -> Void)?
+    /// Revokes the device right after the next bearer check, with no
+    /// notification: the revoke has already looked for sockets to close.
+    var revokesAfterBearerCheck = false
 
     init(devices: [(id: String, token: String)]) {
         var byToken: [String: Device] = [:]
@@ -52,6 +58,7 @@ private final class RevokeAuth: DirectAuthProvider, @unchecked Sendable {
     func authorizedOwnerFingerprint(token: String) -> String? {
         lock.lock(); defer { lock.unlock() }
         guard let device = byToken[token], !device.revoked else { return nil }
+        if revokesAfterBearerCheck { byToken[token]?.revoked = true }
         return device.fingerprint
     }
 
@@ -60,12 +67,23 @@ private final class RevokeAuth: DirectAuthProvider, @unchecked Sendable {
         return byId.values.contains { !$0.revoked && $0.fingerprint == fingerprint }
     }
 
-    func revokeDevice(_ id: String) {
+    func ownerFingerprint(deviceId: String) -> String? {
         lock.lock(); defer { lock.unlock() }
-        guard var device = byId[id] else { return }
-        device.revoked = true
-        byId[id] = device
-        byToken[device.token] = device
+        return byId[deviceId]?.fingerprint
+    }
+
+    func revokeDevice(_ id: String) {
+        lock.lock()
+        if var device = byId[id] {
+            device.revoked = true
+            byId[id] = device
+            byToken[device.token] = device
+        }
+        lock.unlock()
+        // The real adapter revokes through DeviceTrustRepository, which posts this.
+        NotificationCenter.default.post(
+            name: DeviceTrustRepository.deviceRevokedNotification, object: nil, userInfo: ["deviceId": id])
+        afterRevokeNotification?()
     }
 
     func createPairingCode() -> String? { nil }
@@ -436,6 +454,128 @@ final class DeviceRevokeClosesChannelsTests: XCTestCase {
         XCTAssertEqual(rejected.status, 401, "a new request with the revoked token must fail")
     }
 
+    @MainActor
+    func test_revokeInMacSettings_closesOwnerWebSocketAndKeepAlive_leavesOtherDevice() async throws {
+        // WHY: Settings > Devices > Revoke goes through DeviceTrustRepository,
+        // never through POST /v1/devices/revoke. A lost phone connected over
+        // LAN or VPN must stop receiving terminal output and agent messages at
+        // that click, not when it disconnects by itself.
+        let auth = RevokeAuth(devices: [
+            (id: deviceA, token: tokenA),
+            (id: deviceB, token: tokenB),
+        ])
+        let port = UInt16.random(in: 33_000...44_000)
+        let server = DirectHTTPServer(
+            port: port,
+            loopbackOnly: false,
+            dispatcher: JSONRPCDispatcher(router: FakeRouter()),
+            auth: auth,
+            serverId: "revoke-settings-host",
+            bootEpoch: 20
+        )
+        try server.start()
+        defer { server.stop() }
+        try await waitUntilHealthy(port: port)
+
+        let wsA = try connectLoopback(port: port)
+        let httpA = try connectLoopback(port: port)
+        defer {
+            Darwin.close(wsA)
+            Darwin.close(httpA)
+        }
+        setReceiveTimeout(wsA, seconds: 1)
+        setReceiveTimeout(httpA, seconds: 1)
+        try writeAll(upgradeRequest(token: tokenA), to: wsA)
+        XCTAssertTrue(
+            drain(wsA, seconds: 5, until: "\"welcome\"").text.contains("\"welcome\""),
+            "device A must be connected before the revoke"
+        )
+        let firstA = try readHTTPResponse(from: httpA, afterWriting: healthRequest(token: tokenA))
+        XCTAssertEqual(firstA.status, 200, "device A keep-alive must authenticate before the revoke")
+        let taskB = wsTask(port: port, token: tokenB)
+        defer { taskB.cancel(with: .goingAway, reason: nil) }
+        _ = try await receiveWelcome(taskB)
+
+        auth.revokeDevice(deviceA)
+
+        // First, and well inside the 5 s after which an idle keep-alive ends anyway.
+        XCTAssertTrue(drain(httpA, seconds: 1).closed, "device A's keep-alive must be closed by the revoke")
+        XCTAssertTrue(drain(wsA, seconds: 3).closed, "device A's WebSocket must be closed by the revoke")
+        let sentinel = uniqueEventKind("settings.revoke")
+        EventBus.shared.publishRawForTesting(
+            kind: sentinel,
+            payload: .object(["marker": .string("after-revoke")])
+        )
+        XCTAssertFalse(
+            drain(wsA, seconds: 2, until: sentinel).text.contains(sentinel),
+            "device A must not receive EventBus traffic after the revoke"
+        )
+        let fromB = try await receiveEvent(taskB, kind: sentinel)
+        XCTAssertEqual(fromB["kind"] as? String, sentinel, "device B's WebSocket must stay open")
+    }
+
+    @MainActor
+    func test_revokeDuringTheWebSocketUpgrade_endsTheNewSocket() async throws {
+        // WHY: a phone that reconnects at the moment of the revoke has passed
+        // the bearer check, but its socket is not registered yet, so the revoke
+        // finds nothing to close. It must not stream on because of that.
+        let auth = RevokeAuth(devices: [(id: deviceA, token: tokenA)])
+        let port = UInt16.random(in: 33_000...44_000)
+        let server = DirectHTTPServer(
+            port: port,
+            loopbackOnly: false,
+            dispatcher: JSONRPCDispatcher(router: FakeRouter()),
+            auth: auth,
+            serverId: "revoke-upgrade-host",
+            bootEpoch: 22
+        )
+        try server.start()
+        defer { server.stop() }
+        try await waitUntilHealthy(port: port)
+        auth.revokesAfterBearerCheck = true
+
+        let ws = try connectLoopback(port: port)
+        defer { Darwin.close(ws) }
+        setReceiveTimeout(ws, seconds: 1)
+        try writeAll(upgradeRequest(token: tokenA), to: ws)
+        XCTAssertTrue(drain(ws, seconds: 3).closed, "a socket whose device was revoked during the upgrade must end")
+    }
+
+    @MainActor
+    func test_deviceRevokingItself_stillGetsIts200() async throws {
+        // WHY: the revoke notification is posted while the revoke request is
+        // still running. If it closed the socket of that request, a phone that
+        // revokes itself would lose the 200 and report a failed revoke.
+        let auth = RevokeAuth(devices: [(id: deviceA, token: tokenA)])
+        let port = UInt16.random(in: 33_000...44_000)
+        let server = DirectHTTPServer(
+            port: port,
+            loopbackOnly: false,
+            dispatcher: JSONRPCDispatcher(router: FakeRouter()),
+            auth: auth,
+            serverId: "self-revoke-host",
+            bootEpoch: 21
+        )
+        try server.start()
+        defer { server.stop() }
+        try await waitUntilHealthy(port: port)
+        // A wrong close shows up here as a released owner binding.
+        auth.afterRevokeNotification = {
+            let deadline = Date().addingTimeInterval(0.5)
+            while server.httpOwnerBoundDescriptorCountForTests != 0, Date() < deadline { usleep(5_000) }
+        }
+
+        let revoke = try await postJSON(
+            port: port,
+            path: "/v1/devices/revoke",
+            body: ["id": deviceA],
+            token: tokenA
+        )
+        XCTAssertEqual(revoke.status, 200)
+        let rejected = try await getHealth(port: port, token: tokenA)
+        XCTAssertEqual(rejected.status, 401, "a new request with the revoked token must fail")
+    }
+
     // MARK: - Helpers
 
     private func waitUntilHealthy(port: UInt16) async throws {
@@ -455,6 +595,9 @@ final class DeviceRevokeClosesChannelsTests: XCTestCase {
     private func wsTask(port: UInt16, token: String) -> URLSessionWebSocketTask {
         var request = URLRequest(url: URL(string: "ws://127.0.0.1:\(port)/v1/ws")!)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        // No replay: `receiveEvent` reads a bounded number of frames, and other
+        // suites leave more events than that on the shared bus.
+        request.setValue(String(Int64.max), forHTTPHeaderField: "X-RC2-Since-Seq")
         let task = URLSession.shared.webSocketTask(with: request)
         task.resume()
         return task
@@ -541,6 +684,30 @@ final class DeviceRevokeClosesChannelsTests: XCTestCase {
         Data(
             "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer \(token)\r\nConnection: keep-alive\r\n\r\n".utf8
         )
+    }
+
+    private func upgradeRequest(token: String) -> Data {
+        Data(
+            "GET /v1/ws HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer \(token)\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n".utf8
+        )
+    }
+
+    /// Reads until `marker` arrives, the server ends the socket or `seconds` pass.
+    private func drain(
+        _ fd: Int32,
+        seconds: TimeInterval,
+        until marker: String? = nil
+    ) -> (text: String, closed: Bool) {
+        let deadline = Date().addingTimeInterval(seconds)
+        var text = ""
+        var bytes = [UInt8](repeating: 0, count: 4096)
+        while Date() < deadline {
+            let count = Darwin.read(fd, &bytes, bytes.count)
+            if count == 0 || (count < 0 && errno != EAGAIN && errno != EINTR) { return (text, true) }
+            if count > 0 { text += String(decoding: bytes[0..<count], as: UTF8.self) }
+            if let marker, text.contains(marker) { break }
+        }
+        return (text, false)
     }
 
     private func connectLoopback(port: UInt16) throws -> Int32 {

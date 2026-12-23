@@ -54,6 +54,9 @@ public protocol DirectAuthProvider: AnyObject {
     /// fingerprint remains non-revoked. Capability-only background PUT uses
     /// this gate before reading any request body.
     func isAuthorizedOwnerFingerprintActive(_ fingerprint: String) -> Bool
+    /// Owner fingerprint of a paired device, also after its revoke. Nil for an
+    /// unknown device.
+    func ownerFingerprint(deviceId: String) -> String?
     func createPairingCode() -> String?
     func redeemPairingCode(_ code: String, deviceName: String) -> (deviceId: String, token: String)?
     /// Device-initiated: create a request and surface a Mac-side
@@ -261,6 +264,7 @@ public extension DirectAuthProvider {
     func isAuthorizedOwnerFingerprintActive(_ fingerprint: String) -> Bool {
         false
     }
+    func ownerFingerprint(deviceId: String) -> String? { nil }
     func createPairingRequest(deviceName: String) -> (requestId: String, code: String)? { nil }
     func createPairingRequest(deviceName: String, privateAccountAccessToken: String?) -> (requestId: String, code: String)? {
         createPairingRequest(deviceName: deviceName)
@@ -1679,6 +1683,10 @@ public final class DirectHTTPServer: @unchecked Sendable {
     private let admissionLock = NSLock()
     private var admissionActive = false
     private var admissionGeneration: UInt64 = 0
+    private var revokeObserver: NSObjectProtocol?
+    /// True while POST /v1/devices/revoke runs `revokeDevice`: that route closes
+    /// the device's channels itself and still needs its own socket for the 200.
+    @TaskLocal private static var isServingRevokeRequest = false
     private let listenerStateLock = NSLock()
     private var _listenerPublicationState: ListenerPublicationState = .idle
     private var _listenerPublishAttempt: Int = 0
@@ -1755,6 +1763,12 @@ public final class DirectHTTPServer: @unchecked Sendable {
         if !admissionActive {
             admissionGeneration = acceptedSockets.activate()
             admissionActive = true
+            revokeObserver = NotificationCenter.default.addObserver(
+                forName: DeviceTrustRepository.deviceRevokedNotification, object: nil, queue: nil
+            ) { [weak self] note in
+                guard !Self.isServingRevokeRequest, let id = note.userInfo?["deviceId"] as? String else { return }
+                self?.closeChannels(ofRevokedDevice: id)
+            }
         }
         return admissionGeneration
     }
@@ -1874,7 +1888,10 @@ public final class DirectHTTPServer: @unchecked Sendable {
         admissionLock.lock()
         admissionActive = false
         admissionGeneration = 0
+        let observer = revokeObserver
+        revokeObserver = nil
         admissionLock.unlock()
+        if let observer { NotificationCenter.default.removeObserver(observer) }
         if listenFD >= 0 {
             shutdown(listenFD, SHUT_RDWR)
             close(listenFD)
@@ -2253,6 +2270,16 @@ public final class DirectHTTPServer: @unchecked Sendable {
         let leftoverHTTP = activeHTTPOwnerConnections.descriptors(ownedBy: ownerFingerprint)
             .filter { $0 != exceptDescriptor }
         return leftoverHTTP.isEmpty
+    }
+
+    /// For a revoke that did not come through POST /v1/devices/revoke. Mac
+    /// Settings posts it on the main thread and the owner lookup reads SQLite,
+    /// so the lookup runs on a queue.
+    private func closeChannels(ofRevokedDevice id: String) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self, let owner = self.auth?.ownerFingerprint(deviceId: id) else { return }
+            self.closeOwnerChannels(ownerFingerprint: owner, exceptDescriptor: -1)
+        }
     }
 
     /// C-07: HTTP keep-alive session. Serves request after request on one TCP
@@ -2782,7 +2809,7 @@ public final class DirectHTTPServer: @unchecked Sendable {
                 }
                 verifiedWebSocketOwner = owner
             }
-            // The gate's owner is reused so the upgrade verifies its bearer once.
+            // The gate's owner is reused, so gate and owner share one lookup.
             let webSocketOwnerFingerprint = verifiedWebSocketOwner ?? presentedBearerToken.flatMap { token in
                 auth?.authorizedOwnerFingerprint(token: token)
             } ?? Self.connectionOwnerFingerprint(
@@ -2978,6 +3005,11 @@ public final class DirectHTTPServer: @unchecked Sendable {
                 socketFD: fd
             )
             defer { activeWebSocketConnections.remove(connectionId) }
+            // A revoke that ran after the bearer check found no socket to close.
+            if verifiedWebSocketOwner != nil, let token = presentedBearerToken,
+               auth?.authorizedOwnerFingerprint(token: token) == nil {
+                return
+            }
             guard let welcomeData = try? welcome.encoded(),
                   frameWriter.send(opcode: 0x1, data: welcomeData) else {
                 return
@@ -4110,7 +4142,7 @@ public final class DirectHTTPServer: @unchecked Sendable {
             let inactiveBefore = trackedOwnerFingerprints().filter {
                 !auth.isAuthorizedOwnerFingerprintActive($0)
             }
-            auth.revokeDevice(id)
+            Self.$isServingRevokeRequest.withValue(true) { auth.revokeDevice(id) }
             let deactivated = trackedOwnerFingerprints().filter { fingerprint in
                 !auth.isAuthorizedOwnerFingerprintActive(fingerprint)
                     && !inactiveBefore.contains(fingerprint)
