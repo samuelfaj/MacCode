@@ -461,6 +461,9 @@ public struct BotBlobatarMotion: Equatable, Sendable {
 }
 
 extension BotBlobatarMotion {
+    /// The working loop repeats after this long: every period inside it (1.2, 1.8 and 2.4 s) divides it.
+    public static let workingLoopSeconds: TimeInterval = 7.2
+
     /// Working loop: hops about every 1.2 s with a squash on landing, eyes scan left and right,
     /// quicker blinks. Pure in `time` so tests replay it.
     public static func sampleWorking(name: String, time: TimeInterval) -> BotBlobatarMotion {

@@ -1,0 +1,8 @@
+# working-avatar-cpu - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotsAvatarMotionTests|BotBlobatarTests'
+# defect: the working avatar drawn by the SwiftUI timeline of fba16d90c instead of the layer view.
+Tests/SurfacesTests/BotsAvatarMotionTests.swift:128: error: -[SurfacesTests.BotsAvatarMotionTests test_theLoopSurvivesRowRefreshesAndReattaching] : XCTUnwrap failed: expected non-nil value of type "BotBlobatarWorkingView"
+Tests/SurfacesTests/BotsAvatarMotionTests.swift:54: error: -[SurfacesTests.BotsAvatarMotionTests test_aWorkingAvatarDoesNotSpendAppCPUEveryFrame] : XCTAssertLessThan failed: ("1105.298") is not less than ("200.0") - a working avatar must not redraw on the app's CPU every frame
+Tests/SurfacesTests/BotsAvatarMotionTests.swift:77: error: -[SurfacesTests.BotsAvatarMotionTests test_theWorkingLoopShowsTheSamePosesAsTheCanvas] : XCTUnwrap failed: expected non-nil value of type "BotBlobatarWorkingView" - the working avatar mounts its layer view
+ Executed 5 tests, with 3 failures (0 unexpected) in 5.428 (5.429) seconds
+FAIL SurfacesTests.BotsAvatarMotionTests (3 failures, seeded defect above)

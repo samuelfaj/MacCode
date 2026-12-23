@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import CoreModel
 import DesignSystemKit
@@ -41,6 +42,11 @@ public struct BotBlobatarView: View {
             } else if reduceMotion || motion == .frozen || (motion == .hover && !hovering) {
                 // Still avatars draw once; only moving ones pay for a timeline.
                 canvas(figure, .still)
+            } else if motion == .working {
+                BotBlobatarWorkingAvatar(
+                    figure: figure, seed: motionSeed, size: size,
+                    head: headPath(figure), eyes: figure.eyes.map(superellipse)
+                )
             } else {
                 TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
                     canvas(figure, Self.pose(motion: motion, seed: motionSeed, time: timeline.date.timeIntervalSinceReferenceDate, expression: spec.expression))
@@ -106,6 +112,13 @@ public struct BotBlobatarView: View {
                 .scaledBy(x: 1, y: glance.blink)
                 .translatedBy(x: -capsule.cx, y: -capsule.cy)
             context.fill(superellipse(capsule).applying(eye), with: .color(ink))
+        }
+    }
+
+    /// Petals and body as one outline: both take the head color.
+    private func headPath(_ figure: BotBlobatarFigure) -> Path {
+        figure.petals.reduce(bodyPath(figure)) { path, petal in
+            path.union(Path(ellipseIn: CGRect(x: petal.cx - petal.r, y: petal.cy - petal.r, width: petal.r * 2, height: petal.r * 2)))
         }
     }
 
@@ -192,6 +205,130 @@ public struct BotBlobatarView: View {
             red: Double((hex >> 16) & 0xFF) / 255,
             green: Double((hex >> 8) & 0xFF) / 255,
             blue: Double(hex & 0xFF) / 255
+        )
+    }
+}
+
+private struct BotBlobatarWorkingAvatar: NSViewRepresentable {
+    var figure: BotBlobatarFigure
+    var seed: String
+    var size: CGFloat
+    /// Outlines in the figure's 100-unit box.
+    var head: Path
+    var eyes: [Path]
+
+    func makeNSView(context: Context) -> BotBlobatarWorkingView { BotBlobatarWorkingView() }
+
+    func updateNSView(_ nsView: BotBlobatarWorkingView, context: Context) {
+        nsView.show(figure: figure, seed: seed, size: size, head: head, eyes: eyes)
+    }
+}
+
+/// The working loop as layers. A Bot can work for hours, and a SwiftUI timeline that
+/// redraws one small avatar 30 times a second keeps most of a core busy; Core Animation
+/// plays the same poses outside the app's process.
+final class BotBlobatarWorkingView: NSView {
+    static let loopKey = "blobatar.working"
+    /// Drawn around the center of the 100-unit box, so squash and hop keep that anchor.
+    let head = CAShapeLayer()
+    private var shown: (figure: BotBlobatarFigure, seed: String, size: CGFloat)?
+
+    override var isFlipped: Bool { true }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.addSublayer(head)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Avatars sit inside buttons; the click belongs to the row.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// Added sublayers keep scale 1 unless told; the outline would blur on Retina.
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        applyBackingScale()
+    }
+
+    /// A layer that left the window can lose its animations.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { startLoop() }
+    }
+
+    func show(figure: BotBlobatarFigure, seed: String, size: CGFloat, head headPath: Path, eyes: [Path]) {
+        if let shown, shown == (figure, seed, size) { return }
+        shown = (figure, seed, size)
+        let unit = size / 100
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        head.position = CGPoint(x: 50 * unit, y: (50 + figure.bodyOffsetY) * unit)
+        head.path = Self.outline(headPath, around: CGPoint(x: 50, y: 50), unit: unit)
+        head.fillColor = Self.color(figure.palette.head)
+        head.sublayers = zip(figure.eyes, eyes).map { eye, path in
+            let layer = CAShapeLayer()
+            layer.position = CGPoint(x: (eye.cx - 50) * unit, y: (eye.cy - 50) * unit)
+            layer.path = Self.outline(path, around: CGPoint(x: eye.cx, y: eye.cy), unit: unit)
+            layer.fillColor = Self.color(figure.palette.eye)
+            return layer
+        }
+        applyBackingScale()
+        startLoop()
+    }
+
+    private func startLoop() {
+        guard let shown else { return }
+        let unit = shown.size / 100
+        let glances = shown.size >= 40
+        let hop = loop(seed: shown.seed) { pose in
+            CGAffineTransform(translationX: pose.shakeX * unit, y: (pose.bobY + pose.shakeY) * unit)
+                .scaledBy(x: pose.breatheX, y: pose.breatheY)
+        }
+        let look = loop(seed: shown.seed) { pose in
+            CGAffineTransform(translationX: glances ? pose.glanceX * unit : 0, y: glances ? pose.glanceY * unit : 0)
+                .scaledBy(x: 1, y: pose.blink)
+        }
+        head.add(hop, forKey: Self.loopKey)
+        head.sublayers?.forEach { $0.add(look, forKey: Self.loopKey) }
+    }
+
+    private func loop(seed: String, _ transform: (BotBlobatarMotion) -> CGAffineTransform) -> CAKeyframeAnimation {
+        let duration = BotBlobatarMotion.workingLoopSeconds
+        let framesPerSecond = 30.0
+        let animation = CAKeyframeAnimation(keyPath: "transform")
+        animation.values = (0...Int(duration * framesPerSecond)).map { frame in
+            let pose = BotBlobatarMotion.sampleWorking(name: seed, time: Double(frame) / framesPerSecond)
+            return NSValue(caTransform3D: CATransform3DMakeAffineTransform(transform(pose)))
+        }
+        animation.duration = duration
+        animation.repeatCount = .infinity
+        animation.isRemovedOnCompletion = false
+        animation.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 30, preferred: 30)
+        // In phase with the wall clock: a row that remounts mid-hop does not jump.
+        animation.beginTime = head.convertTime(CACurrentMediaTime(), from: nil)
+            - Date().timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: duration)
+        return animation
+    }
+
+    private func applyBackingScale() {
+        let scale = window?.backingScaleFactor ?? 2
+        for layer in [head] + (head.sublayers ?? []) { layer.contentsScale = scale }
+    }
+
+    private static func outline(_ path: Path, around center: CGPoint, unit: CGFloat) -> CGPath {
+        path.applying(CGAffineTransform(scaleX: unit, y: unit).translatedBy(x: -center.x, y: -center.y)).cgPath
+    }
+
+    private static func color(_ hex: UInt32) -> CGColor {
+        CGColor(
+            srgbRed: Double((hex >> 16) & 0xFF) / 255,
+            green: Double((hex >> 8) & 0xFF) / 255,
+            blue: Double(hex & 0xFF) / 255,
+            alpha: 1
         )
     }
 }
