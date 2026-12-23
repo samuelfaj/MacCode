@@ -4404,7 +4404,9 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         let adapter = try adapterForThread(threadId)
         try await recoverAdapterSessionIfNeeded(threadId: threadId, adapter: adapter)
         // A starting run has no session to replay yet; the stored history is the whole answer.
-        if !adapter.hasSession(threadId: threadId), hasPendingProviderStart(threadId: threadId) { return [] }
+        if !adapter.hasSession(threadId: threadId), hasPendingProviderStart(threadId: threadId) {
+            return latestStreamEvents(threadId: threadId)
+        }
         return Self.boundedHotReplay(try await adapter.readThread(threadId: threadId))
     }
 

@@ -21,4 +21,8 @@ Tests/AgentRuntimeTests/AgentRunCoordinatorPassiveRecoveryFirewallTests.swift:53
 # defect 3: the empty replay decided before the recovery, so a read that began first still asked the adapter.
 Tests/AgentRuntimeTests/AgentRunCoordinatorPassiveRecoveryFirewallTests.swift:121: error: -[AgentRuntimeTests.AgentRunCoordinatorPassiveRecoveryFirewallTests test_sendingWhileARecoveryPrepares_leavesTheSessionToTheStart] : failed: caught error: "Provider session not found: 7F51C0A3-2CC1-4CBF-A976-3E0B37FCB76E"
  Executed 7 tests, with 1 failure (1 unexpected) in 3.415 (3.416) seconds
+# defect 4: an empty list instead of the stored history while the run starts.
+Tests/AgentRuntimeTests/AgentRunCoordinatorPassiveRecoveryFirewallTests.swift:503: error: -[AgentRuntimeTests.AgentRunCoordinatorPassiveRecoveryFirewallTests test_openingAConversationWhileItsRunStarts_doesNotRecoverASecondSession] : XCTAssertEqual failed: ("[]") is not equal to the stored history
+Tests/AgentRuntimeTests/AgentRunCoordinatorPassiveRecoveryFirewallTests.swift:527: error: -[AgentRuntimeTests.AgentRunCoordinatorPassiveRecoveryFirewallTests test_sendingWhileARecoveryPrepares_leavesTheSessionToTheStart] : XCTAssertEqual failed: ("[]") is not equal to the stored history
+ Executed 7 tests, with 2 failures (0 unexpected) in 2.658 (2.659) seconds
 FAIL AgentRuntimeTests.AgentRunCoordinatorPassiveRecoveryFirewallTests (seeded defects above)

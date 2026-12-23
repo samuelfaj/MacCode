@@ -426,6 +426,7 @@ final class AgentRunCoordinatorPassiveRecoveryFirewallTests: XCTestCase {
 
     private struct SlowStart {
         struct OpenFailed: Error {}
+        static let storedHistory: [AssistantEvent] = [.turnCompleted(turnId: "earlier", finalMessage: "earlier answer")]
         let threadId: AgentThreadID
         let threadRepo: AgentThreadRepository
         let coordinator: AgentRunCoordinator
@@ -455,6 +456,10 @@ final class AgentRunCoordinatorPassiveRecoveryFirewallTests: XCTestCase {
             threadId: thread.id, provider: .claude, status: .interrupted, resumeCursor: "provider-slow",
             cwd: tmp, model: "fake-model", lastRunId: previous.id
         ))
+        try runRepo.appendStreamEvent(
+            runId: previous.id, seq: 1, kind: "turnCompleted",
+            payloadJSON: XCTUnwrap(String(data: JSONEncoder().encode(SlowStart.storedHistory[0]), encoding: .utf8))
+        )
         let opening = expectation(description: "provider is opening the session")
         let (release, releaseOpen) = AsyncStream.makeStream(of: Void.self)
         let adapter = InjectingRecoverAdapter(initialRecoveryEvents: syntheticLifecycleEvents(), opening: {
@@ -495,7 +500,7 @@ final class AgentRunCoordinatorPassiveRecoveryFirewallTests: XCTestCase {
         slow.releaseOpen.finish()
         _ = await start.result
 
-        XCTAssertTrue(replay.isEmpty, "nothing to replay yet is not an unavailable provider")
+        XCTAssertEqual(replay, SlowStart.storedHistory, "the stored steps stay on screen while the run starts")
         try assertOnlyTheFailedStartRan(slow)
     }
 
@@ -519,7 +524,7 @@ final class AgentRunCoordinatorPassiveRecoveryFirewallTests: XCTestCase {
         slow.releaseOpen.finish()
         _ = await start.result
 
-        XCTAssertTrue(replay.isEmpty, "nothing to replay yet is not an unavailable provider")
+        XCTAssertEqual(replay, SlowStart.storedHistory, "the stored steps stay on screen while the run starts")
         try assertOnlyTheFailedStartRan(slow)
     }
 
