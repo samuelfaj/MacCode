@@ -22,11 +22,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           down=""
-          check() { # url, text the answer must contain
-            curl -fsS -m 10 --retry 2 --retry-delay 10 --retry-all-errors "$1" | grep -qF "$2" || down="$down $1"
+          check() { # url, pattern the answer must match
+            curl -fsS -m 10 --retry 2 --retry-delay 10 --retry-all-errors "$1" | grep -qE "$2" || down="$down $1"
           }
-          check https://relay.remotecode.io/healthz ok
-          check https://relay2.remotecode.io/healthz ok
+          check https://relay.remotecode.io/healthz '^ok$'
+          check https://relay2.remotecode.io/healthz '^ok$'
           check https://private.remotecode.io/health '"ok":true'
           [ -n "$down" ] || exit 0
           echo "::error::No good answer from$down"

@@ -14,11 +14,12 @@ public enum RelayHostStatus: Equatable, Sendable {
     /// Stopped (no problem given), or off the relay for the given reason while the client keeps trying.
     case offline(RelayHostProblem?)
 
-    /// One relay is enough for the iPhone, so the best link wins.
+    /// One relay is enough for the iPhone, so the best link wins. With both down, a relay that answered
+    /// says more than one that did not.
     static func combined(_ links: [RelayHostStatus]) -> RelayHostStatus {
         if links.contains(.connected) { return .connected }
         if links.contains(.connecting) { return .connecting }
-        return links.first ?? .offline(nil)
+        return links.first { $0 != .offline(.unreachable) } ?? links.first ?? .offline(nil)
     }
 }
 
@@ -51,6 +52,8 @@ public final class RelayHostClient: @unchecked Sendable {
     private let serverId: String
     private let hostStatic: Curve25519.KeyAgreement.PrivateKey
     private let accessToken: @Sendable () -> String?
+    /// Whose session `accessToken` belongs to.
+    private let accountId: @Sendable () -> String?
     /// Renews the Private session after the relay rejected the stored token.
     private let refreshAccessToken: @Sendable (_ rejected: String) async -> Void
     private let trustedDeviceForRelayKey: @Sendable (Data) -> String?
@@ -68,7 +71,7 @@ public final class RelayHostClient: @unchecked Sendable {
     private var sleepTask: Task<Void, Never>?
     private var hostSocket: RelayWebSocket?
     private var hostRx: RxClock?
-    private var dialedToken: String?
+    private var dialedAccount: String?
     private var streams: [String: Stream] = [:]
     private var connected = false
     private var running = false
@@ -88,6 +91,10 @@ public final class RelayHostClient: @unchecked Sendable {
     private static let hostReplacedCloseCode = 4001
     /// A registration that lasts this long ends a run of displacements.
     static let settledSeconds: TimeInterval = 600
+    /// The relay refuses an attempt this app has already replaced with a newer one, so the count
+    /// goes on across clients: a late attempt of a stopped client is an old one too.
+    private static let instance = UUID().uuidString
+    private static var dials = 0
     private static let statusLock = NSLock()
     private static var links: [(client: ObjectIdentifier, status: RelayHostStatus)] = []
     /// Best status of the running clients; read when a view appears.
@@ -95,11 +102,13 @@ public final class RelayHostClient: @unchecked Sendable {
         statusLock.withLock { .combined(links.map(\.status)) }
     }
 
-    /// `nil` takes a stopped client out of the combined status.
+    /// `nil` takes a stopped client out of the combined status; its loop may still be ending and must not
+    /// put it back.
     private func publish(_ status: RelayHostStatus?) {
         let id = ObjectIdentifier(self)
         let (before, after) = Self.statusLock.withLock { () -> (RelayHostStatus, RelayHostStatus) in
             let before = RelayHostStatus.combined(Self.links.map(\.status))
+            guard status == nil || isRunning() else { return (before, before) }
             let index = Self.links.firstIndex { $0.client == id }
             switch (index, status) {
             case (let index?, let status?): Self.links[index].status = status
@@ -126,6 +135,7 @@ public final class RelayHostClient: @unchecked Sendable {
         serverId: String,
         hostStatic: Curve25519.KeyAgreement.PrivateKey,
         accessToken: @escaping @Sendable () -> String?,
+        accountId: @escaping @Sendable () -> String? = { nil },
         refreshAccessToken: @escaping @Sendable (_ rejected: String) async -> Void = { _ in },
         trustedDeviceForRelayKey: @escaping @Sendable (Data) -> String?,
         webSocketFactory: @escaping @Sendable (URLRequest) -> RelayWebSocket = { URLSessionRelayWebSocket($0) },
@@ -139,6 +149,7 @@ public final class RelayHostClient: @unchecked Sendable {
         self.serverId = serverId
         self.hostStatic = hostStatic
         self.accessToken = accessToken
+        self.accountId = accountId
         self.refreshAccessToken = refreshAccessToken
         self.trustedDeviceForRelayKey = trustedDeviceForRelayKey
         self.webSocketFactory = webSocketFactory
@@ -182,12 +193,12 @@ public final class RelayHostClient: @unchecked Sendable {
         publish(nil)
     }
 
-    /// The Private session changed: reconnect with the current token. An open socket stays when the token is
-    /// still the one it was opened with, so a refresh one relay asked for does not cut the other relay.
+    /// The Private session changed: reconnect with it. An open socket stays while the same account is signed
+    /// in, so a refresh one relay asked for does not cut the iPhones on the other relay.
     public func accountChanged() {
-        let token = accessToken()
+        let account = currentAccount()
         lock.lock()
-        if authBackoff || (connected && dialedToken == token) { lock.unlock(); return }
+        if authBackoff || (connected && dialedAccount == account) { lock.unlock(); return }
         // Latched like reconnectNow: a change that lands before the next wait
         // starts must still skip it (a displaced Mac can wait minutes).
         skipWait = running
@@ -252,6 +263,12 @@ public final class RelayHostClient: @unchecked Sendable {
         if changed { onStatusChange?(value) }
     }
 
+    /// nil when signed out.
+    private func currentAccount() -> String? {
+        guard let token = accessToken(), !token.isEmpty else { return nil }
+        return accountId() ?? token
+    }
+
     private func isRunning() -> Bool {
         lock.lock(); defer { lock.unlock() }
         return running
@@ -291,27 +308,26 @@ public final class RelayHostClient: @unchecked Sendable {
 
     /// Ends only when the client is stopped. Whatever closed the last socket, there is a next attempt.
     private func runLoop() async {
-        // The relay refuses an attempt this app has already replaced with a newer one.
-        let instance = UUID().uuidString
         let relay = relayBase.host ?? "-"
-        var dial = 0
         var failures = 0
         var displacements = 0
         var consecutiveAuthRejections = 0
         var problem: RelayHostProblem?
         while !Task.isCancelled, isRunning() {
+            // Read before the token: a sign-in that lands between the two must look like a change.
+            let account = accountId()
             guard let token = accessToken(), !token.isEmpty else {
                 publish(.offline(.signedOut))
                 await wait(60)
                 continue
             }
             publish(problem.map(RelayHostStatus.offline) ?? .connecting)
-            dial += 1
+            let dial = Self.statusLock.withLock { Self.dials += 1; return Self.dials }
             var hostRequest = authorizedRequest(RelayEndpoints.host(base: relayBase, serverId: serverId), token: token)
             hostRequest.setValue("1", forHTTPHeaderField: RelayMux.hostHeader)
-            hostRequest.setValue("\(instance):\(dial)", forHTTPHeaderField: RelayMux.dialHeader)
+            hostRequest.setValue("\(Self.instance):\(dial)", forHTTPHeaderField: RelayMux.dialHeader)
             let socket = webSocketFactory(hostRequest)
-            lock.lock(); hostSocket = socket; dialedToken = token; lock.unlock()
+            lock.lock(); hostSocket = socket; dialedAccount = account ?? token; lock.unlock()
             let dialed = Date()
             let opened = await serveHost(socket)
             let lasted = Date().timeIntervalSince(dialed)
@@ -361,6 +377,7 @@ public final class RelayHostClient: @unchecked Sendable {
         guard failures >= offlineAfterFailures else { return nil }
         switch upgradeStatus {
         case 401: return .sessionRejected
+        case 409: return .replaced
         case let status? where status >= 400: return .refused(status)
         default: return .unreachable
         }

@@ -1550,6 +1550,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
                 serverId: context.liveActivityHostIdentity.serverId,
                 hostStatic: hostKey,
                 accessToken: { accountStore.load()?.accessToken },
+                accountId: { accountStore.load()?.user.id },
                 refreshAccessToken: { [bridge = context.privateNotificationBridge] in
                     await bridge.refreshRejectedAccessToken($0)
                 },
