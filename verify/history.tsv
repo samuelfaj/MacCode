@@ -341,3 +341,7 @@ ts	id	event	commit	hash	note	result
 2026-12-23T08:43:18Z	receipt-writer-queue	run	dc96e2c55	41e18fb78ef20a27	exit 0, 19.4 s	holds
 2026-12-23T08:44:17Z	receipt-writer-queue	run	dc96e2c55	a4a104bdd5bfe9cc	exit 0, 16.1 s	holds
 2026-12-23T08:44:43Z	receipt-writer-queue	sync	dc96e2c55	a4a104bdd5bfe9cc	Read the diff after the first run: only the comments of the two queues changed; the queues, the wiring and the flush are the ones the check ran on, and it passes again.	holds
+2026-12-23T09:32:27Z	distill-path-same-adapter	add	6abf2193e	d0500bf68feca2e6	Committing another Distill path in Settings changes the binary of later launches and nothing else: a Bot conversation that lives in its Linux VM still never runs on the Mac, a /loop started before or after the change stays listed, protected from the idle reaper and stoppable, and the next message of an open conversation continues its session in the new binary.	unchecked
+2026-12-23T09:34:03Z	distill-path-same-adapter	run	6abf2193e	d0500bf68feca2e6	exit 0, 83.2 s	holds
+2026-12-23T09:36:54Z	distill-discovery-shared	run	6abf2193e	d9a035e43ca04240	exit 0, 14.5 s	holds
+2026-12-23T09:43:05Z	distill-discovery-shared	sync	6abf2193e	d9a035e43ca04240	Read the diff: the Distill path became a locked property of the adapter, still read at call time into the discovery identity and the launch. Only Settings changes it, on the app's run adapter, which never runs a discovery (each listing builds its own adapter). The five discovery tests pass.	holds

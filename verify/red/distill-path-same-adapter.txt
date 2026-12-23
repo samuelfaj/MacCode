@@ -1,0 +1,10 @@
+# distill-path-same-adapter - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotGuestRunResolverTests/test_(aVMBotRunNeverStartsOnTheMacAfterADistillPathChange|loopsStayUnderTheAppsControlAcrossADistillPathChange|anOpenConversationUsesTheNewDistillAtItsNextMessage)'
+# defect: SettingsWindow.swift of 6abf2193e, where a committed Distill path installs a new DistillACPAdapter that has no guest resolver and no loop callbacks, while the app keeps asking the launch adapter.
+Tests/AppShellTests/BotGuestRunResolverTests.swift:1578: error: -[AppShellTests.BotGuestRunResolverTests test_aVMBotRunNeverStartsOnTheMacAfterADistillPathChange] : failed - expected the guest run to fail
+Tests/AppShellTests/BotGuestRunResolverTests.swift:1582: error: -[AppShellTests.BotGuestRunResolverTests test_aVMBotRunNeverStartsOnTheMacAfterADistillPathChange] : XCTAssertEqual failed: ("["new-distill agent --model claude/claude-sonnet-4-5 --no-leader stdio", "new-distill session/new session-of-new-distill"]") is not equal to ("[]") - the bot's run started on the Mac
+Tests/AppShellTests/BotGuestRunResolverTests.swift:1750: error: -[AppShellTests.BotGuestRunResolverTests test_loopsStayUnderTheAppsControlAcrossADistillPathChange] : failed - timed out
+Tests/AppShellTests/BotGuestRunResolverTests.swift:1602: error: -[AppShellTests.BotGuestRunResolverTests test_loopsStayUnderTheAppsControlAcrossADistillPathChange] : XCTAssertEqual failed: ("[]") is not equal to ("[5B7D8FFB-EE1C-442D-9948-906F9E2004F2, 8B879C58-4D10-4FA8-8CBB-C271DD3FDCA1]") - the idle reaper ends the process of a loop it does not see
+Sources/AppShell/AppCommandRouter.swift:9103: error: -[AppShellTests.BotGuestRunResolverTests test_loopsStayUnderTheAppsControlAcrossADistillPathChange] : failed: caught error: "JSONRPCError(code: -32000, message: "Loop\'s agent session is not running", data: nil)"
+ Executed 3 tests, with 6 failures (1 unexpected) in 15.367 (15.368) seconds
+FAIL AppShellTests.BotGuestRunResolverTests (defect above; test_anOpenConversationUsesTheNewDistillAtItsNextMessage passes on it and guards the new way of applying the path)
