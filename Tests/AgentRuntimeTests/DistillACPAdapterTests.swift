@@ -338,6 +338,67 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
                        "quit after stopSession must SIGKILL a TERM-ignoring Distill root before the 2 s escalation")
     }
 
+    /// A discovery peer whose `initialize` answers after `delay`; `starts` gets one line per process.
+    private func writeSlowDiscoveryHarness(root: URL, delay: TimeInterval) throws -> (harness: URL, starts: () -> Int) {
+        let startsURL = root.appendingPathComponent("starts")
+        let harness = root.appendingPathComponent("distill-agent")
+        try """
+        #!/usr/bin/env python3
+        import json, sys, time
+        with open(\(String(reflecting: startsURL.path)), "a") as starts: starts.write("start\\n")
+        for line in sys.stdin:
+            message = json.loads(line)
+            if message.get("method") == "initialize":
+                time.sleep(\(delay))
+                result = {"protocolVersion":1,"agentCapabilities":{},"_meta":{"modelState":\(Self.autoCatalog)}}
+            else:
+                result = {"sessionId":"slow-discovery"}
+            if "id" in message: print(json.dumps({"jsonrpc":"2.0","id":message["id"],"result":result}), flush=True)
+        """.write(to: harness, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: harness.path)
+        return (harness, { (try? String(contentsOf: startsURL, encoding: .utf8))?.split(whereSeparator: \.isNewline).count ?? 0 })
+    }
+
+    func test_concurrentDiscoveriesOfOneCatalogShareOneProcess() async throws {
+        // WHY: live 2026-12-23 04:09:48Z, opening two chats started 10 `distill agent`
+        // processes in 17 s, four of them for the same directory: every caller missed
+        // the cache before the first answer was stored. Under that load a start that
+        // takes 1.5 s took 5-25 s.
+        let root = try makeTempRoot("distill-acp-discovery-burst")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (harness, starts) = try writeSlowDiscoveryHarness(root: root, delay: 0.5)
+
+        let catalogs = await withTaskGroup(of: [String].self) { group in
+            for _ in 0..<6 {
+                group.addTask {
+                    await DistillACPAdapter(binaryNameOverride: harness.path, discoveryCwd: root.path)
+                        .discoveryResult().models.map(\.id)
+                }
+            }
+            return await group.reduce(into: [[String]]()) { $0.append($1) }
+        }
+
+        XCTAssertEqual(catalogs, Array(repeating: ["auto", "chatgpt/fixture-main"], count: 6), "every caller gets the live catalog")
+        XCTAssertEqual(starts(), 1, "six callers of one catalog must start one Distill process")
+    }
+
+    func test_aRefreshDuringADiscoveryStartsItsOwn_becauseTheRunningOneMayPredateTheAccountChange() async throws {
+        let root = try makeTempRoot("distill-acp-discovery-refresh-race")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (harness, starts) = try writeSlowDiscoveryHarness(root: root, delay: 0.5)
+        let adapter = DistillACPAdapter(binaryNameOverride: harness.path, discoveryCwd: root.path)
+
+        async let running = adapter.discoveryResult()
+        while starts() < 1 { try await Task.sleep(nanoseconds: 10_000_000) }
+        async let refreshed = adapter.discoveryResult(forceRefresh: true)
+        while starts() < 2 { try await Task.sleep(nanoseconds: 10_000_000) }
+        let joined = await adapter.discoveryResult()
+
+        let all = await [running, refreshed, joined]
+        XCTAssertTrue(all.allSatisfy { !$0.isFallback })
+        XCTAssertEqual(starts(), 2, "a caller after the refresh joins the refresh, not the older discovery")
+    }
+
     func test_discoveryClientStoppedByDeferIsStillKilledAtAppTermination() async throws {
         // WHY: discovery stops its own short-lived client in a defer, never
         // mapping it in `sessions`. If quit cannot reach it, a TERM-ignoring

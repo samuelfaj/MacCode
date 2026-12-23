@@ -1,0 +1,7 @@
+# distill-discovery-shared - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'DistillACPAdapterTests/test_concurrentDiscoveries|DistillACPAdapterTests/test_aRefreshDuring'
+# defect: DistillACPAdapter.swift of fba16d90c, where every caller that misses the cache starts its own discovery.
+Tests/AgentRuntimeTests/DistillACPAdapterTests.swift:382: error: -[AgentRuntimeTests.DistillACPAdapterTests test_concurrentDiscoveriesOfOneCatalogShareOneProcess] : XCTAssertEqual failed: ("6") is not equal to ("1") - six callers of one catalog must start one Distill process
+Tests/AgentRuntimeTests/DistillACPAdapterTests.swift:399: error: -[AgentRuntimeTests.DistillACPAdapterTests test_aRefreshDuringADiscoveryStartsItsOwn_becauseTheRunningOneMayPredateTheAccountChange] : XCTAssertEqual failed: ("3") is not equal to ("2") - a caller after the refresh joins the refresh, not the older discovery
+ Executed 2 tests, with 2 failures (0 unexpected) in 7.368 (7.368) seconds
+FAIL AgentRuntimeTests.DistillACPAdapterTests (2 failures, seeded defect above)
