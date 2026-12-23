@@ -696,6 +696,12 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
             } else {
                 next.didBecomeHidden()
             }
+            // The metadata still names the last connected host after a disconnect.
+            // An edited host keeps its id but can point to another server.
+            if ["ssh_profile_id", "ssh_destination", "ssh_port", "ssh_options"]
+                .contains(where: { descriptor.metadata[$0] != next.descriptor.metadata[$0] }) {
+                viewModel.clearRemoteListing()
+            }
             descriptor.metadata = next.descriptor.metadata
             descriptor.metadata["ssh_status"] = "connected"
             viewModel.selectedHost = saved
@@ -1811,6 +1817,12 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
         viewModel.selectLocal(viewModel.localEntries[index], flags: .command)
     }
 
+    // Drives a plain-click on the remote entry at `index`.
+    func plainSelectRemoteAtForTesting(_ index: Int) {
+        guard index < viewModel.remoteEntries.count else { return }
+        viewModel.selectRemote(viewModel.remoteEntries[index], flags: [])
+    }
+
     var cancelledCountForTesting: Int { viewModel.queueItems.filter { $0.status == .cancelled }.count }
     var transferringCountForTesting: Int { viewModel.queueItems.filter { $0.status == .transferring }.count }
     func queueProgressForTesting(localPath: String, remotePath: String) -> Int? {
@@ -2581,6 +2593,16 @@ fileprivate final class SSHSurfaceViewModel: ObservableObject {
             let updated = SSHHostRecentPaths.updatedRecentPaths(current, adding: remoteSitePath)
             UserDefaults.standard.set(updated, forKey: key)
         }
+    }
+
+    // Row actions run on the connected host, so rows must not outlive a host change.
+    func clearRemoteListing() {
+        remoteListError = nil
+        remoteEntries = []
+        remoteDerived = SSHPaneDerived()
+        selectedRemoteIDs = []
+        selectedRemoteEntry = nil
+        lastClickedRemoteIndex = nil
     }
 
     func selectLocal(_ entry: SSHFileEntry, flags: NSEvent.ModifierFlags = []) {
