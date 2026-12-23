@@ -53,6 +53,8 @@ final class AgentRunCoordinatorPassiveRecoveryFirewallTests: XCTestCase {
         private var turnOnEvent: (@Sendable (AgentRunEvent) -> Void)?
         private let initialRecoveryEvents: [AgentRunEvent]
         private let turnEvents: [AgentRunEvent]
+        /// Holds `sendTurn` like a slow `initialize`: the adapter has no session yet.
+        private let opening: (@Sendable () async throws -> Void)?
 
         var recoverCalls: Int { lock.lock(); defer { lock.unlock() }; return _recoverCalls }
         var stopSessionCalls: Int { lock.lock(); defer { lock.unlock() }; return _stopSessionCalls }
@@ -60,10 +62,12 @@ final class AgentRunCoordinatorPassiveRecoveryFirewallTests: XCTestCase {
 
         init(
             initialRecoveryEvents: [AgentRunEvent] = [],
-            turnEvents: [AgentRunEvent] = []
+            turnEvents: [AgentRunEvent] = [],
+            opening: (@Sendable () async throws -> Void)? = nil
         ) {
             self.initialRecoveryEvents = initialRecoveryEvents
             self.turnEvents = turnEvents
+            self.opening = opening
         }
 
         func listModels() async -> [AgentModelDescriptor] { [] }
@@ -71,6 +75,7 @@ final class AgentRunCoordinatorPassiveRecoveryFirewallTests: XCTestCase {
             throw AgentProviderAdapterError.unsupported("startSession")
         }
         func sendTurn(_ request: AgentRunRequest, onEvent: @escaping @Sendable (AgentRunEvent) -> Void) async throws -> AgentRunHandle {
+            try await opening?()
             lock.lock()
             _sendTurnCalls += 1
             _hasSession = true
@@ -112,7 +117,10 @@ final class AgentRunCoordinatorPassiveRecoveryFirewallTests: XCTestCase {
         func hasSession(threadId: AgentThreadID) -> Bool {
             lock.lock(); defer { lock.unlock() }; return _hasSession
         }
-        func readThread(threadId: AgentThreadID) async throws -> [AssistantEvent] { [] }
+        func readThread(threadId: AgentThreadID) async throws -> [AssistantEvent] {
+            if opening != nil, !hasSession(threadId: threadId) { throw AgentProviderAdapterError.sessionNotFound(threadId) }
+            return []
+        }
         func rollbackThread(threadId: AgentThreadID, toTurnId: String) async throws {}
         func stopAll() {}
         func streamEvents(threadId: AgentThreadID, onEvent: @escaping @Sendable (AgentRunEvent) -> Void) throws {}
@@ -412,6 +420,59 @@ final class AgentRunCoordinatorPassiveRecoveryFirewallTests: XCTestCase {
         )
         XCTAssertEqual(try runRepo.get(id: runB)?.status, .completed)
         XCTAssertNil(coordinator.activeRunId(threadId: thread.id))
+    }
+
+    // MARK: - A starting run owns its provider session
+
+    /// WHY: live 2026-12-23 04:03Z, a send whose Distill took 25 s to answer got a second Distill
+    /// process on the same session when its conversation was opened. The send failed, and 9 s later
+    /// the second process finished loading and reported the failed run as started again.
+    func test_openingAConversationWhileItsRunStarts_doesNotRecoverASecondSession() async throws {
+        struct OpenFailed: Error {}
+        let (threadRepo, messageRepo, runRepo, sessionRepo, tmp) = try makeRepos("recovery-beside-start")
+        let thread = AgentThread(title: "slow start", provider: .claude, model: "fake-model", status: .failed)
+        try threadRepo.upsert(thread)
+        let previous = AgentRun(threadId: thread.id, provider: .claude, model: "fake-model",
+                                status: .failed, finishedAt: Date().addingTimeInterval(-60))
+        try runRepo.upsert(previous)
+        try sessionRepo.upsert(ProviderSessionRuntime(
+            threadId: thread.id, provider: .claude, status: .failed, resumeCursor: "provider-slow",
+            cwd: tmp, model: "fake-model", lastRunId: previous.id
+        ))
+
+        let opening = expectation(description: "provider is opening the session")
+        let (release, releaseContinuation) = AsyncStream.makeStream(of: Void.self)
+        let adapter = InjectingRecoverAdapter(initialRecoveryEvents: syntheticLifecycleEvents(), opening: {
+            opening.fulfill()
+            for await _ in release {}
+            throw OpenFailed()
+        })
+        let coordinator = AgentRunCoordinator(
+            runRepo: runRepo, messageRepo: messageRepo, threadRepo: threadRepo,
+            providerSessionRepo: sessionRepo, providerAdapters: [.claude: adapter]
+        )
+        let recorder = LifecycleRecorder()
+        coordinator.addObserver(recorder)
+
+        let start = Task {
+            try await coordinator.startRun(AgentRunRequest(
+                threadId: thread.id, provider: .claude, model: "fake-model", cwd: tmp,
+                prompt: "continue", providerThreadId: "provider-slow"
+            ))
+        }
+        await fulfillment(of: [opening], timeout: 5)
+
+        let replay = try await coordinator.readThread(threadId: thread.id)
+        try await coordinator.resumeSessionForScheduler(threadId: thread.id)
+        releaseContinuation.finish()
+        _ = await start.result
+
+        XCTAssertEqual(adapter.recoverCalls, 0, "one conversation, one provider process: the start opens the session")
+        XCTAssertTrue(replay.isEmpty, "nothing to replay yet is not an unavailable provider")
+        XCTAssertFalse(adapter.hasSession(threadId: thread.id), "a failed start leaves no provider session behind")
+        XCTAssertFalse(recorder.events.contains { if case .threadStarted = $0.1 { true } else { false } },
+                       "a run that failed to start is never reported as started")
+        XCTAssertEqual(try threadRepo.get(id: thread.id)?.status, .failed)
     }
 
     // MARK: - Live pending/running lastRunId still receives recovery lifecycle

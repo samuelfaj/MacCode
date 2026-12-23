@@ -1,0 +1,8 @@
+# recovery-beside-start - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'AgentRunCoordinatorPassiveRecoveryFirewallTests'
+# defect: AgentRunCoordinator.swift of bfe474b96, where only an open adapter session stops a recovery.
+Tests/AgentRuntimeTests/AgentRunCoordinatorPassiveRecoveryFirewallTests.swift:470: error: -[AgentRuntimeTests.AgentRunCoordinatorPassiveRecoveryFirewallTests test_openingAConversationWhileItsRunStarts_doesNotRecoverASecondSession] : XCTAssertEqual failed: ("1") is not equal to ("0") - one conversation, one provider process: the start opens the session
+Tests/AgentRuntimeTests/AgentRunCoordinatorPassiveRecoveryFirewallTests.swift:472: error: -[AgentRuntimeTests.AgentRunCoordinatorPassiveRecoveryFirewallTests test_openingAConversationWhileItsRunStarts_doesNotRecoverASecondSession] : XCTAssertFalse failed - a failed start leaves no provider session behind
+Tests/AgentRuntimeTests/AgentRunCoordinatorPassiveRecoveryFirewallTests.swift:473: error: -[AgentRuntimeTests.AgentRunCoordinatorPassiveRecoveryFirewallTests test_openingAConversationWhileItsRunStarts_doesNotRecoverASecondSession] : XCTAssertFalse failed - a run that failed to start is never reported as started
+ Executed 5 tests, with 3 failures (0 unexpected) in 1.830 (1.831) seconds
+FAIL AgentRuntimeTests.AgentRunCoordinatorPassiveRecoveryFirewallTests (3 failures, seeded defect above)

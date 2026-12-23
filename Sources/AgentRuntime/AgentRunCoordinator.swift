@@ -4402,6 +4402,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
 
     public func readThread(threadId: AgentThreadID) async throws -> [AssistantEvent] {
         let adapter = try adapterForThread(threadId)
+        // A starting run has no session to replay yet; the stored history is the whole answer.
+        if !adapter.hasSession(threadId: threadId), hasPendingProviderStart(threadId: threadId) { return [] }
         try await recoverAdapterSessionIfNeeded(threadId: threadId, adapter: adapter)
         return Self.boundedHotReplay(try await adapter.readThread(threadId: threadId))
     }
@@ -5457,6 +5459,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
 
     /// Reloads the provider session of a finished thread so its in-process scheduler (Distill `/loop`) re-arms.
     public func resumeSessionForScheduler(threadId: AgentThreadID) async throws {
+        // The starting run reloads the session, which re-arms the scheduler.
+        guard !hasPendingProviderStart(threadId: threadId) else { return }
         let adapter = try adapterForThread(threadId)
         try await recoverAdapterSessionIfNeeded(threadId: threadId, adapter: adapter, allowTerminalStatus: true)
         // Guest (bot) recovery opens nothing, so success alone does not prove the scheduler re-armed.
@@ -5470,7 +5474,9 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         adapter: AgentProviderAdapter,
         allowTerminalStatus: Bool = false
     ) async throws {
-        guard !adapter.hasSession(threadId: threadId) else { return }
+        // A starting run opens the session itself. A recovery beside it puts a second provider
+        // process on the same session, and that one outlives a start that fails.
+        guard !adapter.hasSession(threadId: threadId), !hasPendingProviderStart(threadId: threadId) else { return }
         guard let thread = try threadRepo.adapterRecovery(of: threadId) else {
             throw AgentProviderAdapterError.sessionNotFound(threadId)
         }

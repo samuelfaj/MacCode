@@ -311,3 +311,7 @@ ts	id	event	commit	hash	note	result
 2026-12-20T04:10:51Z	codex-model-replacement	sync	90617924b	9d735e3b176fbef0	read addAttachments change: delegates to shared AgentAttachmentIntake with same preflight, staging, validation, dedup; attachment tests green	holds
 2026-12-23T04:51:31Z	working-avatar-cpu	add	fba16d90c	7514708a4d7e1b08	A working Bot avatar shows the same poses as the Canvas drawing (outline, hop, blink, glance) in a loop that closes on itself, and costs under 200 ms of app CPU per second	unchecked
 2026-12-23T04:59:36Z	working-avatar-cpu	run	fba16d90c	7514708a4d7e1b08	exit 0, 33.3 s	holds
+2026-12-23T06:19:02Z	recovery-beside-start	add	bfe474b96	ab3af7c0858aafb3	While a run of a thread is starting, no session recovery opens a second provider process for that thread: opening the conversation answers with an empty replay, and a start that fails leaves no session behind and is never reported as started	unchecked
+2026-12-23T06:19:02Z	recovery-beside-start	run	bfe474b96	ab3af7c0858aafb3	exit 0, 20.5 s	holds
+2026-12-23T06:19:23Z	reaper-race	run	bfe474b96	ab3af7c0858aafb3	exit 0, 9.6 s	holds
+2026-12-23T06:20:22Z	reaper-race	sync	bfe474b96	ab3af7c0858aafb3	Read the diff: only the recovery guards changed (readThread, resumeSessionForScheduler, recoverAdapterSessionIfNeeded). Run projection and reaper deadlines are untouched; the check passes.	holds
