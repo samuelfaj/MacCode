@@ -769,6 +769,119 @@ final class LocalStorageBudgetTests: XCTestCase {
                        "the scan on its own connection still sees the reference")
     }
 
+    /// WHY: opening Settings takes this snapshot, whatever category is shown.
+    /// It sums every stream and provider payload row (113 MB on a real database,
+    /// about 2 s when the file is not cached) and walks the attachment folder.
+    /// It held the app's shared connection all that time, so the first setting
+    /// that screen reads on the main thread froze the app. The snapshot must not
+    /// need that connection at all: here it finishes while someone else holds it.
+    func test_usageSnapshotFinishesWhileTheSharedConnectionIsHeld() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(atPath: fixture.directory) }
+        let directory = URL(fileURLWithPath: fixture.directory)
+        let source = directory.appendingPathComponent("note.txt")
+        try Data("attached".utf8).write(to: source)
+        let attachmentRoot = directory.appendingPathComponent("agent-attachments", isDirectory: true)
+        _ = try AgentAttachmentStore(root: attachmentRoot).stage(path: source.path)
+        let manager = LocalStorageBudgetManager(db: fixture.db, attachmentRoot: attachmentRoot)
+        let finished = DispatchSemaphore(value: 0)
+        var snapshot: LocalStorageSnapshot?
+
+        let outcome = fixture.db.performSync { _ in
+            DispatchQueue.global(qos: .userInitiated).async {
+                snapshot = try? manager.snapshot()
+                finished.signal()
+            }
+            return finished.wait(timeout: .now() + 5)
+        }
+
+        guard outcome == .success else {
+            return XCTFail("the usage snapshot must not wait for, or hold, the connection main-thread reads use")
+        }
+        XCTAssertEqual(try classUsage(.attachmentBlobs, in: XCTUnwrap(snapshot)).rowCount, 1,
+                       "the attachment walk ran without the shared connection too")
+    }
+
+    /// WHY: off the shared connection, a running agent can commit while the usage
+    /// is being read. Settings shows the numbers side by side, so they must still
+    /// describe one state of the database, as they did behind the gate.
+    func test_usageSnapshotDescribesOneCommitWhileARunKeepsWriting() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(atPath: fixture.directory) }
+        let manager = LocalStorageBudgetManager(db: fixture.db)
+        manager.onScanConnectionForTesting = { scan in
+            scan.beforeStatementStepForTesting = { sql in
+                guard sql.contains("FROM agent_stream_events") else { return }
+                try? AgentRunRepository(db: fixture.db).appendProviderEventLog(
+                    threadId: fixture.thread.id,
+                    runId: fixture.run.id,
+                    event: ProviderRuntimeEvent(
+                        id: "late", provider: .codex, source: "test", method: "item/completed",
+                        payloadJSON: "{}", receivedAtMs: 1
+                    )
+                )
+            }
+        }
+
+        let snapshot = try manager.snapshot()
+
+        XCTAssertEqual(try rowCount(fixture.db, "agent_provider_event_logs"), 1, "the run committed during the read")
+        XCTAssertEqual(try classUsage(.providerLogs, in: snapshot).rowCount, 0,
+                       "a row committed after the read began belongs to the next snapshot")
+    }
+
+    /// WHY: a failed read must reach Settings as an error, never as zero usage,
+    /// and the next refresh must work.
+    func test_failedUsageReadThrowsAndTheNextSnapshotIsExact() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(atPath: fixture.directory) }
+        try AgentRunRepository(db: fixture.db).appendStreamEvent(
+            runId: fixture.run.id, seq: 1, kind: "k", payloadJSON: "{}"
+        )
+        let manager = LocalStorageBudgetManager(db: fixture.db)
+        manager.onScanConnectionForTesting = { scan in
+            scan.beforeStatementStepForTesting = { [weak scan] sql in
+                guard sql.contains("FROM agent_stream_events") else { return }
+                scan?.injectedResultCodesForTesting = [10] // SQLITE_IOERR
+            }
+        }
+
+        XCTAssertThrowsError(try manager.snapshot())
+
+        manager.onScanConnectionForTesting = nil
+        XCTAssertEqual(try classUsage(.streamEvents, in: manager.snapshot()).payloadBytes, 3)
+    }
+
+    /// WHY: the retention pass (30 s after launch, then daily, and the Settings
+    /// cleanup button) ends with the same usage sums. Its other scans already
+    /// left the shared connection; while a sum is read, that connection must
+    /// stay free for the main thread as well.
+    func test_retentionPassUsageSumsLeaveTheSharedConnectionFreeForOtherCallers() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(atPath: fixture.directory) }
+        let manager = LocalStorageBudgetManager(db: fixture.db)
+        var readsDuringSums: [DispatchTimeoutResult] = []
+        let readDuringSum: (String) -> Void = { sql in
+            guard sql.contains("SUM(") else { return }
+            // This step runs with the gate of the sum's connection held.
+            let done = DispatchSemaphore(value: 0)
+            DispatchQueue.global(qos: .userInteractive).async {
+                _ = try? fixture.db.performSync { try $0.prepare("SELECT 1;").step() }
+                done.signal()
+            }
+            readsDuringSums.append(done.wait(timeout: .now() + 2))
+        }
+        fixture.db.beforeStatementStepForTesting = readDuringSum
+        manager.onScanConnectionForTesting = { $0.beforeStatementStepForTesting = readDuringSum }
+
+        _ = try manager.cleanupExpired(compact: false)
+        fixture.db.beforeStatementStepForTesting = nil
+
+        XCTAssertFalse(readsDuringSums.isEmpty, "the pass must still report the usage")
+        XCTAssertFalse(readsDuringSums.contains(.timedOut),
+                       "a read on the shared connection must not wait for a usage sum")
+    }
+
     /// WHY: the chunked scan runs without the writer lock, and several registry
     /// columns are updated in place (session snapshots, drafts, provider
     /// runtime). A reference written after the scan saw "unreferenced" must

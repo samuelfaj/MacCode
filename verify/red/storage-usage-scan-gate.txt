@@ -1,0 +1,12 @@
+# storage-usage-scan-gate - seeded defects, typed by hand from real runs
+# command: scripts/isolated-sandbox.sh test --filter 'LocalStorageBudgetTests/test_(usageSnapshot|failedUsageRead|retentionPassUsageSums)'
+# defect 1: LocalStorageBudget.swift of 1ea2bd5b8, where snapshot() reads the usage on the app's shared connection. The second and third lines fail because that code opens no private connection for the test to hook.
+Tests/PersistenceTests/LocalStorageBudgetTests.swift:799: error: -[PersistenceTests.LocalStorageBudgetTests test_usageSnapshotFinishesWhileTheSharedConnectionIsHeld] : failed - the usage snapshot must not wait for, or hold, the connection main-thread reads use
+Tests/PersistenceTests/LocalStorageBudgetTests.swift:828: error: -[PersistenceTests.LocalStorageBudgetTests test_usageSnapshotDescribesOneCommitWhileARunKeepsWriting] : XCTAssertEqual failed: ("0") is not equal to ("1") - the run committed during the read
+Tests/PersistenceTests/LocalStorageBudgetTests.swift:849: error: -[PersistenceTests.LocalStorageBudgetTests test_failedUsageReadThrowsAndTheNextSnapshotIsExact] : XCTAssertThrowsError failed: did not throw an error
+Tests/PersistenceTests/LocalStorageBudgetTests.swift:881: error: -[PersistenceTests.LocalStorageBudgetTests test_retentionPassUsageSumsLeaveTheSharedConnectionFreeForOtherCallers] : XCTAssertFalse failed - a read on the shared connection must not wait for a usage sum
+ Executed 4 tests, with 4 failures (0 unexpected) in 11.689 (11.690) seconds
+# defect 2: the private connection without the read transaction (performSync instead of readTransaction).
+Tests/PersistenceTests/LocalStorageBudgetTests.swift:829: error: -[PersistenceTests.LocalStorageBudgetTests test_usageSnapshotDescribesOneCommitWhileARunKeepsWriting] : XCTAssertEqual failed: ("1") is not equal to ("0") - a row committed after the read began belongs to the next snapshot
+ Executed 4 tests, with 1 failure (0 unexpected) in 0.575 (0.575) seconds
+FAIL PersistenceTests.LocalStorageBudgetTests (seeded defects above)

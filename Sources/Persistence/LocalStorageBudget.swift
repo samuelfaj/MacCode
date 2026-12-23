@@ -279,7 +279,7 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
     var beforeAttachmentCleanupLockForTesting: (() -> Void)?
     /// Runs after each chunked reference scan, before its delete transaction.
     var beforeCleanupWriteTransactionForTesting: (() -> Void)?
-    /// Receives the connection the chunked scans read from, before they start.
+    /// Receives each private connection the storage scans read from, before they start.
     var onScanConnectionForTesting: ((SQLiteDB) -> Void)?
     /// Chunked reference scans tried while other writes keep landing, before
     /// the delete transaction re-reads the whole registry under the writer lock.
@@ -305,8 +305,19 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
         self.attachmentRoot = attachmentRoot?.standardizedFileURL
     }
 
+    /// A private read-only connection for the storage scans. They read every
+    /// stream and provider payload row (seconds when the file is not cached),
+    /// and on `db` a main-thread read would wait for all of it.
+    private func openScanConnection() throws -> SQLiteDB {
+        let scanDB = db.path == ":memory:" ? db : try SQLiteDB(path: db.path, readonly: true)
+        onScanConnectionForTesting?(scanDB)
+        return scanDB
+    }
+
     public func snapshot(now: Date = Date()) throws -> LocalStorageSnapshot {
-        try db.performSync { database in
+        let database = try openScanConnection()
+        // One read transaction: a run may commit between these queries.
+        return try database.readTransaction {
             let pageSize = try scalar(database, "PRAGMA page_size;")
             let pageCount = try scalar(database, "PRAGMA page_count;")
             let freePages = try scalar(database, "PRAGMA freelist_count;")
@@ -391,8 +402,7 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
         // The chunked scans read on their own read-only connection. On `db`,
         // each chunk re-took the gate the instant it released it, and the gate
         // is an unfair lock: a main-thread read waited seconds behind the scan.
-        let scanDB = db.path == ":memory:" ? db : try SQLiteDB(path: db.path, readonly: true)
-        onScanConnectionForTesting?(scanDB)
+        let scanDB = try openScanConnection()
         var eligible = try expiredReversibleCandidates(cutoffMs: cutoffMs)
         var reversible = 0
         for attempt in 1...Self.referenceScanAttempts where !eligible.isEmpty {
