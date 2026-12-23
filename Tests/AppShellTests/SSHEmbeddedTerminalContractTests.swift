@@ -1034,6 +1034,97 @@ final class SSHEmbeddedTerminalContractTests: XCTestCase {
         XCTAssertFalse(surface.isBusy)
     }
 
+    func testConnectingToAnotherHostClearsThePreviousHostsRemoteFiles() async throws {
+        // WHY: Delete, Download and Open in the remote pane act on the connected
+        // host. Files of the previous host left there can be deleted on the wrong
+        // server, and they hide the error when the new host's listing fails.
+        let surface = try await makeSurfaceShowingRemoteFile(
+            on: SSHHostProfile(label: "A", destination: "a.invalid")
+        )
+        var listing: CheckedContinuation<JSONValue, Error>?
+        surface.remoteListingForTesting = { _ in
+            try await withCheckedThrowingContinuation { listing = $0 }
+        }
+
+        await surface.connectImmediatelyForTesting(SSHHostProfile(label: "B", destination: "b.invalid"))
+
+        XCTAssertEqual(surface.remoteEntryNamesForTesting, [], "host A's files must not be shown as host B's")
+        XCTAssertEqual(surface.selectedRemoteIDsForTesting, [], "a row selected on host A must not stay selected on host B")
+        XCTAssertNil(surface.remoteListErrorForTesting, "host A's listing error must not be shown for host B")
+        surface.runRemoteDeleteForTesting(path: "/srv/app/app.conf", isDirectory: false)
+        XCTAssertFalse(surface.transferLogForTesting.contains { $0.contains("app.conf") },
+                       "Delete in a row menu opened on host A must not reach host B")
+
+        let listingStarted = await waitUntilAsync(timeout: 2) { listing != nil }
+        XCTAssertTrue(listingStarted)
+        listing?.resume(throwing: NSError(domain: "RemoteListFailed", code: 1))
+        let errorShown = await waitUntilAsync(timeout: 2) { surface.remoteListErrorForTesting != nil }
+        XCTAssertTrue(errorShown)
+        XCTAssertEqual(surface.remoteEntryNamesForTesting, [], "the pane shows the error only when it has no rows")
+    }
+
+    func testConnectingAfterTheHostAddressWasEditedClearsTheOldServersFiles() async throws {
+        // WHY: an edited host keeps its id but can point to another server. The
+        // files on screen are then not on the server that Delete acts on.
+        let host = SSHHostProfile(label: "A", destination: "a.invalid", port: 22)
+        for (field, edit) in [
+            ("address", { $0.destination = "b.invalid" }),
+            ("port", { $0.port = 2222 }),
+            ("jump host", { $0.options = ["ProxyJump=c.invalid"] })
+        ] as [(String, (inout SSHHostProfile) -> Void)] {
+            let surface = try await makeSurfaceShowingRemoteFile(on: host)
+            var edited = host
+            edit(&edited)
+            await surface.connectImmediatelyForTesting(edited)
+
+            XCTAssertEqual(surface.remoteEntryNamesForTesting, [], "another \(field) can be another server")
+        }
+    }
+
+    func testReconnectingToTheSameHostKeepsItsRemoteFiles() async throws {
+        // WHY: after a disconnect the user continues where they were. The files
+        // still belong to that host, so they stay while the folder is listed again.
+        let host = SSHHostProfile(label: "A", destination: "a.invalid", port: 2222, options: ["Compression=yes"])
+        let surface = try await makeSurfaceShowingRemoteFile(on: host)
+
+        surface.disconnectForTesting()
+        await surface.connectImmediatelyForTesting(host)
+
+        XCTAssertEqual(surface.snapshot()["ssh_status"], "connected")
+        XCTAssertEqual(surface.remoteEntryNamesForTesting, ["app.conf"])
+        XCTAssertEqual(surface.selectedRemoteIDsForTesting, ["/srv/app/app.conf"])
+        surface.runRemoteDeleteForTesting(path: "/srv/app/app.conf", isDirectory: false)
+        XCTAssertTrue(surface.transferLogForTesting.contains { $0.contains("app.conf") }, "a listed file can still be deleted")
+    }
+
+    /// Connected to `host`; the remote pane shows one selected file and the error of a later listing.
+    private func makeSurfaceShowingRemoteFile(on host: SSHHostProfile) async throws -> SSHSurface {
+        let surface = try makeSurface()
+        surface.terminalReplacementRuntimePreparerForTesting = { workspace, cwd, _, surfaceID in
+            TerminalSurface.prepareShellRuntimeForRestart(
+                workspaceID: workspace,
+                cwd: cwd,
+                surfaceID: surfaceID
+            )
+        }
+        surface.remoteListingForTesting = { _ in
+            .object([
+                "path": .string("/srv/app"),
+                "entries": .array([.object(["name": .string("app.conf"), "path": .string("/srv/app/app.conf")])])
+            ])
+        }
+        await surface.connectImmediatelyForTesting(host)
+        let listed = await waitUntilAsync(timeout: 2) { surface.remoteEntryNamesForTesting == ["app.conf"] }
+        XCTAssertTrue(listed)
+        surface.plainSelectRemoteAtForTesting(0)
+
+        surface.remoteListingForTesting = { _ in throw NSError(domain: "RemoteListFailed", code: 1) }
+        surface.openRemoteDirectoryForTesting(path: "/srv/app/releases")
+        let failed = await waitUntilAsync(timeout: 2) { surface.remoteListErrorForTesting != nil }
+        XCTAssertTrue(failed)
+        return surface
+    }
+
     private func makeSurface(outputBus: SurfaceOutputBus = SurfaceOutputBus()) throws -> SSHSurface {
         let surface = try SSHSurface(
             workspaceID: WorkspaceID(),
