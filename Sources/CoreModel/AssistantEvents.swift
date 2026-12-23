@@ -770,8 +770,29 @@ public struct ProviderRuntimeEvent: Codable, Sendable, Equatable, Identifiable {
         return update["sessionUpdate"] as? String == "tool_call_delta_chunk"
     }
 
+    /// The provider's encrypted copy of its reasoning. The agent keeps its own for the next request and nothing here
+    /// reads it, but it does not compress and was most of what a paired device downloaded with a conversation.
+    /// False when the payload has none.
+    @discardableResult
+    public static func removeReasoningSignature(from payload: inout [String: Any]) -> Bool {
+        guard var update = payload["update"] as? [String: Any], update.removeValue(forKey: "signature") != nil else { return false }
+        payload["update"] = update
+        return true
+    }
+
+    /// For events stored before the signature was left out.
+    public func withoutReasoningSignature() -> ProviderRuntimeEvent {
+        guard payloadJSON.contains("\"signature\""),
+              var payload = (try? JSONSerialization.jsonObject(with: Data(payloadJSON.utf8))) as? [String: Any],
+              Self.removeReasoningSignature(from: &payload),
+              let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) else { return self }
+        var event = self
+        event.payloadJSON = String(decoding: data, as: UTF8.self)
+        return event
+    }
+
     private static let liveStatusCarrierKindPrefixes = [
-        "auto_compact_", "subagent_", "model_changed", "effort_applied", "goal_updated", "scheduled_task_"
+        "auto_compact_", "subagent_", "model_changed", "effort_applied", "goal_updated", "scheduled_task_", "background_tasks"
     ]
 
     /// Methods that drive the Distill live status strip (operation phase, guest
@@ -784,6 +805,15 @@ public struct ProviderRuntimeEvent: Codable, Sendable, Equatable, Identifiable {
             || method == "x.ai/session/execution_mode/changed" || method == "_x.ai/session/execution_mode/changed"
             || method == "_x.ai/session_notification" || method == "_x.ai/session/update"
             || liveStatusCarrierKindPrefixes.contains(where: { method.hasPrefix($0) })
+    }
+
+    /// The same for one event: a session notification counts only when its update is of a kind the strip folds. The
+    /// others (every response, reasoning block and tool approval of every running agent) went to each paired device.
+    public static func isLiveStatusCarrier(method: String, payloadJSON: String) -> Bool {
+        guard isLiveStatusCarrier(method: method) else { return false }
+        guard let key = payloadJSON.range(of: "\"sessionUpdate\":\"") else { return true }
+        let kind = payloadJSON[key.upperBound...]
+        return liveStatusCarrierKindPrefixes.contains { kind.hasPrefix($0) }
     }
 
     /// Skip token-rate lines (and SDK `stream_event` wrappers around them).

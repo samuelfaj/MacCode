@@ -30,4 +30,22 @@ final class ProviderRuntimeLiveParityTests: XCTestCase {
         XCTAssertFalse(ProviderRuntimeEvent.isLiveStatusCarrier(method: "available_commands_update"))
         XCTAssertFalse(ProviderRuntimeEvent.isLiveStatusCarrier(method: "_x.ai/mcp/server_status"))
     }
+
+    func test_reasoningSignatureIsLeftOutAndNothingElseIs() throws {
+        // WHY: the signature is the provider's encrypted copy of its reasoning. It does not compress, nobody reads it
+        // here, and it was most of what a phone downloaded each time it opened a conversation.
+        let stored = event(method: "_x.ai/session_notification", payload:
+            #"{"sessionId":"s","update":{"sessionUpdate":"response_completed","signature":"EqoB","text":"a \"signature\" b","usage":{"input":1}}}"#)
+        let sent = stored.withoutReasoningSignature()
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(sent.payloadJSON.utf8)) as? [String: Any])
+        let update = try XCTUnwrap(payload["update"] as? [String: Any])
+        XCTAssertNil(update["signature"])
+        XCTAssertEqual(update["text"] as? String, #"a "signature" b"#)
+        XCTAssertEqual((update["usage"] as? [String: Int])?["input"], 1)
+        XCTAssertEqual(payload["sessionId"] as? String, "s")
+        XCTAssertEqual(sent.id, stored.id, "the phone matches a replayed event to the live one by its id")
+
+        let other = event(method: "_x.ai/session_notification", payload: #"{"update":{"sessionUpdate":"subagent_progress","note":"\"signature\""}}"#)
+        XCTAssertEqual(other.withoutReasoningSignature(), other)
+    }
 }
