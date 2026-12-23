@@ -57,6 +57,50 @@ final class CommandReceiptOffMainPipelineTests: XCTestCase {
         XCTAssertEqual(try receiptStatus(fixture, "held-claim"), .committed)
     }
 
+    /// WHY: storage cleanup (30 s after launch, then daily), layout saves and
+    /// usage files share one background writer, and the cleanup holds it for
+    /// seconds on a large database. A receipt commit queued behind that work
+    /// froze every paired phone: the tapped command got no answer, and because
+    /// its events hold their place in the delivery order, live terminal output,
+    /// agent text and status stopped on all connected devices until it ended.
+    func test_receiptAnswerAndLaterLiveEventsDoNotWaitForUnrelatedWriterWork() async throws {
+        let fixture = try make()
+        let writerHeld = DispatchSemaphore(value: 0)
+        let releaseWriter = DispatchSemaphore(value: 0)
+        fixture.context.backgroundWriterQueue.async {
+            writerHeld.signal()
+            releaseWriter.wait()
+        }
+        defer { releaseWriter.signal() }
+        XCTAssertEqual(writerHeld.wait(timeout: .now() + 2), .success)
+        let device = EventRecorder(kind: "surface.output", asynchronous: true)
+        defer { device.stop() }
+
+        let answered = Flag()
+        let request = Task { @MainActor in
+            let response = await self.rename(fixture, requestId: "busy-writer", to: "Answered")
+            answered.set()
+            return response
+        }
+        // The effect has run once the commit is queued, or has already landed.
+        let effectRan = try await reached(within: 3) {
+            answered.isSet || EventBus.shared.pendingPersistedCommitCountForTesting == 1
+        }
+        XCTAssertTrue(effectRan)
+        EventBus.shared.publish(kind: .surfaceOutput, payload: .object([
+            "surface_id": .string("c6-terminal"), "seq": .number(1), "base64": .string("bGl2ZQ=="),
+        ]))
+
+        _ = try await reached(within: 3) { answered.isSet && !device.events.isEmpty }
+        XCTAssertTrue(answered.isSet, "a command's answer must not wait for unrelated writer work")
+        XCTAssertEqual(device.events.count, 1, "terminal output after the command must keep reaching devices meanwhile")
+
+        releaseWriter.signal()
+        let response = await request.value
+        XCTAssertNil(response.error, "\(String(describing: response.error))")
+        XCTAssertEqual(try receiptStatus(fixture, "busy-writer"), .committed)
+    }
+
     // MARK: - Eventual exact completion
 
     func test_mutationPersistsOneReceiptOneEventAndDeliversItOnce() async throws {
@@ -322,6 +366,16 @@ final class CommandReceiptOffMainPipelineTests: XCTestCase {
         }
     }
 
+    /// Leaves MainActor free until `condition` holds; false once the deadline passes.
+    private func reached(within seconds: TimeInterval, _ condition: () -> Bool) async throws -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition() {
+            guard Date() < deadline else { return false }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        return true
+    }
+
     /// Holds the SQLite connection from another thread for `seconds`.
     private func holdDatabase(_ context: AppContext, forSeconds seconds: TimeInterval) -> DispatchSemaphore {
         let started = DispatchSemaphore(value: 0)
@@ -351,8 +405,12 @@ private final class EventRecorder: @unchecked Sendable {
     private var matched: [EventBus.Event] = []
     private var subscription: UUID?
 
-    init(kind: String) {
-        subscription = EventBus.shared.subscribe(since: EventBus.shared.currentSeq) { [weak self] event in
+    /// `asynchronous` subscribes like the WebSocket and Unix socket transports.
+    init(kind: String, asynchronous: Bool = false) {
+        subscription = EventBus.shared.subscribe(
+            since: EventBus.shared.currentSeq,
+            asynchronous: asynchronous
+        ) { [weak self] event in
             guard event.kind == kind else { return }
             self?.lock.lock(); self?.matched.append(event); self?.lock.unlock()
         }

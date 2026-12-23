@@ -213,7 +213,7 @@ final class BackgroundWriterQueueTests: XCTestCase {
         let since = EventBus.shared.currentSeq
         // Hold the writer so the burst has to pile up behind it.
         let gate = DispatchSemaphore(value: 0)
-        ctx.backgroundWriterQueue.async { gate.wait() }
+        ctx.persistenceOrderQueue.async { gate.wait() }
         let burst = 40
         for i in 0..<burst {
             EventBus.shared.publishRawForTesting(kind: "test.batch.persist", payload: .string("row-\(i)"))
@@ -249,9 +249,9 @@ final class BackgroundWriterQueueTests: XCTestCase {
             oldPersister?(ev)
             // The outer closure runs on the EventBus.publish caller (main).
             // The inner write must happen off main; flush the queue and verify.
-            ctx.backgroundWriterQueue.async {
-                // This block is guaranteed to run on backgroundWriterQueue,
-                // which is a serial utility queue != main.
+            ctx.persistenceOrderQueue.async {
+                // This block is guaranteed to run on persistenceOrderQueue,
+                // which is a serial background queue != main.
                 XCTAssertFalse(Thread.isMainThread,
                                "event-log DB write must run off the main thread so the publish path never stalls UI rendering")
                 expectation.fulfill()

@@ -3223,12 +3223,20 @@ public final class AppContext {
     private var snapshotCaptureSeq = 0
     private let snapshotWriteGate = SnapshotWriteGate()
 
-    /// Serial utility queue for all event-log appends and snapshot writes.
-    /// Keeping DB I/O off the main/publish thread avoids priority inversion
-    /// during high-frequency event bursts. All writes must be dispatched here.
+    /// Serial utility queue for writes that need no place in the event sequence:
+    /// snapshot saves, usage files, notification inserts and storage cleanup.
     public let backgroundWriterQueue = DispatchQueue(
         label: "io.remotecode.app.writer",
         qos: .utility
+    )
+
+    /// Serial queue for the rows SQLite must hold in event-sequence order:
+    /// event-log batches and receipt commits. A receipt commit holds its RPC
+    /// answer and every later live event of all connected clients, so no other
+    /// work may run here.
+    let persistenceOrderQueue = DispatchQueue(
+        label: "io.remotecode.app.persistence-order",
+        qos: .userInitiated
     )
 
     /// Cadence: prune the event log every N appends instead of on every append.
@@ -3243,10 +3251,11 @@ public final class AppContext {
         return appendCount > 0 && appendCount % n == 0
     }
 
-    /// Wire an EventBus persister to encode and append on the serial writer
-    /// queue. Serial submission preserves event sequence while keeping payload
-    /// encoding and SQLite transactions off the producer/delivery path.
-    /// EV-25(c): events published while the writer queue is busy pile up here
+    /// Wire an EventBus persister to encode and append on the serial
+    /// persistence-order queue. Serial submission preserves event sequence while
+    /// keeping payload encoding and SQLite transactions off the producer/delivery
+    /// path.
+    /// EV-25(c): events published while that queue is busy pile up here
     /// and land in ONE transaction when the scheduled flush runs. The flush is
     /// enqueued as soon as the buffer becomes non-empty, so an idle writer
     /// persists with the same latency as before and only storms coalesce.
@@ -3299,7 +3308,7 @@ public final class AppContext {
     }
 
     /// Test seam: runs before each event-log batch transaction, on the thread
-    /// that writes it (the writer queue, or a receipt commit's fence).
+    /// that writes it (the persistence-order queue, or a receipt commit's fence).
     nonisolated(unsafe) static var beforeEventLogBatchWriteForTesting: (() -> Void)?
 
     private let pendingEventLogRows = PendingEventLogRows()
@@ -3318,7 +3327,7 @@ public final class AppContext {
 
     public func wireBackgroundPersister(eventBus: EventBus = .shared) {
         let log = eventLog
-        let queue = backgroundWriterQueue
+        let queue = persistenceOrderQueue
         let pending = pendingEventLogRows
         let flushLock = eventLogFlushLock
         // C8: durable replay reads the event log on the read-only connection.
@@ -3442,12 +3451,13 @@ public final class AppContext {
         L("%1$@ could not be saved: %2$@.", operation, error.localizedDescription)
     }
 
-    /// Drain backgroundWriterQueue synchronously. Use in tests that call
+    /// Drain both writer queues synchronously. Use in tests that call
     /// saveSnapshot() / wireBackgroundPersister() and then immediately read
     /// back from a fresh AppContext; ensures all queued writes have landed
     /// before the assertion.
     public func flushWriterQueue() {
         backgroundWriterQueue.sync {}
+        persistenceOrderQueue.sync {}
     }
 
     /// Drain EventBus delivery first, then its serial persistence queue. The

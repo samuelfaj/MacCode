@@ -39,7 +39,7 @@ final class EventBusPersistencePerformanceTests: XCTestCase {
         let flushStarted = DispatchSemaphore(value: 0)
         let flushReturned = DispatchSemaphore(value: 0)
 
-        context.backgroundWriterQueue.async {
+        context.persistenceOrderQueue.async {
             writerEntered.fulfill()
             releaseWriter.wait()
         }

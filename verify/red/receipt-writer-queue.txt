@@ -1,0 +1,16 @@
+# receipt-writer-queue - seeded defects, typed by hand from real runs of the whole suites
+# command: scripts/isolated-sandbox.sh test --filter 'CommandReceiptOffMainPipelineTests/test_receipt(AnswerAndLater|EventsSort)|EventBusPersistencePerformanceTests/test_productionPersister'
+# defect 1: AppContext.swift of dc96e2c55, where receipt commits and event-log batches share the background writer with storage cleanup, layout saves, usage files and notification inserts.
+Tests/AppShellTests/CommandReceiptOffMainPipelineTests.swift:95: error: -[AppShellTests.CommandReceiptOffMainPipelineTests test_receiptAnswerAndLaterLiveEventsDoNotWaitForUnrelatedWriterWork] : XCTAssertTrue failed - a command's answer must not wait for unrelated writer work
+Tests/AppShellTests/CommandReceiptOffMainPipelineTests.swift:96: error: -[AppShellTests.CommandReceiptOffMainPipelineTests test_receiptAnswerAndLaterLiveEventsDoNotWaitForUnrelatedWriterWork] : XCTAssertEqual failed: ("0") is not equal to ("1") - terminal output after the command must keep reaching devices meanwhile
+ Executed 10 tests, with 2 failures (0 unexpected) in 10.541 (10.543) seconds
+# defect 2: a queue for receipt commits only, with the event-log batches left on the background writer: the receipt overtakes an earlier event.
+Tests/AppShellTests/CommandReceiptOffMainPipelineTests.swift:160: error: -[AppShellTests.CommandReceiptOffMainPipelineTests test_receiptEventsSortBetweenEarlierEventsAndPublishesAfterTheEffect] : XCTAssertEqual failed: ("0") is not equal to ("1")
+Tests/AppShellTests/CommandReceiptOffMainPipelineTests.swift:177: error: -[AppShellTests.CommandReceiptOffMainPipelineTests test_receiptEventsSortBetweenEarlierEventsAndPublishesAfterTheEffect] : XCTAssertEqual failed: ("[19, 18, 20]") is not equal to ("[18, 19, 20]") - durable rows are written in sequence order
+ Executed 8 tests, with 2 failures (0 unexpected) in 4.866 (4.868) seconds
+# defect 3: the flush at quit drains only the background writer, so accepted events are not on disk yet.
+Tests/AppShellTests/EventBusPersistencePerformanceTests.swift:86: error: -[AppShellTests.EventBusPersistencePerformanceTests test_productionPersisterReturnsBeforeBlockedWriterAndFlushesInOrder] : XCTAssertEqual failed: ("[]") is not equal to ("[1, 2, 3]") - the serial writer must persist EventBus sequence order after the producer returns
+Tests/AppShellTests/EventBusPersistencePerformanceTests.swift:88: error: -[AppShellTests.EventBusPersistencePerformanceTests test_productionPersisterReturnsBeforeBlockedWriterAndFlushesInOrder] : XCTAssertEqual failed: ("[]") is not equal to ("["agent.run.started", "agent.run.started", "agent.run.started"]")
+Tests/AppShellTests/EventBusPersistencePerformanceTests.swift:89: error: -[AppShellTests.EventBusPersistencePerformanceTests test_productionPersisterReturnsBeforeBlockedWriterAndFlushesInOrder] : XCTAssertEqual failed: ("[]") is not equal to ("["{\"ordinal\":0}", "{\"ordinal\":1}", "{\"ordinal\":2}"]") - the lifecycle flush must make every queued payload durable without reordering
+ Executed 5 tests, with 1 test skipped and 3 failures (0 unexpected) in 2.364 (2.365) seconds
+FAIL AppShellTests.CommandReceiptOffMainPipelineTests, AppShellTests.EventBusPersistencePerformanceTests (seeded defects above)
