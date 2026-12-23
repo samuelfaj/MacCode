@@ -118,6 +118,48 @@ final class LiveDataPerfBenchTests: XCTestCase {
         print("PERF_BENCH name=\(name).max_write_txn median_ms=\(median(writeHolds)) samples_ms=[\(writeHolds.map { String(format: "%.2f", $0) }.joined(separator: ","))]")
     }
 
+    /// Opening Settings takes this snapshot while the main thread reads on the
+    /// app's connection. `main_read_max_wait` is the longest such read waits
+    /// meanwhile; `total` is how long the usage numbers take to arrive. Sample 0
+    /// is not counted: on a fresh clone of the copy it is the cold-file read.
+    func test_bench_storageUsageSnapshot() throws {
+        let db = try openCopy()
+        let manager = LocalStorageBudgetManager(db: db)
+        let count = Int(ProcessInfo.processInfo.environment["RC_PERF_SAMPLES"] ?? "") ?? 7
+        var waits: [Double] = []
+        var totals: [Double] = []
+        for sample in 0...count {
+            let finished = DispatchSemaphore(value: 0)
+            var total: Result<Double, Error>!
+            let begin = DispatchTime.now().uptimeNanoseconds
+            // Off main, like production (`Task.detached` at utility priority).
+            DispatchQueue.global(qos: .utility).async {
+                total = Result {
+                    _ = try manager.snapshot()
+                    return Double(DispatchTime.now().uptimeNanoseconds - begin) / 1_000_000
+                }
+                finished.signal()
+            }
+            var longest = 0.0
+            while finished.wait(timeout: .now()) == .timedOut {
+                let start = DispatchTime.now().uptimeNanoseconds
+                _ = try db.performSync { try $0.prepare("SELECT 1;").step() }
+                longest = max(longest, Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+                usleep(200)
+            }
+            let elapsed = try total.get()
+            print("PERF_SAMPLE name=storage.snapshot sample=\(sample) main_read_max_wait_ms=\(String(format: "%.2f", longest)) total_ms=\(String(format: "%.2f", elapsed))")
+            if sample > 0 {
+                waits.append(longest)
+                totals.append(elapsed)
+            }
+        }
+        for (metric, samples) in [("main_read_max_wait", waits), ("total", totals)] {
+            let rendered = samples.map { String(format: "%.2f", $0) }.joined(separator: ",")
+            print("PERF_BENCH name=storage.snapshot.\(metric) median_ms=\(String(format: "%.2f", samples.sorted()[samples.count / 2])) samples_ms=[\(rendered)]")
+        }
+    }
+
     func test_bench_scheduledTaskActivePoll() throws {
         let store = ScheduledTaskStore(db: try openCopy())
         // One tick of the Scheduled Tasks poll while a run is active.
