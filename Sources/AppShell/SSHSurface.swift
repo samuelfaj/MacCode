@@ -3247,7 +3247,8 @@ private struct SSHTransferSidebarView: View {
             let maxLeft = max(minPane, proxy.size.width - minPane - 8)
             let leftWidth = min(max(localPaneWidth, minPane), maxLeft)
             HStack(spacing: 0) {
-                transferPane(title: L("Local site"),
+                transferPane(isLocal: true,
+                             title: L("Local site"),
                              path: Binding(get: { vm.localSitePath }, set: { vm.setLocalPathFromField($0) }),
                              entries: vm.localEntries,
                              derived: vm.localDerived,
@@ -3264,7 +3265,8 @@ private struct SSHTransferSidebarView: View {
                 DSResizeDivider(axis: .vertical, help: L("Resize local and remote panes")) { delta in
                     localPaneWidth = min(max(localPaneWidth + delta, minPane), maxLeft)
                 }
-                transferPane(title: L("Remote site"),
+                transferPane(isLocal: false,
+                             title: L("Remote site"),
                              path: $vm.remoteSitePath,
                              entries: vm.remoteEntries,
                              derived: vm.remoteDerived,
@@ -3285,7 +3287,8 @@ private struct SSHTransferSidebarView: View {
         }
     }
 
-    private func transferPane(title: String,
+    private func transferPane(isLocal: Bool,
+                              title: String,
                               path: Binding<String>,
                               entries: [SSHFileEntry],
                               derived: SSHPaneDerived,
@@ -3300,7 +3303,7 @@ private struct SSHTransferSidebarView: View {
                               transfer: @escaping (SSHFileEntry) -> Void) -> some View {
         // Derive a stable side key (local/remote) for accessibility identifiers
         // so UI automation can address each pane's controls (QA-MAC_SSH-001).
-        let side = title.lowercased().hasPrefix("local") ? "local" : "remote"
+        let side = isLocal ? "local" : "remote"
         return VStack(spacing: 0) {
             HStack(spacing: DS.Space.xs) {
                 Text(title + ":")
@@ -3345,7 +3348,7 @@ private struct SSHTransferSidebarView: View {
             fileTable(entries: entries,
                       selectedIDs: selectedIDs,
                       listError: listError,
-                      isLocal: side == "local",
+                      isLocal: isLocal,
                       select: select,
                       open: open,
                       transferTitle: transferTitle,

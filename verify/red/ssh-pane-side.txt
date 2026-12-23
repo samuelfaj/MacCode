@@ -1,0 +1,11 @@
+# ssh-pane-side - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'SSHEmbeddedTerminalContractTests.testTheLocalPane'
+# defect: SSHSurface.swift of main 68e855b09, where the translated title decides the side of a pane. English passes, the other six fail.
+Tests/AppShellTests/SSHEmbeddedTerminalContractTests.swift:1156: error: -[AppShellTests.SSHEmbeddedTerminalContractTests testTheLocalPaneStaysLocalInEveryLanguage] : XCTAssertEqual failed: ("["ssh.transfer.remote.path"]") is not equal to ("["ssh.transfer.local.path"]") - ar: the folder field of the local pane
+Tests/AppShellTests/SSHEmbeddedTerminalContractTests.swift:1156: error: -[AppShellTests.SSHEmbeddedTerminalContractTests testTheLocalPaneStaysLocalInEveryLanguage] : XCTAssertEqual failed: ("["ssh.transfer.remote.path"]") is not equal to ("["ssh.transfer.local.path"]") - es: the folder field of the local pane
+Tests/AppShellTests/SSHEmbeddedTerminalContractTests.swift:1156: error: -[AppShellTests.SSHEmbeddedTerminalContractTests testTheLocalPaneStaysLocalInEveryLanguage] : XCTAssertEqual failed: ("["ssh.transfer.remote.path"]") is not equal to ("["ssh.transfer.local.path"]") - fr: the folder field of the local pane
+Tests/AppShellTests/SSHEmbeddedTerminalContractTests.swift:1156: error: -[AppShellTests.SSHEmbeddedTerminalContractTests testTheLocalPaneStaysLocalInEveryLanguage] : XCTAssertEqual failed: ("["ssh.transfer.remote.path"]") is not equal to ("["ssh.transfer.local.path"]") - ptBR: the folder field of the local pane
+Tests/AppShellTests/SSHEmbeddedTerminalContractTests.swift:1156: error: -[AppShellTests.SSHEmbeddedTerminalContractTests testTheLocalPaneStaysLocalInEveryLanguage] : XCTAssertEqual failed: ("["ssh.transfer.remote.path"]") is not equal to ("["ssh.transfer.local.path"]") - zhHans: the folder field of the local pane
+Tests/AppShellTests/SSHEmbeddedTerminalContractTests.swift:1156: error: -[AppShellTests.SSHEmbeddedTerminalContractTests testTheLocalPaneStaysLocalInEveryLanguage] : XCTAssertEqual failed: ("["ssh.transfer.remote.path"]") is not equal to ("["ssh.transfer.local.path"]") - zhHant: the folder field of the local pane
+ Executed 1 test, with 6 failures (0 unexpected) in 2.936 (2.937) seconds
+FAIL AppShellTests.SSHEmbeddedTerminalContractTests (6 failures, seeded defect above)
