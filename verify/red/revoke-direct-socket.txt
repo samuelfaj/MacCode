@@ -1,0 +1,14 @@
+# revoke-direct-socket - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'DeviceRevokeClosesChannelsTests/test_(revokeInMacSettings|revokeDuringTheWebSocketUpgrade|deviceRevokingItself)|HostConnectionReadPathTests/test_revokeInSettings'
+# defect: the Sources of main 4e52dd9be. A revoke in Mac Settings closes no LAN or VPN socket of the device, and a device revoked during its WebSocket upgrade keeps the new socket.
+Tests/SocketServerTests/DeviceRevokeClosesChannelsTests.swift:541: error: -[SocketServerTests.DeviceRevokeClosesChannelsTests test_revokeDuringTheWebSocketUpgrade_endsTheNewSocket] : XCTAssertTrue failed - a socket whose device was revoked during the upgrade must end
+Tests/SocketServerTests/DeviceRevokeClosesChannelsTests.swift:502: error: -[SocketServerTests.DeviceRevokeClosesChannelsTests test_revokeInMacSettings_closesOwnerWebSocketAndKeepAlive_leavesOtherDevice] : XCTAssertTrue failed - device A's keep-alive must be closed by the revoke
+Tests/SocketServerTests/DeviceRevokeClosesChannelsTests.swift:503: error: -[SocketServerTests.DeviceRevokeClosesChannelsTests test_revokeInMacSettings_closesOwnerWebSocketAndKeepAlive_leavesOtherDevice] : XCTAssertTrue failed - device A's WebSocket must be closed by the revoke
+Tests/SocketServerTests/DeviceRevokeClosesChannelsTests.swift:509: error: -[SocketServerTests.DeviceRevokeClosesChannelsTests test_revokeInMacSettings_closesOwnerWebSocketAndKeepAlive_leavesOtherDevice] : XCTAssertFalse failed - device A must not receive EventBus traffic after the revoke
+ Executed 3 tests, with 4 failures (0 unexpected) in 8.684 (8.684) seconds
+Tests/AppShellTests/HostConnectionReadPathTests.swift:163: error: -[AppShellTests.HostConnectionReadPathTests test_revokeInSettings_endsTheLiveSocketOfThatDeviceOnly] : XCTAssertEqual failed: ("NSURLSessionTaskState(rawValue: 0)") is not equal to ("NSURLSessionTaskState(rawValue: 3)") - Revoke must end the live socket of the lost iPhone
+ Executed 1 test, with 1 failure (0 unexpected) in 5.395 (5.395) seconds
+# second defect: this fix without the isServingRevokeRequest check. A device that revokes itself loses the answer.
+Tests/SocketServerTests/DeviceRevokeClosesChannelsTests.swift:671: error: -[SocketServerTests.DeviceRevokeClosesChannelsTests test_deviceRevokingItself_stillGetsIts200] : failed: caught error: "Error Domain=NSURLErrorDomain Code=-1005 "The network connection was lost."
+ Executed 1 test, with 1 failure (1 unexpected) in 0.936 (0.936) seconds
+FAIL SocketServerTests.DeviceRevokeClosesChannelsTests (4 failures, seeded defect above)

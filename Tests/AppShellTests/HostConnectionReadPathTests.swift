@@ -125,6 +125,52 @@ final class HostConnectionReadPathTests: XCTestCase {
         XCTAssertNil(auth.authorizedOwnerFingerprint(token: paired.token))
     }
 
+    /// WHY: a lost iPhone connected over LAN or VPN must stop receiving
+    /// terminal output and agent messages when the user clicks Revoke in
+    /// Settings, not when it disconnects by itself. The other iPhone stays.
+    func test_revokeInSettings_endsTheLiveSocketOfThatDeviceOnly() async throws {
+        let context = try makeContext()
+        let repo = DeviceTrustRepository(db: context.db)
+        let auth = LocalAuthAdapter(repo: repo)
+        let router = AppCommandRouter(context: context)
+        let port = UInt16.random(in: 33_000...44_000)
+        let server = DirectHTTPServer(
+            port: port, loopbackOnly: false, dispatcher: JSONRPCDispatcher(router: router),
+            auth: auth, serverId: "settings-revoke-host", bootEpoch: 1
+        )
+        try server.start()
+        defer { server.stop() }
+
+        func connect(_ name: String) async throws -> (id: String, socket: URLSessionWebSocketTask) {
+            let code = try repo.createPairingCode()
+            let paired = try XCTUnwrap(try repo.redeemPairingCode(code.code, deviceName: name))
+            var request = URLRequest(url: try XCTUnwrap(URL(string: "ws://127.0.0.1:\(port)/v1/ws")))
+            request.setValue("Bearer \(paired.token)", forHTTPHeaderField: "Authorization")
+            let socket = URLSession.shared.webSocketTask(with: request)
+            socket.resume()
+            _ = try await socket.receive()
+            Self.keepReading(socket)
+            return (paired.0.id, socket)
+        }
+        let lost = try await connect("lost iPhone")
+        let kept = try await connect("kept iPhone")
+        defer { kept.socket.cancel(with: .goingAway, reason: nil) }
+
+        SettingsViewModel(context: context).revoke(lost.id)
+
+        let deadline = Date().addingTimeInterval(5)
+        while lost.socket.state == .running, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(lost.socket.state, .completed, "Revoke must end the live socket of the lost iPhone")
+        let answered = expectation(description: "the kept iPhone still gets an answer")
+        kept.socket.sendPing { error in if error == nil { answered.fulfill() } }
+        await fulfillment(of: [answered], timeout: 5)
+    }
+
+    /// A socket task notices the end of its connection only while it reads.
+    private nonisolated static func keepReading(_ socket: URLSessionWebSocketTask) {
+        socket.receive { if case .success = $0 { keepReading(socket) } }
+    }
+
     func test_adapterRevokeDevice_refusesNextRequest() throws {
         let context = try makeContext()
         let auth = LocalAuthAdapter(repo: DeviceTrustRepository(db: context.db))

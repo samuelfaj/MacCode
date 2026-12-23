@@ -146,6 +146,12 @@ public final class LocalAuthAdapter: DirectAuthProvider {
         }
     }
 
+    public func ownerFingerprint(deviceId: String) -> String? {
+        ((try? repo.list()) ?? []).first { $0.id == deviceId }.map { trust in
+            Self.opaqueAuthorizedOwnerFingerprint(stableIdentity: "token:\(trust.tokenHash)")
+        }
+    }
+
     /// Hash a stable authorized identity into an opaque 64-char hex fingerprint.
     /// Pure helper so tests can assert the mapping without logging raw ids.
     ///
