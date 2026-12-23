@@ -150,9 +150,10 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     private var sessionAliveTimer: DispatchSourceTimer?
     private var activeTransferCount = 0
     // Queued transfers waiting for the running one on this tab (FIFO). Only the
-    // running transfer has an entry in transferTasks.
-    private var pendingTransfers: [(upload: Bool, localPath: String, remotePath: String)] = []
-    // Path-pairs the user cancelled while in flight. Cancel also cancels the
+    // running transfer has an entry in transferTasks. Each one keeps the host it was
+    // queued for, because the tab can connect to another host before its turn.
+    private var pendingTransfers: [(host: SSHHostProfile?, upload: Bool, localPath: String, remotePath: String)] = []
+    // Host and path-pair the user cancelled while in flight. Cancel also cancels the
     // transfer Task, which terminates scp; the completion path then records the
     // row as .cancelled (P1).
     private var cancelledTransferKeys: Set<String> = []
@@ -306,11 +307,11 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
             UserDefaults.standard.set(!collapsed, forKey: Self.transferSidebarExpandedDefaultsKey)
             self?.syncTransferSidebarWidth(animated: true)
         }
-        viewModel.onTransfer = { [weak self] upload, localPath, remotePath in
-            self?.runTransfer(upload: upload, localPath: localPath, remotePath: remotePath)
+        viewModel.onTransfer = { [weak self] host, upload, localPath, remotePath in
+            self?.runTransfer(host: host, upload: upload, localPath: localPath, remotePath: remotePath)
         }
-        viewModel.onCancelTransfer = { [weak self] localPath, remotePath in
-            self?.requestCancel(localPath: localPath, remotePath: remotePath)
+        viewModel.onCancelTransfer = { [weak self] host, localPath, remotePath in
+            self?.requestCancel(host: host, localPath: localPath, remotePath: remotePath)
         }
         viewModel.onRefreshLocalFiles = { [weak self] in self?.refreshLocalFiles() }
         viewModel.onRefreshRemoteFiles = { [weak self] in self?.refreshRemoteFiles() }
@@ -695,6 +696,12 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
                 next.didBecomeVisible()
             } else {
                 next.didBecomeHidden()
+            }
+            // The metadata still names the last connected host after a disconnect.
+            // An edited host keeps its id but can point to another server.
+            if ["ssh_profile_id", "ssh_destination", "ssh_port", "ssh_options"]
+                .contains(where: { descriptor.metadata[$0] != next.descriptor.metadata[$0] }) {
+                viewModel.clearRemoteListing()
             }
             descriptor.metadata = next.descriptor.metadata
             descriptor.metadata["ssh_status"] = "connected"
@@ -1089,11 +1096,11 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
         viewModel.error = importedCount == 0 ? L("Import failed.") : nil
     }
 
-    private func runTransfer(upload: Bool, localPath: String, remotePath: String) {
+    private func runTransfer(host: SSHHostProfile?, upload: Bool, localPath: String, remotePath: String) {
         let direction: SSHTransferDirection = upload ? .upload : .download
-        viewModel.recordTransfer(direction: direction, localPath: localPath, remotePath: remotePath, status: .queued)
+        viewModel.recordTransfer(host: host, direction: direction, localPath: localPath, remotePath: remotePath, status: .queued)
         activeTransferCount += 1
-        pendingTransfers.append((upload: upload, localPath: localPath, remotePath: remotePath))
+        pendingTransfers.append((host: host, upload: upload, localPath: localPath, remotePath: remotePath))
         startNextPendingTransfer()
     }
 
@@ -1103,6 +1110,7 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     private func startNextPendingTransfer() {
         guard transferTasks.isEmpty, !pendingTransfers.isEmpty else { return }
         let next = pendingTransfers.removeFirst()
+        let host = next.host
         let upload = next.upload
         let localPath = next.localPath
         let remotePath = next.remotePath
@@ -1130,59 +1138,57 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
             // async transfer; UI updates resume here on the main actor.
             var ok = false
             do {
-                let result = try await self.executeTransfer(upload: upload, localPath: localPath, remotePath: remotePath)
+                let result = try await self.executeTransfer(host: host, upload: upload, localPath: localPath, remotePath: remotePath)
                 ok = result?.objectValue?["ok"]?.boolValue == true
                 // A cancel that arrived after scp exited 0 does not stop the file from
                 // landing: drop the row requestCancel flipped and record the real result.
-                if self.consumeCancel(localPath: localPath, remotePath: remotePath),
-                   let index = self.viewModel.queueItems.firstIndex(where: { $0.localPath == localPath && $0.remotePath == remotePath && $0.status == .cancelled }) {
+                if self.consumeCancel(host: host, localPath: localPath, remotePath: remotePath),
+                   let index = self.viewModel.queueItems.firstIndex(where: { $0.host?.id == host?.id && $0.localPath == localPath && $0.remotePath == remotePath && $0.status == .cancelled }) {
                     self.viewModel.queueItems.remove(at: index)
                 }
                 self.viewModel.transferStatus = ok ? L("%1$@ completed", kind) : L("%1$@ failed", kind)
-                self.viewModel.recordTransfer(direction: direction, localPath: localPath, remotePath: remotePath, status: ok ? .successful : .failed)
+                self.viewModel.recordTransfer(host: host, direction: direction, localPath: localPath, remotePath: remotePath, status: ok ? .successful : .failed)
                 sshLog.info("ssh transfer end: \(kind, privacy: .public) ok=\(ok, privacy: .public)")
             } catch {
-                _ = self.consumeCancel(localPath: localPath, remotePath: remotePath)
+                _ = self.consumeCancel(host: host, localPath: localPath, remotePath: remotePath)
                 if error is CancellationError {
                     self.viewModel.transferStatus = L("%1$@ cancelled", kind)
-                    self.viewModel.markCancelled(localPath: localPath, remotePath: remotePath)
+                    self.viewModel.markCancelled(host: host, localPath: localPath, remotePath: remotePath)
                 } else {
                     self.viewModel.transferStatus = L("%1$@ failed", kind)
-                    self.viewModel.recordTransfer(direction: direction, localPath: localPath, remotePath: remotePath, status: .failed)
+                    self.viewModel.recordTransfer(host: host, direction: direction, localPath: localPath, remotePath: remotePath, status: .failed)
                     self.viewModel.error = error.localizedDescription
                 }
                 sshLog.error("ssh transfer error: \(kind, privacy: .public) \(error.localizedDescription, privacy: .public)")
             }
         }
-        transferTasks[transferID] = (Self.cancelKey(localPath: localPath, remotePath: remotePath), task)
+        transferTasks[transferID] = (Self.cancelKey(host: host, localPath: localPath, remotePath: remotePath), task)
     }
 
-    private func executeTransfer(upload: Bool, localPath: String, remotePath: String) async throws -> JSONValue? {
+    private func executeTransfer(host: SSHHostProfile?, upload: Bool, localPath: String, remotePath: String) async throws -> JSONValue? {
         if let transferExecutorForTesting {
             return try await transferExecutorForTesting(upload, localPath, remotePath)
         }
-        return upload
-            ? try await router?.sshTransferUploadAsync(surface: descriptor.id, localPath: localPath, remotePath: remotePath)
-            : try await router?.sshTransferDownloadAsync(surface: descriptor.id, remotePath: remotePath, localPath: localPath)
+        return try await router?.runSSHTransferAsync(surface: descriptor.id, upload: upload, localPath: localPath, remotePath: remotePath, host: host)
     }
 
-    private static func cancelKey(localPath: String, remotePath: String) -> String {
-        "\(localPath)\u{1F}\(remotePath)"
+    private static func cancelKey(host: SSHHostProfile?, localPath: String, remotePath: String) -> String {
+        "\(host?.id.value.uuidString ?? "")\u{1F}\(localPath)\u{1F}\(remotePath)"
     }
 
     // Records a cancel request for an in-flight transfer and marks the row
     // immediately so the UI reflects intent even before the opaque scp returns.
-    private func requestCancel(localPath: String, remotePath: String) {
-        let key = Self.cancelKey(localPath: localPath, remotePath: remotePath)
+    private func requestCancel(host: SSHHostProfile?, localPath: String, remotePath: String) {
+        let key = Self.cancelKey(host: host, localPath: localPath, remotePath: remotePath)
         // A queued transfer never started scp: drop it from the FIFO instead of flagging it.
-        if let index = pendingTransfers.firstIndex(where: { Self.cancelKey(localPath: $0.localPath, remotePath: $0.remotePath) == key }) {
+        if let index = pendingTransfers.firstIndex(where: { Self.cancelKey(host: $0.host, localPath: $0.localPath, remotePath: $0.remotePath) == key }) {
             pendingTransfers.remove(at: index)
             activeTransferCount -= 1
-            viewModel.markCancelled(localPath: localPath, remotePath: remotePath)
+            viewModel.markCancelled(host: host, localPath: localPath, remotePath: remotePath)
             return
         }
         cancelledTransferKeys.insert(key)
-        viewModel.markCancelled(localPath: localPath, remotePath: remotePath)
+        viewModel.markCancelled(host: host, localPath: localPath, remotePath: remotePath)
         for transfer in transferTasks.values where transfer.cancelKey == key {
             transfer.task.cancel()
         }
@@ -1190,12 +1196,12 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
 
     // Returns (and clears) whether this transfer was cancelled, so the async
     // completion path records the row correctly exactly once.
-    private func consumeCancel(localPath: String, remotePath: String) -> Bool {
-        cancelledTransferKeys.remove(Self.cancelKey(localPath: localPath, remotePath: remotePath)) != nil
+    private func consumeCancel(host: SSHHostProfile?, localPath: String, remotePath: String) -> Bool {
+        cancelledTransferKeys.remove(Self.cancelKey(host: host, localPath: localPath, remotePath: remotePath)) != nil
     }
 
     func requestCancelForTesting(localPath: String, remotePath: String) {
-        requestCancel(localPath: localPath, remotePath: remotePath)
+        requestCancel(host: viewModel.selectedHost, localPath: localPath, remotePath: remotePath)
     }
 
     // MARK: - Remote file management
@@ -1245,7 +1251,10 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     }
 
     private func runRemoteDelete(path: String, isDirectory: Bool) {
-        guard let profile = viewModel.selectedHost else { return }
+        // A row menu can stay open while the tab connects to another host.
+        // The ".." row carries the path of the parent folder.
+        guard let profile = viewModel.selectedHost,
+              viewModel.remoteEntries.contains(where: { $0.path == path && $0.name != ".." }) else { return }
         let argv = SSHRemoteManagementCommand.deleteArguments(profile: profile, path: path, isDirectory: isDirectory)
         let password = profile.password
         viewModel.addTransferLog(L("Remote delete: %1$@", path))
@@ -1464,7 +1473,7 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     /// closed tab never leaves its scp running.
     private func cancelTransfers() {
         for pending in pendingTransfers {
-            viewModel.markCancelled(localPath: pending.localPath, remotePath: pending.remotePath)
+            viewModel.markCancelled(host: pending.host, localPath: pending.localPath, remotePath: pending.remotePath)
         }
         activeTransferCount -= pendingTransfers.count
         pendingTransfers.removeAll()
@@ -1811,6 +1820,12 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
         viewModel.selectLocal(viewModel.localEntries[index], flags: .command)
     }
 
+    // Drives a plain-click on the remote entry at `index`.
+    func plainSelectRemoteAtForTesting(_ index: Int) {
+        guard index < viewModel.remoteEntries.count else { return }
+        viewModel.selectRemote(viewModel.remoteEntries[index], flags: [])
+    }
+
     var cancelledCountForTesting: Int { viewModel.queueItems.filter { $0.status == .cancelled }.count }
     var transferringCountForTesting: Int { viewModel.queueItems.filter { $0.status == .transferring }.count }
     func queueProgressForTesting(localPath: String, remotePath: String) -> Int? {
@@ -1820,14 +1835,14 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     /// Seed a queued row so cancel/progress logic can be exercised without a
     /// router round-trip.
     func enqueueForTesting(upload: Bool, localPath: String, remotePath: String) {
-        viewModel.recordTransfer(direction: upload ? .upload : .download, localPath: localPath, remotePath: remotePath, status: .queued)
+        viewModel.recordTransfer(host: viewModel.selectedHost, direction: upload ? .upload : .download, localPath: localPath, remotePath: remotePath, status: .queued)
     }
 
     /// Marks the active row for this path-pair cancelled, mirroring the UI cancel
     /// control + the surface's cooperative cancel registration.
     @discardableResult
     func markCancelledForTesting(localPath: String, remotePath: String) -> Bool {
-        requestCancel(localPath: localPath, remotePath: remotePath)
+        requestCancel(host: viewModel.selectedHost, localPath: localPath, remotePath: remotePath)
         return viewModel.queueItems.contains { $0.localPath == localPath && $0.remotePath == remotePath && $0.status == .cancelled }
     }
 
@@ -1838,7 +1853,13 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
     /// Drives a single transfer end-to-end through the same path the UI uses so
     /// tests can exercise queue/status updates with a fake router.
     func runTransferForTesting(upload: Bool, localPath: String, remotePath: String) {
-        runTransfer(upload: upload, localPath: localPath, remotePath: remotePath)
+        runTransfer(host: viewModel.selectedHost, upload: upload, localPath: localPath, remotePath: remotePath)
+    }
+
+    // Drives Retry Transfer on the failed row of this path-pair.
+    func retryTransferForTesting(localPath: String, remotePath: String) {
+        let row = viewModel.queueItems.first { $0.localPath == localPath && $0.remotePath == remotePath && $0.status == .failed }
+        if let row { viewModel.retryTransfer(row) }
     }
 
     // MARK: - Drag-and-drop (Finder -> remote pane)
@@ -1855,7 +1876,7 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
             remotePath: viewModel.remoteSitePath
         )
         for req in requests {
-            runTransfer(upload: true, localPath: req.localPath, remotePath: req.remotePath)
+            runTransfer(host: viewModel.selectedHost, upload: true, localPath: req.localPath, remotePath: req.remotePath)
         }
         return requests.count
     }
@@ -2324,6 +2345,7 @@ private enum SSHTransferState: String, CaseIterable {
 
 private struct SSHTransferQueueItem: Identifiable, Hashable {
     let id = UUID()
+    let host: SSHHostProfile?
     let direction: SSHTransferDirection
     let localPath: String
     let remotePath: String
@@ -2454,14 +2476,14 @@ fileprivate final class SSHSurfaceViewModel: ObservableObject {
     var onDisconnect: (() -> Void)?
     var onSidebarCollapsedChange: ((Bool) -> Void)?
     var onTransferSidebarCollapsedChange: ((Bool) -> Void)?
-    var onTransfer: ((Bool, String, String) -> Void)?
+    var onTransfer: ((SSHHostProfile?, Bool, String, String) -> Void)?
     // Drag-and-drop from Finder or local pane onto the remote pane (P3 DnD).
     // The overlay fires this with the dropped file URLs; the surface resolves
     // them and queues upload requests.
     var onDropOnRemotePane: (([URL]) -> Void)?
     // Routes a per-row cancel back to the surface so it can register the cancel
     // key the async completion path checks (P1).
-    var onCancelTransfer: ((String, String) -> Void)?
+    var onCancelTransfer: ((SSHHostProfile?, String, String) -> Void)?
     var onRefreshLocalFiles: (() -> Void)?
     var onRefreshRemoteFiles: (() -> Void)?
     var onChooseLocalPath: (() -> Void)?
@@ -2583,6 +2605,16 @@ fileprivate final class SSHSurfaceViewModel: ObservableObject {
         }
     }
 
+    // Row actions run on the connected host, so rows must not outlive a host change.
+    func clearRemoteListing() {
+        remoteListError = nil
+        remoteEntries = []
+        remoteDerived = SSHPaneDerived()
+        selectedRemoteIDs = []
+        selectedRemoteEntry = nil
+        lastClickedRemoteIndex = nil
+    }
+
     func selectLocal(_ entry: SSHFileEntry, flags: NSEvent.ModifierFlags = []) {
         let isCmd = flags.contains(.command)
         let isShift = flags.contains(.shift) && !isCmd
@@ -2695,7 +2727,7 @@ fileprivate final class SSHSurfaceViewModel: ObservableObject {
         }
         for entry in entries {
             let remotePath = (remoteSitePath as NSString).appendingPathComponent(entry.name)
-            onTransfer?(true, entry.path, remotePath)
+            onTransfer?(selectedHost, true, entry.path, remotePath)
         }
     }
 
@@ -2710,7 +2742,7 @@ fileprivate final class SSHSurfaceViewModel: ObservableObject {
         }
         for entry in entries {
             let localPath = (localSitePath as NSString).appendingPathComponent(entry.name)
-            onTransfer?(false, localPath, entry.path)
+            onTransfer?(selectedHost, false, localPath, entry.path)
         }
     }
 
@@ -2732,14 +2764,14 @@ fileprivate final class SSHSurfaceViewModel: ObservableObject {
         selectedLocalEntry = nil
     }
 
-    func recordTransfer(direction: SSHTransferDirection, localPath: String, remotePath: String, status: SSHTransferState) {
+    func recordTransfer(host: SSHHostProfile?, direction: SSHTransferDirection, localPath: String, remotePath: String, status: SSHTransferState) {
         // Populate the queue Size column from the matching listed file entry so
         // the column isn't permanently blank (UX-MAC_SSH-009). The source side
         // (local for uploads, remote for downloads) holds the authoritative size.
         let size = transferSize(direction: direction, localPath: localPath, remotePath: remotePath)
-        let item = SSHTransferQueueItem(direction: direction, localPath: localPath, remotePath: remotePath, size: size, status: status)
+        let item = SSHTransferQueueItem(host: host, direction: direction, localPath: localPath, remotePath: remotePath, size: size, status: status)
         if status != .queued {
-            queueItems.removeAll { $0.localPath == localPath && $0.remotePath == remotePath && $0.status == .queued }
+            queueItems.removeAll { $0.host?.id == host?.id && $0.localPath == localPath && $0.remotePath == remotePath && $0.status == .queued }
         }
         queueItems.insert(item, at: 0)
         // Cap finished-history growth so a long session doesn't accumulate
@@ -2771,19 +2803,21 @@ fileprivate final class SSHSurfaceViewModel: ObservableObject {
 
     private static let queueHistoryLimit = 200
 
-    // Flip the active (queued/transferring) row for this path-pair to .cancelled
+    // Flip the active (queued/transferring) row for this host and path-pair to .cancelled
     // so the queue reflects the user's cancel action (P1). Returns true when a
     // row was actually marked, so the surface can short-circuit the transfer.
     @discardableResult
-    func markCancelled(localPath: String, remotePath: String) -> Bool {
+    func markCancelled(host: SSHHostProfile?, localPath: String, remotePath: String) -> Bool {
         var marked = false
         queueItems = queueItems.map { item in
             guard !marked,
+                  item.host?.id == host?.id,
                   item.localPath == localPath,
                   item.remotePath == remotePath,
                   item.status == .queued || item.status == .transferring else { return item }
             marked = true
             return SSHTransferQueueItem(
+                host: item.host,
                 direction: item.direction,
                 localPath: item.localPath,
                 remotePath: item.remotePath,
@@ -2808,6 +2842,7 @@ fileprivate final class SSHSurfaceViewModel: ObservableObject {
                   item.remotePath == remotePath,
                   item.status == .queued || item.status == .transferring else { return item }
             return SSHTransferQueueItem(
+                host: item.host,
                 direction: item.direction,
                 localPath: item.localPath,
                 remotePath: item.remotePath,
@@ -2834,7 +2869,10 @@ fileprivate final class SSHSurfaceViewModel: ObservableObject {
     func retryTransfer(_ item: SSHTransferQueueItem) {
         guard item.status == .failed else { return }
         queueItems.removeAll { $0.id == item.id }
-        onTransfer?(item.direction == .upload, item.localPath, item.remotePath)
+        // The row's own host. When the tab is connected to it, its current settings
+        // apply, so a corrected port or password is used.
+        let host = item.host?.id == selectedHost?.id ? selectedHost : item.host
+        onTransfer?(host, item.direction == .upload, item.localPath, item.remotePath)
     }
 
     // Cancel an in-flight (queued/transferring) row from its context menu /
@@ -2842,7 +2880,7 @@ fileprivate final class SSHSurfaceViewModel: ObservableObject {
     // registers the cooperative cancel for the async completion path.
     func cancelTransfer(_ item: SSHTransferQueueItem) {
         guard item.status == .queued || item.status == .transferring else { return }
-        onCancelTransfer?(item.localPath, item.remotePath)
+        onCancelTransfer?(item.host, item.localPath, item.remotePath)
     }
 
     func addTransferLog(_ line: String) {
@@ -3472,10 +3510,12 @@ private struct SSHTransferSidebarView: View {
                                             vm.onRemoteMkdir?((parent as NSString).appendingPathComponent("new_folder"))
                                         }
                                         .accessibilityIdentifier("ssh.remote.mkdir")
-                                        Button(L("Delete"), role: .destructive) {
-                                            vm.onRemoteDelete?(entry.path, entry.isDirectory)
+                                        if entry.name != ".." {
+                                            Button(L("Delete"), role: .destructive) {
+                                                vm.onRemoteDelete?(entry.path, entry.isDirectory)
+                                            }
+                                            .accessibilityIdentifier("ssh.remote.delete")
                                         }
-                                        .accessibilityIdentifier("ssh.remote.delete")
                                     }
                                 }
                             }
