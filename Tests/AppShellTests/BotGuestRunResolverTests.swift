@@ -67,8 +67,13 @@ final class BotGuestRunResolverTests: XCTestCase {
         var runsDirectory: URL { DistillGuestEnvironment.runsDirectory(appSupport: appSupport) }
     }
 
-    private func makeFixture(openBarrier: Bool = true, legacyWorkspaceID: WorkspaceID? = nil) async throws -> Fixture {
-        let ctx = try AppContext(channel: .debug, appSupportOverride: root.appendingPathComponent("support").path)
+    private func makeFixture(
+        openBarrier: Bool = true, legacyWorkspaceID: WorkspaceID? = nil, hostsGuestRuns: Bool = true
+    ) async throws -> Fixture {
+        let ctx = try AppContext(
+            channel: .debug, appSupportOverride: root.appendingPathComponent("support").path,
+            performLaunchRunReconciliation: hostsGuestRuns
+        )
         let router = AppCommandRouter(context: ctx)
         ctx.router = router
         let workspaceDir = root.appendingPathComponent("ws", isDirectory: true)
@@ -1555,6 +1560,123 @@ final class BotGuestRunResolverTests: XCTestCase {
             threadId: thread.id, provider: .codex, model: "fake-model", cwd: f.workspace.cwd, prompt: "hi"
         ))
         XCTAssertEqual(runner.requests.count, 1)
+    }
+
+    // MARK: - Distill path change in Settings
+
+    func test_aVMBotRunNeverStartsOnTheMacAfterADistillPathChange() async throws {
+        // WHY: a bot in its Linux VM runs with full access because the VM contains it. A new Distill
+        // path used to install an adapter that did not know the VM, so until the next app launch the
+        // bot's commands ran on the user's Mac with that same full access.
+        ProviderProcessOwnership.shared.configure(fileURL: root.appendingPathComponent("provider-processes.json"))
+        // A process that hosts no guest runs refuses at once, so this needs no Docker.
+        let f = try await makeFixture(hostsGuestRuns: false)
+        defer { f.ctx.coordinator.stopAllProviderSessions() }
+        let thread = try makeThread(f)
+
+        SettingsViewModel(context: f.ctx).setDistillPath(try makeFakeDistill("new-distill").path, committed: true)
+        await assertUnavailable(containing: "") {
+            _ = try await f.ctx.coordinator.startRun(self.request(thread, cwd: f.workspace.cwd))
+        }
+
+        XCTAssertEqual(fakeDistillLog(), [], "the bot's run started on the Mac")
+    }
+
+    func test_loopsStayUnderTheAppsControlAcrossADistillPathChange() async throws {
+        // WHY: the app shows a `/loop`, stops it and keeps its idle process alive through its own
+        // Distill adapter. Loops started after a path change ran on another adapter: nothing showed
+        // them and nothing could stop them. A loop that already runs must not be lost either.
+        ProviderProcessOwnership.shared.configure(fileURL: root.appendingPathComponent("provider-processes.json"))
+        let f = try await makeFixture()
+        defer { f.ctx.coordinator.stopAllProviderSessions() }
+        let settings = SettingsViewModel(context: f.ctx)
+        var loops: [(thread: AgentThreadID, taskID: String)] = []
+        for name in ["old-distill", "new-distill"] {
+            settings.setDistillPath(try makeFakeDistill(name).path, committed: true)
+            let thread = try makeThread(f, marked: false, target: .mac, title: name)
+            loops.append((thread.id, name))
+            _ = try await f.ctx.coordinator.startRun(request(thread, cwd: f.workspace.cwd))
+            try await waitUntil { f.ctx.distillLoopStore.loops(for: thread.id).map(\.taskID) == [name] }
+        }
+
+        XCTAssertEqual(f.ctx.distillAdapter.threadIdsWithActiveLoops(), Set(loops.map(\.thread)),
+                       "the idle reaper ends the process of a loop it does not see")
+        for loop in loops {
+            let stopped = try await f.router.stopThreadLoop(thread: loop.thread, taskId: loop.taskID)
+            XCTAssertTrue(stopped)
+            try await waitUntil { f.ctx.distillLoopStore.loops(for: loop.thread).isEmpty }
+        }
+    }
+
+    func test_anOpenConversationUsesTheNewDistillAtItsNextMessage() async throws {
+        // WHY: the path is changed to get away from the old binary. A conversation whose old process
+        // is still waiting must continue the same session in the new one.
+        ProviderProcessOwnership.shared.configure(fileURL: root.appendingPathComponent("provider-processes.json"))
+        let f = try await makeFixture()
+        defer { f.ctx.coordinator.stopAllProviderSessions() }
+        let settings = SettingsViewModel(context: f.ctx)
+        let thread = try makeThread(f, marked: false, target: .mac)
+        for name in ["old-distill", "new-distill"] {
+            settings.setDistillPath(try makeFakeDistill(name).path, committed: true)
+            let run = request(thread, cwd: f.workspace.cwd)
+            _ = try await f.ctx.coordinator.startRun(run)
+            try await waitUntil { (try? f.ctx.runRepo.status(of: run.runId)) == .completed }
+        }
+
+        XCTAssertEqual(fakeDistillLog().filter { $0.contains(" session/") }, [
+            "old-distill session/new session-of-old-distill",
+            "new-distill session/load session-of-old-distill",
+        ])
+    }
+
+    /// A Distill that logs its launch and the sessions it opens for runs (they name a model; catalog
+    /// discovery does not), and answers every prompt by creating a `/loop` task named after itself.
+    private func makeFakeDistill(_ name: String) throws -> URL {
+        let script = root.appendingPathComponent(name)
+        let log = root.appendingPathComponent("fake-distill.log")
+        try """
+            #!/usr/bin/env python3
+            import json, sys
+            name = "\(name)"
+            def log(*words):
+                if "--model" not in sys.argv: return
+                with open(\(String(reflecting: log.path)), "a") as out: out.write(" ".join((name,) + words) + "\\n")
+            def send(value): print(json.dumps(value), flush=True)
+            def loop(change, session):
+                send({"jsonrpc": "2.0", "method": "_x.ai/scheduled_task_" + change, "params": {"sessionId": session,
+                    "update": {"task_id": name, "prompt": "check", "human_schedule": "every 1 minute"}}})
+            log(*sys.argv[1:])
+            for line in sys.stdin:
+                message = json.loads(line)
+                method, params = message.get("method"), message.get("params") or {}
+                session = params.get("sessionId") or "session-of-" + name
+                result = {}
+                if method == "initialize":
+                    result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
+                elif method in ("session/new", "session/load"):
+                    log(method, session)
+                    result = {"sessionId": session, "models": {"availableModels": [], "currentModelId": "m"}}
+                elif method == "session/set_model":
+                    result = {"_meta": {"model": params["modelId"]}}
+                elif method == "_x.ai/session/execution_mode/set":
+                    result = {"mode": params["mode"]}
+                elif method == "session/prompt":
+                    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session,
+                        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "done"}}}})
+                    loop("created", session)
+                    result = {"stopReason": "end_turn"}
+                elif method == "_x.ai/scheduler/delete":
+                    loop("deleted", session)
+                    result = {"result": {"deleted": True}}
+                if "id" in message: send({"jsonrpc": "2.0", "id": message["id"], "result": result})
+            """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        return script
+    }
+
+    private func fakeDistillLog() -> [String] {
+        let text = try? String(contentsOf: root.appendingPathComponent("fake-distill.log"), encoding: .utf8)
+        return (text ?? "").split(whereSeparator: \.isNewline).map(String.init)
     }
 
     // MARK: - cwd rules

@@ -1369,10 +1369,7 @@ public final class SettingsViewModel: ObservableObject {
                 adapter: GrokACPAdapter(binaryNameOverride: trimmed.isEmpty ? nil : trimmed)
             )
         case .distill:
-            context.coordinator.replaceProviderAdapter(
-                .distill,
-                adapter: DistillACPAdapter(binaryNameOverride: trimmed.isEmpty ? nil : trimmed)
-            )
+            context.distillAdapter.binaryNameOverride = trimmed.isEmpty ? nil : trimmed
         }
     }
 

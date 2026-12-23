@@ -330,7 +330,13 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
     }
 
     public let provider: AgentProvider = .distill
-    private let binaryNameOverride: String?
+    private var binaryNameOverrideStorage: String?
+    /// The Distill path from Settings, used by every later launch. A new path is set here, never through
+    /// a new adapter: that one would miss the guest resolver, the loop callbacks and the live sessions.
+    public var binaryNameOverride: String? {
+        get { synchronized { binaryNameOverrideStorage } }
+        set { synchronized { binaryNameOverrideStorage = newValue } }
+    }
     private let discoveryRunAsUser: AgentRunAsUser?
     private let cancellationGracePeriod: TimeInterval
     /// Inactivity bound while a prompt is in flight. Re-armed on every emitted
@@ -438,7 +444,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         maxReadableBytes: Int64 = AgentRunCoordinator.hotReplayEventBytes,
         backgroundWorkQuietPeriod: TimeInterval = 30
     ) {
-        self.binaryNameOverride = binaryNameOverride
+        self.binaryNameOverrideStorage = binaryNameOverride
         self.backgroundWorkQuietPeriod = max(0, backgroundWorkQuietPeriod)
         self.cancellationGracePeriod = max(0.01, cancellationGracePeriod)
         self.turnInactivityTimeout = max(0.01, turnInactivityTimeout)
