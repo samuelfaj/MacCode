@@ -3,17 +3,36 @@ import Darwin
 import Foundation
 import Persistence
 import RemoteCodeTreaty
+import os
 
 /// Relay link state for the account avatar badge: green, yellow, red.
-public enum RelayHostStatus: String, Sendable {
+public enum RelayHostStatus: Equatable, Sendable {
     /// The host socket is open: iPhones can reach this Mac through the relay.
     case connected
     /// Opening or reopening the host socket.
     case connecting
-    /// No account session, stopped, or several failed attempts in a row.
-    case offline
-    /// The relay refused the account: it has no active subscription.
-    case subscriptionRequired
+    /// Stopped (no problem given), or off the relay for the given reason while the client keeps trying.
+    case offline(RelayHostProblem?)
+
+    /// One relay is enough for the iPhone, so the best link wins.
+    static func combined(_ links: [RelayHostStatus]) -> RelayHostStatus {
+        if links.contains(.connected) { return .connected }
+        if links.contains(.connecting) { return .connecting }
+        return links.first ?? .offline(nil)
+    }
+}
+
+/// Why the Mac is not on the relay.
+public enum RelayHostProblem: Equatable, Sendable {
+    case signedOut
+    /// The relay refused the account session; the client renews it before each new attempt.
+    case sessionRejected
+    /// No network, no DNS, no TLS, or no answer in time.
+    case unreachable
+    /// The relay, or the proxy in front of it, answered with this HTTP status.
+    case refused(Int)
+    /// Another Mac with the same identity keeps taking this Mac's place.
+    case replaced
 }
 
 /// Keeps the Mac's `/v1/host` socket open on the relay and bridges every relay
@@ -39,11 +58,17 @@ public final class RelayHostClient: @unchecked Sendable {
     private let pingInterval: TimeInterval
     private let rxTimeout: TimeInterval
     private let openTimeout: TimeInterval
+    private let probeTimeout: TimeInterval
+
+    /// NSLog text is hidden by macOS 27; these lines stay readable in Console.
+    private static let log = Logger(subsystem: "io.remotecode.app", category: "relay")
 
     private let lock = NSLock()
     private var task: Task<Void, Never>?
     private var sleepTask: Task<Void, Never>?
     private var hostSocket: RelayWebSocket?
+    private var hostRx: RxClock?
+    private var dialedToken: String?
     private var streams: [String: Stream] = [:]
     private var connected = false
     private var running = false
@@ -61,22 +86,32 @@ public final class RelayHostClient: @unchecked Sendable {
     /// Failed attempts in a row before the badge turns red instead of yellow.
     static let offlineAfterFailures = 3
     private static let hostReplacedCloseCode = 4001
-    /// A refused subscription will not change on its own within seconds; an
-    /// account change or wake retries at once through `accountChanged`/`reconnectNow`.
-    static let subscriptionRecheckSeconds: Double = 600
+    /// A registration that lasts this long ends a run of displacements.
+    static let settledSeconds: TimeInterval = 600
     private static let statusLock = NSLock()
-    private static var currentStatusValue: RelayHostStatus = .offline
-    /// Last status of the running client; read when a view appears.
-    public static var currentStatus: RelayHostStatus { statusLock.withLock { currentStatusValue } }
+    private static var links: [(client: ObjectIdentifier, status: RelayHostStatus)] = []
+    /// Best status of the running clients; read when a view appears.
+    public static var currentStatus: RelayHostStatus {
+        statusLock.withLock { .combined(links.map(\.status)) }
+    }
 
-    private func publish(_ status: RelayHostStatus) {
-        let changed = Self.statusLock.withLock { () -> Bool in
-            defer { Self.currentStatusValue = status }
-            return Self.currentStatusValue != status
+    /// `nil` takes a stopped client out of the combined status.
+    private func publish(_ status: RelayHostStatus?) {
+        let id = ObjectIdentifier(self)
+        let (before, after) = Self.statusLock.withLock { () -> (RelayHostStatus, RelayHostStatus) in
+            let before = RelayHostStatus.combined(Self.links.map(\.status))
+            let index = Self.links.firstIndex { $0.client == id }
+            switch (index, status) {
+            case (let index?, let status?): Self.links[index].status = status
+            case (let index?, nil): Self.links.remove(at: index)
+            case (nil, let status?): Self.links.append((id, status))
+            case (nil, nil): break
+            }
+            return (before, .combined(Self.links.map(\.status)))
         }
-        guard changed else { return }
+        guard before != after else { return }
         DispatchQueue.main.async {
-            NotificationCenter.default.post(name: Self.statusDidChangeNotification, object: status)
+            NotificationCenter.default.post(name: Self.statusDidChangeNotification, object: after)
         }
     }
 
@@ -96,7 +131,8 @@ public final class RelayHostClient: @unchecked Sendable {
         webSocketFactory: @escaping @Sendable (URLRequest) -> RelayWebSocket = { URLSessionRelayWebSocket($0) },
         pingInterval: TimeInterval = 10,
         rxTimeout: TimeInterval = 25,
-        openTimeout: TimeInterval = 15
+        openTimeout: TimeInterval = 15,
+        probeTimeout: TimeInterval = 3
     ) {
         self.server = server
         self.relayBase = relayBase
@@ -109,6 +145,7 @@ public final class RelayHostClient: @unchecked Sendable {
         self.pingInterval = pingInterval
         self.rxTimeout = rxTimeout
         self.openTimeout = openTimeout
+        self.probeTimeout = probeTimeout
     }
 
     public func start() {
@@ -142,15 +179,17 @@ public final class RelayHostClient: @unchecked Sendable {
         host?.close(code: 1000)
         for stream in open { terminate(stream, code: 1001) }
         setConnected(false)
-        publish(.offline)
+        publish(nil)
     }
 
-    /// The Private session changed: reconnect with the current token.
+    /// The Private session changed: reconnect with the current token. An open socket stays when the token is
+    /// still the one it was opened with, so a refresh one relay asked for does not cut the other relay.
     public func accountChanged() {
+        let token = accessToken()
         lock.lock()
-        if authBackoff { lock.unlock(); return }
+        if authBackoff || (connected && dialedToken == token) { lock.unlock(); return }
         // Latched like reconnectNow: a change that lands before the next wait
-        // starts must still skip it (a 403 recheck waits ~10 min).
+        // starts must still skip it (a displaced Mac can wait minutes).
         skipWait = running
         let sleeper = sleepTask
         let host = hostSocket
@@ -161,7 +200,23 @@ public final class RelayHostClient: @unchecked Sendable {
         for stream in open { terminate(stream, code: 1001) }
     }
 
-    /// Wake or network change: drop the current host socket and reconnect without waiting out backoff.
+    /// The network changed. A socket that still answers keeps the iPhones it carries; a dead one is
+    /// replaced after `probeTimeout` instead of the receive limit.
+    public func networkChanged() {
+        let (host, rx) = lock.withLock { connected ? (hostSocket, hostRx) : (nil, nil) }
+        guard let host, let rx else { return reconnectNow() }
+        let asked = Date()
+        // Its own task: a send on a dead link may never return.
+        Task { try? await host.sendText(#"{"type":"ping"}"#) }
+        Task { [weak self, probeTimeout] in
+            try? await Task.sleep(nanoseconds: UInt64(probeTimeout * 1_000_000_000))
+            guard let self, rx.lastReceived < asked, self.lock.withLock({ self.hostSocket === host }) else { return }
+            Self.log.notice("network changed, no answer on the open socket: dialing again")
+            self.reconnectNow()
+        }
+    }
+
+    /// Wake or a person's request: drop the current host socket and reconnect without waiting out backoff.
     public func reconnectNow() {
         lock.lock()
         guard running else { lock.unlock(); return }
@@ -210,6 +265,13 @@ public final class RelayHostClient: @unchecked Sendable {
         return base * (0.8 + 0.4 * roll)
     }
 
+    /// Wait before taking the place back from another host with the same identity. Two such Macs settle
+    /// at one attempt every 5 minutes each; neither ever stops trying.
+    static func displacedDelay(displacements: Int, roll: Double) -> Double {
+        let base = [2, 10, 60, 300][min(max(displacements, 1), 4) - 1]
+        return Double(base) * (0.8 + 0.4 * roll)
+    }
+
     private func wait(_ seconds: Double) async {
         let sleeper = Task<Void, Never> { _ = try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
         lock.lock()
@@ -227,24 +289,35 @@ public final class RelayHostClient: @unchecked Sendable {
         return request
     }
 
+    /// Ends only when the client is stopped. Whatever closed the last socket, there is a next attempt.
     private func runLoop() async {
+        // The relay refuses an attempt this app has already replaced with a newer one.
+        let instance = UUID().uuidString
+        let relay = relayBase.host ?? "-"
+        var dial = 0
         var failures = 0
+        var displacements = 0
         var consecutiveAuthRejections = 0
+        var problem: RelayHostProblem?
         while !Task.isCancelled, isRunning() {
             guard let token = accessToken(), !token.isEmpty else {
-                publish(.offline)
+                publish(.offline(.signedOut))
                 await wait(60)
                 continue
             }
-            publish(failures >= Self.offlineAfterFailures ? .offline : .connecting)
+            publish(problem.map(RelayHostStatus.offline) ?? .connecting)
+            dial += 1
             var hostRequest = authorizedRequest(RelayEndpoints.host(base: relayBase, serverId: serverId), token: token)
             hostRequest.setValue("1", forHTTPHeaderField: RelayMux.hostHeader)
+            hostRequest.setValue("\(instance):\(dial)", forHTTPHeaderField: RelayMux.dialHeader)
             let socket = webSocketFactory(hostRequest)
-            lock.lock(); hostSocket = socket; lock.unlock()
+            lock.lock(); hostSocket = socket; dialedToken = token; lock.unlock()
+            let dialed = Date()
             let opened = await serveHost(socket)
+            let lasted = Date().timeIntervalSince(dialed)
             let closeCode = (socket as? RelayCloseCodeReporting)?.closeCode
             failures = opened ? 0 : failures + 1
-            lock.lock(); hostSocket = nil; lock.unlock()
+            lock.lock(); hostSocket = nil; hostRx = nil; lock.unlock()
             socket.close(code: 1000)
             // The relay rejected the session. Retrying the same token never
             // succeeds: refresh it, or let the refresher clear a dead session
@@ -261,26 +334,42 @@ public final class RelayHostClient: @unchecked Sendable {
             // the cancelled loop must not mark the new connection as down.
             guard !Task.isCancelled, isRunning() else { break }
             setConnected(false)
-            if closeCode == Self.hostReplacedCloseCode {
-                NSLog("[RC2.Relay] Host registration replaced by another instance; automatic reconnect stopped")
-                publish(.offline)
-                return
-            }
-            if upgradeStatus == 403 {
-                publish(.subscriptionRequired)
-                await wait(Self.subscriptionRecheckSeconds * (0.8 + 0.4 * Double.random(in: 0...1)))
-                continue
-            }
-            publish(failures >= Self.offlineAfterFailures ? .offline : .connecting)
+            let replaced = closeCode == Self.hostReplacedCloseCode
+            if lasted >= Self.settledSeconds { displacements = 0 }
+            if replaced { displacements += 1 }
+            problem = Self.problem(replacedAgain: replaced && displacements > 1, failures: failures,
+                                   upgradeStatus: upgradeStatus)
+            let roll = Double.random(in: 0...1)
+            let delay = replaced
+                ? Self.displacedDelay(displacements: displacements, roll: roll)
+                : Self.reconnectDelay(opened: opened, failures: failures, roll: roll)
+            Self.log.notice("""
+                relay=\(relay, privacy: .public) dial=\(dial) closed opened=\(opened) lasted=\(Int(lasted))s \
+                http=\(upgradeStatus ?? 0) code=\(closeCode ?? 0) failures=\(failures) \
+                displacements=\(displacements) next=\(delay, format: .fixed(precision: 1))s
+                """)
+            publish(problem.map(RelayHostStatus.offline) ?? .connecting)
             if lock.withLock({ authBackoff }) { lock.withLock { skipWait = false } }
-            await wait(Self.reconnectDelay(opened: opened, failures: failures, roll: Double.random(in: 0...1)))
+            await wait(delay)
             lock.withLock { authBackoff = false }
+        }
+    }
+
+    /// What the badge names; nil while a short interruption is still just "connecting".
+    static func problem(replacedAgain: Bool, failures: Int, upgradeStatus: Int?) -> RelayHostProblem? {
+        if replacedAgain { return .replaced }
+        guard failures >= offlineAfterFailures else { return nil }
+        switch upgradeStatus {
+        case 401: return .sessionRejected
+        case let status? where status >= 400: return .refused(status)
+        default: return .unreachable
         }
     }
 
     /// Returns true when the relay answered at least once (a successful open).
     private func serveHost(_ socket: RelayWebSocket) async -> Bool {
         let rx = RxClock(openLimit: openTimeout, steadyLimit: rxTimeout)
+        lock.withLock { hostRx = rx }
         let pinger = Task {
             while !Task.isCancelled {
                 do { try await socket.sendText(#"{"type":"ping"}"#) }
@@ -313,6 +402,7 @@ public final class RelayHostClient: @unchecked Sendable {
             if !opened {
                 opened = true
                 setConnected(true)
+                Self.log.notice("relay=\(self.relayBase.host ?? "-", privacy: .public) registered")
             }
             if case .binary(let data) = message {
                 guard mux, let frame = RelayMux.decodeHost(data) else { continue }
@@ -381,7 +471,7 @@ public final class RelayHostClient: @unchecked Sendable {
                 })
         } catch {
             finish(id, stream)
-            NSLog("[RC2.Relay] stream=%@ handshake_failed", id)
+            Self.log.notice("stream=\(id, privacy: .public) handshake_failed")
             return
         }
         guard let deviceId = resolvedDevice else {
@@ -402,7 +492,7 @@ public final class RelayHostClient: @unchecked Sendable {
             await RelayInnerMuxBridge(channel: channel, server: server, peer: "relay:" + deviceId).run()
             channel.close(code: 1000)
             finish(id, stream)
-            NSLog("[RC2.Relay] session=%@ device=%@ mux=1 duration=%.1fs", id, deviceId, Date().timeIntervalSince(started))
+            Self.log.notice("session=\(id, privacy: .public) device=\(deviceId, privacy: .public) mux=1 duration=\(Int(Date().timeIntervalSince(started)))s")
             return
         }
 
@@ -457,8 +547,10 @@ public final class RelayHostClient: @unchecked Sendable {
             guard live.decrement() == 0 else { return }
             self?.finish(id, stream)
             Darwin.close(b)
-            NSLog("[RC2.Relay] stream=%@ device=%@ bytes_in=%lld bytes_out=%lld duration=%.1fs",
-                  id, deviceId, counters.toMac, counters.fromMac, Date().timeIntervalSince(started))
+            Self.log.notice("""
+                stream=\(id, privacy: .public) device=\(deviceId, privacy: .public) bytes_in=\(counters.toMac) \
+                bytes_out=\(counters.fromMac) duration=\(Int(Date().timeIntervalSince(started)))s
+                """)
         }
         // Mac -> iPhone: blocking-style read loop on its own thread.
         Thread.detachNewThread {
@@ -543,6 +635,7 @@ private final class RxClock: @unchecked Sendable {
     }
     /// Before the first message the limit is `openLimit`; afterwards `steadyLimit` of silence is dead.
     func touch() { lock.lock(); last = Date(); received = true; lock.unlock() }
+    var lastReceived: Date { lock.withLock { last } }
     var expired: Bool {
         lock.lock(); defer { lock.unlock() }
         return Date().timeIntervalSince(last) > (received ? steadyLimit : openLimit)
