@@ -1,0 +1,37 @@
+name: Watch servers
+
+# Runs on GitHub because everything else that could notice shares a server with the relay and the backend.
+# On 2026-12-23 that server stopped for five hours and nobody was told. GitHub e-mails the person who last
+# changed this schedule when a run fails.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ask both relays and the backend
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          down=""
+          check() { # url, text the answer must contain
+            curl -fsS -m 10 --retry 2 --retry-delay 10 --retry-all-errors "$1" | grep -qF "$2" || down="$down $1"
+          }
+          check https://relay.remotecode.io/healthz ok
+          check https://relay2.remotecode.io/healthz ok
+          check https://private.remotecode.io/health '"ok":true'
+          [ -n "$down" ] || exit 0
+          echo "::error::No good answer from$down"
+          # One e-mail an hour, not one every five minutes.
+          told="$(gh run list --workflow watch-servers.yml --branch main --status failure \
+            --created ">=$(date -u -d '1 hour ago' +%FT%TZ)" --json databaseId -q length || true)"
+          [ "${told:-0}" -eq 0 ] && exit 1
+          echo "The owner was told less than an hour ago."
