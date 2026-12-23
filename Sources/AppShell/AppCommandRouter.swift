@@ -12944,9 +12944,6 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         }
     }
 
-    /// Async transfer: resolves actor state on the main actor, runs the scp
-    /// process off the main run loop, then marshals results/output back. Used
-    /// by the macOS SSH surface so transfers never freeze the UI.
     public func sshTransferUploadAsync(surface: SurfaceID, localPath: String, remotePath: String) async throws -> JSONValue {
         try await runSSHTransferAsync(surface: surface, upload: true, localPath: localPath, remotePath: remotePath)
     }
@@ -12959,13 +12956,19 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         try await runSSHTransferAsync(surface: surface, upload: upload, localPath: localPath, remotePath: remotePath, createOnly: true)
     }
 
-    private func runSSHTransferAsync(surface: SurfaceID, upload: Bool, localPath: String, remotePath: String, createOnly: Bool = false) async throws -> JSONValue {
+    /// Async transfer: resolves actor state on the main actor, runs the scp
+    /// process off the main run loop, then marshals results/output back. Used
+    /// by the macOS SSH surface so transfers never freeze the UI.
+    /// `host` is the one a transfer was queued for; nil means the one the surface
+    /// is connected to now.
+    func runSSHTransferAsync(surface: SurfaceID, upload: Bool, localPath: String, remotePath: String, createOnly: Bool = false, host: SSHHostProfile? = nil) async throws -> JSONValue {
         let kind = upload ? "upload" : "download"
         let lifecycle = try beginSSHTransfer(surface: surface, direction: kind)
         var lease: SystemOutputLease?
         let handle = SSHTransferProcessHandle()
         do {
-            let (profile, appendOutput) = try sshTransferProfileAndOutput(for: surface)
+            let (connected, appendOutput) = try sshTransferProfileAndOutput(for: surface)
+            let profile = host ?? connected
             let target = SurfaceRegistry.shared.surface(surface)
             let profileID = target?.descriptor.metadata["ssh_profile_id"]
             let args = createOnly ? SSHGuardedTransfer.arguments(upload: upload, local: localPath, remote: remotePath, profile: profile) : upload

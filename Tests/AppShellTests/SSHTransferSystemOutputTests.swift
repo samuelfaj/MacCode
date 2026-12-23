@@ -260,6 +260,143 @@ final class SSHTransferSystemOutputTests: XCTestCase {
         XCTAssertFalse(events.kinds.contains("ssh.transfer.completed"), "a closed tab must not announce completion")
         XCTAssertEqual(events.payloads(kind: "ssh.transfer.finished").first?.objectValue?["result"], .string("cancelled"))
     }
+
+    // MARK: - The tab connects to another host while its queue runs
+
+    private static let hostA = SSHHostProfile(label: "A", destination: "a.invalid", port: 2201, password: "pw-a")
+    private static let hostB = SSHHostProfile(label: "B", destination: "b.invalid", port: 2202)
+
+    // WHY: a user uploads several files to one server and opens another one in the same
+    // tab while the first file copies. The rest was written to the other server under the
+    // first one's paths and shown as Successful, and a queued download replaced the local
+    // file with the other server's copy.
+    func testQueuedTransfersKeepTheirHostWhenTheTabConnectsToAnotherOne() async throws {
+        let scp = HeldScp()
+        let ssh = try makeSSHTab(scp)
+        ssh.selectHostForTesting(Self.hostA)
+        ssh.runTransferForTesting(upload: true, localPath: "/l/1", remotePath: "/srv/1")
+        ssh.runTransferForTesting(upload: true, localPath: "/l/2", remotePath: "/srv/2")
+        ssh.runTransferForTesting(upload: false, localPath: "/l/3", remotePath: "/srv/3")
+        await waitUntil { scp.runs.count == 1 }
+
+        await ssh.connectImmediatelyForTesting(Self.hostB)
+        XCTAssertEqual(ssh.sshTransferProfile?.id, Self.hostB.id)
+        for _ in 1...3 { scp.release() }
+        await waitUntil { ssh.queuedCountForTesting == 0 }
+
+        XCTAssertEqual(scp.runs, [
+            "/l/1 a.invalid:/srv/1 port 2201 password pw-a",
+            "/l/2 a.invalid:/srv/2 port 2201 password pw-a",
+            "a.invalid:/srv/3 /l/3 port 2201 password pw-a"
+        ])
+    }
+
+    // WHY: Retry repeats the copy that failed. The tab may show another server by then, and
+    // the file must not land there. On the same server Retry uses the current settings, or a
+    // corrected port or password would not help.
+    func testRetryGoesToTheHostOfTheFailedTransfer() async throws {
+        let scp = HeldScp(exitCode: 1)
+        let ssh = try makeSSHTab(scp)
+        var hostA = Self.hostA
+        ssh.selectHostForTesting(hostA)
+        ssh.runTransferForTesting(upload: true, localPath: "/l/1", remotePath: "/srv/1")
+        scp.release()
+        await waitUntil { ssh.queuedCountForTesting == 0 }
+
+        ssh.selectHostForTesting(Self.hostB)
+        ssh.retryTransferForTesting(localPath: "/l/1", remotePath: "/srv/1")
+        scp.release()
+        await waitUntil { ssh.queuedCountForTesting == 0 }
+
+        hostA.port = 2299
+        ssh.selectHostForTesting(hostA)
+        ssh.retryTransferForTesting(localPath: "/l/1", remotePath: "/srv/1")
+        scp.release()
+        await waitUntil { ssh.queuedCountForTesting == 0 }
+
+        XCTAssertEqual(scp.runs, [
+            "/l/1 a.invalid:/srv/1 port 2201 password pw-a",
+            "/l/1 a.invalid:/srv/1 port 2201 password pw-a",
+            "/l/1 a.invalid:/srv/1 port 2299 password pw-a"
+        ])
+    }
+
+    // WHY: the same files often go to two servers, one after the other. Cancelling the
+    // second server's copy must not drop the first server's, and a copy that ends must not
+    // take the other server's waiting row with it.
+    func testTheSameFileQueuedForTwoHostsStaysTwoTransfers() async throws {
+        let scp = HeldScp()
+        let ssh = try makeSSHTab(scp)
+        for host in [Self.hostA, Self.hostB] {
+            ssh.selectHostForTesting(host)
+            ssh.runTransferForTesting(upload: true, localPath: "/l/1", remotePath: "/srv/1")
+            ssh.runTransferForTesting(upload: true, localPath: "/l/2", remotePath: "/srv/2")
+        }
+
+        ssh.requestCancelForTesting(localPath: "/l/2", remotePath: "/srv/2")
+        scp.release()
+        await waitUntil { scp.runs.count == 2 }
+        XCTAssertEqual(ssh.queuedCountForTesting, 2, "A's second file is copying and B's first file waits")
+        for _ in 1...2 { scp.release() }
+        await waitUntil { ssh.queuedCountForTesting == 0 }
+
+        XCTAssertEqual(scp.runs, [
+            "/l/1 a.invalid:/srv/1 port 2201 password pw-a",
+            "/l/2 a.invalid:/srv/2 port 2201 password pw-a",
+            "/l/1 b.invalid:/srv/1 port 2202 password none"
+        ])
+        XCTAssertEqual(ssh.cancelledCountForTesting, 1)
+    }
+
+    /// SSH tab of a real workspace. Its connections start a local shell instead of ssh.
+    private func makeSSHTab(_ scp: HeldScp) throws -> SSHSurface {
+        let (router, _) = try makeFixture(counter: RunCounter(), commandRunner: { _, arguments, password in
+            scp.run(arguments, password: password)
+        })
+        let workspace = try router.createWorkspace(name: "ssh", cwd: NSTemporaryDirectory())
+        let ssh = try SSHSurface(workspaceID: workspace.id, cwd: NSTemporaryDirectory(), title: "ssh", router: router)
+        ssh.terminalReplacementRuntimePreparerForTesting = { workspace, cwd, _, surfaceID in
+            TerminalSurface.prepareShellRuntimeForRestart(workspaceID: workspace, cwd: cwd, surfaceID: surfaceID)
+        }
+        ssh.remoteListingForTesting = { _ in .object([:]) }
+        SurfaceRegistry.shared.register(ssh)
+        return ssh
+    }
+
+    private func waitUntil(line: UInt = #line, _ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(10)
+        while !condition(), Date() < deadline {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(condition(), "timed out", line: line)
+    }
+}
+
+/// Fake scp: notes the source, target, port and password of each run and holds it until `release()`.
+private final class HeldScp: @unchecked Sendable {
+    private let lock = NSLock()
+    private let gate = DispatchSemaphore(value: 0)
+    private let exitCode: Int32
+    private var stored: [String] = []
+
+    init(exitCode: Int32 = 0) { self.exitCode = exitCode }
+
+    var runs: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+
+    func release() { gate.signal() }
+
+    func run(_ arguments: [String], password: String?) -> (exitCode: Int32, output: String) {
+        let port = arguments.firstIndex(of: "-P").map { arguments[$0 + 1] } ?? "none"
+        lock.lock()
+        stored.append("\(arguments.suffix(2).joined(separator: " ")) port \(port) password \(password ?? "none")")
+        lock.unlock()
+        _ = gate.wait(timeout: .now() + 10)
+        return (exitCode: exitCode, output: "")
+    }
 }
 
 private final class PIDRecorder: @unchecked Sendable {
