@@ -1150,5 +1150,29 @@ ts	id	event	commit	hash	note	result
 2026-12-24T22:46:47Z	failure-news-after-retry	sync	6f48a7dda	85ff0d405b422d65	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T22:47:41Z	cleanup-spares-agents-at-work	run	6f48a7dda	b7fdb2a2946aaa2e	exit 0, 5.9 s	holds
 2026-12-24T22:47:47Z	cleanup-spares-agents-at-work	sync	6f48a7dda	b7fdb2a2946aaa2e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:47:48Z	planned-start-follows-user	add	88b41c834	b9efc53bef824217	Stop of a conversation calls off a run that MacCode is about to start in it by itself, also when no run is active: its retry of a failed run and its check on an agent that waits for background work. Both start with the permission that the conversation has at that moment, not with that of the run before. Not covered by the command: the retry, which has a test of its own, and the background work itself, which Stop does not end	unchecked
 2026-12-24T22:47:51Z	accounts-distill-path	run	6f48a7dda	ad92ce6bd0b24d0a	exit 0, 4.3 s	holds
 2026-12-24T22:47:55Z	accounts-distill-path	sync	6f48a7dda	ad92ce6bd0b24d0a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:47:59Z	reaper-race	run	e1388c06d	b9efc53bef824217	exit 0, 14.9 s	holds
+2026-12-24T22:48:14Z	reaper-race	sync	e1388c06d	b9efc53bef824217	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:48:26Z	recovery-beside-start	run	e1388c06d	b9efc53bef824217	exit 0, 9.4 s	holds
+2026-12-24T22:48:36Z	recovery-beside-start	sync	e1388c06d	b9efc53bef824217	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:49:24Z	queue-start-failure-loop	run	e1388c06d	7bb1b3e38936436f	exit 0, 10.3 s	holds
+2026-12-24T22:49:35Z	queue-start-failure-loop	sync	e1388c06d	7bb1b3e38936436f	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:51:09Z	auto-retry-pending	run	e1388c06d	02fa5c6c8e071fe6	exit 0, 4.8 s	holds
+2026-12-24T22:51:14Z	auto-retry-pending	sync	e1388c06d	02fa5c6c8e071fe6	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:52:55Z	failure-news-after-retry	run	e1388c06d	6eb0282964b37e3f	exit 0, 16.1 s	holds
+2026-12-24T22:53:11Z	failure-news-after-retry	sync	e1388c06d	6eb0282964b37e3f	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:54:14Z	cleanup-spares-agents-at-work	run	e1388c06d	418ebf38fd0f8316	exit 0, 11.6 s	holds
+2026-12-24T22:54:26Z	cleanup-spares-agents-at-work	sync	e1388c06d	418ebf38fd0f8316	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:55:09Z	retry-waits-for-agents	run	e1388c06d	150c612d7cc301e7	exit 0, 21.1 s	holds
+2026-12-24T22:55:31Z	retry-waits-for-agents	sync	e1388c06d	150c612d7cc301e7	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:55:37Z	planned-start-follows-user	amend	e1388c06d	b9efc53bef824217	was {"property":"Stop of a conversation calls off a run that MacCode is about to start in it by itself, also when no run is active: its retry of a failed run and its check on an agent that waits for background work. Both start with the permission that the conversation has at that moment, not with that of the run before. Not covered by the command: the retry, which has a test of its own, and the background work itself, which Stop does not end","covers":"Sources/AgentRuntime/AgentRunCoordinator.swift","command":"scripts/isolated-sandbox.sh test --filter 'DistillBackgroundSubagentLifecycleTests/test_theCheckOnAWaitingAgent'","level":"sampled"} evidence: Since #311 the start takes the permission of the conversation only when it changed during the wait (review, round 2)	unchecked
+2026-12-24T22:56:03Z	queue-start-failure-loop	run	b2b744fda	2fbdf07c1638f88f	exit 0, 56 s	holds
+2026-12-24T22:57:00Z	queue-start-failure-loop	sync	b2b744fda	2fbdf07c1638f88f	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:57:14Z	failure-news-after-retry	run	b2b744fda	dd620a2b03d09e9b	exit 0, 17.7 s	holds
+2026-12-24T22:57:32Z	failure-news-after-retry	sync	b2b744fda	dd620a2b03d09e9b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:57:43Z	cleanup-spares-agents-at-work	run	b2b744fda	8b5375a157f0a3de	exit 0, 12.9 s	holds
+2026-12-24T22:57:56Z	cleanup-spares-agents-at-work	sync	b2b744fda	8b5375a157f0a3de	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:58:55Z	planned-start-follows-user	run	b2b744fda	b9efc53bef824217	exit 0, 9.8 s	holds
+2026-12-24T22:59:05Z	planned-start-follows-user	sync	b2b744fda	b9efc53bef824217	Read the diff of this branch in the covered files; its command passed	holds
