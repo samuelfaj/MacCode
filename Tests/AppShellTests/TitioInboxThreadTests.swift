@@ -345,6 +345,56 @@ final class TitioInboxThreadTests: XCTestCase {
         XCTAssertEqual(selected, [target.conversationID], "once per selection, not per repaint")
     }
 
+    func test_openingTheInboxMarksOnlyWhatIsNewInOneWrite() async throws {
+        // WHY: every opening marked up to 500 old items again, one write each, and each write projected the
+        // whole Activity: memory went from 1.5 to 4.9 GB, and a new request waited behind the loop. Results
+        // behind more than 500 open notices were never reached and stayed unread in Activity.
+        let (context, router, vm) = try makeFixture()
+        defer { withExtendedLifetime(vm) {} } // router.botsViewModel is weak
+        let target = try XCTUnwrap(router.resolveTitioInbox(language: .en))
+        let center = context.titioNoticeCenter
+        center.start(subscribeToEvents: false)
+        let repo = TitioNoticeRepository(db: context.db)
+        let thread = AgentThread(title: "Build", provider: .distill, model: "m")
+        try context.threadRepo.upsert(thread)
+        func notice(of run: AgentRunID = AgentRunID()) throws -> String {
+            try repo.ingest(TitioNoticeFact(
+                key: "run.\(run.value.uuidString)", kind: .runCompleted, source: TitioNoticeSource(runId: run.value.uuidString),
+                facts: TitioNoticeFacts(title: "Build")
+            ))
+            return "run:\(run.value.uuidString.lowercased())"
+        }
+        func finishedRun(_ status: AgentRunStatus = .completed) throws -> String {
+            let run = AgentRun(threadId: thread.id, provider: .distill, model: "m", status: status, finishedAt: status == .running ? nil : Date())
+            try context.runRepo.upsert(run)
+            return try notice(of: run.id)
+        }
+        func written(by open: () throws -> Void) async throws -> [[String]] {
+            try context.db.performSync { try $0.execute("UPDATE titio_notices SET state = 'posted';") }
+            let since = EventBus.shared.snapshot().lastSeq
+            try open()
+            try await Task.sleep(nanoseconds: 900_000_000) // longer than an inbox must be on screen to count
+            await center.idle()
+            return EventBus.shared.snapshot().recent.filter { $0.seq > since && $0.kind == "notification.read" }.compactMap {
+                $0.payload.objectValue?["activity_item_ids"]?.arrayValue?.compactMap(\.stringValue).sorted()
+            }
+        }
+        var new = try [finishedRun(), finishedRun(.failed)]
+        _ = try finishedRun(.running)
+        for _ in 0..<500 { _ = try notice() }  // their runs are gone
+        new.append(try finishedRun())
+
+        let controller = MainWindowController(context: context, router: router)
+        router.windowController = controller
+        defer { controller.window.orderOut(nil) }
+        _ = router.resolveTitioInbox(language: .en)
+        let opened = try await written { XCTAssertTrue(try router.openBotsDesk(botID: target.botID, conversationID: target.conversationID)) }
+        XCTAssertEqual(opened, [new.sorted()], "one write for all that is new")
+        let later = try finishedRun()
+        let openedAgain = try await written { center.markInboxRead() }
+        XCTAssertEqual(openedAgain, [[later]], "what was viewed is not written again")
+    }
+
     func test_theInboxStaysUnreadUntilItIsOnScreen() async throws {
         // WHY: at launch the desk selects Titio's newest conversation behind the workspace that the
         // window opens with. That counted as reading the inbox, and failures of the last session

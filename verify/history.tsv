@@ -603,14 +603,27 @@ ts	id	event	commit	hash	note	result
 2026-12-24T11:45:29Z	auto-retry-pending	run	d7cec3f2a	b67a78a03a21112f	exit 0, 8.5 s	holds
 2026-12-24T11:45:38Z	auto-retry-pending	sync	d7cec3f2a	b67a78a03a21112f	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T11:47:45Z	schedule-worker-live-list	run	d7cec3f2a	f2d13e4d4a7f7935	exit 0, 8.4 s	holds
+2026-12-24T11:47:47Z	inbox-marks-new-once	add	d52adfe36	cfd175649f8ee348	Opening Titio's inbox marks as viewed only what is finished and not viewed yet among the newest 500 open notices, in one write per 200 items; a deleted or still running item does not stop the others. Not covered by the command: the number of events on the iPhone, and notices older than the newest 500	unchecked
 2026-12-24T11:47:53Z	schedule-worker-live-list	sync	d7cec3f2a	f2d13e4d4a7f7935	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T11:48:04Z	queue-start-failure-loop	run	635d3cda5	897e0e2cf6f1e3dc	exit 0, 44 s	holds
+2026-12-24T11:48:48Z	queue-start-failure-loop	sync	635d3cda5	897e0e2cf6f1e3dc	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T11:49:02Z	ssh-transfer-host	run	635d3cda5	36f77309a6640f8a	exit 0, 11.3 s	holds
+2026-12-24T11:49:13Z	ssh-transfer-host	sync	635d3cda5	36f77309a6640f8a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T11:55:03Z	bot-files-unsaved-draft	run	635d3cda5	ecce2c53085015c3	exit 0, 17.6 s	holds
+2026-12-24T11:55:21Z	bot-files-unsaved-draft	sync	635d3cda5	ecce2c53085015c3	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T11:57:42Z	files-unsaved-list	run	635d3cda5	e3c72d6c5cab14ce	exit 0, 21.5 s	holds
+2026-12-24T11:58:03Z	files-unsaved-list	sync	635d3cda5	e3c72d6c5cab14ce	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T11:59:28Z	bot-failure-once	amend	a2c907f20	5404f487137e5747	was {"property":"A failed run of a Bot has exactly one failure item, whether the desk, the host or another Bot asked for it, and also when it could not start; the provider's own words win over the general ones","covers":"Sources/AppShell/BotsWindow.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_aFailedBotRunIsReportedOnce'","level":"sampled"} evidence: Second review of PR 283: a run that could not be read kept a random id, and a failed read could lose a report	unchecked
 2026-12-24T12:00:51Z	plan-mode-kept	amend	1bcfebe22	8a60919fdf41efd2	was {"property":"A conversation in Plan mode stays in Plan until the user turns it off or chooses another provider: neither the rows that stand in for Distill nor a list that arrives change it, and with a Distill without Plan the message is refused and kept, never run in Default","covers":"Sources/AgentRuntime/DistillACPAdapter.swift,Sources/Surfaces/AgentAppSurface.swift","command":"scripts/isolated-sandbox.sh test --filter 'AgentAppModelPickerFixesTests/test_rowsThatStandInForDistill|AgentAppModelPickerFixesTests/test_aMessageMeantForPlan|DistillACPAdapterTests/test_discoveryStillFallsBackWhenInitializeFails|DistillACPAdapterTests/test_discoveryWithoutModelsKeepsPlan|DistillACPAdapterTests/test_aPlanTurnIsRefused'","level":"sampled"} evidence: Third review of PR 281: two cases that the command does not hold	unchecked
 2026-12-24T12:00:51Z	schedule-worker-live-list	amend	1bcfebe22	f2d13e4d4a7f7935	was {"property":"A scheduled task whose Worker is missing from the list of models is refused only when Distill itself answered with that list. With the built-in list of MacCode the task runs, and it can be saved and resumed. Not covered by the command: the check of the Worker that Distill makes when the run starts","covers":"Sources/AppShell/ScheduledTaskRuntime.swift","command":"scripts/isolated-sandbox.sh test --filter 'ScheduledTaskRuntimeTests/test_distillScheduleKeepsAWorker'","level":"sampled"} evidence: Review of PR 286: the command only calls the check, with two lists	unchecked
+2026-12-24T12:01:06Z	files-window-own-echo	run	635d3cda5	c4b537ea69d0dfab	exit 0, 13.8 s	holds
+2026-12-24T12:01:20Z	files-window-own-echo	sync	635d3cda5	c4b537ea69d0dfab	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T12:01:20Z	bot-files-unsaved-draft	run	ecff3f96f	7c8b816032f7ef15	exit 0, 114.2 s	holds
 2026-12-24T12:03:14Z	bot-files-unsaved-draft	sync	ecff3f96f	7c8b816032f7ef15	Read the diff of BotsWindow.swift: only the id and the writers of a run's failure item changed; its command passed	holds
 2026-12-24T12:03:22Z	schedule-worker-live-list	run	c8a60e2e6	f2d13e4d4a7f7935	exit 0, 65.6 s	holds
 2026-12-24T12:04:28Z	schedule-worker-live-list	sync	c8a60e2e6	f2d13e4d4a7f7935	Only the wording of the rule changed, or main was merged in; its command passed	holds
+2026-12-24T12:04:37Z	inbox-marks-new-once	run	635d3cda5	cfd175649f8ee348	exit 0, 8.4 s	holds
+2026-12-24T12:04:46Z	inbox-marks-new-once	sync	635d3cda5	cfd175649f8ee348	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T12:04:46Z	bot-failure-once	run	ecff3f96f	5404f487137e5747	exit 0, 11.7 s	holds
 2026-12-24T12:04:57Z	bot-failure-once	sync	ecff3f96f	5404f487137e5747	Read the diff of BotsWindow.swift: only the id and the writers of a run's failure item changed; its command passed	holds
 2026-12-24T12:05:03Z	plan-mode-kept	run	c8a60e2e6	8a60919fdf41efd2	exit 0, 14.1 s	holds
@@ -647,6 +660,13 @@ ts	id	event	commit	hash	note	result
 2026-12-24T13:13:42Z	files-window-own-echo	sync	156acbe7e	46cf0eef79a1b7f7	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T13:13:42Z	undone-deletion-stays-undone	run	156acbe7e	32cd9ecc4f24231f	exit 0, 4.9 s	holds
 2026-12-24T13:13:47Z	undone-deletion-stays-undone	sync	156acbe7e	32cd9ecc4f24231f	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:18:28Z	inbox-marks-new-once	amend	c78076d84	e8ea5b0d5dd71745	was {"property":"Opening Titio's inbox marks as viewed only what is finished and not viewed yet among the newest 500 open notices, in one write per 200 items; a deleted or still running item does not stop the others. Not covered by the command: the number of events on the iPhone, and notices older than the newest 500","covers":"Sources/AppShell/Titio/TitioNoticeWiring.swift,Sources/AppShell/AppCommandRouter.swift,Sources/AppShell/ActivityService.swift,Sources/Persistence/TitioNoticeRepository.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioNoticeHookTests/test_openingTheInbox|TitioNoticeRepositoryTests/test_openRowsBeyondTheLimit'","level":"sampled"} evidence: An opening now looks at all open notices, and the test opens the real inbox instead of calling the hook	unchecked
+2026-12-24T13:27:32Z	queue-start-failure-loop	run	1e3abb93e	da4782138e829a47	exit 0, 98.4 s	holds
+2026-12-24T13:29:10Z	queue-start-failure-loop	sync	1e3abb93e	da4782138e829a47	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:29:10Z	bot-files-unsaved-draft	run	1e3abb93e	e4f81122ddd9bd2b	exit 0, 24.1 s	holds
+2026-12-24T13:29:35Z	bot-files-unsaved-draft	sync	1e3abb93e	e4f81122ddd9bd2b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:29:35Z	inbox-marks-new-once	run	1e3abb93e	e8ea5b0d5dd71745	exit 0, 4.6 s	holds
+2026-12-24T13:29:39Z	inbox-marks-new-once	sync	1e3abb93e	e8ea5b0d5dd71745	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T13:47:51Z	queue-start-failure-loop	run	52b3a1f42	c67c7e076536c32d	exit 0, 35.8 s	holds
 2026-12-24T13:48:27Z	queue-start-failure-loop	sync	52b3a1f42	c67c7e076536c32d	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T13:50:05Z	ssh-transfer-host	run	52b3a1f42	d1852897ad4326fb	exit 0, 4.9 s	holds
@@ -835,3 +855,26 @@ ts	id	event	commit	hash	note	result
 2026-12-24T20:04:36Z	bot-files-unsaved-draft	sync	d77a411e9	cab9f10b11e2b0e2	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T20:05:20Z	bot-send-router-list	run	d77a411e9	49e6f29a6102eb2c	exit 0, 12.4 s	holds
 2026-12-24T20:05:33Z	bot-send-router-list	sync	d77a411e9	49e6f29a6102eb2c	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:24:35Z	inbox-marks-new-once	amend	7bcc4991f	6ac50dafea03956e	was {"property":"Opening Titio's inbox marks as viewed what is finished and not viewed yet among all open notices, in one write per 200 items; a deleted or still running item does not stop the others. Not covered by the command: more than 200 new items at once, the items of notifications and of scheduled runs without a conversation, and the number of events on the iPhone","covers":"Sources/AppShell/Titio/TitioNoticeCenter.swift,Sources/AppShell/Titio/TitioNoticeWiring.swift,Sources/AppShell/AppCommandRouter.swift,Sources/AppShell/ActivityService.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioInboxThreadTests/test_openingTheInboxMarksOnlyWhatIsNewInOneWrite'","level":"sampled"} evidence: Since #299 an inbox counts as read only when it stays on screen, so the test opens it in a window and waits for that	unchecked
+2026-12-24T20:26:46Z	queue-start-failure-loop	run	22a33e346	d9e81cdc146e9dd4	exit 0, 112.7 s	holds
+2026-12-24T20:28:39Z	queue-start-failure-loop	sync	22a33e346	d9e81cdc146e9dd4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:31:50Z	ssh-transfer-host	run	11dc77e36	8ef2c72f53549d17	exit 0, 11.7 s	holds
+2026-12-24T20:32:02Z	ssh-transfer-host	sync	11dc77e36	8ef2c72f53549d17	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:33:07Z	bot-files-unsaved-draft	run	11dc77e36	7f0023b4dc62f77b	exit 0, 14.3 s	holds
+2026-12-24T20:33:21Z	bot-files-unsaved-draft	sync	11dc77e36	7f0023b4dc62f77b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:33:45Z	files-unsaved-list	run	11dc77e36	47dab7b611129e71	exit 0, 17.5 s	holds
+2026-12-24T20:34:02Z	files-unsaved-list	sync	11dc77e36	47dab7b611129e71	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:34:20Z	files-window-own-echo	run	11dc77e36	e20ea7b4529c9fec	exit 0, 10.6 s	holds
+2026-12-24T20:34:31Z	files-window-own-echo	sync	11dc77e36	e20ea7b4529c9fec	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:34:45Z	inbox-marks-new-once	run	11dc77e36	6112552be9c9c50c	exit 0, 8.6 s	holds
+2026-12-24T20:34:54Z	inbox-marks-new-once	sync	11dc77e36	6112552be9c9c50c	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:35:19Z	bot-send-router-list	run	11dc77e36	18fde434505cc763	exit 0, 8.7 s	holds
+2026-12-24T20:35:28Z	bot-send-router-list	sync	11dc77e36	18fde434505cc763	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:35:55Z	undone-deletion-stays-undone	run	11dc77e36	47989781372fd623	exit 0, 5.8 s	holds
+2026-12-24T20:36:01Z	undone-deletion-stays-undone	sync	11dc77e36	47989781372fd623	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:36:15Z	provider-list-newest-wins	run	11dc77e36	abf384f5c25696eb	exit 0, 5.5 s	holds
+2026-12-24T20:36:20Z	provider-list-newest-wins	sync	11dc77e36	abf384f5c25696eb	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:36:38Z	notices-users-language	run	11dc77e36	a0e4c64f6e6709fd	exit 0, 6.2 s	holds
+2026-12-24T20:36:44Z	notices-users-language	sync	11dc77e36	a0e4c64f6e6709fd	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:37:37Z	inbox-read-on-screen	run	11dc77e36	a22982388998b1c8	exit 0, 21.9 s	holds
+2026-12-24T20:37:59Z	inbox-read-on-screen	sync	11dc77e36	a22982388998b1c8	Read the diff of this branch in the covered files; its command passed	holds
