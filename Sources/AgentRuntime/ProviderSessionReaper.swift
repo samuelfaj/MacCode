@@ -56,7 +56,9 @@ public final class ProviderSessionReaper {
 
     public func reapIdleSessions(olderThan cutoff: Date) throws -> ProviderSessionReaperResult {
         let live = liveSessions()
-        // The process of a session also runs what its last turn left in the background: a build, subagents, a workflow.
+        // The process of a session also runs what its last turn left behind: a build, subagents, a workflow, or a
+        // tool call that was open when the host ended the turn. It is kept, and counts toward the cap, until
+        // that work is over.
         let active = activeThreadIds().union(live.filter(\.toolsMayStillRun).map(\.threadId))
         let candidates = try sessionRepo.list(status: .completed, updatedBefore: cutoff)
         var stopped: [AgentThreadID] = []
@@ -79,9 +81,6 @@ public final class ProviderSessionReaper {
         // `completed` row, so the scan above never saw its process. Every
         // resident adapter session decides instead, whatever its row status:
         // idle past the cutoff, or the least recently used beyond the cap.
-        // A session whose turn the host ended with a tool call still open is
-        // kept: that tool may still be running (a long silent build). It counts
-        // toward the cap and becomes releasable once its prompt returns.
         var released = Set(stopped)
         var statusPreserved = Set<AgentThreadID>()
         var capped: [AgentThreadID] = []
