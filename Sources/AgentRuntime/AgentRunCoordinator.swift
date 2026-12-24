@@ -2323,7 +2323,11 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         guard hasDurableRunningState || pendingStart != nil else {
             lock.lock()
             pendingThreadStops.remove(threadId)
+            // Nothing runs, but a failed run may still wait to be resumed.
+            let retryWaited = pendingAutoRetryThreads.removeValue(forKey: threadId) != nil
+            if retryWaited { autoContinuationTokens[threadId] = (autoContinuationTokens[threadId] ?? 0) + 1 }
             lock.unlock()
+            if retryWaited { onStartRetryDropped?(threadId) }
             return durableStatus
         }
         if pendingStart != nil && !hasDurableRunningState {
@@ -4280,10 +4284,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         Task { [weak self] in
             guard let self else { return }
             defer { self.clearPendingAutoRetry(threadId: threadId, token: token) }
-            if delay > 0 {
-                try? await Task.sleep(nanoseconds: UInt64((delay * 1_000_000_000).rounded()))
-            }
-            guard self.networkRetryStillValid(threadId: threadId, token: token) else { return }
+            guard let request = await self.retryRequest(request, after: delay, token: token) else { return }
             if let claim = self.autoContinuationClaimsBotVM {
                 guard await claim(threadId, request.runId) else { return }
             }
@@ -4302,6 +4303,31 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         guard pendingAutoRetryThreads[threadId] == token else { return false }
         pendingAutoRetryThreads.removeValue(forKey: threadId)
         return autoContinuationTokens[threadId] == token
+    }
+
+    /// The retry starts a new provider process, so after its delay it waits for the subagents, workflows and turns
+    /// of the provider's own that work in the old one. That can take long: a permission that the user chose
+    /// meanwhile counts. Nil when the retry must not start any more.
+    private func retryRequest(
+        _ planned: AgentRunRequest,
+        after delay: TimeInterval,
+        token: Int,
+        status: AgentRunStatus = .failed
+    ) async -> AgentRunRequest? {
+        let threadId = planned.threadId
+        let permissionBefore = try? threadRepo.permissionMode(of: threadId)
+        if delay > 0 {
+            try? await Task.sleep(nanoseconds: UInt64((delay * 1_000_000_000).rounded()))
+        }
+        while networkRetryStillValid(threadId: threadId, token: token, status: status),
+              backgroundWorkReporter(for: planned.provider)?.mayHaveAgentsAtWork(threadId: threadId) == true {
+            try? await Task.sleep(nanoseconds: UInt64((max(0.01, backgroundWorkRecheckInterval) * 1_000_000_000).rounded()))
+        }
+        guard networkRetryStillValid(threadId: threadId, token: token, status: status),
+              let permission = try? threadRepo.permissionMode(of: threadId) else { return nil }
+        var request = planned
+        if permission != permissionBefore { request.permissionMode = permission }
+        return request
     }
 
     /// Same guard as the background-await nudge, but the thread must still be
@@ -7506,10 +7532,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
                     self.onStartRetryDropped?(threadId)
                 }
             }
-            if delay > 0 {
-                try? await Task.sleep(nanoseconds: UInt64((delay * 1_000_000_000).rounded()))
-            }
-            guard self.networkRetryStillValid(threadId: threadId, token: token, status: expectedStatus) else { return }
+            guard let request = await self.retryRequest(request, after: delay, token: token, status: expectedStatus) else { return }
             if let claim = self.autoContinuationClaimsBotVM {
                 guard await claim(threadId, request.runId) else { return }
             }
