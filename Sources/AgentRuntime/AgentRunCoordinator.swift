@@ -5196,6 +5196,12 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         }
     }
 
+    /// Threads without a run in which agents that the last run left behind still work.
+    public func idleThreadsWithAgentsAtWork() -> Set<AgentThreadID> {
+        let reporters = backgroundWorkReportersLock.withLock { Array(backgroundWorkReporters.values) }
+        return reporters.reduce(into: Set()) { $0.formUnion($1.threadsWithAgentsAtWork()) }.subtracting(activeThreadIdsSnapshot())
+    }
+
     /// Active threads excluding delegated child runs (bot peers consulted by a
     /// primary agent). The sidebar Active Threads badge/window and Pet count
     /// these; delegated workers surface in the Subagents panel instead.
