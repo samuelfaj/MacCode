@@ -63,6 +63,42 @@ final class FilesEditorPersistenceTests: XCTestCase {
         XCTAssertFalse(model.isDirty)
     }
 
+    func test_aDeletedFileWithUnsavedTextCanBeSavedAgainOrClosed() async throws {
+        // WHY: a branch switch can delete the file of a tab with unsaved text. Save and Don't Save both read the
+        // file first and failed then, so the tab could only be closed together with the whole Files tab.
+        let folder = root.appendingPathComponent("notes", isDirectory: true), file = folder.appendingPathComponent("plan.md")
+        let model = makeModel()
+        defer { model.close() }
+        func openAndType() async throws -> FileEntry {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try "base".write(to: file, atomically: true, encoding: .utf8)
+            model.loadDirectory("notes")
+            let entry = try XCTUnwrap(model.entries.first { $0.name == "plan.md" })
+            model.select(entry)
+            model.editorChanged("typed")
+            try await Task.sleep(nanoseconds: 300_000_000)
+            XCTAssertEqual(FileEditSessionStore.shared.unsavedFiles(surfaceID: model.surfaceID), ["notes/plan.md"])
+            return entry
+        }
+
+        let saved = try await openAndType()
+        try FileManager.default.removeItem(at: file)
+        await model.saveThenClose(saved)
+        XCTAssertEqual(try? String(contentsOf: file, encoding: .utf8), "typed", "Save writes the file again")
+        XCTAssertTrue(model.openTabs.isEmpty, model.saveError ?? "")
+        for tab in model.openTabs { model.closeTab(tab) }
+
+        let dropped = try await openAndType()
+        try FileManager.default.removeItem(at: folder)
+        model.conflictActive = true // it was changed before it was deleted
+        model.closeWithoutSaving(dropped)
+        XCTAssertTrue(model.openTabs.isEmpty, "Don't Save closes the tab: there is no saved text to go back to")
+        XCTAssertNil(model.errorText)
+        XCTAssertFalse(model.isDirty || model.conflictActive)
+        XCTAssertEqual(FileEditSessionStore.shared.unsavedFiles(surfaceID: model.surfaceID), [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
     func test_newFileLandsOnDiskAndOpensAnEditableTab() async throws {
         let model = makeModel()
         defer { model.close() }

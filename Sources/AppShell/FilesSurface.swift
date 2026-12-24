@@ -1680,6 +1680,17 @@ final class FilesViewModel: ObservableObject {
         if !isTabDirty(entry) { closeTab(entry) }
     }
 
+    /// "Don't Save": closes the tab also when there is no saved text to go back to, because its file was deleted
+    /// or cannot be read any more.
+    func closeWithoutSaving(_ entry: FileEntry) {
+        discard()
+        if isDirty {
+            errorText = nil
+            applyEditPayload(["path": .string(entry.relativePath), "dirty": .bool(false)], remote: false)
+        }
+        closeTab(entry)
+    }
+
     func dismissSaveError() { saveError = nil }
 
     func discard() {
@@ -2395,8 +2406,7 @@ struct FilesSurfaceRoot: View {
                 }
             }
             Button(L("Don't Save"), role: .destructive) {
-                model.discard()
-                if !model.isDirty, let closingFile { model.closeTab(closingFile) }
+                if let closingFile { model.closeWithoutSaving(closingFile) }
             }
             Button(L("Cancel"), role: .cancel) { closingFile = nil }
         } message: {

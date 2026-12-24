@@ -715,3 +715,4 @@ ts	id	event	commit	hash	note	result
 2026-12-24T18:36:54Z	notices-users-language	sync	b78688b32	eb35a6daff08350a	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T18:42:47Z	bots-switches-of-settings	run	189e0cd4b	e9000653c684dad2	exit 0, 96.2 s	holds
 2026-12-24T18:44:23Z	bots-switches-of-settings	sync	189e0cd4b	e9000653c684dad2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:44:46Z	files-deleted-file-tab	add	2c45c6feb	eb9ea21cf91d0a63	The tab of a file with unsaved text whose file was deleted can be closed from its question: Save writes the file again while its folder is still there, and Don't Save closes the tab, also when the folder is gone. Not covered by the command: the question itself, a file that exists but cannot be read, and a save from a paired device, which calls the same function	unchecked
