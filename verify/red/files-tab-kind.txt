@@ -1,0 +1,11 @@
+# files-tab-kind - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'PaneActionTests/test_aFileTabKnowsItsKindWhenTheUserComesBackToIt'
+# defect: FilesSurface.swift of main 4feed7b7a, where every state event turns the tabs into code files.
+Tests/AppShellTests/PaneActionTests.swift:2069: error: -[AppShellTests.PaneActionTests test_aFileTabKnowsItsKindWhenTheUserComesBackToIt] : XCTAssertNil failed: "JSONRPCError(code: -32602, message: "image preview is read-only", data: Optional(SocketServer.JSONValue.object(["content": SocketServer.JSONValue.null, "mime"
+Tests/AppShellTests/PaneActionTests.swift:2069: error: -[AppShellTests.PaneActionTests test_aFileTabKnowsItsKindWhenTheUserComesBackToIt] : XCTAssertNil failed: "JSONRPCError(code: -32602, message: "image preview is read-only", data: Optional(SocketServer.JSONValue.object(["identity": SocketServer.JSONValue.object(["is
+Tests/AppShellTests/PaneActionTests.swift:2070: error: -[AppShellTests.PaneActionTests test_aFileTabKnowsItsKindWhenTheUserComesBackToIt] : XCTAssertEqual failed: ("Optional("code")") is not equal to ("Optional("image")") - one.png
+Tests/AppShellTests/PaneActionTests.swift:2070: error: -[AppShellTests.PaneActionTests test_aFileTabKnowsItsKindWhenTheUserComesBackToIt] : XCTAssertEqual failed: ("Optional("code")") is not equal to ("Optional("image")") - two.png
+Tests/AppShellTests/PaneActionTests.swift:2070: error: -[AppShellTests.PaneActionTests test_aFileTabKnowsItsKindWhenTheUserComesBackToIt] : XCTAssertEqual failed: ("Optional("code")") is not equal to ("Optional("markdown")") - one.md
+Tests/AppShellTests/PaneActionTests.swift:2070: error: -[AppShellTests.PaneActionTests test_aFileTabKnowsItsKindWhenTheUserComesBackToIt] : XCTAssertEqual failed: ("Optional("code")") is not equal to ("Optional("markdown")") - two.md
+'AppShellTests.xctest' 	 Executed 1 test, with 8 failures (0 unexpected) in 1.927 (1.927) seconds
+FAIL AppShellTests.PaneActionTests (the test of the command)

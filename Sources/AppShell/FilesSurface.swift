@@ -200,8 +200,11 @@ struct FileEntry: Identifiable, Equatable {
         return resolved
     }
 
+    /// Kind of a tab that is known by its path only, until it is loaded.
+    static let unreadKind = "unread"
+
     /// Minimal entry for restoring a persisted open tab before its identity
-    /// is refreshed by `filesEditOpen` / `fsWorkspaceRead`.
+    /// is read by `loadFile`.
     static func placeholder(relativePath: String, root: String) -> FileEntry? {
         let name = (relativePath as NSString).lastPathComponent
         guard !name.isEmpty else { return nil }
@@ -214,7 +217,7 @@ struct FileEntry: Identifiable, Equatable {
             "size": .number(0),
             "is_hidden": .bool(false),
             "identity": .object([
-                "kind": .string("code"),
+                "kind": .string(unreadKind),
                 "mime": .string("text/plain"),
                 "is_editable": .bool(true),
                 "editability_reason": .string("editable"),
@@ -1513,11 +1516,13 @@ final class FilesViewModel: ObservableObject {
     }
 
     /// Rebuild tabs from persisted relative paths without listing their
-    /// directories. Identity (kind/language) is refreshed when the tab loads.
+    /// directories. Identity (kind/language) is read when the tab loads, and kept
+    /// from then on: every state event comes through here.
     private func restoreOpenTabs(_ paths: [String]) {
+        let known = Dictionary(openTabs.map { ($0.relativePath, $0) }, uniquingKeysWith: { first, _ in first })
         openTabs = paths.compactMap { relative in
             guard !relative.isEmpty else { return nil }
-            return FileEntry.placeholder(relativePath: relative, root: root)
+            return known[relative] ?? FileEntry.placeholder(relativePath: relative, root: root)
         }
     }
 
@@ -1552,6 +1557,14 @@ final class FilesViewModel: ObservableObject {
                 "selected_path": .string(entry.relativePath),
                 "reader_mode": .string(readerMode)
             ], baseRevision: nil, deviceID: "mac-local")
+            var entry = entry
+            if entry.kind == FileEntry.unreadKind,
+               let read = try? router?.fsWorkspaceRead(workspace: workspaceID, path: entry.relativePath, maxBytes: 0).objectValue,
+               let identified = read["identity"]?.objectValue.flatMap(entry.replacingIdentity) {
+                entry = identified
+                selectedEntry = identified
+                if let index = openTabs.firstIndex(where: { $0.id == identified.id }) { openTabs[index] = identified }
+            }
             previewURL = URL(fileURLWithPath: entry.path)
             // The snapshot holds the previous file from here on, also when this one does not open.
             sessionID = nil

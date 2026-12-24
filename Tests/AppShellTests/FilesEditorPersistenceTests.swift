@@ -434,10 +434,10 @@ final class FilesEditorPersistenceTests: XCTestCase {
         await waitUntil("the conflict banner") { model.remoteEditConflict }
         await model.save()
 
-        model.select(try XCTUnwrap(FileEntry.placeholder(relativePath: "photo.png", root: root.path)))
-        XCTAssertNotNil(model.errorText, "a picture restored as a tab claims to be editable and does not open")
-        XCTAssertFalse(model.remoteEditConflict, "the picture has no conflict")
-        XCTAssertNil(model.saveError, "Retry would save the shared file from under the picture")
+        model.select(try XCTUnwrap(FileEntry.placeholder(relativePath: "gone.swift", root: root.path)))
+        XCTAssertNotNil(model.errorText, "a tab whose file was deleted does not open")
+        XCTAssertFalse(model.remoteEditConflict, "the deleted file has no conflict")
+        XCTAssertNil(model.saveError, "Retry would save the shared file from under the deleted one")
         let received = model.eventReceiveCountForTests
         _ = try await FileEditSessionStore.shared.save(sessionID: session)
         await waitUntil("the iPhone's save event") { model.eventReceiveCountForTests > received }
