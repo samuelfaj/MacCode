@@ -11,7 +11,7 @@ import XCTest
 final class DistillOwnTurnTests: XCTestCase {
     func test_theAnswerAfterBackgroundWorkIsPartOfTheConversation() async throws {
         // `short`: the turn is over before MacCode has made a run of it.
-        for (failed, short) in [(false, false), (true, false), (true, true)] {
+        for (failed, short) in [(false, false), (false, true), (true, false), (true, true)] {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("own-turn-" + UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
             ProviderProcessOwnership.shared.configure(fileURL: root.appendingPathComponent("provider-processes.json"))
@@ -26,7 +26,7 @@ final class DistillOwnTurnTests: XCTestCase {
             ctx.coordinator.networkRetryDelays = [1]
             let snapshot = AgentProviderSnapshotFactory.snapshot(
                 provider: .distill, models: [AgentModelDescriptor(id: "m", label: "M", provider: .distill)],
-                binaryPath: program.path, authenticated: true, id: "distill"
+                binaryPath: program.path, authenticated: true, id: "distill", interactionModesOverride: [.default, .plan]
             )
             router.providerSnapshotsOverrideForTesting = [snapshot]
             router.rememberProviderSnapshotsForSend([snapshot])
@@ -35,29 +35,33 @@ final class DistillOwnTurnTests: XCTestCase {
             func rows(_ role: AgentMessageRole) -> [String] {
                 ((try? ctx.messageRepo.list(threadId: thread.id)) ?? []).filter { $0.role == role }.map(\.content)
             }
+            func prompts() -> String? { try? String(contentsOf: root.appendingPathComponent("prompts"), encoding: .utf8) }
 
             let go = root.appendingPathComponent("go")
             if short { try Data().write(to: go) }
             let text = failed ? "Start the build, NETWORK DOWN" : "Start the build"
             let sent = try await router.sendAgentMessage(
-                thread: thread.id, text: text, provider: nil, model: nil, permissionMode: nil, reasoningEffort: nil
+                thread: thread.id, text: text, provider: nil, model: nil, permissionMode: nil, reasoningEffort: nil,
+                interactionMode: .plan
             )
             let first = try XCTUnwrap(sent.runId)
             await waitUntil("the user's turn ends") { (try? ctx.runRepo.status(of: first)) == (failed ? .failed : .completed) }
             if !short {
                 await waitUntil("Distill's own turn counts as running") { ctx.coordinator.activeRunId(threadId: thread.id) != nil }
-                XCTAssertFalse(ctx.coordinator.isAutoRetryPending(threadId: thread.id), "Distill went on: no retry beside its turn")
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+                XCTAssertEqual(prompts(), "plan ", "no retry beside Distill's turn, although it was due after a second")
+                XCTAssertEqual(ctx.coordinator.isAutoRetryPending(threadId: thread.id), failed, "a scheduled task waits for it")
                 try Data().write(to: go)
             }
-            await waitUntil("its answer is stored") { rows(.assistant).last == "The build passed" }
-            await waitUntil("and it ends") { ctx.coordinator.activeThreadIdsSnapshot().isEmpty }
-            XCTAssertEqual(rows(.user).count, 2)
-            XCTAssertTrue(IncompleteTurnContinuation.isSyntheticPrompt(rows(.user).last ?? ""), "shown as a system line")
+            await waitUntil("its answer is stored") { rows(.assistant).contains("The build passed") }
+            XCTAssertTrue(IncompleteTurnContinuation.isSyntheticPrompt(rows(.user).dropFirst().first ?? ""), "shown as a system line")
             // That turn was about the build. The task that the network interrupted still has to go on.
             if failed { await waitUntil("then the failed task goes on") { rows(.assistant).last == "Went on" } }
             try await Task.sleep(nanoseconds: 1_500_000_000)
-            XCTAssertEqual(rows(.user).last == TransientNetworkRetry.prompt, failed)
-            XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("prompts"), encoding: .utf8), failed ? "xx" : "x")
+            XCTAssertEqual(rows(.user).count, failed ? 3 : 2)
+            XCTAssertEqual(prompts(), failed ? "plan plan " : "plan ", "once, and in the mode of the run that failed")
+            let session = try ctx.providerSessionRuntimeRepo.runtimePayloadJSON(of: thread.id) ?? nil
+            XCTAssertTrue(session?.contains(#""interactionMode":"plan""#) == true, "a check on background work goes on in that mode too")
         }
     }
 
@@ -71,7 +75,7 @@ final class DistillOwnTurnTests: XCTestCase {
     private static let fakeDistill = #"""
     #!/usr/bin/env python3
     import json, os, pathlib, sys, time
-    here = pathlib.Path(__file__).parent
+    here = pathlib.Path(__file__).parent; mode = ""
     def send(value): print(json.dumps(value), flush=True)
     for line in sys.stdin:
         m = json.loads(line); method = m.get("method"); p = m.get("params") or {}; sid = p.get("sessionId") or "s"
@@ -85,22 +89,28 @@ final class DistillOwnTurnTests: XCTestCase {
             result = {"_meta": {"model": {"Ok": p.get("modelId")}, "canonicalModelId": p.get("modelId")}}
         elif method == "_x.ai/session/execution_mode/set":
             result = {"mode": p.get("mode")}
+        elif method == "session/set_mode": mode = p.get("modeId")
         if method != "session/prompt":
             send({"jsonrpc": "2.0", "id": m["id"], "result": result}); continue
-        with (here / "prompts").open("a") as f: f.write("x")
+        with (here / "prompts").open("a") as f: f.write(mode + " ")
         def say(text, prompt=None): send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "_meta": {"promptId": prompt or "user"}, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
-        if (here / "prompts").read_text() != "x":
+        if (here / "prompts").read_text().count(" ") > 1:
             say("Went on"); send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}}); continue
         say("Build started")
         time.sleep(0.3)
+        own = "task-completed-toolu_1"
+        def end():
+            say("passed", own)
+            send({"jsonrpc": "2.0", "method": "_x.ai/session_notification", "params": {"sessionId": sid, "update": {"sessionUpdate": "turn_completed", "prompt_id": own, "stop_reason": "end_turn"}}})
+        short = (here / "go").exists()
+        if short: say("The build ", own); end()
         if "NETWORK DOWN" in json.dumps(p):
             send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32603, "message": "Internal error", "data": {"message": "error sending request for url (https://api.example.test)"}}})
         else:
             send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
-        own = "task-completed-toolu_1"
+        if short: continue
         say("The build ", own)
         while not (here / "go").exists() and os.getppid() != 1: time.sleep(0.02)
-        say("passed", own)
-        send({"jsonrpc": "2.0", "method": "_x.ai/session_notification", "params": {"sessionId": sid, "update": {"sessionUpdate": "turn_completed", "prompt_id": own, "stop_reason": "end_turn"}}})
+        end()
     """#
 }
