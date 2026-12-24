@@ -5149,6 +5149,7 @@ public final class BotsViewModel: ObservableObject {
     func readOpenDesk() {
         guard let selectedBotID, isViewing(selectedBotID), isDeskOnScreen(selectedBotID) else { return }
         markOpenedConversationRead(botID: selectedBotID)
+        reloadSelectedBot(id: selectedBotID)
     }
 
     public func rosterPreview(for bot: BotDefinition) -> String {

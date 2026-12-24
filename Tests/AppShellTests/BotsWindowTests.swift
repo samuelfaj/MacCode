@@ -490,8 +490,10 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertTrue(seen, "the window shows the desk")
 
         router.windowController = controller
+        XCTAssertTrue(vm.conversations.contains(where: \.unread), "precondition: the list of the open desk shows the mark")
         controller.presentBotsInMainContent()
         try await Task.sleep(nanoseconds: 800_000_000)
+        XCTAssertFalse(vm.conversations.contains(where: \.unread), "the list of the open desk is read too, not only the database")
         try await answer("While the desk is on screen")
         XCTAssertFalse(try unread(), "read as it lands")
 
