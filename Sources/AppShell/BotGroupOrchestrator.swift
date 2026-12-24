@@ -584,7 +584,9 @@ final class BotGroupOrchestrator: AgentRunObserver {
             }
             return false
         } catch {
-            return fail(Self.describe(error), runID: runID)
+            let seenThrough = composition.lastSeenMessageID.flatMap { id in composition.lastSeenCreatedAt.map { (id: id, createdAt: $0) } }
+            return goesOnWithRetry(turn, of: runID, threadID: threadID, roomThreadID: roomThreadID, seenThrough: seenThrough)
+                || fail(Self.describe(error), runID: runID)
         }
         if !stillRunning(turn.id, runID: runID), coordinator.activeRunId(threadId: threadID) == runID {
             // Stopped while the start was in flight.
@@ -679,6 +681,32 @@ final class BotGroupOrchestrator: AgentRunObserver {
 
     // MARK: - Settle
 
+    /// MacCode tries a failed run again by itself, as a new run: the turn goes on with that run, and the
+    /// group's next turn waits for it. False when no retry waits: the failure is the turn's result.
+    private func goesOnWithRetry(
+        _ turn: BotGroupTurn, of runID: AgentRunID, threadID: AgentThreadID, roomThreadID: AgentThreadID,
+        seenThrough: (id: AgentMessageID, createdAt: Date)? = nil
+    ) -> Bool {
+        guard let retry = coordinator.automaticRetryRun(threadId: threadID),
+              move(turn, from: [.running], to: .running, expectedMemberRunID: runID, memberRunID: retry, roomThreadID: roomThreadID) != nil
+        else { return false }
+        ownedRunIDs.remove(runID)
+        ownedRunIDs.insert(retry)
+        seenThroughOnCompletion[retry] = seenThrough
+        let error = (try? runRepo.errorMessage(of: runID)) ?? nil
+        Task { @MainActor [weak self, coordinator] in
+            while coordinator.automaticRetryRun(threadId: threadID) == retry || coordinator.hasPendingProviderStart(threadId: threadID) {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+            // No observer hears of a retry that never came, for example because the bot's VM was taken, or whose
+            // start failed: then that is the turn's failure, unless MacCode tries once more.
+            guard let self, (try? self.runRepo.status(of: retry)) == nil
+                || coordinator.isStartFailure(threadId: threadID, runId: retry) else { return }
+            self.settle(runID: retry, threadID: threadID, status: .failed, finalMessage: nil, error: error)
+        }
+        return true
+    }
+
     nonisolated func runCoordinator(
         _ coordinator: AgentRunCoordinator,
         didReceive event: AssistantEvent,
@@ -710,13 +738,15 @@ final class BotGroupOrchestrator: AgentRunObserver {
     /// run, a retried turn's previous run) matches nothing and changes nothing.
     /// The turn is found by its run alone (unique, compare-and-set guarded):
     /// a bot deleted mid-turn has no member conversation any more.
-    func settle(runID: AgentRunID, threadID: AgentThreadID, status: AgentRunStatus, finalMessage: String?) {
+    func settle(runID: AgentRunID, threadID: AgentThreadID, status: AgentRunStatus, finalMessage: String?, error known: String? = nil) {
         let seenThrough = seenThroughOnCompletion.removeValue(forKey: runID)
         guard ownedRunIDs.remove(runID) != nil,
               let turn = (try? botStore.listGroupTurns(groupID: nil, states: [.running]))?
                 .first(where: { $0.memberRunID == runID }),
               let group = try? botStore.group(id: turn.groupID) else { return }
         let roomThreadID = group.roomThreadID
+        if status == .failed,
+           goesOnWithRetry(turn, of: runID, threadID: threadID, roomThreadID: roomThreadID, seenThrough: seenThrough) { return }
         defer { schedulePump(group.id) }
 
         let reply = status == .completed ? replyText(threadID: threadID, runID: runID, finalMessage: finalMessage) : nil
@@ -724,7 +754,7 @@ final class BotGroupOrchestrator: AgentRunObserver {
             let state: BotGroupTurn.State = status == .cancelled ? .cancelled
                 : status == .interrupted ? .interrupted : .failed
             let error = state == .cancelled ? nil
-                : ((try? runRepo.errorMessage(of: runID)) ?? nil)
+                : ((try? runRepo.errorMessage(of: runID)) ?? nil) ?? known
                     ?? (status == .completed ? L("The bot finished without a reply.") : L("The bot's run ended with %1$@.", status.rawValue))
             move(
                 turn,
