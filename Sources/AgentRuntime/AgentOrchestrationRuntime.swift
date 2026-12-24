@@ -854,13 +854,13 @@ public final class AgentOrchestrationRepository: @unchecked Sendable {
         return latestReceipts(from: records, limit: limit)
     }
 
-    /// Scoped activity fetch: selected-thread rows (LIKE prefilter on thread UUID)
+    /// Scoped activity fetch: selected-thread rows (by index)
     /// plus a bounded window of nested-worker rows (`"parentReceiptId"` key present).
     /// Exact thread / parent-chain membership is enforced by the caller after decode.
     ///
     /// WHY: the Subagents badge polls on the MainActor every ~2s. Decoding up to
     /// 40k global JSON blobs dominated refresh cost; this cuts decode volume to
-    /// the selected thread plus nested children without a schema migration.
+    /// the selected thread plus nested children.
     fileprivate func receiptsUnlocked(
         matchingThreadIds threadIds: Set<AgentThreadID>,
         limit: Int,
@@ -885,13 +885,7 @@ public final class AgentOrchestrationRepository: @unchecked Sendable {
         case .database(_, let repository):
             let actions = [Self.admissionAction, Self.lifecycleAction]
             for threadId in threadIds {
-                // AgentThreadID encodes as {"value":"<UUID>"}; needle is the raw
-                // uuid string only. LIKE is a prefilter — exact threadId checked later.
-                let details = try repository.listAuditLogDetails(
-                    actions: actions,
-                    detailContains: threadId.value.uuidString,
-                    limit: threadBound * headroom
-                )
+                let details = try receiptDetailsUnlocked(.thread, threadId.value, newest: threadBound * headroom)
                 records.append(contentsOf: details.compactMap(decodeReceiptDetail))
             }
             // Synthesized Codable omits nil parentReceiptId, so this key appears
@@ -949,6 +943,31 @@ public final class AgentOrchestrationRepository: @unchecked Sendable {
             receipts: kept
         )
         return kept
+    }
+
+    private enum ReceiptKey: String {
+        case thread = "$.threadId.value"
+        case run = "$.runId.value"
+        case receipt = "$.id"
+    }
+
+    /// The rows of one thread, run or receipt, oldest first, or only the newest ones, newest first. The v107 indexes
+    /// serve this SQL word by word: anything else reads every receipt ever written, on the connection that the main
+    /// thread uses. The CASE keeps one malformed row from failing the whole read.
+    private func receiptDetailsUnlocked(_ key: ReceiptKey, _ id: UUID, newest limit: Int? = nil) throws -> [String] {
+        guard case .database(let db, _) = storage else { return [] }
+        let statement = try db.prepare("""
+            SELECT detail FROM audit_log
+            WHERE action IN ('agent.orchestration.admitted', 'agent.orchestration.lifecycle')
+              AND upper(CASE WHEN json_valid(detail) THEN json_extract(detail, '\(key.rawValue)') END) = ?
+            ORDER BY id \(limit.map { "DESC LIMIT \($0)" } ?? "ASC");
+        """)
+        try statement.bind(1, id.uuidString)
+        var details: [String] = []
+        while try statement.step() {
+            if let detail = statement.columnText(0) { details.append(detail) }
+        }
+        return details
     }
 
     private func decodeReceiptDetail(_ detail: String) -> AgentOrchestrationAdmissionReceipt? {
@@ -1023,33 +1042,22 @@ public final class AgentOrchestrationRepository: @unchecked Sendable {
         withIDs ids: Set<UUID>,
         _ body: (AgentOrchestrationAdmissionReceipt) -> Void
     ) throws {
-        switch storage {
-        case .database(let db, _):
-            // JSONEncoder writes UUIDs uppercase; `upper` also matches a
-            // lowercase writer, which JSONDecoder accepts. The CASE keeps one
-            // malformed row from failing the whole read (decode skips it).
-            let statement = try db.prepare("""
-                SELECT detail FROM audit_log
-                WHERE action IN (?, ?)
-                  AND upper(CASE WHEN json_valid(detail) THEN json_extract(detail, '$.id') END)
-                      IN (SELECT value FROM json_each(?))
-                ORDER BY id ASC;
-            """)
-            try statement.bind(1, Self.admissionAction)
-            try statement.bind(2, Self.lifecycleAction)
-            try statement.bind(3, "[" + ids.map { "\"\($0.uuidString)\"" }.joined(separator: ",") + "]")
-            while try statement.step() {
-                guard let detail = statement.columnText(0),
-                      let receipt = try? decoder.decode(
-                        AgentOrchestrationAdmissionReceipt.self,
-                        from: Data(detail.utf8)
-                      ) else {
-                    continue
-                }
+        guard isDatabaseStorage else { return try forEachReceiptRecordUnlocked(containing: nil, body) }
+        for id in ids {
+            try forEachReceiptRecordUnlocked(.receipt, id, body)
+        }
+    }
+
+    private func forEachReceiptRecordUnlocked(
+        _ key: ReceiptKey,
+        _ id: UUID,
+        _ body: (AgentOrchestrationAdmissionReceipt) -> Void
+    ) throws {
+        guard isDatabaseStorage else { return try forEachReceiptRecordUnlocked(containing: id.uuidString, body) }
+        for detail in try receiptDetailsUnlocked(key, id) {
+            if let receipt = try? decoder.decode(AgentOrchestrationAdmissionReceipt.self, from: Data(detail.utf8)) {
                 body(receipt)
             }
-        case .file:
-            try forEachReceiptRecordUnlocked(containing: nil, body)
         }
     }
 
@@ -1061,7 +1069,7 @@ public final class AgentOrchestrationRepository: @unchecked Sendable {
 
     fileprivate func receiptUnlocked(runId: AgentRunID) throws -> AgentOrchestrationAdmissionReceipt? {
         // Signature-guarded memo: `isNestedAgentWorker` resolves the same run
-        // repeatedly after terminal events; the memo avoids the full audit scan
+        // repeatedly after terminal events; the memo avoids the lookup
         // when no receipt rows changed (perf X-01).
         let signature = receiptSetSignatureUnlocked()
         if let signature,
@@ -1069,7 +1077,7 @@ public final class AgentOrchestrationRepository: @unchecked Sendable {
            cached.signature == signature {
             return cached.receipt
         }
-        let receipt = try latestReceiptUnlocked(containing: runId.value.uuidString) { $0.runId == runId }
+        let receipt = try latestReceiptUnlocked(.run, runId.value) { $0.runId == runId }
         if let signature {
             activityCacheLock.withLock {
                 if cachedRunReceipts.count >= Self.runReceiptMemoCap {
@@ -1082,15 +1090,16 @@ public final class AgentOrchestrationRepository: @unchecked Sendable {
     }
 
     fileprivate func receiptUnlocked(id: UUID) throws -> AgentOrchestrationAdmissionReceipt? {
-        try latestReceiptUnlocked(containing: id.uuidString) { $0.id == id }
+        try latestReceiptUnlocked(.receipt, id) { $0.id == id }
     }
 
     private func latestReceiptUnlocked(
-        containing needle: String,
+        _ key: ReceiptKey,
+        _ id: UUID,
         matching predicate: (AgentOrchestrationAdmissionReceipt) -> Bool
     ) throws -> AgentOrchestrationAdmissionReceipt? {
         var latest: AgentOrchestrationAdmissionReceipt?
-        try forEachReceiptRecordUnlocked(containing: needle) { receipt in
+        try forEachReceiptRecordUnlocked(key, id) { receipt in
             guard predicate(receipt) else { return }
             if let current = latest,
                current.lifecycleUpdatedAt > receipt.lifecycleUpdatedAt {
@@ -1106,28 +1115,8 @@ public final class AgentOrchestrationRepository: @unchecked Sendable {
         _ body: (AgentOrchestrationAdmissionReceipt) -> Void
     ) throws {
         switch storage {
-        case .database(let db, _):
-            let filter = needle == nil ? "" : " AND detail LIKE ?"
-            let statement = try db.prepare("""
-                SELECT detail FROM audit_log
-                WHERE action IN (?, ?)\(filter)
-                ORDER BY id ASC;
-            """)
-            try statement.bind(1, Self.admissionAction)
-            try statement.bind(2, Self.lifecycleAction)
-            if let needle {
-                try statement.bind(3, "%\(needle)%")
-            }
-            while try statement.step() {
-                guard let detail = statement.columnText(0),
-                      let receipt = try? decoder.decode(
-                        AgentOrchestrationAdmissionReceipt.self,
-                        from: Data(detail.utf8)
-                      ) else {
-                    continue
-                }
-                body(receipt)
-            }
+        case .database:
+            return // Its receipts are looked up by index.
         case .file(let url):
             guard FileManager.default.fileExists(atPath: url.path) else { return }
             let handle = try FileHandle(forReadingFrom: url)
@@ -2636,9 +2625,8 @@ public final class AgentOrchestrationRuntime: @unchecked Sendable {
                 .subtracting(receiptByID.keys)
 
             // Parent chains normally sit inside the fetched window.
-            // If an older ancestor fell outside it, resolve all missing IDs in
-            // one repository scan per hierarchy level rather than issuing one
-            // lookup per child.
+            // If an older ancestor fell outside it, resolve the missing IDs of
+            // each hierarchy level by index.
             while !missingParentIDs.isEmpty {
                 fetchedParentIDs.formUnion(missingParentIDs)
                 let fetched = try repository.receiptsUnlocked(ids: missingParentIDs)
