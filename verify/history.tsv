@@ -836,3 +836,7 @@ ts	id	event	commit	hash	note	result
 2026-12-24T20:05:20Z	bot-send-router-list	run	d77a411e9	49e6f29a6102eb2c	exit 0, 12.4 s	holds
 2026-12-24T20:05:33Z	bot-send-router-list	sync	d77a411e9	49e6f29a6102eb2c	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T20:22:02Z	retry-waits-for-agents	add	7d3993eeb	5ff9581c26b34141	MacCode's own retry of a failed run does not start while subagents, a workflow or a turn that Distill began by itself work in that conversation, so its new process does not cut them. It then starts with the permission that the conversation has at that moment, and a Stop while it waits calls it off. A command that was left running does not hold it. Not covered by the command: workflows and turns of Distill's own, which are asked for in the same place, and the retry of a start that failed, which waits in the same way	unchecked
+2026-12-24T20:24:35Z	reaper-race	run	35404d712	32646726b811935a	exit 0, 120.5 s	holds
+2026-12-24T20:26:35Z	reaper-race	sync	35404d712	32646726b811935a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:28:39Z	recovery-beside-start	run	35404d712	32646726b811935a	exit 0, 11.4 s	holds
+2026-12-24T20:28:50Z	recovery-beside-start	sync	35404d712	32646726b811935a	Read the diff of this branch in the covered files; its command passed	holds
