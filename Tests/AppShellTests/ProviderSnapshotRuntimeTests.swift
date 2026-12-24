@@ -1366,6 +1366,27 @@ final class ProviderSnapshotRuntimeTests: XCTestCase {
         }
     }
 
+    /// WHY: an account connected while an older listing still waited for its provider. The older one
+    /// ended last and put the signed-out list back, so sends were refused for five minutes.
+    func test_aListingThatEndsLateDoesNotReplaceANewerOne() async throws {
+        try await withStaleCatalogSend(cachedSignedIn: nil, listedSignedIn: false) { router, _ in
+            // The new agent surface lists once on its own; let it finish first.
+            try await Task.sleep(nanoseconds: 500_000_000)
+            let barrier = QueueDrainAsyncBarrier()
+            router.providerSnapshotsOverrideGateForTesting = { await barrier.enterAndWait() }
+            let older = Task { await router.listAgentProviderSnapshots() }
+            await barrier.waitUntilEntered()
+            router.providerSnapshotsOverrideGateForTesting = nil
+            router.providerSnapshotsOverrideForTesting = [AgentProviderSnapshotFactory.snapshot(
+                provider: .codex, models: [], binaryPath: "/usr/bin/true", authenticated: true, id: AgentProvider.codex.rawValue
+            )]
+            _ = await router.listAgentProviderSnapshots()
+            await barrier.release()
+            _ = await older.value
+            XCTAssertEqual(router.cachedProviderSnapshotsForSend().first?.authenticated, true)
+        }
+    }
+
     /// WHY: with nothing cached there is nothing safe to validate against.
     func test_sendWithEmptyCatalogStillAwaitsListing() async throws {
         try await withStaleCatalogSend(cachedSignedIn: nil, listedSignedIn: true) { router, send in
