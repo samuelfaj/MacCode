@@ -375,14 +375,16 @@ final class TitioVoiceCenterTests: XCTestCase {
     }
 
     func test_onlyTheUsersOwnWordsDecideTheLanguageOfNotices() throws {
-        // WHY: the English prompts that MacCode sends by itself and the question that a card tap quotes are
-        // stored as user rows. They switched the notices of a Portuguese user to English until his next message.
+        // WHY: the English prompts that MacCode sends by itself, the answers of other Bots and the question that
+        // a card tap quotes are stored as user rows. They switched the notices of a Portuguese user to English
+        // until his next message.
         let f = try makeFixture(voice: nil)
         let own = "roda os testes de novo, por favor"
         let rows = [
             own,
             IncompleteTurnContinuation.prompt(for: .backgroundAwait),
             TransientNetworkRetry.prompt,
+            BotPeerTranscript.hostHopPrompt(peerName: "Reviewer", reply: "The build is ready to be deployed.", userText: own),
             AgentReplyQuote.compose(excerpt: "Which environment should I deploy this build to?", text: "ok"),
         ]
         for (index, text) in rows.enumerated() {
@@ -392,7 +394,7 @@ final class TitioVoiceCenterTests: XCTestCase {
         let read = TitioLanguageInputSource(botStore: f.store, messageRepo: f.messages, notices: f.repo).recentUserTexts()
         XCTAssertEqual(read.texts, ["ok", own])
         XCTAssertEqual(
-            TitioNoticeCopy.language(recentUserTexts: read.texts, excluding: read.labels, preferredLanguages: ["pt-BR"]), .pt
+            TitioNoticeCopy.language(recentUserTexts: read.texts, excluding: read.labels, preferredLanguages: ["en-US"]), .pt
         )
     }
 
