@@ -1,0 +1,8 @@
+# files-unsaved-list - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'PersistenceRestoreTests/test_filesDoNotListTextAsUnsaved'
+# defect: AppCommandRouter.swift of main e0edcbbf3, where only Save and Discard take a file off the list.
+Tests/AppShellTests/PersistenceRestoreTests.swift:192: error: -[AppShellTests.PersistenceRestoreTests test_filesDoNotListTextAsUnsavedThatDiedWithTheApp] : XCTAssertEqual failed: ("Optional(["a.txt"])") is not equal to ("Optional([])")
+Tests/AppShellTests/PersistenceRestoreTests.swift:219: error: -[AppShellTests.PersistenceRestoreTests test_filesDoNotListTextAsUnsavedOnceItsSessionOrTabIsClosed] : XCTAssertEqual failed: ("Optional(["a.txt", "b.txt"])") is not equal to ("Optional(["b.txt"])")
+Tests/AppShellTests/PersistenceRestoreTests.swift:223: error: -[AppShellTests.PersistenceRestoreTests test_filesDoNotListTextAsUnsavedOnceItsSessionOrTabIsClosed] : XCTAssertEqual failed: ("Optional(["a.txt", "b.txt"])") is not equal to ("Optional([])")
+'AppShellTests.xctest' 	 Executed 2 tests, with 3 failures (0 unexpected) in 29.161 (29.162) seconds
+FAIL AppShellTests.PersistenceRestoreTests (both tests of the command)

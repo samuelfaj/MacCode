@@ -482,3 +482,5 @@ ts	id	event	commit	hash	note	result
 2026-12-24T07:19:34Z	files-pane-close-question	sync	1b6c2d076	f996a319f06e8ec2	Read the merge of main (#268) with the conflict code; its command passed on the merged tree	holds
 2026-12-24T07:19:51Z	files-open-file-not-row	run	1b6c2d076	06b1f4521669ae5b	exit 0, 8.7 s	holds
 2026-12-24T07:20:00Z	files-open-file-not-row	sync	1b6c2d076	06b1f4521669ae5b	Read the merge of main (#268) with the conflict code; its command passed on the merged tree	holds
+2026-12-24T08:07:50Z	files-unsaved-list	add	e0edcbbf3	e2267dc923dc44f7	A Files tab lists a file as unsaved only while its unsaved text exists: after a restart or Reopen Closed Tab the list is empty, and closing an edit session with unsaved text takes its file off the list. Not covered: a file deleted while its text is in a background tab, which keeps text and mark	unchecked
+2026-12-24T08:07:50Z	files-unsaved-list	run	e0edcbbf3	e2267dc923dc44f7	exit 0, 24 s	holds
