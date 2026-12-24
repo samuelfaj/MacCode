@@ -848,9 +848,15 @@ public final class FileEditSessionStore: @unchecked Sendable {
         throw JSONRPCError(code: -32602, message: "edit session not found", data: .string(sessionID))
     }
 
-    public func close(sessionID: String) throws -> JSONValue {
+    /// `keepingUnsavedDraft` moves unsaved text to a new session: opening the file again finds
+    /// it, and a save still running for the closed session fails before it writes.
+    public func close(sessionID: String, keepingUnsavedDraft: Bool = false) throws -> JSONValue {
         lock.lock()
         let removed = sessions.removeValue(forKey: sessionID)
+        if keepingUnsavedDraft, var kept = removed, kept.dirty {
+            kept.id = UUID().uuidString
+            sessions[kept.id] = kept
+        }
         lock.unlock()
         guard let removed else {
             throw JSONRPCError(code: -32602, message: "edit session not found", data: .string(sessionID))
@@ -866,6 +872,18 @@ public final class FileEditSessionStore: @unchecked Sendable {
         lock.unlock()
         // Encode the draft outside the lock; a large draft must not block writes.
         return session.map { .object(sessionJSON($0, includeContent: true)) }
+    }
+
+    /// Unsaved drafts of one workspace root: relative path by session id.
+    public func unsavedDrafts(workspaceID: WorkspaceID, root: String) -> [String: String] {
+        lock.lock(); defer { lock.unlock() }
+        return sessions.filter { $0.value.dirty && $0.value.workspaceID == workspaceID && $0.value.root == root }
+            .mapValues(\.relativePath)
+    }
+
+    /// For a root whose files are being deleted.
+    public func discardUnsavedDrafts(workspaceID: WorkspaceID, root: String) {
+        for sessionID in unsavedDrafts(workspaceID: workspaceID, root: root).keys { _ = try? close(sessionID: sessionID) }
     }
 
     /// Clears all sessions and resets the clock to real wall time.
