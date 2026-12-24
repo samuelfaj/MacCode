@@ -723,12 +723,15 @@ extension AppCommandRouter {
             )
             let linked = try vm.ensureTitioInboxThread(bot: bot, conversation: ensured.conversation)
             vm.onTitioInboxSelected = { [weak self, weak vm, weak ctx] inbox in
-                // At launch the desk selects its newest conversation behind the workspace on screen.
-                guard self?.windowController?.isShowingBotsContent == true,
-                      vm?.isDeskShowing(conversationID: inbox) == true else { return }
-                ctx?.titioNoticeCenter.markInboxRead()
-                // The user is now reading the inbox: the pet stops talking over it.
-                (NSApp?.delegate as? AppDelegate)?.petController?.reevaluateSpeech()
+                // At launch the desk selects its newest conversation behind the workspace on screen, and one click
+                // selects step by step: only an inbox that is still on screen a moment later was seen.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    guard self?.windowController?.isShowingBotsContent == true,
+                          vm?.isDeskShowing(conversationID: inbox) == true else { return }
+                    ctx?.titioNoticeCenter.markInboxRead()
+                    // The user is now reading the inbox: the pet stops talking over it.
+                    (NSApp?.delegate as? AppDelegate)?.petController?.reevaluateSpeech()
+                }
             }
             if ensured.created {
                 EventBus.shared.publish(kind: .botConversationUpdated, payload: .object([

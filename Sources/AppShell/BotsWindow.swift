@@ -3886,6 +3886,7 @@ public final class BotsViewModel: ObservableObject {
                 return
             }
             persistScreen()
+            if screen != oldValue { reportOpenTitioInbox() }
             router?.windowController?.refreshBotsChromeTitle()
             publishInterestedDeskThreadID()
             syncDeskAgentVM()
@@ -4189,9 +4190,9 @@ public final class BotsViewModel: ObservableObject {
     var onTitioInboxSelected: ((BotConversationID) -> Void)? {
         didSet { if oldValue == nil { reportOpenTitioInbox() } }
     }
-    /// The desk keeps its selection while the window shows something else, so opening it reports the inbox
-    /// again, once the click has settled on a conversation.
-    private func reportOpenTitioInbox() {
+    /// The desk keeps its selection while the window or the desk shows something else, so both report the inbox
+    /// again when they come back.
+    func reportOpenTitioInbox() {
         guard let inbox = titioInboxConversationID, selectedConversation?.id == inbox else { return }
         onTitioInboxSelected?(inbox)
     }
@@ -5873,7 +5874,6 @@ public final class BotsViewModel: ObservableObject {
         screen = .desk
         persistSelection()
         guard navigationFreshnessIsCurrent(generation, botID: botID) else { return }
-        reportOpenTitioInbox()
         markOpenedConversationRead(botID: botID)
         guard navigationFreshnessIsCurrent(generation, botID: botID) else { return }
         _ = refreshPublishedIdentity(for: botID)
@@ -6391,7 +6391,6 @@ public final class BotsViewModel: ObservableObject {
             botID: botID,
             conversationID: conversationID
         ) else { return }
-        reportOpenTitioInbox()
         // This pass supersedes the Desk's own freshness pass, so a cold Bot
         // still needs its inspector (schedules, skills, memory) from the store.
         if studioSupportByBot[botID] == nil {
