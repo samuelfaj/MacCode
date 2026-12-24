@@ -661,4 +661,9 @@ ts	id	event	commit	hash	note	result
 2026-12-24T13:56:14Z	bot-send-router-list	sync	52b3a1f42	9e2ab81c933f8fee	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T13:57:42Z	undone-deletion-stays-undone	run	52b3a1f42	421241e1852979a8	exit 0, 6.8 s	holds
 2026-12-24T13:57:49Z	undone-deletion-stays-undone	sync	52b3a1f42	421241e1852979a8	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T14:59:34Z	idle-release-keeps-work	add	dc63f7675	285d612b7ee07da2	The release of idle sessions never stops the process of a session that still works in the background (a build, subagents, a workflow), whatever the status of its last run; once that work is over the session is released at the next look. Not covered by the command: how Distill reports such work	unchecked
+2026-12-24T15:00:33Z	idle-release-keeps-work	run	8bb8f3941	285d612b7ee07da2	exit 0, 16 s	holds
+2026-12-24T15:00:49Z	idle-release-keeps-work	sync	8bb8f3941	285d612b7ee07da2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:20:20Z	idle-release-keeps-work	run	fe990278e	3e43554d5ff574b9	exit 0, 5.5 s	holds
+2026-12-24T15:20:25Z	idle-release-keeps-work	sync	fe990278e	3e43554d5ff574b9	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T15:46:22Z	inbox-read-on-screen	add	dc63f7675	5fe777e1b007c476	Titio's inbox is marked as read on the Mac only while the window shows Bots with the inbox selected: not at launch behind a workspace, and at the moment the window switches to Bots. Not covered: Bots on screen with the desk hidden behind Studio or the list of Bots	unchecked
