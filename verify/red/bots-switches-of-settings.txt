@@ -1,6 +1,6 @@
 # bots-switches-of-settings - seeded defect, typed by hand from a real run
 # command: scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_botsSwitchesOfSettings|BotsWindowTests/test_aBotsMemoryStays|BotGroupOrchestratorTests/test_aGroupTurnHasNoMemory|BotSelfConfigTests/test_memoryOff'
-# defect: BotsWindow.swift and BotStore.swift of main dc63f7675, where the pane reads the switches from a cache of its own and no run asks for the Memory switch.
+# defect: BotsWindow.swift and BotStore.swift of main d40073d2b, where the pane reads the switches from a cache of its own and no run asks for the Memory switch.
 Tests/AppShellTests/BotGroupOrchestratorTests.swift:199: error: -[AppShellTests.BotGroupOrchestratorTests test_aGroupTurnHasNoMemoryWhileItIsOffInSettings] : XCTAssertFalse failed
 Tests/AppShellTests/BotsWindowTests.swift:535: error: -[AppShellTests.BotsWindowTests test_botsSwitchesOfSettingsReachTheOpenBotsPane] : XCTAssertEqual failed: ("[CoreModel.BotMemoryFileText(path: "MEMORY.md", body: "# Memory\n\nDurable facts and standing decisions. Edit this file to remember or correct.\nDaily notes g
 Tests/AppShellTests/BotsWindowTests.swift:540: error: -[AppShellTests.BotsWindowTests test_botsSwitchesOfSettingsReachTheOpenBotsPane] : XCTAssertFalse failed
