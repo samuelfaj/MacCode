@@ -881,6 +881,12 @@ public final class FileEditSessionStore: @unchecked Sendable {
             .mapValues(\.relativePath)
     }
 
+    /// Files of one tab with unsaved text.
+    public func unsavedFiles(surfaceID: SurfaceID) -> Set<String> {
+        lock.lock(); defer { lock.unlock() }
+        return Set(sessions.values.filter { $0.dirty && $0.surfaceID == surfaceID }.map(\.relativePath))
+    }
+
     /// For a root whose files are being deleted.
     public func discardUnsavedDrafts(workspaceID: WorkspaceID, root: String) {
         for sessionID in unsavedDrafts(workspaceID: workspaceID, root: root).keys { _ = try? close(sessionID: sessionID) }
