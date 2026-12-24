@@ -1,0 +1,11 @@
+# hidden-bot-keeps-home - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_hidingABotKeeps'
+# defect: BotStore.swift of main dc63f7675, where Hide and Show give the Bot a new home folder.
+Tests/AppShellTests/BotsWindowTests.swift:3446: error: -[AppShellTests.BotsWindowTests test_hidingABotKeepsItsMemorySkillsAndFiles] : XCTAssertTrue failed - hidden: false
+Tests/AppShellTests/BotsWindowTests.swift:3446: error: -[AppShellTests.BotsWindowTests test_hidingABotKeepsItsMemorySkillsAndFiles] : XCTAssertTrue failed - hidden: true
+Tests/AppShellTests/BotsWindowTests.swift:3448: error: -[AppShellTests.BotsWindowTests test_hidingABotKeepsItsMemorySkillsAndFiles] : XCTAssertTrue failed - hidden: false
+Tests/AppShellTests/BotsWindowTests.swift:3448: error: -[AppShellTests.BotsWindowTests test_hidingABotKeepsItsMemorySkillsAndFiles] : XCTAssertTrue failed - hidden: true
+Tests/AppShellTests/BotsWindowTests.swift:3449: error: -[AppShellTests.BotsWindowTests test_hidingABotKeepsItsMemorySkillsAndFiles] : XCTAssertTrue failed - hidden: false
+Tests/AppShellTests/BotsWindowTests.swift:3449: error: -[AppShellTests.BotsWindowTests test_hidingABotKeepsItsMemorySkillsAndFiles] : XCTAssertTrue failed - hidden: true
+'AppShellTests.xctest' 	 Executed 1 test, with 6 failures (0 unexpected) in 2.466 (2.466) seconds
+FAIL AppShellTests.BotsWindowTests (the test of the command)
