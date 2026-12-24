@@ -444,3 +444,7 @@ ts	id	event	commit	hash	note	result
 2026-12-24T06:00:05Z	ssh-transfer-host	sync	cce626710	70b11b5733924d5f	Read the diff of the relay branch in the covered files: one line that drops an unread field from a stored notification, the relay retry call, title cuts on the wire and the account failure text. None of them touches the promise; the check was run on this code.	holds
 2026-12-24T06:00:05Z	bot-files-unsaved-draft	run	cce626710	de36ce880a0ae424	exit 0, 68.2 s	holds
 2026-12-24T06:01:13Z	bot-files-unsaved-draft	sync	cce626710	de36ce880a0ae424	Read the diff of the relay branch in the covered files: one line that drops an unread field from a stored notification, the relay retry call, title cuts on the wire and the account failure text. None of them touches the promise; the check was run on this code.	holds
+2026-12-24T06:49:04Z	relaunch-button	add	bda2392e1	ee27a65bc69c2592	The instance that Relaunch MacCode starts takes over the App Support directory once the old instance has quit, or gives up after a bounded wait; any other second instance is refused at once, and never do two instances use the directory at the same time	unchecked
+2026-12-24T06:49:05Z	relaunch-button	run	bda2392e1	ee27a65bc69c2592	exit 0, 15.2 s	holds
+2026-12-24T06:50:54Z	distill-path-same-adapter	run	bda2392e1	fba52a832364338c	exit 0, 20 s	holds
+2026-12-24T06:51:14Z	distill-path-same-adapter	sync	bda2392e1	fba52a832364338c	Read the diff of SettingsWindow.swift: only relaunch() changed, outside this rule's code; its command passed	holds

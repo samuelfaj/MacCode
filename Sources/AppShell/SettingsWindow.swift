@@ -867,12 +867,18 @@ public final class SettingsViewModel: ObservableObject {
     /// Open a fresh instance and quit this one, so every window picks up the
     /// new interface language.
     public func relaunch() {
-        let url = Bundle.main.bundleURL
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: Self.relaunchConfiguration()) { app, error in
+            DispatchQueue.main.async {
+                if app != nil { NSApp.terminate(nil) } else if let error { NSAlert(error: error).runModal() }
+            }
+        }
+    }
+
+    static func relaunchConfiguration() -> NSWorkspace.OpenConfiguration {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, _ in
-            DispatchQueue.main.async { NSApp.terminate(nil) }
-        }
+        configuration.arguments = [AppInstanceLock.relaunchArgument]
+        return configuration
     }
 
     public func setNotificationWorkspaceMuted(_ workspaceID: String, muted: Bool) {

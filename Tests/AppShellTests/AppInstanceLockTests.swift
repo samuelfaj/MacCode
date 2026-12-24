@@ -1,6 +1,7 @@
 import Darwin
 import XCTest
 @testable import AppLifecycleSupport
+@testable import AppShell
 
 /// S-F8: one RemoteCode process per App Support directory.
 final class AppInstanceLockTests: XCTestCase {
@@ -39,6 +40,36 @@ final class AppInstanceLockTests: XCTestCase {
         }
         XCTAssertEqual(holder, getpid(), "the refused instance must learn the holder's pid so it can activate the running app instead")
         withExtendedLifetime(first) {}
+    }
+
+    @MainActor
+    func test_theInstanceFromTheRelaunchButtonWaitsForTheOldOneToQuit() {
+        // WHY: Relaunch MacCode starts the new instance first and quits the old one after. The new one was
+        // refused as a second instance and left, the old one quit, and nothing was running any more.
+        let dir = makeDirectory()
+        var old = acquireOrFail(dir)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { old = nil }
+        let arguments = SettingsViewModel.relaunchConfiguration().arguments
+
+        let taken = expectation(description: "the new instance takes over")
+        DispatchQueue.global().async {
+            if case .acquired = AppInstanceLock.acquire(directory: dir, arguments: arguments) { taken.fulfill() }
+        }
+        wait(for: [taken], timeout: 5)
+        XCTAssertNil(old, "only one instance may use the App Support directory at a time")
+    }
+
+    @MainActor
+    func test_aRelaunchedInstanceGivesUpWhenTheOldOneKeepsRunning() {
+        // WHY: the old instance can fail to quit. Waiting forever would leave a second MacCode in the Dock.
+        let dir = makeDirectory()
+        let old = acquireOrFail(dir)
+        let arguments = SettingsViewModel.relaunchConfiguration().arguments
+        guard case .heldByOther(let holder) = AppInstanceLock.acquire(directory: dir, arguments: arguments, relaunchWait: 0.3) else {
+            return XCTFail("the App Support directory is still in use")
+        }
+        XCTAssertEqual(holder, getpid())
+        withExtendedLifetime(old) {}
     }
 
     func test_lockIsVisibleToOtherProcessesAndReleasedWhenTheHolderGoesAway() throws {
