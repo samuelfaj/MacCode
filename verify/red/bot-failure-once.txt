@@ -1,7 +1,10 @@
 # bot-failure-once - seeded defect, typed by hand from a real run
-# command: scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_aFailedDeskSendIsReportedOnce'
-# defect: BotsWindow.swift of main 2bc526719, where every write of a run's failure item gets a new id.
-Tests/AppShellTests/BotsWindowTests.swift:470: error: -[AppShellTests.BotsWindowTests test_aFailedDeskSendIsReportedOnce] : XCTAssertEqual failed: ("["Bot run failed", "Bot run failed", "Bot run failed", "Bot run failed"]") is not equal to ("["Bot run failed", "Bot run failed"]") - one item per failed run
-Tests/AppShellTests/BotsWindowTests.swift:470: error: -[AppShellTests.BotsWindowTests test_aFailedDeskSendIsReportedOnce] : XCTAssertEqual failed: ("["Bot run failed", "Bot run failed"]") is not equal to ("["Bot run failed"]") - one item per failed run
-'AppShellTests.xctest' 	 Executed 1 test, with 2 failures (0 unexpected) in 3.888 (3.888) seconds
-FAIL AppShellTests.BotsWindowTests (the test of the command)
+# command: scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_aFailedBotRunIsReportedOnce'
+# defect: BotsWindow.swift of main d52adfe36, where every writer of a run's failure item gives it a new id.
+Tests/AppShellTests/BotsWindowTests.swift:470: error: -[AppShellTests.BotsWindowTests test_aFailedBotRunIsReportedOnce_whenTheDeskSentIt] : XCTAssertEqual failed: ("["Bot run failed", "Bot run failed", "Bot run failed", "Bot run failed"]") is not equal to ("["Bot run failed", "Bot run failed"]") - one item per failed run
+Tests/AppShellTests/BotsWindowTests.swift:470: error: -[AppShellTests.BotsWindowTests test_aFailedBotRunIsReportedOnce_whenTheDeskSentIt] : XCTAssertEqual failed: ("["Bot run failed", "Bot run failed"]") is not equal to ("["Bot run failed"]") - one item per failed run
+Tests/AppShellTests/BotsWindowTests.swift:479: error: -[AppShellTests.BotsWindowTests test_aFailedBotRunIsReportedOnce_whenTheDeskSentIt] : XCTAssertEqual failed: ("["Bot run failed", "Bot run failed", "Bot run failed", "Bot could not start", "Bot run failed", "Bot run failed"]") is not equal to ("["Bot run failed", "Bot run fai
+Tests/AppShellTests/BotsWindowTests.swift:513: error: -[AppShellTests.BotsWindowTests test_aFailedBotRunIsReportedOnce_whenAnotherBotAskedForIt] : XCTAssertEqual failed: ("["Bot run failed", "Bot run failed"]") is not equal to ("["Bot run failed"]") - one item per failed run
+Tests/AppShellTests/BotsWindowTests.swift:513: error: -[AppShellTests.BotsWindowTests test_aFailedBotRunIsReportedOnce_whenAnotherBotAskedForIt] : XCTAssertEqual failed: ("["Bot run failed", "Review Bot handoff", "Bot run failed", "Bot run failed"]") is not equal to ("["Bot run failed", "Bot run failed"]") - one item per failed 
+'AppShellTests.xctest' 	 Executed 2 tests, with 5 failures (0 unexpected) in 5.103 (5.103) seconds
+FAIL AppShellTests.BotsWindowTests (both tests of the command)

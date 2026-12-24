@@ -530,3 +530,4 @@ ts	id	event	commit	hash	note	result
 2026-12-24T10:20:26Z	bot-files-unsaved-draft	sync	2bc526719	a8f10a6581c44f8b	Read the diff of BotsWindow.swift: only the id of a run's failure item changed; its command passed	holds
 2026-12-24T10:20:27Z	bot-failure-once	run	2bc526719	24a86a93c44b21e0	exit 0, 5.3 s	holds
 2026-12-24T10:20:32Z	bot-failure-once	sync	2bc526719	24a86a93c44b21e0	Read the diff of BotsWindow.swift: only the id of a run's failure item changed; its command passed	holds
+2026-12-24T11:15:20Z	bot-failure-once	amend	a3acc7143	6a14775a72b4ad37	was {"property":"A failed run of a Bot has exactly one failure item, however many places see the end of the run","covers":"Sources/AppShell/BotsWindow.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_aFailedDeskSendIsReportedOnce'","level":"sampled"} evidence: Review of PR 283: a failed start and a handoff wrote a second failure item for the same run	unchecked
