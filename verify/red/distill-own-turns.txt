@@ -1,0 +1,14 @@
+# distill-own-turns - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'DistillOwnTurnTests/test_theAnswerAfterBackgroundWork|DistillLoopAdapterTests/test_everyTurnThatDistillStarts'
+# defect: DistillACPAdapter.swift of main dc63f7675, where only turns after a subagent are followed.
+Tests/AgentRuntimeTests/DistillLoopAdapterTests.swift:131: error: -[AgentRuntimeTests.DistillLoopAdapterTests test_everyTurnThatDistillStartsByItselfIsAnnouncedAndDelivered_exceptOneThatEndedWithoutAWord] : failed - not announced: workflow-completed-wf_1-23
+Tests/AgentRuntimeTests/DistillLoopAdapterTests.swift:133: error: -[AgentRuntimeTests.DistillLoopAdapterTests test_everyTurnThatDistillStartsByItselfIsAnnouncedAndDelivered_exceptOneThatEndedWithoutAWord] : XCTAssertEqual failed: ("subagent-completed-1") is not equal to ("task-completed-toolu_1")
+Tests/AgentRuntimeTests/DistillLoopAdapterTests.swift:134: error: -[AgentRuntimeTests.DistillLoopAdapterTests test_everyTurnThatDistillStartsByItselfIsAnnouncedAndDelivered_exceptOneThatEndedWithoutAWord] : XCTAssertEqual failed: ("Loop iteration") is not equal to ("The background task you launched may now be finished.
+Tests/AppShellTests/DistillOwnTurnTests.swift:45: error: -[AppShellTests.DistillOwnTurnTests test_theAnswerAfterBackgroundWorkIsPartOfTheConversation] : XCTAssertFalse failed - Distill went on: no retry beside its turn
+Tests/AppShellTests/DistillOwnTurnTests.swift:50: error: -[AppShellTests.DistillOwnTurnTests test_theAnswerAfterBackgroundWorkIsPartOfTheConversation] : XCTAssertEqual failed: ("1") is not equal to ("2")
+Tests/AppShellTests/DistillOwnTurnTests.swift:51: error: -[AppShellTests.DistillOwnTurnTests test_theAnswerAfterBackgroundWorkIsPartOfTheConversation] : XCTAssertTrue failed - shown as a system line
+Tests/AppShellTests/DistillOwnTurnTests.swift:60: error: -[AppShellTests.DistillOwnTurnTests test_theAnswerAfterBackgroundWorkIsPartOfTheConversation] : XCTAssertTrue failed - Distill's own turn counts as running
+Tests/AppShellTests/DistillOwnTurnTests.swift:60: error: -[AppShellTests.DistillOwnTurnTests test_theAnswerAfterBackgroundWorkIsPartOfTheConversation] : XCTAssertTrue failed - its answer is stored
+'AppShellTests.xctest' 	 Executed 1 test, with 7 failures (0 unexpected) in 32.407 (32.407) seconds
+'AgentRuntimeTests.xctest' 	 Executed 1 test, with 3 failures (0 unexpected) in 6.447 (6.447) seconds
+FAIL AppShellTests.DistillOwnTurnTests, AgentRuntimeTests.DistillLoopAdapterTests (both tests of the command)
