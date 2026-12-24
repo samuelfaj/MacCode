@@ -437,6 +437,70 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertNil(request.environment["RC_TOKEN_SAVER_POST_TOOL_USE"])
     }
 
+    func test_anAnswerBehindAWorkspaceIsNotRead() async throws {
+        // WHY: Bots keeps the open desk when the user goes to a workspace. The answers of that Bot still counted as
+        // read, so neither the sidebar nor the iPhone showed anything new, and a launch cleared the mark as well.
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .grok)
+        context.coordinator.replaceProvider(.grok, runner: runner)
+        router.rememberProviderSnapshotsForSend([
+            AgentProviderSnapshotFactory.snapshot(
+                provider: .grok,
+                models: [AgentModelDescriptor(id: "grok-4.6", label: "Grok 4.6", provider: .grok)],
+                binaryPath: "/usr/bin/true",
+                authenticated: true,
+                id: "grok"
+            ),
+        ])
+        let controller = MainWindowController(context: context, router: router)
+        router.windowController = controller
+        defer { controller.window.orderOut(nil) }
+        let vm = controller.sidebarBotsViewModelForTesting
+        let bot = try vm.create(name: "Piper", title: "Scout", provider: .grok, model: "grok-4.6")
+        vm.openDesk(bot)
+        vm.deskRouting = BotDeskRouting(provider: .grok, providerInstanceID: "grok", model: "grok-4.6", routingMode: .manual)
+        func unread() throws -> Bool { try context.botStore.listConversations(botID: bot.id).contains(where: \.unread) }
+        func answer(_ text: String) async throws {
+            let count = runner.requests.count
+            vm.composerText = text
+            XCTAssertTrue(vm.send())
+            let started = await waitUntil(timeout: 8) { runner.requests.count == count + 1 }
+            XCTAssertTrue(started)
+            XCTAssertTrue(runner.finish(runID: runner.requests[count].runId, status: .completed, reply: "Done"))
+            let ended = await waitUntil(timeout: 5) { (try? context.runRepo.status(of: runner.requests[count].runId)) == .completed }
+            XCTAssertTrue(ended)
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+
+        try await answer("While a workspace is on screen")
+        XCTAssertTrue(try unread(), "nobody has seen the answer")
+        var conversation = try XCTUnwrap(context.botStore.listConversations(botID: bot.id).first)
+        conversation.unread = true // whatever the first half did
+        try context.botStore.upsertConversation(conversation)
+        let relaunched = MainWindowController(context: context, router: router)
+        router.windowController = relaunched
+        defer { relaunched.window.orderOut(nil) }
+        XCTAssertEqual(relaunched.sidebarBotsViewModelForTesting.selectedBotID, bot.id, "precondition: the desk of the last session")
+        try await Task.sleep(nanoseconds: 800_000_000)
+        XCTAssertTrue(try unread(), "nor at the next launch")
+        relaunched.presentBotsInMainContent()
+        let seen = await waitUntil(timeout: 5) { (try? unread()) == false }
+        XCTAssertTrue(seen, "the window shows the desk")
+
+        router.windowController = controller
+        controller.presentBotsInMainContent()
+        try await Task.sleep(nanoseconds: 800_000_000)
+        try await answer("While the desk is on screen")
+        XCTAssertFalse(try unread(), "read as it lands")
+        controller.presentWorkspaceContent()
+        controller.openBotInNewWindow(bot.id)
+        defer { controller.botWindow(for: bot.id)?.orderOut(nil) }
+        try await answer("While the Bot has a window of its own")
+        XCTAssertFalse(try unread(), "read in that window")
+    }
+
     func test_aFailedBotRunIsReportedOnce_whenTheDeskSentIt() async throws {
         // WHY: the send that waits for its run and the run observer each wrote a failure
         // item, so one failure gave two notices and two banners. So did a run that could not start.

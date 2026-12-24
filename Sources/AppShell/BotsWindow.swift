@@ -5139,6 +5139,18 @@ public final class BotsViewModel: ObservableObject {
         selectedBotID == botID && screen == .desk
     }
 
+    /// Bots keeps its desk while the window shows a workspace instead: nobody reads it then. The window answers for
+    /// every view model, because each of them settles the runs of all Bots.
+    private func isDeskOnScreen(_ botID: BotID) -> Bool {
+        router?.windowController?.isShowingDesk(of: botID) ?? isViewing(botID)
+    }
+
+    /// The window shows Bots again: what the Bot of the open desk answered meanwhile is read.
+    func readOpenDesk() {
+        guard let selectedBotID, isViewing(selectedBotID), isDeskOnScreen(selectedBotID) else { return }
+        markOpenedConversationRead(botID: selectedBotID)
+    }
+
     public func rosterPreview(for bot: BotDefinition) -> String {
         // One plain line: a subtitle never shows raw `**`, links or fences.
         if let preview = lastPreviewByBot[bot.id], !preview.isEmpty {
@@ -5700,7 +5712,7 @@ public final class BotsViewModel: ObservableObject {
         openDesk(bot)
     }
 
-    public func openDesk(_ bot: BotDefinition) {
+    public func openDesk(_ bot: BotDefinition, marksRead: Bool = true) {
         guard !navigationFirstFrameDeferral else {
             openDeskFromCache(bot)
             scheduleNavigationFreshness(.desk(botID: bot.id, reloadFirst: false))
@@ -5710,7 +5722,7 @@ public final class BotsViewModel: ObservableObject {
         adoptSelectedBot(bot.id)
         screen = .desk
         persistSelection()
-        markOpenedConversationRead(botID: bot.id)
+        if marksRead { markOpenedConversationRead(botID: bot.id) }
         reloadSelectedBot(id: bot.id)
         syncQueuedFollowUps()
         drainQueuedFollowUp()
@@ -10984,7 +10996,8 @@ public final class BotsViewModel: ObservableObject {
             }
         case .desk, .fleet, .attention:
             if selectionMatches, let bot = selectedBot {
-                openDesk(bot)
+                // Behind the page that the window opens with, which may be a workspace.
+                openDesk(bot, marksRead: false)
             } else {
                 screen = .desk
             }
@@ -14120,7 +14133,7 @@ public final class BotsViewModel: ObservableObject {
             reconcileObservedAtTerminal: BotsDeskFollowThrough.isTerminal(status)
         )
         refreshPublishedIdentity(for: bot.id)
-        let viewingDesk = isViewing(bot.id)
+        let viewingDesk = isDeskOnScreen(bot.id)
         // Reported only if MacCode's own retry does not come. A queued message goes first and takes its place.
         let retries = status == .failed && queuedFollowUpsByBot[bot.id]?.isEmpty != false
             && next.linkedAgentThreadID.map(context.coordinator.isAutoRetryPending(threadId:)) == true
