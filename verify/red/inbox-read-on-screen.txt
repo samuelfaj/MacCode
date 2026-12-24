@@ -1,0 +1,15 @@
+# inbox-read-on-screen - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'TitioInboxThreadTests/test_theInboxStaysUnread'
+# defect: BotsWindow.swift, MainWindowController.swift and TitioNoticeWiring.swift of main d40073d2b, where the selected inbox counts as read also behind a workspace.
+Tests/AppShellTests/TitioInboxThreadTests.swift:389: error: -[AppShellTests.TitioInboxThreadTests test_theInboxStaysUnreadUntilItIsOnScreen] : XCTAssertEqual failed: ("0") is not equal to ("1") - nobody has seen it yet
+Tests/AppShellTests/TitioInboxThreadTests.swift:389: error: -[AppShellTests.TitioInboxThreadTests test_theInboxStaysUnreadWhileTheUserGoesElsewhere] : XCTAssertEqual failed: ("0") is not equal to ("1") - nobody has seen it yet
+Tests/AppShellTests/TitioInboxThreadTests.swift:393: error: -[AppShellTests.TitioInboxThreadTests test_theInboxStaysUnreadWhileTheUserGoesElsewhere] : XCTAssertEqual failed: ("0") is not equal to ("1") - the user went to another Bot
+Tests/AppShellTests/TitioInboxThreadTests.swift:397: error: -[AppShellTests.TitioInboxThreadTests test_theInboxStaysUnreadWhileTheUserGoesElsewhere] : XCTAssertEqual failed: ("0") is not equal to ("1") - the desk selects the inbox on the way to another conversation of Titio
+Tests/AppShellTests/TitioInboxThreadTests.swift:407: error: -[AppShellTests.TitioInboxThreadTests test_theInboxStaysUnreadUntilItIsOnScreen] : XCTAssertEqual failed: ("1") is not equal to ("0")
+Tests/AppShellTests/TitioInboxThreadTests.swift:407: error: -[AppShellTests.TitioInboxThreadTests test_theInboxStaysUnreadWhileTheUserGoesElsewhere] : XCTAssertEqual failed: ("1") is not equal to ("0")
+Tests/AppShellTests/TitioInboxThreadTests.swift:410: error: -[AppShellTests.TitioInboxThreadTests test_theInboxStaysUnreadUntilItIsOnScreen] : XCTAssertEqual failed: ("2") is not equal to ("1")
+Tests/AppShellTests/TitioInboxThreadTests.swift:410: error: -[AppShellTests.TitioInboxThreadTests test_theInboxStaysUnreadWhileTheUserGoesElsewhere] : XCTAssertEqual failed: ("2") is not equal to ("1")
+Tests/AppShellTests/TitioInboxThreadTests.swift:412: error: -[AppShellTests.TitioInboxThreadTests test_theInboxStaysUnreadUntilItIsOnScreen] : XCTAssertEqual failed: ("2") is not equal to ("0")
+Tests/AppShellTests/TitioInboxThreadTests.swift:412: error: -[AppShellTests.TitioInboxThreadTests test_theInboxStaysUnreadWhileTheUserGoesElsewhere] : XCTAssertEqual failed: ("2") is not equal to ("0")
+'AppShellTests.xctest' 	 Executed 2 tests, with 10 failures (0 unexpected) in 18.858 (18.859) seconds
+FAIL AppShellTests.TitioInboxThreadTests (both tests of the command)
