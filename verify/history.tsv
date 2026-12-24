@@ -690,29 +690,149 @@ ts	id	event	commit	hash	note	result
 2026-12-24T15:42:32Z	built-in-list-is-announced	add	dc63f7675	4ac268c9638d3ab5	While the model menu shows MacCode's built-in rows instead of the provider's own, it says so, offers Refresh and lists again when it is opened, also when a later fetch of the models succeeded	unchecked
 2026-12-24T15:45:28Z	hidden-bot-keeps-home	run	2e6d7da9f	db33984cb32297df	exit 0, 9.6 s	holds
 2026-12-24T15:45:38Z	hidden-bot-keeps-home	sync	2e6d7da9f	db33984cb32297df	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:46:22Z	inbox-read-on-screen	add	dc63f7675	5fe777e1b007c476	Titio's inbox is marked as read on the Mac only while the window shows Bots with the inbox selected: not at launch behind a workspace, and at the moment the window switches to Bots. Not covered: Bots on screen with the desk hidden behind Studio or the list of Bots	unchecked
 2026-12-24T15:49:00Z	plan-mode-kept	run	594381c9f	fe7ca3950d09f598	exit 0, 22.2 s	holds
 2026-12-24T16:07:20Z	queue-start-failure-loop	run	594381c9f	cd572860caef4983	exit 0, 15 s	holds
 2026-12-24T16:07:36Z	queue-start-failure-loop	sync	594381c9f	cd572860caef4983	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:20:09Z	bot-files-unsaved-draft	run	cba3c2b88	7129c1f5899c307b	exit 0, 79.5 s	holds
+2026-12-24T16:21:29Z	bot-files-unsaved-draft	sync	cba3c2b88	7129c1f5899c307b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:23:06Z	bot-send-router-list	run	cba3c2b88	bb3fcd530c9728ec	exit 0, 9.4 s	holds
+2026-12-24T16:23:16Z	bot-send-router-list	sync	cba3c2b88	bb3fcd530c9728ec	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:23:31Z	bot-failure-once	run	cba3c2b88	eb9394dad4add807	exit 0, 9.3 s	holds
+2026-12-24T16:23:41Z	bot-failure-once	sync	cba3c2b88	eb9394dad4add807	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:23:58Z	inbox-read-on-screen	run	cba3c2b88	5fe777e1b007c476	exit 0, 6 s	holds
+2026-12-24T16:24:04Z	inbox-read-on-screen	sync	cba3c2b88	5fe777e1b007c476	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:24:26Z	provider-list-newest-wins	add	dc63f7675	27608fe005437cb0	A provider listing that ends after a newer one has stored its result changes neither the tab nor the router's list, also when it fails	unchecked
 2026-12-24T16:34:44Z	notices-users-language	amend	f7780735d	187d92da79bd47c5	was {"property":"Only the user's own words decide the language of Titio's notices: the prompts that MacCode sends by itself and the question that a card tap quotes do not. Not covered: prompts of a Titio routine","covers":"Sources/AppShell/Titio/TitioNoticeWiring.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioVoiceCenterTests/test_onlyTheUsersOwnWords'","level":"sampled"} evidence: Answers of other Bots are stored as user rows as well	unchecked
+2026-12-24T16:34:52Z	queue-start-failure-loop	run	956944de0	c09a78b186555949	exit 0, 41.2 s	holds
+2026-12-24T16:35:34Z	queue-start-failure-loop	sync	956944de0	c09a78b186555949	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:37:23Z	ssh-transfer-host	run	956944de0	b9b1452b1bad27c8	exit 0, 5.6 s	holds
+2026-12-24T16:37:29Z	ssh-transfer-host	sync	956944de0	b9b1452b1bad27c8	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:39:35Z	bot-files-unsaved-draft	run	11d492984	3563ec287557a82e	exit 0, 18.7 s	holds
+2026-12-24T16:39:54Z	bot-files-unsaved-draft	sync	11d492984	3563ec287557a82e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:41:38Z	files-unsaved-list	run	11d492984	187d5fb98e8cb746	exit 0, 8.8 s	holds
+2026-12-24T16:41:46Z	files-unsaved-list	sync	11d492984	187d5fb98e8cb746	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:41:59Z	files-window-own-echo	run	11d492984	f08b03194ce806eb	exit 0, 7.4 s	holds
+2026-12-24T16:42:06Z	files-window-own-echo	sync	11d492984	f08b03194ce806eb	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:42:24Z	bot-send-router-list	run	11d492984	85bfbf597a01aa16	exit 0, 11.7 s	holds
+2026-12-24T16:42:35Z	bot-send-router-list	sync	11d492984	85bfbf597a01aa16	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:54:28Z	plan-mode-kept	run	11d492984	066cbf15ddff5f7b	exit 0, 15.7 s	holds
+2026-12-24T16:54:44Z	plan-mode-kept	sync	11d492984	066cbf15ddff5f7b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:55:09Z	undone-deletion-stays-undone	run	11d492984	b8cb336f527a8f16	exit 0, 7.1 s	holds
+2026-12-24T16:55:16Z	undone-deletion-stays-undone	sync	11d492984	b8cb336f527a8f16	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:57:49Z	provider-list-newest-wins	run	11d492984	27608fe005437cb0	exit 0, 6.5 s	holds
+2026-12-24T16:57:56Z	provider-list-newest-wins	sync	11d492984	27608fe005437cb0	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T17:00:29Z	plan-mode-kept	run	fa498394e	fe7ca3950d09f598	exit 0, 42.8 s	holds
 2026-12-24T17:01:12Z	plan-mode-kept	sync	fa498394e	fe7ca3950d09f598	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T17:01:38Z	notices-users-language	run	133cdc44f	187d92da79bd47c5	exit 0, 36.7 s	holds
 2026-12-24T17:02:15Z	notices-users-language	sync	133cdc44f	187d92da79bd47c5	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T17:09:06Z	built-in-list-is-announced	run	646c8ebcc	4ac268c9638d3ab5	exit 0, 22.4 s	holds
+2026-12-24T17:20:21Z	inbox-read-on-screen	amend	0f55a01b0	4104c51675a2031d	was {"property":"Titio's inbox is marked as read on the Mac only while the window shows Bots with the inbox selected: not at launch behind a workspace, and at the moment the window switches to Bots. Not covered: Bots on screen with the desk hidden behind Studio or the list of Bots","covers":"Sources/AppShell/BotsWindow.swift,Sources/AppShell/MainWindowController.swift,Sources/AppShell/Titio/TitioNoticeWiring.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioInboxThreadTests/test_theInboxStaysUnreadUntilBotsIsOnScreen'","level":"sampled"} evidence: Going to another Bot from a workspace marked the inbox as read, because the desk still had it selected	unchecked
+2026-12-24T17:24:26Z	bot-files-unsaved-draft	run	f72162aa4	9c8259034cb55547	exit 0, 12.6 s	holds
+2026-12-24T17:24:39Z	bot-files-unsaved-draft	sync	f72162aa4	9c8259034cb55547	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:26:48Z	bot-send-router-list	run	f72162aa4	ee235adb1d64bbd3	exit 0, 9.6 s	holds
+2026-12-24T17:26:58Z	bot-send-router-list	sync	f72162aa4	ee235adb1d64bbd3	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:28:15Z	bot-failure-once	run	f72162aa4	cd775ff80b02e52a	exit 0, 10.4 s	holds
+2026-12-24T17:28:25Z	bot-failure-once	sync	f72162aa4	cd775ff80b02e52a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:29:59Z	inbox-read-on-screen	run	f72162aa4	4104c51675a2031d	exit 0, 10.1 s	holds
+2026-12-24T17:30:09Z	inbox-read-on-screen	sync	f72162aa4	4104c51675a2031d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:36:21Z	provider-list-newest-wins	amend	0418ce8a0	505e09e9f49ee25f	was {"property":"A provider listing that ends after a newer one has stored its result changes neither the tab nor the router's list, also when it fails","covers":"Sources/Surfaces/AgentAppSurface.swift,Sources/AppShell/AppCommandRouter.swift","command":"scripts/isolated-sandbox.sh test --filter 'AgentAppModelPickerFixesTests/test_aSlowProviderLoadDoesNotUndoANewerOne|ProviderSnapshotRuntimeTests/test_aListingThatEndsLateDoesNotReplaceANewerOne'","level":"sampled"} evidence: A sign-in from the tab itself stored its list without a number, so an older load could still put the signed-out state back	unchecked
+2026-12-24T17:40:33Z	queue-start-failure-loop	run	97a08d3f4	72eeccd28da18de2	exit 0, 19.2 s	holds
+2026-12-24T17:40:53Z	queue-start-failure-loop	sync	97a08d3f4	72eeccd28da18de2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:43:37Z	ssh-transfer-host	run	97a08d3f4	d6e5e29487db61b9	exit 0, 12.8 s	holds
+2026-12-24T17:43:50Z	ssh-transfer-host	sync	97a08d3f4	d6e5e29487db61b9	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:43:59Z	bot-files-unsaved-draft	run	97a08d3f4	833d3188fc8440fa	exit 0, 13 s	holds
+2026-12-24T17:44:12Z	bot-files-unsaved-draft	sync	97a08d3f4	833d3188fc8440fa	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:44:59Z	files-unsaved-list	run	97a08d3f4	5959047e38ae2069	exit 0, 11 s	holds
+2026-12-24T17:45:11Z	files-unsaved-list	sync	97a08d3f4	5959047e38ae2069	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:47:38Z	files-window-own-echo	run	97a08d3f4	bde5d245a5fdc45b	exit 0, 13 s	holds
+2026-12-24T17:47:51Z	files-window-own-echo	sync	97a08d3f4	bde5d245a5fdc45b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:50:14Z	bot-send-router-list	run	97a08d3f4	7bf0b0695b654929	exit 0, 15.8 s	holds
+2026-12-24T17:50:30Z	bot-send-router-list	sync	97a08d3f4	7bf0b0695b654929	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:56:06Z	plan-mode-kept	run	97a08d3f4	af7f5e8492ff7d3b	exit 0, 34.8 s	holds
+2026-12-24T17:56:41Z	plan-mode-kept	sync	97a08d3f4	af7f5e8492ff7d3b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:58:43Z	undone-deletion-stays-undone	run	97a08d3f4	3574d005b6017e96	exit 0, 16.2 s	holds
+2026-12-24T17:59:00Z	undone-deletion-stays-undone	sync	97a08d3f4	3574d005b6017e96	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:00:22Z	provider-list-newest-wins	run	97a08d3f4	505e09e9f49ee25f	exit 0, 15.6 s	holds
+2026-12-24T18:00:37Z	provider-list-newest-wins	sync	97a08d3f4	505e09e9f49ee25f	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T18:08:13Z	built-in-list-is-announced	run	646c8ebcc	4ac268c9638d3ab5	exit 0, 14.4 s	holds
 2026-12-24T18:08:28Z	built-in-list-is-announced	sync	646c8ebcc	4ac268c9638d3ab5	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T18:08:37Z	bots-switches-of-settings	amend	2bb0af7e6	e9000653c684dad2	was {"property":"With Memory turned off in Settings no memory file of a Bot goes into the prompt of a scheduled run, a run that another Bot asked for or a group turn, and the memory tools of the Bot are refused; the open Bots pane follows the control plane and Memory switches when it is opened again. Not covered by the command: a message sent in the desk, which asks in the same place, and the switches that a paired device shows","covers":"Sources/AppShell/BotsWindow.swift,Sources/Persistence/BotStore.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_botsSwitchesOfSettings|BotsWindowTests/test_aBotsMemoryStays|BotGroupOrchestratorTests/test_aGroupTurnHasNoMemory'","level":"sampled"} evidence: With Memory off the check of the calling conversation was skipped, and no test used the tools of a Bot	unchecked
 2026-12-24T18:10:32Z	bots-switches-of-settings	run	adb24ee49	e9000653c684dad2	exit 0, 157.2 s	holds
 2026-12-24T18:11:03Z	built-in-list-is-announced	amend	ee69e5bbf	4ac268c9638d3ab5	was {"property":"While the model menu shows MacCode's built-in rows instead of the provider's own, it says so, offers Refresh and lists again when it is opened, also when a later fetch of the models succeeded","covers":"Sources/Surfaces/AgentAppSurface.swift","command":"scripts/isolated-sandbox.sh test --filter 'AgentAppModelPickerFixesTests/test_fallbackNotice_staysWhenOnlyTheSecondFetchIsLive'","level":"sampled"} evidence: The command reads the state of the menu and does not open it, and the menus of Bots and schedules have no such notice	unchecked
 2026-12-24T18:13:09Z	bots-switches-of-settings	sync	adb24ee49	e9000653c684dad2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:13:47Z	provider-list-newest-wins	amend	a2cca6e4b	505e09e9f49ee25f	was {"property":"A provider listing that ends after a newer one has stored its result changes neither the tab nor the router's list for that account, also when it fails; that includes the listing of Retry after a sign-in from the tab. A newer listing that fails does not hold back an older good one. Not covered by the command: the lists of the Bots desk and of the schedules, and listings for two accounts at once","covers":"Sources/Surfaces/AgentAppSurface.swift,Sources/AppShell/AppCommandRouter.swift","command":"scripts/isolated-sandbox.sh test --filter 'AgentAppModelPickerFixesTests/test_aSlowProviderLoadDoesNotUndoANewerOne|ProviderSnapshotRuntimeTests/test_aListingThatEndsLateDoesNotReplaceANewerOne'","level":"sampled"} evidence: A newer listing that fails gives the built-in models in the app and counts as newer; only a load that throws does not	unchecked
 2026-12-24T18:14:54Z	built-in-list-is-announced	run	8bcbf540d	4ac268c9638d3ab5	exit 0, 52.3 s	holds
 2026-12-24T18:15:47Z	hidden-bot-keeps-home	run	adb24ee49	5ee12debc1cf7e45	exit 0, 5.9 s	holds
 2026-12-24T18:15:47Z	built-in-list-is-announced	sync	8bcbf540d	4ac268c9638d3ab5	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:15:53Z	provider-list-newest-wins	run	b396dafe4	505e09e9f49ee25f	exit 0, 9.2 s	holds
 2026-12-24T18:15:53Z	hidden-bot-keeps-home	sync	adb24ee49	5ee12debc1cf7e45	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:16:02Z	provider-list-newest-wins	sync	b396dafe4	505e09e9f49ee25f	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T18:29:13Z	bots-switches-of-settings	amend	5900d0c09	e9000653c684dad2	was {"property":"With Memory turned off in Settings no memory file of a Bot goes into the prompt of a scheduled run, a run that another Bot asked for or a group turn; the Bot's own tools show and take no memory then, but still write the rest, and still refuse a conversation that is not the Bot's; the open Bots pane follows the control plane and Memory switches when it is opened again. Not covered by the command: a message sent in the desk, which asks in the same place, a revoked grant, and the switches that a paired device shows","covers":"Sources/AppShell/BotsWindow.swift,Sources/Persistence/BotStore.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_botsSwitchesOfSettings|BotsWindowTests/test_aBotsMemoryStays|BotGroupOrchestratorTests/test_aGroupTurnHasNoMemory|BotSelfConfigTests/test_memoryOff'","level":"sampled"} evidence: A run that another Bot asked for keeps the memory files that were read when it was asked for, and the test reloads the pane itself	unchecked
 2026-12-24T18:34:39Z	notices-users-language	amend	1cdd9049b	eb35a6daff08350a	was {"property":"Only the user's own words decide the language of Titio's notices: the prompts that MacCode sends by itself, the answers of other Bots and the question that a card tap quotes do not. Not covered: prompts of a Titio routine, the options of a card that a Bot wrote, and a conversation whose newest 30 rows hold no text of the user","covers":"Sources/AppShell/Titio/TitioNoticeWiring.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioVoiceCenterTests/test_onlyTheUsersOwnWords'","level":"sampled"} evidence: The rule said that the questions of other Bots to Titio are left out as well. They are stored without a mark, so they still count	unchecked
 2026-12-24T18:35:35Z	notices-users-language	run	b78688b32	eb35a6daff08350a	exit 0, 78.1 s	holds
 2026-12-24T18:36:54Z	notices-users-language	sync	b78688b32	eb35a6daff08350a	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T18:42:47Z	bots-switches-of-settings	run	189e0cd4b	e9000653c684dad2	exit 0, 96.2 s	holds
 2026-12-24T18:44:23Z	bots-switches-of-settings	sync	189e0cd4b	e9000653c684dad2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:06:21Z	inbox-read-on-screen	amend	eb5a9edd3	5aebed3b45f7a520	was {"property":"Titio's inbox is marked as read on the Mac only while the window shows the Bots desk with it: not at launch behind a workspace, not when the user goes to another Bot, and also when he comes back to an inbox that was selected all the time. Not covered by the command: Studio and the other pages of Bots, a Bot in a window of its own, and the paired iPhone, which marks it itself","covers":"Sources/AppShell/BotsWindow.swift,Sources/AppShell/Titio/TitioNoticeWiring.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioInboxThreadTests/test_theInboxStaysUnread'","level":"sampled"} evidence: The way to another conversation of Titio, over the inbox that the desk had selected, still marked it, and the first click on Titio after a launch could leave it unread	unchecked
+2026-12-24T19:13:50Z	bot-files-unsaved-draft	run	930839f06	86408f670fd94219	exit 0, 169 s	holds
+2026-12-24T19:16:39Z	bot-files-unsaved-draft	sync	930839f06	86408f670fd94219	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:17:17Z	bot-send-router-list	run	930839f06	27d2f756c6ffa50f	exit 0, 9.5 s	holds
+2026-12-24T19:17:26Z	bot-send-router-list	sync	930839f06	27d2f756c6ffa50f	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:17:53Z	bot-failure-once	run	930839f06	d8dc5126a9562422	exit 0, 11.2 s	holds
+2026-12-24T19:18:04Z	bot-failure-once	sync	930839f06	d8dc5126a9562422	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:20:21Z	cleanup-spares-agents-at-work	add	2c45c6feb	3f8a001635ed9d25	While subagents, a workflow or a turn that Distill began by itself work in a conversation without a run, no pass of the clean-up takes its commands while MacCode runs, also a pass for another conversation; what they leave behind gets two hours from the last look that found them at work, as after a turn that waits. A command that was left running alone is no such work. Not covered by the command: a workflow, which is asked for in the same place, the order of the look and the pass in AppDelegate.swift, and the stopping of a real process	unchecked
+2026-12-24T19:20:40Z	bots-switches-of-settings	run	930839f06	ea45dae871ff83d9	exit 0, 16.3 s	holds
+2026-12-24T19:20:56Z	bots-switches-of-settings	sync	930839f06	ea45dae871ff83d9	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:20:56Z	reaper-race	run	3c9e8fee2	bd04c9bfe0264256	exit 0, 8 s	holds
+2026-12-24T19:21:05Z	reaper-race	sync	3c9e8fee2	bd04c9bfe0264256	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:21:21Z	inbox-read-on-screen	run	930839f06	d9d8ec4f61920c65	exit 0, 23.4 s	holds
+2026-12-24T19:21:44Z	inbox-read-on-screen	sync	930839f06	d9d8ec4f61920c65	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:21:44Z	recovery-beside-start	run	3c9e8fee2	bd04c9bfe0264256	exit 0, 7.2 s	holds
+2026-12-24T19:21:52Z	recovery-beside-start	sync	3c9e8fee2	bd04c9bfe0264256	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:22:19Z	notices-users-language	run	930839f06	ad8f8e8142e893bb	exit 0, 15.9 s	holds
+2026-12-24T19:22:35Z	notices-users-language	sync	930839f06	ad8f8e8142e893bb	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:22:35Z	distill-discovery-shared	run	3c9e8fee2	442ca2833da032bd	exit 0, 19.8 s	holds
+2026-12-24T19:22:55Z	distill-discovery-shared	sync	3c9e8fee2	442ca2833da032bd	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:23:06Z	receipt-writer-queue	run	3c9e8fee2	09ad3cc0c613df79	exit 0, 7 s	holds
+2026-12-24T19:23:13Z	receipt-writer-queue	sync	3c9e8fee2	09ad3cc0c613df79	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:25:53Z	distill-path-same-adapter	run	3c9e8fee2	7f714e8cd0dfb97e	exit 0, 18.1 s	holds
+2026-12-24T19:26:11Z	distill-path-same-adapter	sync	3c9e8fee2	7f714e8cd0dfb97e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:26:35Z	queue-start-failure-loop	run	3c9e8fee2	fcb066406b6a4173	exit 0, 18.2 s	holds
+2026-12-24T19:26:54Z	queue-start-failure-loop	sync	3c9e8fee2	fcb066406b6a4173	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:27:07Z	device-stream-only-read-kinds	run	3c9e8fee2	855cd18c1693a8c1	exit 0, 8.2 s	holds
+2026-12-24T19:27:15Z	device-stream-only-read-kinds	sync	3c9e8fee2	855cd18c1693a8c1	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:27:26Z	auto-retry-pending	run	3c9e8fee2	aa4117a4efec41cc	exit 0, 6.3 s	holds
+2026-12-24T19:27:32Z	auto-retry-pending	sync	3c9e8fee2	aa4117a4efec41cc	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:27:45Z	plan-mode-kept	run	3c9e8fee2	f6dde91de81b9873	exit 0, 8.3 s	holds
+2026-12-24T19:27:54Z	plan-mode-kept	sync	3c9e8fee2	f6dde91de81b9873	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:28:11Z	cleanup-spares-agents-at-work	run	3c9e8fee2	3f8a001635ed9d25	exit 0, 8.4 s	holds
+2026-12-24T19:28:19Z	cleanup-spares-agents-at-work	sync	3c9e8fee2	3f8a001635ed9d25	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:32:48Z	inbox-read-on-screen	amend	1115d24f9	3a21d52163c9022f	was {"property":"Titio's inbox is marked as read on the Mac only when it is still on screen half a second after it was selected or came back: not at launch behind a workspace, not when the user goes to another Bot or to another conversation of Titio, and also when he comes back to an inbox that was selected all the time. Not covered by the command: a launch with Bots on screen, a Bot in a window of its own, and the paired iPhone, which marks it itself","covers":"Sources/AppShell/BotsWindow.swift,Sources/AppShell/MainWindowController.swift,Sources/AppShell/Titio/TitioNoticeWiring.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioInboxThreadTests/test_theInboxStaysUnread'","level":"sampled"} evidence: Opening Titio's desk clears the mark of all his conversations, also at launch behind a workspace; the old wording denied it	unchecked
+2026-12-24T19:33:31Z	bot-files-unsaved-draft	run	59a301783	88f96cc92294d67a	exit 0, 44.6 s	holds
+2026-12-24T19:34:15Z	bot-files-unsaved-draft	sync	59a301783	88f96cc92294d67a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:34:54Z	bot-send-router-list	run	59a301783	f0eb4a8147a186b7	exit 0, 10 s	holds
+2026-12-24T19:35:04Z	bot-send-router-list	sync	59a301783	f0eb4a8147a186b7	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:35:13Z	bot-failure-once	run	59a301783	482fa2de1b68db94	exit 0, 7.8 s	holds
+2026-12-24T19:35:21Z	bot-failure-once	sync	59a301783	482fa2de1b68db94	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:37:50Z	bots-switches-of-settings	run	2145f7b0e	2a1a661632efd370	exit 0, 8.6 s	holds
+2026-12-24T19:37:59Z	bots-switches-of-settings	sync	2145f7b0e	2a1a661632efd370	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:38:28Z	inbox-read-on-screen	run	2145f7b0e	3a21d52163c9022f	exit 0, 23.4 s	holds
+2026-12-24T19:38:52Z	inbox-read-on-screen	sync	2145f7b0e	3a21d52163c9022f	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:44:04Z	queue-start-failure-loop	run	c074d2a46	bacdb65e8efbbbb1	exit 0, 127.5 s	holds
+2026-12-24T19:46:11Z	queue-start-failure-loop	sync	c074d2a46	bacdb65e8efbbbb1	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:46:29Z	bot-files-unsaved-draft	run	c074d2a46	a6f0655f2f318e8d	exit 0, 14.5 s	holds
+2026-12-24T19:46:43Z	bot-files-unsaved-draft	sync	c074d2a46	a6f0655f2f318e8d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:46:57Z	bot-send-router-list	run	c074d2a46	07f024535bd62a71	exit 0, 8.4 s	holds
+2026-12-24T19:47:06Z	bot-send-router-list	sync	c074d2a46	07f024535bd62a71	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:51:13Z	plan-mode-kept	run	c074d2a46	9e05396d5e6041d7	exit 0, 16.2 s	holds
+2026-12-24T19:51:29Z	plan-mode-kept	sync	c074d2a46	9e05396d5e6041d7	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:53:33Z	provider-list-newest-wins	run	c074d2a46	2682a3b694aeec39	exit 0, 14.7 s	holds
+2026-12-24T19:53:48Z	provider-list-newest-wins	sync	c074d2a46	2682a3b694aeec39	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:57:34Z	built-in-list-is-announced	run	c074d2a46	542c8cfad676163b	exit 0, 10.9 s	holds
+2026-12-24T19:57:45Z	built-in-list-is-announced	sync	c074d2a46	542c8cfad676163b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:03:07Z	bot-files-unsaved-draft	run	d77a411e9	cab9f10b11e2b0e2	exit 0, 88.6 s	holds
+2026-12-24T20:04:36Z	bot-files-unsaved-draft	sync	d77a411e9	cab9f10b11e2b0e2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:05:20Z	bot-send-router-list	run	d77a411e9	49e6f29a6102eb2c	exit 0, 12.4 s	holds
+2026-12-24T20:05:33Z	bot-send-router-list	sync	d77a411e9	49e6f29a6102eb2c	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T20:44:46Z	files-deleted-file-tab	add	2c45c6feb	eb9ea21cf91d0a63	The tab of a file with unsaved text whose file was deleted can be closed from its question: Save writes the file again while its folder is still there, and Don't Save closes the tab, also when the folder is gone. Not covered by the command: the question itself, a file that exists but cannot be read, and a save from a paired device, which calls the same function	unchecked
