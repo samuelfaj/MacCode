@@ -1484,6 +1484,8 @@ final class FilesViewModel: ObservableObject {
         return dirtyPaths.contains(entry.relativePath) || sessionCache[entry.relativePath]?.isDirty == true
     }
 
+    var hasUnsavedTab: Bool { openTabs.contains(where: isTabDirty) }
+
     private static let maximumOpenTabs = 24
 
     private func persistOpenTabs() {
