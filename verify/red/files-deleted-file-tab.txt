@@ -1,0 +1,11 @@
+# files-deleted-file-tab - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'FilesEditorPersistenceTests/test_aDeletedFileWithUnsavedText'
+# defect: main's behaviour put back into this change: Save (WorkspaceFileService.swift) and Don't Save (FilesSurface.swift) both need the file.
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:87: error: -[AppShellTests.FilesEditorPersistenceTests test_aDeletedFileWithUnsavedTextCanBeSavedAgainOrClosed] : XCTAssertEqual failed: ("nil") is not equal to ("Optional("typed")") - Save writes the file again
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:88: error: -[AppShellTests.FilesEditorPersistenceTests test_aDeletedFileWithUnsavedTextCanBeSavedAgainOrClosed] : XCTAssertTrue failed - Error Domain=NSCocoaErrorDomain Code=4 "The file “plan.md” doesn’t exist." UserInfo={NSFilePath=/var/folders/wp/st3y6js14rs708k9p
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:95: error: -[AppShellTests.FilesEditorPersistenceTests test_aDeletedFileWithUnsavedTextCanBeSavedAgainOrClosed] : XCTAssertTrue failed - Don't Save closes the tab: there is no saved text to go back to
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:96: error: -[AppShellTests.FilesEditorPersistenceTests test_aDeletedFileWithUnsavedTextCanBeSavedAgainOrClosed] : XCTAssertNil failed: "Error Domain=NSCocoaErrorDomain Code=4 "The file “plan.md” doesn’t exist." UserInfo={NSFilePath=/var/folders/wp/st3y6js14rs708k9pg
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:97: error: -[AppShellTests.FilesEditorPersistenceTests test_aDeletedFileWithUnsavedTextCanBeSavedAgainOrClosed] : XCTAssertFalse failed
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:98: error: -[AppShellTests.FilesEditorPersistenceTests test_aDeletedFileWithUnsavedTextCanBeSavedAgainOrClosed] : XCTAssertEqual failed: ("["notes/plan.md"]") is not equal to ("[]")
+'AppShellTests.xctest' 	 Executed 1 test, with 6 failures (0 unexpected) in 4.564 (4.564) seconds
+FAIL AppShellTests.FilesEditorPersistenceTests (the test of the command)
