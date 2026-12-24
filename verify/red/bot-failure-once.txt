@@ -1,0 +1,7 @@
+# bot-failure-once - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_aFailedDeskSendIsReportedOnce'
+# defect: BotsWindow.swift of main 2bc526719, where every write of a run's failure item gets a new id.
+Tests/AppShellTests/BotsWindowTests.swift:470: error: -[AppShellTests.BotsWindowTests test_aFailedDeskSendIsReportedOnce] : XCTAssertEqual failed: ("["Bot run failed", "Bot run failed", "Bot run failed", "Bot run failed"]") is not equal to ("["Bot run failed", "Bot run failed"]") - one item per failed run
+Tests/AppShellTests/BotsWindowTests.swift:470: error: -[AppShellTests.BotsWindowTests test_aFailedDeskSendIsReportedOnce] : XCTAssertEqual failed: ("["Bot run failed", "Bot run failed"]") is not equal to ("["Bot run failed"]") - one item per failed run
+'AppShellTests.xctest' 	 Executed 1 test, with 2 failures (0 unexpected) in 3.888 (3.888) seconds
+FAIL AppShellTests.BotsWindowTests (the test of the command)

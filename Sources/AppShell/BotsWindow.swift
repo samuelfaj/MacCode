@@ -14132,7 +14132,9 @@ public final class BotsViewModel: ObservableObject {
             try botStore.upsertConversation(next)
             adoptFollowThroughConversation(next)
             if let kind = BotsDeskFollowThrough.attentionKind(for: status, terminalReason: reason) {
+                // One item per run: the sender that waits for a run and the run observer both get here.
                 let item = BotAttentionItem(
+                    id: run.map { BotAttentionItemID($0.id.value) } ?? BotAttentionItemID(),
                     botID: bot.id,
                     conversationID: next.id,
                     kind: kind,

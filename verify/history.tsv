@@ -525,3 +525,8 @@ ts	id	event	commit	hash	note	result
 2026-12-24T09:36:06Z	queue-start-failure-loop	sync	2472db8b8	0bb2e5e434008469	Read the diff of AppCommandRouter.swift: only the author of three Files state events changed; its command passed	holds
 2026-12-24T09:40:02Z	auto-retry-pending	run	93f2e0d8d	389cebf256910303	exit 0, 6.8 s	holds
 2026-12-24T09:40:09Z	auto-retry-pending	sync	93f2e0d8d	389cebf256910303	Read the diff of ScheduledTaskRuntime.swift: a missing run row ends the occurrence; its command passed	holds
+2026-12-24T10:19:58Z	bot-failure-once	add	2bc526719	24a86a93c44b21e0	A failed run of a Bot has exactly one failure item, however many places see the end of the run	unchecked
+2026-12-24T10:19:58Z	bot-files-unsaved-draft	run	2bc526719	a8f10a6581c44f8b	exit 0, 28.5 s	holds
+2026-12-24T10:20:26Z	bot-files-unsaved-draft	sync	2bc526719	a8f10a6581c44f8b	Read the diff of BotsWindow.swift: only the id of a run's failure item changed; its command passed	holds
+2026-12-24T10:20:27Z	bot-failure-once	run	2bc526719	24a86a93c44b21e0	exit 0, 5.3 s	holds
+2026-12-24T10:20:32Z	bot-failure-once	sync	2bc526719	24a86a93c44b21e0	Read the diff of BotsWindow.swift: only the id of a run's failure item changed; its command passed	holds

@@ -437,6 +437,40 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertNil(request.environment["RC_TOKEN_SAVER_POST_TOOL_USE"])
     }
 
+    func test_aFailedDeskSendIsReportedOnce() async throws {
+        // WHY: the send that waits for its run and the run observer each wrote a failure
+        // item, so one failure gave two notices, two banners and two pushes.
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .grok)
+        context.coordinator.replaceProvider(.grok, runner: runner)
+        router.rememberProviderSnapshotsForSend([
+            AgentProviderSnapshotFactory.snapshot(
+                provider: .grok,
+                models: [AgentModelDescriptor(id: "grok-4.6", label: "Grok 4.6", provider: .grok)],
+                binaryPath: "/usr/bin/true",
+                authenticated: true,
+                id: "grok"
+            ),
+        ])
+        let vm = BotsViewModel(context: context, router: router)
+        let bot = try vm.create(name: "Piper", title: "Scout", provider: .grok, model: "grok-4.6")
+        vm.openDesk(bot)
+        vm.deskRouting = BotDeskRouting(provider: .grok, providerInstanceID: "grok", model: "grok-4.6", routingMode: .manual)
+        for (index, text) in ["First task", "Second task"].enumerated() {
+            vm.composerText = text
+            XCTAssertTrue(vm.send())
+            let started = await waitUntil(timeout: 8) { runner.requests.count == index + 1 }
+            XCTAssertTrue(started)
+            XCTAssertTrue(runner.finish(runID: runner.requests[index].runId, status: .failed, reply: nil))
+            func reported() throws -> [String] { try context.botStore.listAttention(includeAcknowledged: true).map(\.title) }
+            _ = await waitUntil(timeout: 5) { ((try? reported().count) ?? 0) > index }
+            try await Task.sleep(nanoseconds: 500_000_000)
+            XCTAssertEqual(try reported(), Array(repeating: "Bot run failed", count: index + 1), "one item per failed run")
+        }
+    }
+
     func test_deskSendPersistsHumanUserRowAndColdRestoreKeepsIt() async throws {
         // WHY: the provider gets the compiled Bot brain, but the transcript must
         // keep the teammate's own words. A real send() must persist the human
