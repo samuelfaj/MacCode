@@ -197,16 +197,15 @@ public final class TitioNoticeRepository: @unchecked Sendable {
         }
     }
 
-    /// The newest rows in `states`. Startup reconciliation reads `acting`
-    /// rows (an act no live task owns) and open request rows with it, and
-    /// opening the inbox reads what it has to mark as viewed.
+    /// Rows in `states`, oldest first. Startup reconciliation reads `acting`
+    /// rows (an act no live task owns) and open request rows with it.
     public func rows(inStates states: Set<TitioNoticeState>, limit: Int = 500) throws -> [TitioNoticeRecord] {
         guard !states.isEmpty else { return [] }
         let values = states.map(\.rawValue).sorted()
         let placeholders = Array(repeating: "?", count: values.count).joined(separator: ",")
         return try query("""
             SELECT \(Self.columns) FROM titio_notices WHERE state IN (\(placeholders))
-            ORDER BY occurred_at DESC, key LIMIT ?;
+            ORDER BY occurred_at, key LIMIT ?;
             """) { statement in
             for (index, value) in values.enumerated() { try statement.bind(Int32(index + 1), value) }
             try statement.bind(Int32(values.count + 1), limit)

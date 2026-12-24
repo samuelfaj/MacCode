@@ -1,9 +1,7 @@
 # inbox-marks-new-once - seeded defect, typed by hand from a real run
-# command: scripts/isolated-sandbox.sh test --filter 'TitioNoticeHookTests/test_openingTheInbox|TitioNoticeRepositoryTests/test_openRowsBeyondTheLimit'
-# defect: TitioNoticeWiring.swift, AppCommandRouter.swift, ActivityService.swift and TitioNoticeRepository.swift of main d52adfe36, where the 500 oldest notices are marked again, one write each.
-Tests/AppShellTests/TitioNoticeCenterTests.swift:969: error: -[AppShellTests.TitioNoticeHookTests test_openingTheInboxMarksOnlyWhatIsNewInOneWrite] : XCTAssertEqual failed: ("[["run:91051d13-2939-4377-bff9-993400e6b12a"], ["run:99695108-0f1e-4a04-9995-a87d02a03140"]]") is not equal to ("[["run:91051d13-2939-4377-bff9-9
-Tests/AppShellTests/TitioNoticeCenterTests.swift:972: error: -[AppShellTests.TitioNoticeHookTests test_openingTheInboxMarksOnlyWhatIsNewInOneWrite] : XCTAssertEqual failed: ("[["run:91051d13-2939-4377-bff9-993400e6b12a"], ["run:99695108-0f1e-4a04-9995-a87d02a03140"], ["run:25b1b79e-35f9-48e3-916b-436fd6aef746"]]") is n
-Tests/PersistenceTests/TitioNoticeRepositoryTests.swift:301: error: -[PersistenceTests.TitioNoticeRepositoryTests test_openRowsBeyondTheLimitAreTheOldOnes_becauseTheNewOnesMustBeMarkedViewed] : XCTAssertEqual failed: ("["day1", "day2"]") is not equal to ("["day3", "day2"]")
-'PersistenceTests.xctest' 	 Executed 1 test, with 1 failure (0 unexpected) in 0.743 (0.743) seconds
-'AppShellTests.xctest' 	 Executed 1 test, with 2 failures (0 unexpected) in 2.099 (2.099) seconds
-FAIL AppShellTests.TitioNoticeHookTests, PersistenceTests.TitioNoticeRepositoryTests (both tests of the command)
+# command: scripts/isolated-sandbox.sh test --filter 'TitioInboxThreadTests/test_openingTheInboxMarksOnlyWhatIsNewInOneWrite'
+# defect: Sources of main d52adfe36, where the 500 oldest open notices are marked again, one write each, and later ones are never reached.
+Tests/AppShellTests/TitioInboxThreadTests.swift:386: error: -[AppShellTests.TitioInboxThreadTests test_openingTheInboxMarksOnlyWhatIsNewInOneWrite] : XCTAssertEqual failed: ("[["run:90883f24-d8a4-44ae-9a3a-d3e219a68f85"], ["run:665133d6-93a3-4d43-a664-4c01db477086"]]") is not equal to ("[["run:665133d6-93a3-4d43-a664-4
+Tests/AppShellTests/TitioInboxThreadTests.swift:389: error: -[AppShellTests.TitioInboxThreadTests test_openingTheInboxMarksOnlyWhatIsNewInOneWrite] : XCTAssertEqual failed: ("[["run:90883f24-d8a4-44ae-9a3a-d3e219a68f85"], ["run:665133d6-93a3-4d43-a664-4c01db477086"]]") is not equal to ("[["run:968d74f8-1084-4f3d-9422-7
+'AppShellTests.xctest' 	 Executed 1 test, with 2 failures (0 unexpected) in 2.688 (2.688) seconds
+FAIL AppShellTests.TitioInboxThreadTests (the test of the command)

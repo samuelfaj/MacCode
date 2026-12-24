@@ -293,14 +293,6 @@ final class TitioNoticeRepositoryTests: XCTestCase {
         XCTAssertFalse(try repo.drop(key: "pet.ssh-disconnect.S", at: t0))
     }
 
-    func test_openRowsBeyondTheLimitAreTheOldOnes_becauseTheNewOnesMustBeMarkedViewed() throws {
-        // WHY: past 500 open notices, opening the inbox reached only the oldest ones. The newest
-        // stayed unread in Activity for ever.
-        let (_, repo) = try make()
-        for day in 1...3 { try repo.ingest(fact("day\(day)", .runCompleted, at: Double(day) * 86_400)) }
-        XCTAssertEqual(try repo.rows(inStates: [.pending], limit: 2).map(\.key), ["day3", "day2"])
-    }
-
     // MARK: Retention
 
     func test_pruneRemovesOnlyFinishedRowsOlderThanThirtyDays() throws {
