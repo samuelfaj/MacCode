@@ -688,6 +688,8 @@ public final class PaneTabsView: NSObject {
 
     private func surfaceIsUnsaved(_ id: SurfaceID) -> Bool {
         guard let desc = pane.surfaces.first(where: { $0.id == id }) else { return false }
+        // `desc` dates from the last window refresh, which typing and saving do not trigger.
+        if let files = SurfaceRegistry.shared.surface(id) as? FilesSurface { return files.model.hasUnsavedTab }
         // Fast path: pure decision from descriptor flags + cache. No RPC.
         if let known = Self.dirtyStateForTab(
             isDirty: desc.isDirty,

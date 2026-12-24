@@ -1920,6 +1920,82 @@ final class PaneActionTests: XCTestCase {
                        "stacked splits must allocate every pixel except the single divider, with the original pane on top")
     }
 
+    /// WHY: the pane decided from its copy of the tab, which dates from the last window refresh. Typing
+    /// refreshes no window, so closing the tab dropped the typed text without a question.
+    func test_closingFilesTab_asksAboutTextTypedSinceTheLastWindowRefresh() throws {
+        let (ctx, files, view) = try makeOpenFileTab()
+        files.model.editorChanged("typed")
+        waitUntil("the host must list the file as unsaved") { filesTab(ctx)?.isDirty == true }
+
+        XCTAssertEqual(alertsCancelled { view.closeSelectedSurface() }, [L("Close “%1$@” with unsaved changes?", "Files")])
+        XCTAssertNotNil(filesTab(ctx), "Cancel must keep the tab")
+        XCTAssertEqual(files.model.draftText, "typed")
+    }
+
+    /// WHY: typing reaches the host only after a pause. Cmd+W right after the last key must ask as well.
+    func test_closingFilesTab_asksAboutTextTheHostHasNotReceivedYet() throws {
+        let (ctx, files, view) = try makeOpenFileTab()
+        files.model.editorChanged("typed")
+
+        XCTAssertEqual(alertsCancelled { view.closeSelectedSurface() }, [L("Close “%1$@” with unsaved changes?", "Files")])
+        XCTAssertNotNil(filesTab(ctx), "Cancel must keep the tab")
+    }
+
+    /// WHY: saving refreshes no window either, so the same outdated copy asked about text already on disk.
+    func test_closingFilesTab_doesNotAskOnceTheTextIsSaved() async throws {
+        let (ctx, files, view) = try makeOpenFileTab()
+        files.model.editorChanged("typed")
+        waitUntil("the host must list the file as unsaved") { filesTab(ctx)?.isDirty == true }
+        view.reconcile(to: try currentPane(ctx, workspace: try XCTUnwrap(ctx.state.workspaces.keys.first), paneID: view.pane.id))
+        await files.model.save()
+
+        XCTAssertEqual(alertsCancelled { view.closeSelectedSurface() }, [], "nothing is unsaved")
+        XCTAssertNil(filesTab(ctx))
+    }
+
+    private func filesTab(_ ctx: AppContext) -> SurfaceDescriptor? {
+        guard case .pane(let pane)? = ctx.state.workspaces.values.first?.layout else { return nil }
+        return pane.surfaces.first { $0.type == .files }
+    }
+
+    /// A pane whose selected tab is Files with a.txt ("base") open in the editor.
+    private func makeOpenFileTab() throws -> (AppContext, FilesSurface, PaneTabsView) {
+        let (ctx, router) = try makeContext()
+        let root = NSTemporaryDirectory() + "RC2PaneFiles-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: root) }
+        try "base".write(toFile: root + "/a.txt", atomically: true, encoding: .utf8)
+        let ws = try router.createWorkspace(name: "files", cwd: root)
+        let desc = try router.createSurface(workspace: ws.id, type: .files, paneID: nil, title: "Files")
+        let files = try XCTUnwrap(SurfaceRegistry.shared.surface(desc.id) as? FilesSurface)
+        files.reveal(relativePath: "a.txt")
+        drainMainQueue()
+        XCTAssertEqual(files.model.draftText, "base")
+        guard case .pane(let pane) = try XCTUnwrap(ctx.state.workspaces[ws.id]).layout else {
+            throw NSError(domain: "PaneActionTests", code: 1)
+        }
+        XCTAssertEqual(pane.selectedSurfaceID, desc.id)
+        return (ctx, files, PaneTabsView(pane: pane, router: router))
+    }
+
+    /// Runs `action`, cancels every alert it opens and returns their titles.
+    private func alertsCancelled(during action: () -> Void) -> [String] {
+        let app = NSApplication.shared
+        var titles: [String] = []
+        let cancel = Timer(timeInterval: 0.02, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                guard let alert = app.modalWindow, let content = alert.contentView else { return }
+                titles.append(self.allSubviews(of: content).compactMap { ($0 as? NSTextField)?.stringValue }.first { !$0.isEmpty } ?? "")
+                app.abortModal()
+                alert.orderOut(nil)
+            }
+        }
+        RunLoop.main.add(cancel, forMode: .modalPanel)
+        defer { cancel.invalidate() }
+        action()
+        return titles
+    }
+
     private func allSubviews(of view: NSView) -> [NSView] {
         view.subviews + view.subviews.flatMap { allSubviews(of: $0) }
     }
