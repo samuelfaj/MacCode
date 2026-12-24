@@ -458,7 +458,7 @@ final class RelayHostClientTests: XCTestCase {
     func testEachAttemptIsNumberedSoTheRelayCanRefuseAnOldOne() async throws {
         let headers = LockedStrings()
         let mac = client { request in
-            headers.append(request.value(forHTTPHeaderField: RelayMux.dialHeader) ?? "")
+            headers.append(request.value(forHTTPHeaderField: "X-RC-Relay-Dial") ?? "")
             return RejectedUpgradeSocket(status: 503)
         }
         mac.start()
@@ -469,7 +469,7 @@ final class RelayHostClientTests: XCTestCase {
         // WHY: turning remote access off and on replaces the client. An attempt of the old one that reaches
         // the relay late used to look like a different Mac and took the place of the new one.
         let next = client { request in
-            headers.append(request.value(forHTTPHeaderField: RelayMux.dialHeader) ?? "")
+            headers.append(request.value(forHTTPHeaderField: "X-RC-Relay-Dial") ?? "")
             return RejectedUpgradeSocket(status: 503)
         }
         next.start()
@@ -578,6 +578,8 @@ final class RelayHostClientTests: XCTestCase {
     func testTheBadgeIsGreenWhileOneRelayIsUpAndOtherwiseNamesTheReason() {
         // WHY: a red dot without a reason left the owner guessing whether the internet, the Mac or the server failed.
         XCTAssertEqual(RelayHostStatus.combined([.offline(.unreachable), .connected]), .connected)
+        XCTAssertEqual(RelayHostStatus.combined([.connecting, .connected]), .connected)
+        XCTAssertEqual(RelayHostStatus.combined([.offline(.refused(502)), .connected]), .connected)
         XCTAssertEqual(RelayHostStatus.combined([.offline(.unreachable), .connecting]), .connecting)
         XCTAssertEqual(RelayHostStatus.combined([.offline(.refused(502)), .offline(.unreachable)]), .offline(.refused(502)))
         XCTAssertEqual(RelayHostStatus.combined([.offline(.unreachable), .offline(.sessionRejected)]), .offline(.sessionRejected))
