@@ -1,16 +1,19 @@
 name: Watch servers
 
 # Runs on GitHub because everything else that could notice shares a server with the relay and the backend.
-# On 2026-12-23 that server stopped for five hours and nobody was told. GitHub e-mails the person who last
-# changed this schedule when a run fails.
+# On 2026-12-23 that server stopped for five hours and nobody was told. While something is down there is one open
+# issue that mentions the owner, because a mention reaches him whatever he chose for failed runs.
 on:
   schedule:
-    # Not on the round minutes: GitHub delays or drops scheduled runs when many start at once.
+    # Not on the round minutes: GitHub delays or drops scheduled runs when many start at once. On the first day it
+    # started none, so a cron on the second relay server starts this too.
     - cron: "3-58/5 * * * *"
   workflow_dispatch:
 
 permissions:
-  actions: read
+  issues: write
+
+concurrency: watch-servers
 
 jobs:
   watch:
@@ -21,6 +24,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
         run: |
           down=""
           check() { # url, pattern the answer must match
@@ -29,13 +33,17 @@ jobs:
           check https://relay.remotecode.io/healthz '^ok$'
           check https://relay2.remotecode.io/healthz '^ok$'
           check https://private.remotecode.io/health '"ok":true'
-          [ -n "$down" ] || exit 0
-          # One e-mail an hour about the same servers, not one every five minutes. Another server that fails is news.
-          last="$(gh run list --workflow watch-servers.yml --branch main --status failure --limit 1 \
-            --created ">=$(date -u -d '1 hour ago' +%FT%TZ)" --json databaseId -q '.[].databaseId' || true)"
-          if [ -n "$last" ] && gh run view "$last" --log | grep -qF "Down:$down."; then
-            echo "The owner was told about$down less than an hour ago."
-            exit 0
+          title="Not answering:$down"
+          open="$(gh api "repos/$GH_REPO/issues?state=open&creator=github-actions%5Bbot%5D" \
+            -q 'map(select(.title | startswith("Not answering:")))[0] // empty | "\(.number) \(.title)"')"
+          number="${open%% *}"
+          if [ -z "$down" ]; then
+            [ -z "$open" ] || gh issue close "$number" --comment "@$OWNER everything answers again."
+          elif [ -z "$open" ]; then
+            gh issue create --title "$title" --body "@$OWNER this was asked three times in 30 seconds. The issue closes by itself when everything answers again."
+            exit 1
+          elif [ "${open#* }" != "$title" ]; then
+            gh issue edit "$number" --title "$title"
+            gh issue comment "$number" --body "@$OWNER now not answering:$down"
+            exit 1
           fi
-          echo "::error::Down:$down."
-          exit 1
