@@ -604,3 +604,4 @@ ts	id	event	commit	hash	note	result
 2026-12-24T12:05:03Z	plan-mode-kept	run	c8a60e2e6	8a60919fdf41efd2	exit 0, 14.1 s	holds
 2026-12-24T12:05:17Z	plan-mode-kept	sync	c8a60e2e6	8a60919fdf41efd2	Only the wording of the rule changed, or main was merged in; its command passed	holds
 >>>>>>> origin/main
+2026-12-24T12:18:13Z	queue-start-failure-loop	run	3910087e4	e21d8966f9a6ea72	exit 0, 90 s	holds
