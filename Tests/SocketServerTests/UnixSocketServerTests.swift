@@ -812,7 +812,8 @@ final class UnixSocketServerTests: XCTestCase {
             EventBus.shared.publishRawForTesting(kind: "unix.replay.live", payload: .string("marker"))
         }
 
-        // 800 KiB per second: writes to this client block, which also lowers the limit of its queue.
+        // At most 8 KiB (the buffer of the socket) every 20 ms: writes to this client block, which also lowers the limit
+        // of its queue.
         var received = Data(), chunk = [UInt8](repeating: 0, count: 16 * 1024)
         while !String(decoding: received.suffix(256), as: UTF8.self).contains("unix.replay.live") {
             let count = Darwin.read(fd, &chunk, chunk.count)
