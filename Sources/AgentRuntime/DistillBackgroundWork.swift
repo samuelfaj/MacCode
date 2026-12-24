@@ -54,6 +54,9 @@ struct DistillBackgroundWork: Sendable {
         return now.timeIntervalSince(lastReportAt) < quietPeriod
     }
 
+    /// Subagents, a workflow or a turn of Distill's own work, not only commands that were left running.
+    var hasAgentsAtWork: Bool { !subagents.isEmpty || !workflows.isEmpty || !agentTurns.isEmpty }
+
     /// Folds one `session/update` or `x.ai/session_notification` update.
     /// A replayed or load-time update (`live == false`) can only retire work:
     /// a new process never inherits the work its predecessor was running.
