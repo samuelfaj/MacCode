@@ -2283,7 +2283,8 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
             guard await awaitDeletionResolution(activityID: plan.activityID) else { return }
             markConversationNeedsAttention(
                 plan.peerRun.started.conversation,
-                detail: plan.peerReceipt.compiledPayload
+                detail: plan.peerReceipt.compiledPayload,
+                runID: plan.peerRun.started.runID
             )
             setPhase(plan.activityID, .needsAttention)
             return
@@ -2340,7 +2341,7 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
             let hostReceipt = hostRun.receipt(userText: hop)
             guard await start(hostRun, receipt: hostReceipt, activityID: plan.activityID) else {
                 guard await awaitDeletionResolution(activityID: plan.activityID) else { return }
-                markConversationNeedsAttention(hostRun.started.conversation, detail: hop)
+                markConversationNeedsAttention(hostRun.started.conversation, detail: hop, runID: hostRun.started.runID)
                 setPhase(plan.activityID, .needsAttention)
                 return
             }
@@ -2836,14 +2837,15 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
         try? botStore.upsertConversation(next)
     }
 
-    private func markConversationNeedsAttention(_ conversation: BotConversation, detail: String) {
+    private func markConversationNeedsAttention(_ conversation: BotConversation, detail: String, runID: AgentRunID? = nil) {
         var next = conversation
         next.attentionState = .needsAttention
         next.updatedAt = Date()
         do {
             try botStore.upsertConversation(next)
-            try botStore.upsertAttention(
+            try botStore.reportFailedStart(
                 BotAttentionItem(
+                    id: .failure(of: runID),
                     botID: next.botID,
                     conversationID: next.id,
                     kind: .blocked,
@@ -2873,6 +2875,7 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
             if let kind = BotsDeskFollowThrough.attentionKind(for: status, terminalReason: reason) {
                 try botStore.upsertAttention(
                     BotAttentionItem(
+                        id: .failure(of: run?.id),
                         botID: next.botID,
                         conversationID: next.id,
                         kind: kind,
@@ -12029,7 +12032,7 @@ public final class BotsViewModel: ObservableObject {
         return [patched]
     }
 
-    private func recordNeedsAttention(bot: BotDefinition, conversation: BotConversation) {
+    private func recordNeedsAttention(bot: BotDefinition, conversation: BotConversation, runID: AgentRunID? = nil) {
         do {
             var next = conversation
             next.attentionState = .needsAttention
@@ -12039,19 +12042,20 @@ public final class BotsViewModel: ObservableObject {
             // painted the bubble. The upserted row is dest inbox state.
             adoptFollowThroughConversation(next)
             let item = BotAttentionItem(
+                id: .failure(of: runID),
                 botID: bot.id,
                 conversationID: next.id,
                 kind: .blocked,
                 title: L("Bot could not start"),
                 detail: L("Check the Bot's configuration, then send your request again.")
             )
-            try botStore.upsertAttention(item)
+            let reported = try botStore.reportFailedStart(item)
             appendDeskMessage(
                 BotDeskMessage(role: .assistant, text: Self.assistantPlaceholder),
                 botID: bot.id,
                 conversationID: next.id
             )
-            if !next.isHiddenTask { adoptWrittenAttention(item) }
+            if reported, !next.isHiddenTask { adoptWrittenAttention(item) }
             applyAttentionState(
                 for: bot.id,
                 conversations: destConversations(botID: bot.id, patched: next)
@@ -13679,7 +13683,7 @@ public final class BotsViewModel: ObservableObject {
                     self.forgetDeskSend(work, botID: bot.id)
                     self.clearDeskSendInFlight(for: bot.id)
                     self.deskSendInFlightStartedAt = nil
-                    self.recordNeedsAttention(bot: bot, conversation: prepared.conversation)
+                    self.recordNeedsAttention(bot: bot, conversation: prepared.conversation, runID: prepared.runID)
                 }
             }
         }
@@ -14092,7 +14096,8 @@ public final class BotsViewModel: ObservableObject {
     private func applyFollowThrough(
         bot: BotDefinition,
         conversation: BotConversation,
-        run: AgentRun?
+        run: AgentRun?,
+        runID: AgentRunID? = nil
     ) {
         followThroughApplyCountForTesting += 1
         var next = destFollowThroughConversation(for: bot, fallback: conversation)
@@ -14133,6 +14138,7 @@ public final class BotsViewModel: ObservableObject {
             adoptFollowThroughConversation(next)
             if let kind = BotsDeskFollowThrough.attentionKind(for: status, terminalReason: reason) {
                 let item = BotAttentionItem(
+                    id: .failure(of: run?.id ?? runID),
                     botID: bot.id,
                     conversationID: next.id,
                     kind: kind,
@@ -14517,7 +14523,7 @@ public final class BotsViewModel: ObservableObject {
             ?? (try? botStore.get(id: conversation.botID))
         let run = try? context.runRepo.get(id: runId)
         if let bot {
-            applyFollowThrough(bot: bot, conversation: conversation, run: run)
+            applyFollowThrough(bot: bot, conversation: conversation, run: run, runID: runId)
             return true
         }
         reloadActiveBotsScreen()
@@ -14590,6 +14596,22 @@ public final class BotsViewModel: ObservableObject {
                 terminalReason: terminalReason
             )
         )
+    }
+}
+
+private extension BotAttentionItemID {
+    /// Several places see the end of one run, so its failure item takes the run's id.
+    static func failure(of run: AgentRunID?) -> Self { Self(run?.value ?? UUID()) }
+}
+
+private extension BotStore {
+    /// False when the run observer has reported this run already, in the provider's own words.
+    @discardableResult
+    func reportFailedStart(_ item: BotAttentionItem) throws -> Bool {
+        let known = try? listAttention(includeAcknowledged: true, conversationID: item.conversationID)
+        guard known?.contains(where: { $0.id == item.id }) != true else { return false }
+        try upsertAttention(item)
+        return true
     }
 }
 
