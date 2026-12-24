@@ -670,3 +670,11 @@ ts	id	event	commit	hash	note	result
 2026-12-24T13:59:13Z	bots-switches-of-settings	sync	c326f1a7b	4432f4f7f154340c	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T15:02:47Z	bots-switches-of-settings	amend	9629bcf5b	0eb7facda44c502b	was {"property":"The Bots pane follows the switches of Settings (control plane, memory, autonomy) when it is opened again and before each run of a Bot: with Memory off no memory file goes into a prompt","covers":"Sources/AppShell/BotsWindow.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_botsSwitchesOfSettingsReachTheOpenBotsPane'","level":"sampled"} evidence: Scheduled runs, runs for another Bot and group turns did not look at the Memory switch	unchecked
 2026-12-24T15:07:02Z	bot-files-unsaved-draft	run	7797f7864	ad5952f19eeab0df	exit 0, 33 s	holds
+2026-12-24T15:20:43Z	bot-files-unsaved-draft	run	214a8cc46	ad5952f19eeab0df	exit 0, 16.6 s	holds
+2026-12-24T15:21:00Z	bot-files-unsaved-draft	sync	214a8cc46	ad5952f19eeab0df	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:21:07Z	bot-failure-once	run	214a8cc46	29823fd5a2257ce3	exit 0, 8.1 s	holds
+2026-12-24T15:21:15Z	bot-failure-once	sync	214a8cc46	29823fd5a2257ce3	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:21:20Z	bots-switches-of-settings	run	214a8cc46	0eb7facda44c502b	exit 0, 5.6 s	holds
+2026-12-24T15:21:26Z	bots-switches-of-settings	sync	214a8cc46	0eb7facda44c502b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:21:31Z	bot-send-router-list	run	214a8cc46	fe905435beb9d701	exit 0, 4.7 s	holds
+2026-12-24T15:21:36Z	bot-send-router-list	sync	214a8cc46	fe905435beb9d701	Read the diff of this branch in the covered files; its command passed	holds
