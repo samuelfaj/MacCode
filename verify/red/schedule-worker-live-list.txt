@@ -1,0 +1,6 @@
+# schedule-worker-live-list - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'ScheduledTaskRuntimeTests/test_distillScheduleKeepsAWorker'
+# defect: ScheduledTaskRuntime.swift of main d52adfe36, where a Worker that is missing from the built-in list is refused.
+Tests/AppShellTests/ScheduledTaskRuntimeTests.swift:242: error: -[AppShellTests.ScheduledTaskRuntimeTests test_distillScheduleKeepsAWorkerThatOnlyALiveListKnows] : XCTAssertNoThrow failed: threw error "The selected provider does not expose model claude/claude-opus-5-6."
+'AppShellTests.xctest' 	 Executed 1 test, with 1 failure (0 unexpected) in 5.666 (5.667) seconds
+FAIL AppShellTests.ScheduledTaskRuntimeTests (the test of the command)
