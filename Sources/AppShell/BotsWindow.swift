@@ -2869,7 +2869,9 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
         next.updatedAt = Date()
         do {
             try botStore.upsertConversation(next)
-            if let kind = BotsDeskFollowThrough.attentionKind(for: status, terminalReason: reason) {
+            // While MacCode retries the run by itself, the run observer decides whether it is reported.
+            let retries = conversation.linkedAgentThreadID.map(coordinator.isAutoRetryPending(threadId:)) == true
+            if !retries, let kind = BotsDeskFollowThrough.attentionKind(for: status, terminalReason: reason) {
                 try botStore.upsertAttention(
                     BotAttentionItem(
                         id: .failure(of: run?.id),
@@ -14115,6 +14117,9 @@ public final class BotsViewModel: ObservableObject {
         )
         refreshPublishedIdentity(for: bot.id)
         let viewingDesk = isViewing(bot.id)
+        // Reported only if MacCode's own retry does not come. A queued message goes first and takes its place.
+        let retries = status == .failed && queuedFollowUpsByBot[bot.id]?.isEmpty != false
+            && next.linkedAgentThreadID.map(context.coordinator.isAutoRetryPending(threadId:)) == true
         next.attentionState = BotsDeskFollowThrough.conversationState(
             for: status,
             viewingDesk: viewingDesk,
@@ -14134,7 +14139,7 @@ public final class BotsViewModel: ObservableObject {
             // state; dest must not scan the fleet to settle.
             try botStore.upsertConversation(next)
             adoptFollowThroughConversation(next)
-            if let kind = BotsDeskFollowThrough.attentionKind(for: status, terminalReason: reason) {
+            if !retries, let kind = BotsDeskFollowThrough.attentionKind(for: status, terminalReason: reason) {
                 let item = BotAttentionItem(
                     id: .failure(of: run?.id ?? runID),
                     botID: bot.id,
@@ -14153,6 +14158,12 @@ public final class BotsViewModel: ObservableObject {
             Self.publishDestAttentionChanged()
         } catch {
             errorMessage = String(describing: error)
+        }
+        if retries, let run {
+            Task { [weak self, context] in
+                guard await context.failureStays(run: run.id, threadId: run.threadId) else { return }
+                self?.applyFollowThrough(bot: bot, conversation: conversation, run: run)
+            }
         }
         isStopping = false
         clearDeskSendInFlight(for: bot.id)

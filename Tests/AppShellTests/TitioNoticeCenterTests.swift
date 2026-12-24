@@ -941,6 +941,61 @@ final class TitioNoticeHookTests: XCTestCase {
         XCTAssertEqual(row.facts.interruptionSuppressed, true)
     }
 
+    func test_aFailureIsNewsOnlyWhenMacCodesOwnRetryDoesNotCome() async throws {
+        // WHY: a network drop was announced as a failure, with a banner and a push, and seconds later
+        // MacCode went on with the task by itself and finished it.
+        let (context, _) = try makeContext()
+        let runner = ControlledBotHandoffRunner(provider: .distill)
+        context.coordinator.replaceProvider(.distill, runner: runner)
+        context.titioNoticeCenter.start(subscribeToEvents: false)
+        let repo = TitioNoticeRepository(db: context.db)
+        func notice(_ run: AgentRunID, _ outcome: TitioNoticeIDs.RunOutcome) -> TitioNoticeRecord? {
+            try? repo.get(key: TitioNoticeIDs.runOutcome(runId: run.value.uuidString, outcome: outcome))
+        }
+        func waitFor(_ what: String, _ condition: () -> Bool) async {
+            for _ in 0..<500 where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
+            XCTAssertTrue(condition(), what)
+        }
+        /// A run that failed on the network, and the event that MacCode stores about it.
+        func failedRun() async throws -> (AgentRunID, EventBus.Event) {
+            let thread = AgentThread(title: "Build", provider: .distill, model: "m")
+            try context.threadRepo.upsert(thread)
+            let request = AgentRunRequest(threadId: thread.id, provider: .distill, model: "m", cwd: directory, prompt: "go")
+            _ = try await context.coordinator.startRun(request)
+            XCTAssertTrue(runner.finish(runID: request.runId, status: .failed, reply: nil))
+            XCTAssertTrue(context.coordinator.isAutoRetryPending(threadId: thread.id), "precondition: MacCode will try again")
+            let payload: [String: JSONValue] = ["thread_id": .string(thread.id.value.uuidString), "run_id": .string(request.runId.value.uuidString), "status": .string("failed")]
+            let event = EventBus.Event(seq: Int64(runner.requests.count), kind: "agent.run.finished", payload: .object(payload), ts: Date().timeIntervalSince1970)
+            context.titioNoticeCenter.handleEvent(event)
+            return (request.runId, event)
+        }
+
+        context.coordinator.networkRetryDelays = [0.5]
+        context.coordinator.autoContinuationClaimsBotVM = { _, _ in true }
+        let (repeated, _) = try await failedRun()
+        await waitFor("the retry") { runner.requests.count == 2 }
+        let retry = runner.requests[1].runId
+        XCTAssertTrue(runner.finish(runID: retry, status: .completed, reply: "Done"))
+        await waitFor("the result") { notice(retry, .completed) != nil }
+        XCTAssertNil(notice(repeated, .failed), "the task went on and finished")
+
+        context.coordinator.autoContinuationClaimsBotVM = { _, _ in false }
+        let (dropped, _) = try await failedRun()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertNil(notice(dropped, .failed), "the retry can still come")
+        await waitFor("the retry did not come: the failure is news") { notice(dropped, .failed) != nil }
+
+        // MacCode ends while the retry waits: the next start reports the failure.
+        context.coordinator.networkRetryDelays = [600]
+        let (left, _) = try await failedRun()
+        await context.titioNoticeCenter.idle()
+        XCTAssertNil(notice(left, .failed))
+        let (relaunched, _) = try makeContext()
+        defer { withExtendedLifetime(relaunched) {} } // the notice center holds it weakly
+        relaunched.titioNoticeCenter.start(subscribeToEvents: false)
+        await waitFor("the next start reports it") { notice(left, .failed) != nil }
+    }
+
     func test_mainThreadFailureCarriesItsCardAndActivityRoute() async throws {
         // WHY: a failure is an alert with [Open thread, Got it]; the Activity
         // item id keeps the legacy push route working.
