@@ -345,6 +345,37 @@ final class TitioInboxThreadTests: XCTestCase {
         XCTAssertEqual(selected, [target.conversationID], "once per selection, not per repaint")
     }
 
+    func test_theInboxStaysUnreadUntilBotsIsOnScreen() async throws {
+        // WHY: at launch the desk selects Titio's newest conversation behind the workspace that the
+        // window opens with. That counted as reading the inbox, and failures of the last session
+        // were gone before the user saw them.
+        let (context, router, vm) = try makeFixture()
+        defer { withExtendedLifetime(vm) {} } // router.botsViewModel is weak
+        let target = try XCTUnwrap(router.resolveTitioInbox(language: .en))
+        let thread = AgentThreadID().value.uuidString
+        context.titioNoticeCenter.ingest(TitioNoticeFact(
+            key: "run.R1.failed", kind: .runFailed,
+            source: TitioNoticeSource(threadId: thread), facts: TitioNoticeFacts(title: "Build")
+        ))
+        await context.titioNoticeCenter.idle()
+        let notices = TitioNoticeRepository(db: context.db)
+        XCTAssertEqual(try notices.inboxState().unreadCount, 1)
+
+        // The next launch: the window's sidebar builds the desk, the shell shows a workspace.
+        let controller = MainWindowController(context: context, router: router)
+        router.windowController = controller
+        defer { controller.window.orderOut(nil) }
+        XCTAssertEqual(router.botsViewModel?.selectedConversation?.id, target.conversationID,
+                       "precondition: the desk opens on the inbox")
+        _ = router.resolveTitioInbox(language: .en)
+        await context.titioNoticeCenter.idle()
+        XCTAssertEqual(try notices.inboxState().unreadCount, 1, "nobody has seen it yet")
+
+        controller.presentBotsInMainContent()
+        await context.titioNoticeCenter.idle()
+        XCTAssertEqual(try notices.inboxState().unreadCount, 0, "opening Bots on the inbox reads it")
+    }
+
     /// Posts a free-text question notice into the real inbox and taps
     /// "Reply here", so the hub holds a live arm.
     private func armReplyHere(_ context: AppContext, target: TitioInboxTarget) async throws -> String {

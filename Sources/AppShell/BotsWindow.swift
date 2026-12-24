@@ -4187,11 +4187,13 @@ public final class BotsViewModel: ObservableObject {
     /// Installed once the hub resolves the inbox; a desk already showing the
     /// inbox (restored at launch) is marked read then.
     var onTitioInboxSelected: ((BotConversationID) -> Void)? {
-        didSet {
-            guard oldValue == nil, let inbox = titioInboxConversationID,
-                  selectedConversation?.id == inbox else { return }
-            onTitioInboxSelected?(inbox)
-        }
+        didSet { if oldValue == nil { reportOpenTitioInbox() } }
+    }
+    /// The shell calls this too when Bots comes on screen: the desk keeps its
+    /// selection while a workspace is shown.
+    func reportOpenTitioInbox() {
+        guard let inbox = titioInboxConversationID, selectedConversation?.id == inbox else { return }
+        onTitioInboxSelected?(inbox)
     }
     @Published public private(set) var attentionItems: [BotAttentionItem] = []
     /// Agent App VM pinned to the selected conversation's linked thread.

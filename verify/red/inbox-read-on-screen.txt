@@ -1,0 +1,6 @@
+# inbox-read-on-screen - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'TitioInboxThreadTests/test_theInboxStaysUnreadUntilBotsIsOnScreen'
+# defect: BotsWindow.swift, MainWindowController.swift and TitioNoticeWiring.swift of main dc63f7675, where the selected inbox counts as read also behind a workspace.
+Tests/AppShellTests/TitioInboxThreadTests.swift:372: error: -[AppShellTests.TitioInboxThreadTests test_theInboxStaysUnreadUntilBotsIsOnScreen] : XCTAssertEqual failed: ("0") is not equal to ("1") - nobody has seen it yet
+'AppShellTests.xctest' 	 Executed 1 test, with 1 failure (0 unexpected) in 3.172 (3.172) seconds
+FAIL AppShellTests.TitioInboxThreadTests (the test of the command)
