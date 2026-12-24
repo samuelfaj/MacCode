@@ -1144,8 +1144,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         return lastEvent == "run.start_failed" || lastEvent == "run.resume_start_failed"
     }
 
-    /// The waiting queue row whose failed start is the thread's last failure. Nil when the prompt
-    /// that ran before it failed too: that one comes first, and the queue follows it.
+    /// The waiting queue row whose failed start is the thread's last failure. Nil when the newest
+    /// run outside the queue failed too: then the newest message decides, and the queue follows it.
     public func queuedRunToRetry(threadId: AgentThreadID, waiting: [AgentRunID]) -> AgentRunID? {
         guard let failed = waiting.first(where: { isStartFailure(threadId: threadId, runId: $0) }) else { return nil }
         let before = try? runRepo.latestStatus(for: threadId, excluding: waiting)
