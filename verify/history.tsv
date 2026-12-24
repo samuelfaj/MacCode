@@ -655,20 +655,37 @@ ts	id	event	commit	hash	note	result
 2026-12-24T13:51:44Z	bot-files-unsaved-draft	sync	52b3a1f42	3459b3ee22006ed8	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T13:52:45Z	files-unsaved-list	run	52b3a1f42	bcce9a6737084ee3	exit 0, 8.4 s	holds
 2026-12-24T13:52:54Z	files-unsaved-list	sync	52b3a1f42	bcce9a6737084ee3	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:54:11Z	bots-switches-of-settings	add	4feed7b7a	4432f4f7f154340c	The Bots pane follows the switches of Settings (control plane, memory, autonomy) when it is opened again and before each run of a Bot: with Memory off no memory file goes into a prompt	unchecked
 2026-12-24T13:54:16Z	files-window-own-echo	run	52b3a1f42	0711dd0d4f3d368c	exit 0, 9.2 s	holds
 2026-12-24T13:54:26Z	files-window-own-echo	sync	52b3a1f42	0711dd0d4f3d368c	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:54:45Z	bot-files-unsaved-draft	run	c326f1a7b	4cdcee234a50de11	exit 0, 55.9 s	holds
+2026-12-24T13:55:41Z	bot-files-unsaved-draft	sync	c326f1a7b	4cdcee234a50de11	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T13:56:07Z	notices-users-language	add	e265b520c	ccf1dc2f30ce93a5	Only the user's own words decide the language of Titio's notices: the prompts that MacCode sends by itself and the question that a card tap quotes do not. Not covered: prompts of a Titio routine	unchecked
 2026-12-24T13:56:07Z	bot-send-router-list	run	52b3a1f42	9e2ab81c933f8fee	exit 0, 6.8 s	holds
 2026-12-24T13:56:14Z	bot-send-router-list	sync	52b3a1f42	9e2ab81c933f8fee	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:57:23Z	bot-failure-once	run	c326f1a7b	4432f4f7f154340c	exit 0, 9.9 s	holds
 2026-12-24T13:57:33Z	notices-users-language	run	3c21fe02c	ccf1dc2f30ce93a5	exit 0, 9.2 s	holds
+2026-12-24T13:57:33Z	bot-failure-once	sync	c326f1a7b	4432f4f7f154340c	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T13:57:42Z	notices-users-language	sync	3c21fe02c	ccf1dc2f30ce93a5	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T13:57:42Z	undone-deletion-stays-undone	run	52b3a1f42	421241e1852979a8	exit 0, 6.8 s	holds
 2026-12-24T13:57:49Z	undone-deletion-stays-undone	sync	52b3a1f42	421241e1852979a8	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:59:05Z	bots-switches-of-settings	run	c326f1a7b	4432f4f7f154340c	exit 0, 7.6 s	holds
+2026-12-24T13:59:13Z	bots-switches-of-settings	sync	c326f1a7b	4432f4f7f154340c	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T14:59:34Z	idle-release-keeps-work	add	dc63f7675	285d612b7ee07da2	The release of idle sessions never stops the process of a session that still works in the background (a build, subagents, a workflow), whatever the status of its last run; once that work is over the session is released at the next look. Not covered by the command: how Distill reports such work	unchecked
 2026-12-24T15:00:33Z	idle-release-keeps-work	run	8bb8f3941	285d612b7ee07da2	exit 0, 16 s	holds
 2026-12-24T15:00:49Z	idle-release-keeps-work	sync	8bb8f3941	285d612b7ee07da2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:02:47Z	bots-switches-of-settings	amend	9629bcf5b	0eb7facda44c502b	was {"property":"The Bots pane follows the switches of Settings (control plane, memory, autonomy) when it is opened again and before each run of a Bot: with Memory off no memory file goes into a prompt","covers":"Sources/AppShell/BotsWindow.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_botsSwitchesOfSettingsReachTheOpenBotsPane'","level":"sampled"} evidence: Scheduled runs, runs for another Bot and group turns did not look at the Memory switch	unchecked
+2026-12-24T15:07:02Z	bot-files-unsaved-draft	run	7797f7864	ad5952f19eeab0df	exit 0, 33 s	holds
 2026-12-24T15:20:20Z	idle-release-keeps-work	run	fe990278e	3e43554d5ff574b9	exit 0, 5.5 s	holds
 2026-12-24T15:20:25Z	idle-release-keeps-work	sync	fe990278e	3e43554d5ff574b9	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:20:43Z	bot-files-unsaved-draft	run	214a8cc46	ad5952f19eeab0df	exit 0, 16.6 s	holds
+2026-12-24T15:21:00Z	bot-files-unsaved-draft	sync	214a8cc46	ad5952f19eeab0df	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:21:07Z	bot-failure-once	run	214a8cc46	29823fd5a2257ce3	exit 0, 8.1 s	holds
+2026-12-24T15:21:15Z	bot-failure-once	sync	214a8cc46	29823fd5a2257ce3	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:21:20Z	bots-switches-of-settings	run	214a8cc46	0eb7facda44c502b	exit 0, 5.6 s	holds
+2026-12-24T15:21:26Z	bots-switches-of-settings	sync	214a8cc46	0eb7facda44c502b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:21:31Z	bot-send-router-list	run	214a8cc46	fe905435beb9d701	exit 0, 4.7 s	holds
+2026-12-24T15:21:36Z	bot-send-router-list	sync	214a8cc46	fe905435beb9d701	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T15:31:18Z	hidden-bot-keeps-home	add	dc63f7675	db33984cb32297df	Hiding a Bot and showing it again leave it in the same home folder, with its memory, its own skills and the files of its work. Not covered by the command: the same from a paired device, which calls the same function	unchecked
 2026-12-24T15:42:32Z	built-in-list-is-announced	add	dc63f7675	4ac268c9638d3ab5	While the model menu shows MacCode's built-in rows instead of the provider's own, it says so, offers Refresh and lists again when it is opened, also when a later fetch of the models succeeded	unchecked
 2026-12-24T15:45:28Z	hidden-bot-keeps-home	run	2e6d7da9f	db33984cb32297df	exit 0, 9.6 s	holds
@@ -684,9 +701,17 @@ ts	id	event	commit	hash	note	result
 2026-12-24T17:09:06Z	built-in-list-is-announced	run	646c8ebcc	4ac268c9638d3ab5	exit 0, 22.4 s	holds
 2026-12-24T18:08:13Z	built-in-list-is-announced	run	646c8ebcc	4ac268c9638d3ab5	exit 0, 14.4 s	holds
 2026-12-24T18:08:28Z	built-in-list-is-announced	sync	646c8ebcc	4ac268c9638d3ab5	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:08:37Z	bots-switches-of-settings	amend	2bb0af7e6	e9000653c684dad2	was {"property":"With Memory turned off in Settings no memory file of a Bot goes into the prompt of a scheduled run, a run that another Bot asked for or a group turn, and the memory tools of the Bot are refused; the open Bots pane follows the control plane and Memory switches when it is opened again. Not covered by the command: a message sent in the desk, which asks in the same place, and the switches that a paired device shows","covers":"Sources/AppShell/BotsWindow.swift,Sources/Persistence/BotStore.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_botsSwitchesOfSettings|BotsWindowTests/test_aBotsMemoryStays|BotGroupOrchestratorTests/test_aGroupTurnHasNoMemory'","level":"sampled"} evidence: With Memory off the check of the calling conversation was skipped, and no test used the tools of a Bot	unchecked
+2026-12-24T18:10:32Z	bots-switches-of-settings	run	adb24ee49	e9000653c684dad2	exit 0, 157.2 s	holds
 2026-12-24T18:11:03Z	built-in-list-is-announced	amend	ee69e5bbf	4ac268c9638d3ab5	was {"property":"While the model menu shows MacCode's built-in rows instead of the provider's own, it says so, offers Refresh and lists again when it is opened, also when a later fetch of the models succeeded","covers":"Sources/Surfaces/AgentAppSurface.swift","command":"scripts/isolated-sandbox.sh test --filter 'AgentAppModelPickerFixesTests/test_fallbackNotice_staysWhenOnlyTheSecondFetchIsLive'","level":"sampled"} evidence: The command reads the state of the menu and does not open it, and the menus of Bots and schedules have no such notice	unchecked
+2026-12-24T18:13:09Z	bots-switches-of-settings	sync	adb24ee49	e9000653c684dad2	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T18:14:54Z	built-in-list-is-announced	run	8bcbf540d	4ac268c9638d3ab5	exit 0, 52.3 s	holds
+2026-12-24T18:15:47Z	hidden-bot-keeps-home	run	adb24ee49	5ee12debc1cf7e45	exit 0, 5.9 s	holds
 2026-12-24T18:15:47Z	built-in-list-is-announced	sync	8bcbf540d	4ac268c9638d3ab5	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:15:53Z	hidden-bot-keeps-home	sync	adb24ee49	5ee12debc1cf7e45	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:29:13Z	bots-switches-of-settings	amend	5900d0c09	e9000653c684dad2	was {"property":"With Memory turned off in Settings no memory file of a Bot goes into the prompt of a scheduled run, a run that another Bot asked for or a group turn; the Bot's own tools show and take no memory then, but still write the rest, and still refuse a conversation that is not the Bot's; the open Bots pane follows the control plane and Memory switches when it is opened again. Not covered by the command: a message sent in the desk, which asks in the same place, a revoked grant, and the switches that a paired device shows","covers":"Sources/AppShell/BotsWindow.swift,Sources/Persistence/BotStore.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_botsSwitchesOfSettings|BotsWindowTests/test_aBotsMemoryStays|BotGroupOrchestratorTests/test_aGroupTurnHasNoMemory|BotSelfConfigTests/test_memoryOff'","level":"sampled"} evidence: A run that another Bot asked for keeps the memory files that were read when it was asked for, and the test reloads the pane itself	unchecked
 2026-12-24T18:34:39Z	notices-users-language	amend	1cdd9049b	eb35a6daff08350a	was {"property":"Only the user's own words decide the language of Titio's notices: the prompts that MacCode sends by itself, the answers of other Bots and the question that a card tap quotes do not. Not covered: prompts of a Titio routine, the options of a card that a Bot wrote, and a conversation whose newest 30 rows hold no text of the user","covers":"Sources/AppShell/Titio/TitioNoticeWiring.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioVoiceCenterTests/test_onlyTheUsersOwnWords'","level":"sampled"} evidence: The rule said that the questions of other Bots to Titio are left out as well. They are stored without a mark, so they still count	unchecked
 2026-12-24T18:35:35Z	notices-users-language	run	b78688b32	eb35a6daff08350a	exit 0, 78.1 s	holds
 2026-12-24T18:36:54Z	notices-users-language	sync	b78688b32	eb35a6daff08350a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:42:47Z	bots-switches-of-settings	run	189e0cd4b	e9000653c684dad2	exit 0, 96.2 s	holds
+2026-12-24T18:44:23Z	bots-switches-of-settings	sync	189e0cd4b	e9000653c684dad2	Read the diff of this branch in the covered files; its command passed	holds
