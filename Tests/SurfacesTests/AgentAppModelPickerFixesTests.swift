@@ -350,6 +350,25 @@ final class AgentAppModelPickerFixesTests: XCTestCase {
         XCTAssertEqual(vm.selectedProviderSnapshot?.authenticated, true)
     }
 
+    func test_fallbackNotice_staysWhenOnlyTheSecondFetchIsLive() async throws {
+        // WHY: a tab first lists the providers, then fetches the models. When only the listing had
+        // fallen back, the picker kept the built-in rows with no notice, no Refresh and no retry.
+        let vm = try makeVM()
+        vm.provider = .distill
+        let builtIn = distillFallbackTrio
+        vm.providerSnapshotLoader = { [AgentProviderSnapshotFactory.snapshot(
+            provider: .distill, models: builtIn, modelDiscoverySource: .builtInFallback
+        )] }
+        let live = distillModel("claude/claude-fable-5")
+        vm.modelListLoader = { _ in [live] }
+
+        await vm.loadProviderSnapshots()
+        await vm.loadModels()
+
+        XCTAssertEqual(vm.modelOptionsForSelectedProvider.map(\.id), builtIn.map(\.id), "precondition: the picker shows the built-in rows")
+        XCTAssertTrue(vm.displayedModelListIsFallback)
+    }
+
     // MARK: F11 — Refresh must reload what the picker displays
 
     func test_refreshModelList_reloadsSnapshotsAndModels() async throws {
