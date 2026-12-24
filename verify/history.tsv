@@ -625,3 +625,9 @@ ts	id	event	commit	hash	note	result
 2026-12-24T13:13:42Z	undone-deletion-stays-undone	run	156acbe7e	32cd9ecc4f24231f	exit 0, 4.9 s	holds
 2026-12-24T13:13:47Z	undone-deletion-stays-undone	sync	156acbe7e	32cd9ecc4f24231f	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T13:54:11Z	bots-switches-of-settings	add	4feed7b7a	4432f4f7f154340c	The Bots pane follows the switches of Settings (control plane, memory, autonomy) when it is opened again and before each run of a Bot: with Memory off no memory file goes into a prompt	unchecked
+2026-12-24T13:54:45Z	bot-files-unsaved-draft	run	c326f1a7b	4cdcee234a50de11	exit 0, 55.9 s	holds
+2026-12-24T13:55:41Z	bot-files-unsaved-draft	sync	c326f1a7b	4cdcee234a50de11	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:57:23Z	bot-failure-once	run	c326f1a7b	4432f4f7f154340c	exit 0, 9.9 s	holds
+2026-12-24T13:57:33Z	bot-failure-once	sync	c326f1a7b	4432f4f7f154340c	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:59:05Z	bots-switches-of-settings	run	c326f1a7b	4432f4f7f154340c	exit 0, 7.6 s	holds
+2026-12-24T13:59:13Z	bots-switches-of-settings	sync	c326f1a7b	4432f4f7f154340c	Read the diff of this branch in the covered files; its command passed	holds
