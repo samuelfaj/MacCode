@@ -450,7 +450,25 @@ ts	id	event	commit	hash	note	result
 2026-12-24T06:08:58Z	files-remote-conflict	run	ee38bf700	798fe9903e0d9e5a	exit 0, 21.8 s	holds
 2026-12-24T06:09:20Z	files-pane-close-question	run	ee38bf700	1a06fec81513dc14	exit 0, 38 s	holds
 2026-12-24T06:10:53Z	files-pane-close-question	sync	ee38bf700	1a06fec81513dc14	Read the diff of FilesSurface.swift: the conflict code does not touch hasUnsavedTab or isTabDirty; its command passed on this tree	holds
+2026-12-24T06:10:57Z	files-open-file-not-row	add	5759d127f	69d9c33fdcc62436	Unsaved text in the Files editor belongs to the open file, whichever row is selected: selecting a folder or a file that does not open and then opening another file keeps it, moving or renaming a selected folder leaves the open file alone, and renaming or moving a file with unsaved text in any tab, or a folder around it, is refused. Not covered: deleting such a file, which drops the text after the user confirmed	unchecked
+2026-12-24T06:10:57Z	files-open-file-not-row	run	5759d127f	69d9c33fdcc62436	exit 0, 66.6 s	holds
+2026-12-24T06:12:03Z	files-pane-close-question	run	5759d127f	94d903d9fb45696e	exit 0, 11.2 s	holds
+2026-12-24T06:13:37Z	files-pane-close-question	sync	5759d127f	94d903d9fb45696e	Read the diff of FilesSurface.swift: isTabDirty now asks for the open file instead of the selected row, which is what hasUnsavedTab needs; its command passed on this tree	holds
 2026-12-24T06:31:44Z	files-remote-conflict	run	a885341f8	f1ed83fa87fbec51	exit 0, 117 s	holds
 2026-12-24T06:33:42Z	files-remote-conflict	sync	a885341f8	f1ed83fa87fbec51	Read the merge of main (#267, relay only) and the change of loadFile; its command passed on the merged tree	holds
 2026-12-24T06:33:42Z	files-pane-close-question	run	a885341f8	751da2c77b0e2910	exit 0, 18 s	holds
 2026-12-24T06:34:00Z	files-pane-close-question	sync	a885341f8	751da2c77b0e2910	Read the merge of main (#267, relay only) and the change of loadFile; its command passed on the merged tree	holds
+2026-12-24T06:34:49Z	files-open-file-not-row	amend	dafc84a31	5ef82aa7a19afb01	was {"property":"Unsaved text in the Files editor belongs to the open file, whichever row is selected: selecting a folder or a file that does not open and then opening another file keeps it, moving or renaming a selected folder leaves the open file alone, and renaming or moving a file with unsaved text in any tab, or a folder around it, is refused. Not covered: deleting such a file, which drops the text after the user confirmed","covers":"Sources/AppShell/FilesSurface.swift","command":"scripts/isolated-sandbox.sh test --filter 'FilesEditorPersistenceTests/(test_renameAndMoveAreRefusedForUnsavedText|test_unsavedTextSurvivesASelection|test_movingOrRenamingASelectedFolder)'","level":"sampled"} evidence: Review round 1 of PR 268: the selection must follow the folder, and the open file must be followed while a folder is selected	unchecked
+2026-12-24T06:34:49Z	files-open-file-not-row	run	dafc84a31	5ef82aa7a19afb01	exit 0, 118 s	holds
+2026-12-24T06:38:48Z	files-pane-close-question	run	dafc84a31	8aabb4e1bd5b0191	exit 0, 16.5 s	holds
+2026-12-24T06:39:05Z	files-pane-close-question	sync	dafc84a31	8aabb4e1bd5b0191	Read the diff of FilesSurface.swift: isTabDirty asks for the open file instead of the selected row, which is what hasUnsavedTab needs; its command passed on this tree	holds
+2026-12-24T06:54:59Z	files-open-file-not-row	run	345e6a42b	d9e748985d7519f8	exit 0, 15.6 s	holds
+2026-12-24T06:55:15Z	files-pane-close-question	run	345e6a42b	033b01394896e4bd	exit 0, 16.1 s	holds
+2026-12-24T06:55:48Z	files-open-file-not-row	sync	345e6a42b	d9e748985d7519f8	Read the diff of FilesSurface.swift: the folder check looks at the open tabs only; its command passed on this tree	holds
+2026-12-24T06:55:48Z	files-pane-close-question	sync	345e6a42b	033b01394896e4bd	Read the diff of FilesSurface.swift: the folder check looks at the open tabs only; its command passed on this tree	holds
+2026-12-24T07:19:17Z	files-remote-conflict	run	1b6c2d076	06b1f4521669ae5b	exit 0, 9.4 s	holds
+2026-12-24T07:19:26Z	files-remote-conflict	sync	1b6c2d076	06b1f4521669ae5b	Read the merge of main (#268) with the conflict code; its command passed on the merged tree	holds
+2026-12-24T07:19:27Z	files-pane-close-question	run	1b6c2d076	f996a319f06e8ec2	exit 0, 7.6 s	holds
+2026-12-24T07:19:34Z	files-pane-close-question	sync	1b6c2d076	f996a319f06e8ec2	Read the merge of main (#268) with the conflict code; its command passed on the merged tree	holds
+2026-12-24T07:19:51Z	files-open-file-not-row	run	1b6c2d076	06b1f4521669ae5b	exit 0, 8.7 s	holds
+2026-12-24T07:20:00Z	files-open-file-not-row	sync	1b6c2d076	06b1f4521669ae5b	Read the merge of main (#268) with the conflict code; its command passed on the merged tree	holds
