@@ -582,6 +582,11 @@ ts	id	event	commit	hash	note	result
 2026-12-24T10:40:49Z	device-stream-only-read-kinds	sync	6bb08eae7	35959ae7b07d64ce	Read the diff: the modes of the rows that stand in for Distill, and a word when Plan ends; its command passed	holds
 2026-12-24T10:49:13Z	plan-mode-kept	run	6bb08eae7	806ed07cf69e14e1	exit 0, 18.6 s	holds
 2026-12-24T10:49:32Z	plan-mode-kept	sync	6bb08eae7	806ed07cf69e14e1	Read the diff: the modes of the rows that stand in for Distill, and a word when Plan ends; its command passed	holds
+2026-12-24T11:11:47Z	bot-send-router-list	add	2bc526719	d7ea865525b67c55	A run of a Bot is checked against the router's own list of providers: an account connected after Bots loaded is enough for the next Bot send, and a Bot send never puts an older list back	unchecked
+2026-12-24T11:12:02Z	bot-files-unsaved-draft	run	b795a6758	0e799cf0bb700703	exit 0, 90.6 s	holds
+2026-12-24T11:13:33Z	bot-files-unsaved-draft	sync	b795a6758	0e799cf0bb700703	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T11:13:50Z	bot-send-router-list	run	b795a6758	d7ea865525b67c55	exit 0, 8.1 s	holds
+2026-12-24T11:13:58Z	bot-send-router-list	sync	b795a6758	d7ea865525b67c55	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T11:15:20Z	bot-failure-once	amend	a3acc7143	6a14775a72b4ad37	was {"property":"A failed run of a Bot has exactly one failure item, however many places see the end of the run","covers":"Sources/AppShell/BotsWindow.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_aFailedDeskSendIsReportedOnce'","level":"sampled"} evidence: Review of PR 283: a failed start and a handoff wrote a second failure item for the same run	unchecked
 2026-12-24T11:19:28Z	bot-files-unsaved-draft	run	203e14aa8	9a2717e8db4756d1	exit 0, 90.4 s	holds
 2026-12-24T11:20:59Z	bot-files-unsaved-draft	sync	203e14aa8	9a2717e8db4756d1	Read the diff of BotsWindow.swift: only the id and the writers of a run's failure item changed; its command passed	holds
@@ -610,16 +615,62 @@ ts	id	event	commit	hash	note	result
 2026-12-24T12:04:57Z	bot-failure-once	sync	ecff3f96f	5404f487137e5747	Read the diff of BotsWindow.swift: only the id and the writers of a run's failure item changed; its command passed	holds
 2026-12-24T12:05:03Z	plan-mode-kept	run	c8a60e2e6	8a60919fdf41efd2	exit 0, 14.1 s	holds
 2026-12-24T12:05:17Z	plan-mode-kept	sync	c8a60e2e6	8a60919fdf41efd2	Only the wording of the rule changed, or main was merged in; its command passed	holds
+2026-12-24T12:18:09Z	bot-send-router-list	amend	1ce270e21	3bd11bfe0881dd7f	was {"property":"A run of a Bot is checked against the router's own list of providers: an account connected after Bots loaded is enough for the next Bot send, and a Bot send never puts an older list back","covers":"Sources/AppShell/BotsWindow.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotDeskRoutingParityTests/test_aBotSendUsesTheRoutersProviderList'","level":"sampled"} evidence: Review of PR 284: the composer of a new Bot conversation still used the list from when Bots loaded	unchecked
+2026-12-24T12:18:13Z	queue-start-failure-loop	run	3910087e4	e21d8966f9a6ea72	exit 0, 90 s	holds
+2026-12-24T12:42:57Z	bot-send-router-list	amend	fc6dadb60	daf97b29033080ba	was {"property":"A message to a Bot is checked against the router's own list of providers: an account connected after Bots loaded is enough for the next one, and it never puts an older list back. Connecting an account also renews the list that the open Bots pane checks added files with. Not covered by the command: a run started by another Bot, and the list that another macOS user's tab or task loads","covers":"Sources/AppShell/BotsWindow.swift,Sources/AppShell/AppCommandRouter.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotDeskRoutingParityTests/test_connectingAnAccountReaches|BotDeskRoutingParityTests/test_aBotSendUsesTheRoutersProviderList'","level":"sampled"} evidence: The pane keeps its list when the new listing failed, and the test does not cover the step from a connected account to that listing	unchecked
+2026-12-24T12:44:53Z	undone-deletion-stays-undone	add	e663a76bf	32cd9ecc4f24231f	A conversation whose deletion was undone stays open in the Agent App tab that a click on it creates: deletions from before the tab opened are not applied to it. Not covered: tabs restored at launch, where the conversation is selected after the kept events	unchecked
 2026-12-24T12:45:48Z	files-tab-kind	add	4feed7b7a	4c9ed5972d370be8	A Files tab opens with the kind of its file (image, Markdown, text) whenever the user comes back to it, also after the tabs were rebuilt from their paths by a state event, a restart or Reopen Closed Tab. Not covered by the command: PDF and video files, which take the same way	unchecked
+2026-12-24T12:46:15Z	queue-start-failure-loop	run	d2bffd32d	a722162158bb8244	exit 0, 69 s	holds
+2026-12-24T12:47:24Z	queue-start-failure-loop	run	15d9b2d65	1b0d560d375143e1	exit 0, 68.6 s	holds
+2026-12-24T12:47:24Z	queue-start-failure-loop	sync	d2bffd32d	a722162158bb8244	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T12:48:32Z	queue-start-failure-loop	sync	15d9b2d65	1b0d560d375143e1	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T12:50:16Z	files-remote-conflict	run	5e8631a75	4c9ed5972d370be8	exit 0, 8 s	holds
 2026-12-24T12:50:24Z	files-remote-conflict	sync	5e8631a75	4c9ed5972d370be8	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T12:50:24Z	ssh-transfer-host	run	d2bffd32d	3dcd6e6ede0ae889	exit 0, 5.2 s	holds
+2026-12-24T12:50:30Z	ssh-transfer-host	run	15d9b2d65	f6a6a8408c75066b	exit 0, 5.1 s	holds
+2026-12-24T12:50:30Z	ssh-transfer-host	sync	d2bffd32d	3dcd6e6ede0ae889	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T12:50:35Z	ssh-transfer-host	sync	15d9b2d65	f6a6a8408c75066b	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T12:51:17Z	files-pane-close-question	run	5e8631a75	e94cfc34eef2245f	exit 0, 6.6 s	holds
 2026-12-24T12:51:24Z	files-pane-close-question	sync	5e8631a75	e94cfc34eef2245f	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T12:51:24Z	bot-files-unsaved-draft	run	d2bffd32d	674428248b2b1f09	exit 0, 7.7 s	holds
+2026-12-24T12:51:31Z	bot-files-unsaved-draft	run	15d9b2d65	6f6cc0d1099a1e1e	exit 0, 10.6 s	holds
+2026-12-24T12:51:31Z	bot-files-unsaved-draft	sync	d2bffd32d	674428248b2b1f09	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T12:51:42Z	bot-files-unsaved-draft	sync	15d9b2d65	6f6cc0d1099a1e1e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T12:53:03Z	files-window-own-echo	run	3a2f9b2e3	0886290ac225a429	exit 0, 7.5 s	holds
+2026-12-24T12:53:10Z	files-window-own-echo	run	4f8789fa6	46cf0eef79a1b7f7	exit 0, 7.4 s	holds
 2026-12-24T12:53:18Z	files-window-own-echo	run	3aa9ea3f5	b2afc9cf1a264b7b	exit 0, 8.6 s	holds
+2026-12-24T13:12:35Z	files-unsaved-list	run	daf41acda	ea649544f2fa50d5	exit 0, 8.9 s	holds
+2026-12-24T13:12:44Z	files-unsaved-list	sync	daf41acda	ea649544f2fa50d5	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:12:44Z	files-window-own-echo	run	daf41acda	0886290ac225a429	exit 0, 7.2 s	holds
+2026-12-24T13:12:51Z	files-window-own-echo	sync	daf41acda	0886290ac225a429	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:12:51Z	bot-send-router-list	run	daf41acda	cf135b5d9246cfe6	exit 0, 4.3 s	holds
+2026-12-24T13:12:56Z	bot-send-router-list	sync	daf41acda	cf135b5d9246cfe6	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:12:56Z	bot-failure-once	run	daf41acda	826ad2795910a60f	exit 0, 7.5 s	holds
+2026-12-24T13:13:03Z	bot-failure-once	sync	daf41acda	826ad2795910a60f	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:13:24Z	files-unsaved-list	run	156acbe7e	fbd5327cb69e18d6	exit 0, 10.3 s	holds
+2026-12-24T13:13:34Z	files-unsaved-list	sync	156acbe7e	fbd5327cb69e18d6	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:13:34Z	files-window-own-echo	run	156acbe7e	46cf0eef79a1b7f7	exit 0, 7.4 s	holds
+2026-12-24T13:13:42Z	files-window-own-echo	sync	156acbe7e	46cf0eef79a1b7f7	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:13:42Z	undone-deletion-stays-undone	run	156acbe7e	32cd9ecc4f24231f	exit 0, 4.9 s	holds
+2026-12-24T13:13:47Z	undone-deletion-stays-undone	sync	156acbe7e	32cd9ecc4f24231f	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T13:14:50Z	files-open-file-not-row	run	153d8a78c	4c9ed5972d370be8	exit 0, 6.8 s	holds
 2026-12-24T13:14:57Z	files-open-file-not-row	sync	153d8a78c	4c9ed5972d370be8	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T13:14:57Z	files-window-own-echo	run	153d8a78c	b2afc9cf1a264b7b	exit 0, 7.8 s	holds
 2026-12-24T13:15:05Z	files-window-own-echo	sync	153d8a78c	b2afc9cf1a264b7b	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T13:15:05Z	files-tab-kind	run	153d8a78c	4c9ed5972d370be8	exit 0, 6.7 s	holds
 2026-12-24T13:15:12Z	files-tab-kind	sync	153d8a78c	4c9ed5972d370be8	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:47:51Z	queue-start-failure-loop	run	52b3a1f42	c67c7e076536c32d	exit 0, 35.8 s	holds
+2026-12-24T13:48:27Z	queue-start-failure-loop	sync	52b3a1f42	c67c7e076536c32d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:50:05Z	ssh-transfer-host	run	52b3a1f42	d1852897ad4326fb	exit 0, 4.9 s	holds
+2026-12-24T13:50:10Z	ssh-transfer-host	sync	52b3a1f42	d1852897ad4326fb	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:51:33Z	bot-files-unsaved-draft	run	52b3a1f42	3459b3ee22006ed8	exit 0, 10 s	holds
+2026-12-24T13:51:44Z	bot-files-unsaved-draft	sync	52b3a1f42	3459b3ee22006ed8	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:52:45Z	files-unsaved-list	run	52b3a1f42	bcce9a6737084ee3	exit 0, 8.4 s	holds
+2026-12-24T13:52:54Z	files-unsaved-list	sync	52b3a1f42	bcce9a6737084ee3	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:54:16Z	files-window-own-echo	run	52b3a1f42	0711dd0d4f3d368c	exit 0, 9.2 s	holds
+2026-12-24T13:54:26Z	files-window-own-echo	sync	52b3a1f42	0711dd0d4f3d368c	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:56:07Z	bot-send-router-list	run	52b3a1f42	9e2ab81c933f8fee	exit 0, 6.8 s	holds
+2026-12-24T13:56:14Z	bot-send-router-list	sync	52b3a1f42	9e2ab81c933f8fee	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:57:42Z	undone-deletion-stays-undone	run	52b3a1f42	421241e1852979a8	exit 0, 6.8 s	holds
+2026-12-24T13:57:49Z	undone-deletion-stays-undone	sync	52b3a1f42	421241e1852979a8	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T13:58:51Z	files-tab-kind	amend	a34fbbb10	1bb2b3ffe1a27deb	was {"property":"A Files tab opens with the kind of its file (image, Markdown, text) whenever the user comes back to it, also after the tabs were rebuilt from their paths by a state event, a restart or Reopen Closed Tab. Not covered by the command: PDF and video files, which take the same way","covers":"Sources/AppShell/FilesSurface.swift","command":"scripts/isolated-sandbox.sh test --filter 'PaneActionTests/test_aFileTabKnowsItsKindWhenTheUserComesBackToIt'","level":"sampled"} evidence: The file is read at every return to its tab, and unsaved text stays in the editor whatever became of its file	unchecked
