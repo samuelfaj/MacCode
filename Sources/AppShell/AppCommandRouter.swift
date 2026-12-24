@@ -11951,6 +11951,18 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         return result
     }
 
+    /// Marks what is not viewed yet, in one write per 200 items: each write projects the whole Activity.
+    /// Items that are gone or still running would reject the batch, so they are left out.
+    func activityMarkViewed(_ itemIDs: [String]) async {
+        guard let context else { return }
+        let service = ActivityService(context: context)
+        let items = (try? await Task.detached { try service.notViewed(itemIDs) }.value) ?? []
+        for start in stride(from: 0, to: items.count, by: 200) {
+            let batch = items[start..<min(start + 200, items.count)].map(JSONValue.string)
+            _ = try? await activitySetViewed(params: ["item_ids": .array(batch), "viewed": .bool(true)])
+        }
+    }
+
     private func publishActivityViewed(_ result: JSONValue) {
         let ids = result.objectValue?["updated_ids"]?.arrayValue?.compactMap(\.stringValue) ?? []
         if !ids.isEmpty {

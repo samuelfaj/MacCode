@@ -293,8 +293,7 @@ extension AppContext {
             },
             markActivityViewed: { items in
                 guard let router = try? await router() else { return }
-                // One id per call: a finished-run or dismissed-notification check rejects a whole batch.
-                for item in items { _ = try? await router.activitySetViewed(params: ["item_ids": .array([.string(item)]), "viewed": .bool(true)]) }
+                await router.activityMarkViewed(items)
             }
         )
     }

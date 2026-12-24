@@ -941,6 +941,37 @@ final class TitioNoticeHookTests: XCTestCase {
         XCTAssertEqual(row.facts.interruptionSuppressed, true)
     }
 
+    func test_openingTheInboxMarksOnlyWhatIsNewInOneWrite() async throws {
+        // WHY: every opening marked up to 500 old items again, one write each, and each write projected
+        // the whole Activity: memory went from 1.5 to 4.9 GB, and a new request waited behind the loop.
+        let (context, _) = try makeContext()
+        let box = TitioNoticeContextBox()
+        box.context = context
+        let hooks = AppContext.makeTitioNoticeActionHooks(box: box, db: context.db, botStore: context.botStore)
+        let thread = AgentThread(title: "Build", provider: .distill, model: "m")
+        try context.threadRepo.upsert(thread)
+        func finishedRun(_ status: AgentRunStatus = .completed) throws -> String {
+            let run = AgentRun(threadId: thread.id, provider: .distill, model: "m", status: status, finishedAt: status == .running ? nil : Date())
+            try context.runRepo.upsert(run)
+            return "run:\(run.id.value.uuidString.lowercased())"
+        }
+        func written(by marking: [String]) async -> [[String]] {
+            let since = EventBus.shared.snapshot().lastSeq
+            await hooks.markActivityViewed(marking)
+            return EventBus.shared.snapshot().recent.filter { $0.seq > since && $0.kind == "notification.read" }.compactMap {
+                $0.payload.objectValue?["activity_item_ids"]?.arrayValue?.compactMap(\.stringValue).sorted()
+            }
+        }
+        let first = try [finishedRun(), finishedRun(.failed)]
+        let running = try finishedRun(.running), gone = "run:\(UUID().uuidString.lowercased())"
+
+        let opened = await written(by: first + [running, gone])
+        XCTAssertEqual(opened, [first.sorted()], "one write for all that is new")
+        let second = try finishedRun()
+        let openedAgain = await written(by: first + [second, running, gone])
+        XCTAssertEqual(openedAgain, [[second]], "what was viewed is not written again")
+    }
+
     func test_mainThreadFailureCarriesItsCardAndActivityRoute() async throws {
         // WHY: a failure is an alert with [Open thread, Got it]; the Activity
         // item id keeps the legacy push route working.
