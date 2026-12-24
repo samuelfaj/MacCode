@@ -702,7 +702,26 @@ ts	id	event	commit	hash	note	result
 2026-12-24T16:23:41Z	bot-failure-once	sync	cba3c2b88	eb9394dad4add807	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T16:23:58Z	inbox-read-on-screen	run	cba3c2b88	5fe777e1b007c476	exit 0, 6 s	holds
 2026-12-24T16:24:04Z	inbox-read-on-screen	sync	cba3c2b88	5fe777e1b007c476	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:24:26Z	provider-list-newest-wins	add	dc63f7675	27608fe005437cb0	A provider listing that ends after a newer one has stored its result changes neither the tab nor the router's list, also when it fails	unchecked
 2026-12-24T16:34:44Z	notices-users-language	amend	f7780735d	187d92da79bd47c5	was {"property":"Only the user's own words decide the language of Titio's notices: the prompts that MacCode sends by itself and the question that a card tap quotes do not. Not covered: prompts of a Titio routine","covers":"Sources/AppShell/Titio/TitioNoticeWiring.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioVoiceCenterTests/test_onlyTheUsersOwnWords'","level":"sampled"} evidence: Answers of other Bots are stored as user rows as well	unchecked
+2026-12-24T16:34:52Z	queue-start-failure-loop	run	956944de0	c09a78b186555949	exit 0, 41.2 s	holds
+2026-12-24T16:35:34Z	queue-start-failure-loop	sync	956944de0	c09a78b186555949	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:37:23Z	ssh-transfer-host	run	956944de0	b9b1452b1bad27c8	exit 0, 5.6 s	holds
+2026-12-24T16:37:29Z	ssh-transfer-host	sync	956944de0	b9b1452b1bad27c8	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:39:35Z	bot-files-unsaved-draft	run	11d492984	3563ec287557a82e	exit 0, 18.7 s	holds
+2026-12-24T16:39:54Z	bot-files-unsaved-draft	sync	11d492984	3563ec287557a82e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:41:38Z	files-unsaved-list	run	11d492984	187d5fb98e8cb746	exit 0, 8.8 s	holds
+2026-12-24T16:41:46Z	files-unsaved-list	sync	11d492984	187d5fb98e8cb746	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:41:59Z	files-window-own-echo	run	11d492984	f08b03194ce806eb	exit 0, 7.4 s	holds
+2026-12-24T16:42:06Z	files-window-own-echo	sync	11d492984	f08b03194ce806eb	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:42:24Z	bot-send-router-list	run	11d492984	85bfbf597a01aa16	exit 0, 11.7 s	holds
+2026-12-24T16:42:35Z	bot-send-router-list	sync	11d492984	85bfbf597a01aa16	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:54:28Z	plan-mode-kept	run	11d492984	066cbf15ddff5f7b	exit 0, 15.7 s	holds
+2026-12-24T16:54:44Z	plan-mode-kept	sync	11d492984	066cbf15ddff5f7b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:55:09Z	undone-deletion-stays-undone	run	11d492984	b8cb336f527a8f16	exit 0, 7.1 s	holds
+2026-12-24T16:55:16Z	undone-deletion-stays-undone	sync	11d492984	b8cb336f527a8f16	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:57:49Z	provider-list-newest-wins	run	11d492984	27608fe005437cb0	exit 0, 6.5 s	holds
+2026-12-24T16:57:56Z	provider-list-newest-wins	sync	11d492984	27608fe005437cb0	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T17:00:29Z	plan-mode-kept	run	fa498394e	fe7ca3950d09f598	exit 0, 42.8 s	holds
 2026-12-24T17:01:12Z	plan-mode-kept	sync	fa498394e	fe7ca3950d09f598	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T17:01:38Z	notices-users-language	run	133cdc44f	187d92da79bd47c5	exit 0, 36.7 s	holds
@@ -717,16 +736,38 @@ ts	id	event	commit	hash	note	result
 2026-12-24T17:28:25Z	bot-failure-once	sync	f72162aa4	cd775ff80b02e52a	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T17:29:59Z	inbox-read-on-screen	run	f72162aa4	4104c51675a2031d	exit 0, 10.1 s	holds
 2026-12-24T17:30:09Z	inbox-read-on-screen	sync	f72162aa4	4104c51675a2031d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:36:21Z	provider-list-newest-wins	amend	0418ce8a0	505e09e9f49ee25f	was {"property":"A provider listing that ends after a newer one has stored its result changes neither the tab nor the router's list, also when it fails","covers":"Sources/Surfaces/AgentAppSurface.swift,Sources/AppShell/AppCommandRouter.swift","command":"scripts/isolated-sandbox.sh test --filter 'AgentAppModelPickerFixesTests/test_aSlowProviderLoadDoesNotUndoANewerOne|ProviderSnapshotRuntimeTests/test_aListingThatEndsLateDoesNotReplaceANewerOne'","level":"sampled"} evidence: A sign-in from the tab itself stored its list without a number, so an older load could still put the signed-out state back	unchecked
+2026-12-24T17:40:33Z	queue-start-failure-loop	run	97a08d3f4	72eeccd28da18de2	exit 0, 19.2 s	holds
+2026-12-24T17:40:53Z	queue-start-failure-loop	sync	97a08d3f4	72eeccd28da18de2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:43:37Z	ssh-transfer-host	run	97a08d3f4	d6e5e29487db61b9	exit 0, 12.8 s	holds
+2026-12-24T17:43:50Z	ssh-transfer-host	sync	97a08d3f4	d6e5e29487db61b9	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:43:59Z	bot-files-unsaved-draft	run	97a08d3f4	833d3188fc8440fa	exit 0, 13 s	holds
+2026-12-24T17:44:12Z	bot-files-unsaved-draft	sync	97a08d3f4	833d3188fc8440fa	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:44:59Z	files-unsaved-list	run	97a08d3f4	5959047e38ae2069	exit 0, 11 s	holds
+2026-12-24T17:45:11Z	files-unsaved-list	sync	97a08d3f4	5959047e38ae2069	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:47:38Z	files-window-own-echo	run	97a08d3f4	bde5d245a5fdc45b	exit 0, 13 s	holds
+2026-12-24T17:47:51Z	files-window-own-echo	sync	97a08d3f4	bde5d245a5fdc45b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:50:14Z	bot-send-router-list	run	97a08d3f4	7bf0b0695b654929	exit 0, 15.8 s	holds
+2026-12-24T17:50:30Z	bot-send-router-list	sync	97a08d3f4	7bf0b0695b654929	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:56:06Z	plan-mode-kept	run	97a08d3f4	af7f5e8492ff7d3b	exit 0, 34.8 s	holds
+2026-12-24T17:56:41Z	plan-mode-kept	sync	97a08d3f4	af7f5e8492ff7d3b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:58:43Z	undone-deletion-stays-undone	run	97a08d3f4	3574d005b6017e96	exit 0, 16.2 s	holds
+2026-12-24T17:59:00Z	undone-deletion-stays-undone	sync	97a08d3f4	3574d005b6017e96	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:00:22Z	provider-list-newest-wins	run	97a08d3f4	505e09e9f49ee25f	exit 0, 15.6 s	holds
+2026-12-24T18:00:37Z	provider-list-newest-wins	sync	97a08d3f4	505e09e9f49ee25f	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T18:08:13Z	built-in-list-is-announced	run	646c8ebcc	4ac268c9638d3ab5	exit 0, 14.4 s	holds
 2026-12-24T18:08:28Z	built-in-list-is-announced	sync	646c8ebcc	4ac268c9638d3ab5	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T18:08:37Z	bots-switches-of-settings	amend	2bb0af7e6	e9000653c684dad2	was {"property":"With Memory turned off in Settings no memory file of a Bot goes into the prompt of a scheduled run, a run that another Bot asked for or a group turn, and the memory tools of the Bot are refused; the open Bots pane follows the control plane and Memory switches when it is opened again. Not covered by the command: a message sent in the desk, which asks in the same place, and the switches that a paired device shows","covers":"Sources/AppShell/BotsWindow.swift,Sources/Persistence/BotStore.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_botsSwitchesOfSettings|BotsWindowTests/test_aBotsMemoryStays|BotGroupOrchestratorTests/test_aGroupTurnHasNoMemory'","level":"sampled"} evidence: With Memory off the check of the calling conversation was skipped, and no test used the tools of a Bot	unchecked
 2026-12-24T18:10:32Z	bots-switches-of-settings	run	adb24ee49	e9000653c684dad2	exit 0, 157.2 s	holds
 2026-12-24T18:11:03Z	built-in-list-is-announced	amend	ee69e5bbf	4ac268c9638d3ab5	was {"property":"While the model menu shows MacCode's built-in rows instead of the provider's own, it says so, offers Refresh and lists again when it is opened, also when a later fetch of the models succeeded","covers":"Sources/Surfaces/AgentAppSurface.swift","command":"scripts/isolated-sandbox.sh test --filter 'AgentAppModelPickerFixesTests/test_fallbackNotice_staysWhenOnlyTheSecondFetchIsLive'","level":"sampled"} evidence: The command reads the state of the menu and does not open it, and the menus of Bots and schedules have no such notice	unchecked
 2026-12-24T18:13:09Z	bots-switches-of-settings	sync	adb24ee49	e9000653c684dad2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:13:47Z	provider-list-newest-wins	amend	a2cca6e4b	505e09e9f49ee25f	was {"property":"A provider listing that ends after a newer one has stored its result changes neither the tab nor the router's list for that account, also when it fails; that includes the listing of Retry after a sign-in from the tab. A newer listing that fails does not hold back an older good one. Not covered by the command: the lists of the Bots desk and of the schedules, and listings for two accounts at once","covers":"Sources/Surfaces/AgentAppSurface.swift,Sources/AppShell/AppCommandRouter.swift","command":"scripts/isolated-sandbox.sh test --filter 'AgentAppModelPickerFixesTests/test_aSlowProviderLoadDoesNotUndoANewerOne|ProviderSnapshotRuntimeTests/test_aListingThatEndsLateDoesNotReplaceANewerOne'","level":"sampled"} evidence: A newer listing that fails gives the built-in models in the app and counts as newer; only a load that throws does not	unchecked
 2026-12-24T18:14:54Z	built-in-list-is-announced	run	8bcbf540d	4ac268c9638d3ab5	exit 0, 52.3 s	holds
 2026-12-24T18:15:47Z	hidden-bot-keeps-home	run	adb24ee49	5ee12debc1cf7e45	exit 0, 5.9 s	holds
 2026-12-24T18:15:47Z	built-in-list-is-announced	sync	8bcbf540d	4ac268c9638d3ab5	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:15:53Z	provider-list-newest-wins	run	b396dafe4	505e09e9f49ee25f	exit 0, 9.2 s	holds
 2026-12-24T18:15:53Z	hidden-bot-keeps-home	sync	adb24ee49	5ee12debc1cf7e45	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:16:02Z	provider-list-newest-wins	sync	b396dafe4	505e09e9f49ee25f	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T18:29:13Z	bots-switches-of-settings	amend	5900d0c09	e9000653c684dad2	was {"property":"With Memory turned off in Settings no memory file of a Bot goes into the prompt of a scheduled run, a run that another Bot asked for or a group turn; the Bot's own tools show and take no memory then, but still write the rest, and still refuse a conversation that is not the Bot's; the open Bots pane follows the control plane and Memory switches when it is opened again. Not covered by the command: a message sent in the desk, which asks in the same place, a revoked grant, and the switches that a paired device shows","covers":"Sources/AppShell/BotsWindow.swift,Sources/Persistence/BotStore.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_botsSwitchesOfSettings|BotsWindowTests/test_aBotsMemoryStays|BotGroupOrchestratorTests/test_aGroupTurnHasNoMemory|BotSelfConfigTests/test_memoryOff'","level":"sampled"} evidence: A run that another Bot asked for keeps the memory files that were read when it was asked for, and the test reloads the pane itself	unchecked
 2026-12-24T18:34:39Z	notices-users-language	amend	1cdd9049b	eb35a6daff08350a	was {"property":"Only the user's own words decide the language of Titio's notices: the prompts that MacCode sends by itself, the answers of other Bots and the question that a card tap quotes do not. Not covered: prompts of a Titio routine, the options of a card that a Bot wrote, and a conversation whose newest 30 rows hold no text of the user","covers":"Sources/AppShell/Titio/TitioNoticeWiring.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioVoiceCenterTests/test_onlyTheUsersOwnWords'","level":"sampled"} evidence: The rule said that the questions of other Bots to Titio are left out as well. They are stored without a mark, so they still count	unchecked
 2026-12-24T18:35:35Z	notices-users-language	run	b78688b32	eb35a6daff08350a	exit 0, 78.1 s	holds
@@ -778,3 +819,19 @@ ts	id	event	commit	hash	note	result
 2026-12-24T19:37:59Z	bots-switches-of-settings	sync	2145f7b0e	2a1a661632efd370	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T19:38:28Z	inbox-read-on-screen	run	2145f7b0e	3a21d52163c9022f	exit 0, 23.4 s	holds
 2026-12-24T19:38:52Z	inbox-read-on-screen	sync	2145f7b0e	3a21d52163c9022f	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:44:04Z	queue-start-failure-loop	run	c074d2a46	bacdb65e8efbbbb1	exit 0, 127.5 s	holds
+2026-12-24T19:46:11Z	queue-start-failure-loop	sync	c074d2a46	bacdb65e8efbbbb1	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:46:29Z	bot-files-unsaved-draft	run	c074d2a46	a6f0655f2f318e8d	exit 0, 14.5 s	holds
+2026-12-24T19:46:43Z	bot-files-unsaved-draft	sync	c074d2a46	a6f0655f2f318e8d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:46:57Z	bot-send-router-list	run	c074d2a46	07f024535bd62a71	exit 0, 8.4 s	holds
+2026-12-24T19:47:06Z	bot-send-router-list	sync	c074d2a46	07f024535bd62a71	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:51:13Z	plan-mode-kept	run	c074d2a46	9e05396d5e6041d7	exit 0, 16.2 s	holds
+2026-12-24T19:51:29Z	plan-mode-kept	sync	c074d2a46	9e05396d5e6041d7	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:53:33Z	provider-list-newest-wins	run	c074d2a46	2682a3b694aeec39	exit 0, 14.7 s	holds
+2026-12-24T19:53:48Z	provider-list-newest-wins	sync	c074d2a46	2682a3b694aeec39	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:57:34Z	built-in-list-is-announced	run	c074d2a46	542c8cfad676163b	exit 0, 10.9 s	holds
+2026-12-24T19:57:45Z	built-in-list-is-announced	sync	c074d2a46	542c8cfad676163b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:03:07Z	bot-files-unsaved-draft	run	d77a411e9	cab9f10b11e2b0e2	exit 0, 88.6 s	holds
+2026-12-24T20:04:36Z	bot-files-unsaved-draft	sync	d77a411e9	cab9f10b11e2b0e2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:05:20Z	bot-send-router-list	run	d77a411e9	49e6f29a6102eb2c	exit 0, 12.4 s	holds
+2026-12-24T20:05:33Z	bot-send-router-list	sync	d77a411e9	49e6f29a6102eb2c	Read the diff of this branch in the covered files; its command passed	holds
