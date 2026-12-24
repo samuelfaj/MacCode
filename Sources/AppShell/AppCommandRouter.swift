@@ -1174,9 +1174,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     var preflightListedProviderSnapshotsForTesting = false
     private var cachedProviderSnapshots: [AgentProviderSnapshot] = []
     private var cachedProviderSnapshotsAt: Date?
-    /// Listings are numbered by their start: one that ends late must not replace a newer one.
+    /// Listings are numbered by their start: one that ends late must not replace a newer one for the same account.
     private var lastProviderSnapshotListing = 0
-    private var cachedProviderSnapshotListing = 0
+    private var cachedProviderSnapshotListings: [uid_t: Int] = [:]
     /// One catalog listing shared by sends that found the cache stale.
     private var providerSnapshotRefresh: Task<[AgentProviderSnapshot], Never>?
     var codexForkProtocolSupportProbe: @Sendable (String, [String: String]) -> Bool = { binary, environment in
@@ -9428,9 +9428,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         cachedProviderSnapshotsAt = Date()
     }
 
-    private func rememberProviderSnapshots(_ snapshots: [AgentProviderSnapshot], ofListing listing: Int) {
-        guard listing > cachedProviderSnapshotListing else { return }
-        cachedProviderSnapshotListing = listing
+    private func rememberProviderSnapshots(_ snapshots: [AgentProviderSnapshot], ofListing listing: Int, for user: AgentRunAsUser?) {
+        let account = user?.uid ?? getuid()
+        guard listing > cachedProviderSnapshotListings[account, default: 0] else { return }
+        cachedProviderSnapshotListings[account] = listing
         rememberProviderSnapshotsForSend(snapshots)
     }
 
@@ -9603,7 +9604,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         let listing = lastProviderSnapshotListing
         if let providerSnapshotsOverrideForTesting {
             await providerSnapshotsOverrideGateForTesting?()
-            rememberProviderSnapshots(providerSnapshotsOverrideForTesting, ofListing: listing)
+            rememberProviderSnapshots(providerSnapshotsOverrideForTesting, ofListing: listing, for: runAsUser)
             return providerSnapshotsOverrideForTesting
         }
         var snapshots: [AgentProviderSnapshot] = []
@@ -9743,7 +9744,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                     modelDiscoveryCacheKey: grokDiscovery?.discoveryCacheKey ?? distillDiscovery?.discoveryCacheKey
                 ))
             }
-            rememberProviderSnapshots(snapshots, ofListing: listing)
+            rememberProviderSnapshots(snapshots, ofListing: listing, for: runAsUser)
             return snapshots
         }
         for provider in AgentProvider.selectable {
@@ -9866,7 +9867,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 modelDiscoveryCacheKey: grokDiscovery?.discoveryCacheKey ?? distillDiscovery?.discoveryCacheKey
             ))
         }
-        rememberProviderSnapshots(snapshots, ofListing: listing)
+        rememberProviderSnapshots(snapshots, ofListing: listing, for: runAsUser)
         return snapshots
     }
 

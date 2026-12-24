@@ -6555,6 +6555,8 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         retryLastPromptWhenAuthenticated: Bool
     ) async -> Bool {
         guard let pendingSignInProvider else { return false }
+        lastProviderSnapshotLoad += 1
+        let load = lastProviderSnapshotLoad
         let snapshots: [AgentProviderSnapshot]
         if let providerAuthenticationRefresher {
             snapshots = await providerAuthenticationRefresher(pendingSignInProvider)
@@ -6573,8 +6575,11 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             providerRecoveryStatusMessage = L("Could not refresh authentication status. Choose Retry to try again.")
             return false
         }
-        applyProviderSnapshots(snapshots)
-        let refreshed = snapshots.first {
+        if load > appliedProviderSnapshotLoad {
+            appliedProviderSnapshotLoad = load
+            applyProviderSnapshots(snapshots)
+        }
+        let refreshed = providerSnapshots.first {
             if let pendingSignInSnapshotID {
                 return $0.id == pendingSignInSnapshotID
             }

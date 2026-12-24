@@ -314,6 +314,40 @@ final class AgentAppModelPickerFixesTests: XCTestCase {
             XCTAssertNil(vm.providerSnapshotStatusMessage, "the newer load did not fail")
             XCTAssertFalse(vm.providerSnapshotsLoading)
         }
+
+        // The user signs in from the tab: Retry lists as well, and a load from before it answers later.
+        vm.providerSnapshots = [row(signedIn: false)]
+        vm.providerSignInAction = { _ in }
+        vm.providerAuthenticationRefresher = { _ in [row(signedIn: true)] }
+        var older: CheckedContinuation<Void, Never>?
+        vm.providerSnapshotLoader = {
+            await withCheckedContinuation { older = $0 }
+            return [row(signedIn: false)]
+        }
+        await vm.performProviderRecoveryAction()
+        let slow = Task { await vm.loadProviderSnapshots() }
+        await waitAsync("the older load waits for Distill") { older != nil }
+        await vm.performProviderRecoveryAction()
+        older?.resume()
+        await slow.value
+        XCTAssertEqual(vm.selectedProviderSnapshot?.authenticated, true, "the sign-in counts")
+
+        // A newer load that fails does not hold back the older one.
+        vm.providerSnapshots = []
+        var loads = 0
+        older = nil
+        vm.providerSnapshotLoader = {
+            loads += 1
+            guard loads == 1 else { throw CancellationError() }
+            await withCheckedContinuation { older = $0 }
+            return [row(signedIn: true)]
+        }
+        let good = Task { await vm.loadProviderSnapshots() }
+        await waitAsync("the older load waits for Distill") { older != nil }
+        await vm.loadProviderSnapshots()
+        older?.resume()
+        await good.value
+        XCTAssertEqual(vm.selectedProviderSnapshot?.authenticated, true)
     }
 
     // MARK: F11 — Refresh must reload what the picker displays
