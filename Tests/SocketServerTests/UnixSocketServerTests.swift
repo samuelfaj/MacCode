@@ -784,6 +784,52 @@ final class UnixSocketServerTests: XCTestCase {
     }
 
     @MainActor
+    func testAReplayLargerThanTheStreamsLimitReachesAClientThatReads() throws {
+        // WHY: the bus keeps up to 2 MiB of events and a stream may hold 512 KiB. A client that read all the time
+        // was cut off in the middle of the replay: `rc2 events stream` ended before the first live event.
+        let socketURL = URL(fileURLWithPath: "/tmp/rc2-u-pages-\(UUID().uuidString.prefix(8)).sock")
+        let server = UnixSocketServer(socketPath: socketURL.path, dispatcher: JSONRPCDispatcher(router: FakeRouter()))
+        try server.start()
+        defer {
+            server.stop()
+            try? FileManager.default.removeItem(at: socketURL)
+        }
+        Thread.sleep(forTimeInterval: 0.05)
+        let cursor = EventBus.shared.currentSeq
+        let sizes = Array(repeating: 64 * 1024, count: 12) + Array(repeating: 512, count: 900)
+        for (index, size) in sizes.enumerated() {
+            EventBus.shared.publish(kind: .workspaceUpdated, payload: .object([
+                "index": .number(Double(index)), "filler": .string(String(repeating: "R", count: size)),
+            ]))
+        }
+        let fd = try connectUnix(path: socketURL.path)
+        defer { Darwin.close(fd) }
+        var patience = timeval(tv_sec: 5, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &patience, socklen_t(MemoryLayout<timeval>.size))
+        let request = #"{"jsonrpc":"2.0","id":"pages","method":"events.stream","params":{"after_seq":\#(cursor)}}"# + "\n"
+        try writeAll(fd: fd, data: Data(request.utf8))
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+            EventBus.shared.publishRawForTesting(kind: "unix.replay.live", payload: .string("marker"))
+        }
+
+        // 800 KiB per second: writes to this client block, which also lowers the limit of its queue.
+        var received = Data(), chunk = [UInt8](repeating: 0, count: 16 * 1024)
+        while !String(decoding: received.suffix(256), as: UTF8.self).contains("unix.replay.live") {
+            let count = Darwin.read(fd, &chunk, chunk.count)
+            guard count > 0 else { break }
+            received.append(chunk, count: count)
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+
+        let events = received.split(separator: 0x0A).compactMap {
+            ((try? JSONSerialization.jsonObject(with: Data($0))) as? [String: Any])?["result"] as? [String: Any]
+        }.filter { $0["kind"] != nil }
+        let indexes = events.compactMap { ($0["payload"] as? [String: Any])?["index"] as? Int }
+        XCTAssertEqual(indexes, Array(sizes.indices), "every kept event once and in order")
+        XCTAssertEqual(events.last?["kind"] as? String, "unix.replay.live", "then the live events follow")
+    }
+
+    @MainActor
     func testReplayOverflowReleasesSubscriptionAfterSynchronousSubscribeReturns() throws {
         // WHY: EventBus installs a subscriber and replays synchronously before
         // subscribe returns its UUID. If replay closes the outbound queue first,
