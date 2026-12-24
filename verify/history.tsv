@@ -700,3 +700,15 @@ ts	id	event	commit	hash	note	result
 2026-12-24T16:54:44Z	distill-own-turns	run	90092aa89	dac183f58c351870	exit 0, 18.5 s	holds
 2026-12-24T16:55:02Z	distill-own-turns	sync	90092aa89	dac183f58c351870	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T17:48:20Z	distill-own-turns	amend	47ab58636	0a11b5b7cc0693f9	was {"property":"A turn that Distill starts by itself after a background command, a workflow, a subagent or several of them becomes a run of its conversation: the conversation counts as running while it lasts, its answer is stored, and MacCode's own retry of a failed run comes after it, not beside it. A turn that reports nothing but its end makes no run, and a mode that the agent switched to in such a turn is set back for the user's next message. Not covered by the command: a turn that arrives while a message of the user runs, the text of a failure in such a turn, and a turn that MacCode cannot adopt","covers":"Sources/AgentRuntime/DistillACPAdapter.swift,Sources/AgentRuntime/DistillBackgroundWork.swift,Sources/AgentRuntime/AgentRunCoordinator.swift","command":"scripts/isolated-sandbox.sh test --filter 'DistillOwnTurnTests/test_theAnswerAfterBackgroundWork|DistillLoopAdapterTests/test_everyTurnThatDistillStarts'","level":"sampled"} evidence: The retry of the user's failed run was called off by such a turn and made anew after it: a scheduled task counted as done meanwhile, and a task in Plan went on in Default	unchecked
+2026-12-24T17:50:30Z	reaper-race	run	e287e0abd	be96aef6faa844fc	exit 0, 17.9 s	holds
+2026-12-24T17:50:48Z	reaper-race	sync	e287e0abd	be96aef6faa844fc	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:56:41Z	recovery-beside-start	run	e287e0abd	be96aef6faa844fc	exit 0, 25.7 s	holds
+2026-12-24T17:57:07Z	recovery-beside-start	sync	e287e0abd	be96aef6faa844fc	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:59:00Z	queue-start-failure-loop	run	e287e0abd	3f37200c6f788a60	exit 0, 26.5 s	holds
+2026-12-24T17:59:27Z	queue-start-failure-loop	sync	e287e0abd	3f37200c6f788a60	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:00:37Z	thread-list-once	run	e287e0abd	4933881def802051	exit 0, 13.1 s	holds
+2026-12-24T18:00:50Z	thread-list-once	sync	e287e0abd	4933881def802051	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:01:50Z	auto-retry-pending	run	e287e0abd	b3594c910558dd60	exit 0, 11.3 s	holds
+2026-12-24T18:02:02Z	auto-retry-pending	sync	e287e0abd	b3594c910558dd60	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:02:17Z	distill-own-turns	run	e287e0abd	0a11b5b7cc0693f9	exit 0, 23.3 s	holds
+2026-12-24T18:02:40Z	distill-own-turns	sync	e287e0abd	0a11b5b7cc0693f9	Read the diff of this branch in the covered files; its command passed	holds
