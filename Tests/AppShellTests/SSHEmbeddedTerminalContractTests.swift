@@ -1124,6 +1124,53 @@ final class SSHEmbeddedTerminalContractTests: XCTestCase {
         XCTAssertTrue(surface.transferLogForTesting.contains { $0.contains("app.conf") }, "a listed file can still be deleted")
     }
 
+    func testTheLocalPaneStaysLocalInEveryLanguage() async throws {
+        // WHY: the side of a pane decides what its row menu does. When the translated
+        // title decided it, every language whose title does not start with "local" gave
+        // the local pane the remote menu, and Delete on a local file ran on the server.
+        let saved = AppLocalization.setting
+        // SwiftUI builds its accessibility tree only for a client that asked for it.
+        setEnhancedUserInterface(true)
+        defer {
+            setEnhancedUserInterface(false)
+            AppLocalization.setting = saved
+        }
+        for language in AppLanguage.allCases {
+            AppLocalization.setting = language.rawValue
+            let surface = try await makeSurfaceShowingRemoteFile(on: SSHHostProfile(label: "A", destination: "a.invalid"))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1700, height: 900),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = surface.view
+            window.orderFrontRegardless()
+            defer { window.close() }
+
+            var paths: [String] = []
+            _ = await waitUntilAsync(timeout: 3) {
+                window.layoutIfNeeded()
+                paths = self.accessibilityIdentifiers(of: surface.view).filter { $0.hasPrefix("ssh.transfer.") && $0.hasSuffix(".path") }
+                return !paths.isEmpty
+            }
+
+            XCTAssertTrue(paths.contains("ssh.transfer.local.path"), "\(language): no local pane, only \(paths)")
+        }
+    }
+
+    private func setEnhancedUserInterface(_ on: Bool) {
+        let setter = NSSelectorFromString("accessibilitySetValue:forAttribute:")
+        guard NSApplication.shared.responds(to: setter) else { return }
+        _ = NSApplication.shared.perform(setter, with: NSNumber(value: on), with: "AXEnhancedUserInterface" as NSString)
+    }
+
+    private func accessibilityIdentifiers(of view: NSView) -> [String] {
+        func identifiers(_ element: Any) -> [String] {
+            guard let element = element as? any NSAccessibilityProtocol else { return [] }
+            return [element.accessibilityIdentifier() ?? ""] + (element.accessibilityChildren() ?? []).flatMap(identifiers)
+        }
+        // The panel is a hosting view of its own inside the tab's AppKit view.
+        return view.subviews.flatMap(identifiers)
+    }
+
     /// Connected to `host`; the remote pane shows one selected file and the error of a later listing.
     private func makeSurfaceShowingRemoteFile(on host: SSHHostProfile) async throws -> SSHSurface {
         let surface = try makeSurface()

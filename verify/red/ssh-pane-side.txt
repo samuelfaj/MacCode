@@ -1,0 +1,11 @@
+# ssh-pane-side - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'SSHEmbeddedTerminalContractTests.testTheLocalPane'
+# defect: SSHSurface.swift of main 68e855b09, where the translated title decides the side of a pane. English passes, the other six fail.
+Tests/AppShellTests/SSHEmbeddedTerminalContractTests.swift:1155: error: -[AppShellTests.SSHEmbeddedTerminalContractTests testTheLocalPaneStaysLocalInEveryLanguage] : XCTAssertTrue failed - ar: no local pane, only ["ssh.transfer.remote.path"]
+Tests/AppShellTests/SSHEmbeddedTerminalContractTests.swift:1155: error: -[AppShellTests.SSHEmbeddedTerminalContractTests testTheLocalPaneStaysLocalInEveryLanguage] : XCTAssertTrue failed - es: no local pane, only ["ssh.transfer.remote.path"]
+Tests/AppShellTests/SSHEmbeddedTerminalContractTests.swift:1155: error: -[AppShellTests.SSHEmbeddedTerminalContractTests testTheLocalPaneStaysLocalInEveryLanguage] : XCTAssertTrue failed - fr: no local pane, only ["ssh.transfer.remote.path"]
+Tests/AppShellTests/SSHEmbeddedTerminalContractTests.swift:1155: error: -[AppShellTests.SSHEmbeddedTerminalContractTests testTheLocalPaneStaysLocalInEveryLanguage] : XCTAssertTrue failed - ptBR: no local pane, only ["ssh.transfer.remote.path"]
+Tests/AppShellTests/SSHEmbeddedTerminalContractTests.swift:1155: error: -[AppShellTests.SSHEmbeddedTerminalContractTests testTheLocalPaneStaysLocalInEveryLanguage] : XCTAssertTrue failed - zhHans: no local pane, only ["ssh.transfer.remote.path"]
+Tests/AppShellTests/SSHEmbeddedTerminalContractTests.swift:1155: error: -[AppShellTests.SSHEmbeddedTerminalContractTests testTheLocalPaneStaysLocalInEveryLanguage] : XCTAssertTrue failed - zhHant: no local pane, only ["ssh.transfer.remote.path"]
+ Executed 1 test, with 6 failures (0 unexpected) in 3.396 (3.396) seconds
+FAIL AppShellTests.SSHEmbeddedTerminalContractTests (6 failures, seeded defect above)
