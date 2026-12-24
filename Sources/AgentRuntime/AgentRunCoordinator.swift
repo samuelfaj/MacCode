@@ -682,8 +682,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     private var scheduledAutoContinuations: [AgentThreadID: Int] = [:]
     /// Consecutive automatic resumes after transient provider network failures.
     private var networkRetryCounts: [AgentThreadID: Int] = [:]
-    /// Threads whose automatic retry is waiting out its backoff delay.
-    private var pendingAutoRetryThreads: Set<AgentThreadID> = []
+    /// Token of the automatic retry each thread is waiting to start. A newer start or a stop ends the wait.
+    private var pendingAutoRetryThreads: [AgentThreadID: Int] = [:]
     // PERF-MAC_AGENT-006: last assistant text persisted per thread, to dedup the
     // turnCompleted/finished pair without reloading the whole thread history.
     private var lastPersistedAssistantContent: [AgentThreadID: String] = [:]
@@ -1135,7 +1135,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     /// so observers (scheduled tasks) do not report the failure as final yet.
     public func isAutoRetryPending(threadId: AgentThreadID) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return pendingAutoRetryThreads.contains(threadId)
+        return pendingAutoRetryThreads[threadId].map { $0 == autoContinuationTokens[threadId] } ?? false
     }
 
     /// True when `runId` failed before the provider took its prompt: no turn ran.
@@ -4234,7 +4234,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         let token = (autoContinuationTokens[threadId] ?? 0) + 1
         autoContinuationTokens[threadId] = token
         let delay = networkRetryDelays[attempt - 1]
-        pendingAutoRetryThreads.insert(threadId)
+        pendingAutoRetryThreads[threadId] = token
         lock.unlock()
         let identity = try? threadRepo.identity(of: threadId)
         let request = AgentRunRequest(
@@ -4279,7 +4279,9 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     @discardableResult
     private func clearPendingAutoRetry(threadId: AgentThreadID, token: Int) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return autoContinuationTokens[threadId] == token && pendingAutoRetryThreads.remove(threadId) != nil
+        guard pendingAutoRetryThreads[threadId] == token else { return false }
+        pendingAutoRetryThreads.removeValue(forKey: threadId)
+        return autoContinuationTokens[threadId] == token
     }
 
     /// Same guard as the background-await nudge, but the thread must still be
@@ -7436,7 +7438,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
               TransientNetworkRetry.isRetryableInterruption(pending.message),
               attempt <= networkRetryDelays.count else {
             // This start may have been the last retry: nothing is pending any more.
-            pendingAutoRetryThreads.remove(threadId)
+            pendingAutoRetryThreads.removeValue(forKey: threadId)
             lock.unlock()
             return
         }
@@ -7444,7 +7446,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         let token = (autoContinuationTokens[threadId] ?? 0) + 1
         autoContinuationTokens[threadId] = token
         let delay = networkRetryDelays[attempt - 1]
-        pendingAutoRetryThreads.insert(threadId)
+        pendingAutoRetryThreads[threadId] = token
         lock.unlock()
         let request = AgentRunRequest(
             threadId: threadId,
