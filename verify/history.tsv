@@ -661,3 +661,4 @@ ts	id	event	commit	hash	note	result
 2026-12-24T13:56:14Z	bot-send-router-list	sync	52b3a1f42	9e2ab81c933f8fee	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T13:57:42Z	undone-deletion-stays-undone	run	52b3a1f42	421241e1852979a8	exit 0, 6.8 s	holds
 2026-12-24T13:57:49Z	undone-deletion-stays-undone	sync	52b3a1f42	421241e1852979a8	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:31:18Z	hidden-bot-keeps-home	add	dc63f7675	db33984cb32297df	Hiding a Bot and showing it again leave it in the same home folder, with its memory, its own skills and the files of its work. Not covered by the command: the same from a paired device, which calls the same function	unchecked
