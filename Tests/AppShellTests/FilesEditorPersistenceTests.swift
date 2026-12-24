@@ -536,9 +536,7 @@ final class FilesEditorPersistenceTests: XCTestCase {
 
         for (typed, selection) in [("typed once", "sub"), ("typed twice", "gone.swift")] {
             model.select(a)
-            let revision = model.syncDetail
-            model.editorChanged(typed)
-            await waitUntil("the host to have the typed text") { model.syncDetail != revision }
+            await type(typed, in: model)
             selection == "sub" ? model.reveal(relativePath: "sub") : model.select(gone)
             XCTAssertEqual(model.selectedPath, selection)
             await receiveHostState(model)
@@ -560,16 +558,17 @@ final class FilesEditorPersistenceTests: XCTestCase {
         defer { model.close() }
         let a = try row("a.swift", in: model)
         model.select(a)
-        model.editorChanged("typed")
+        await type("typed", in: model)
 
         model.reveal(relativePath: "sub")
         await receiveHostState(model)
         await model.rename(try row("sub", in: model), to: "renamed")
         XCTAssertNil(model.errorText)
-        model.editorChanged("typed on")
-        model.reveal(relativePath: "renamed")
+        XCTAssertEqual(model.selectedPath, "renamed", "New File must not target the old folder name")
+        await type("typed on", in: model)
         await receiveHostState(model)
         await model.moveEntry(try row("renamed", in: model), intoDirWithPath: "target")
+        XCTAssertNil(model.selectedPath, "New File must not target the folder's old place")
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("target/renamed/inner.swift").path))
 
         XCTAssertEqual(model.draftText, "typed on")
@@ -578,6 +577,28 @@ final class FilesEditorPersistenceTests: XCTestCase {
         XCTAssertEqual(model.draftText, "typed on")
         await model.save()
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("a.swift"), encoding: .utf8), "typed on")
+    }
+
+    /// WHY: a breadcrumb leaves the folder selected while its file stays open. Renaming or moving that file
+    /// has to follow it, or the next Save writes a file under the old name.
+    func test_renamingOrMovingTheOpenFileFollowsItWhileAFolderIsSelected() async throws {
+        let model = try makeModelWithFoldersAndFiles()
+        defer { model.close() }
+        model.select(try row("a.swift", in: model))
+        model.reveal(relativePath: "sub")
+        await model.rename(try row("a.swift", in: model), to: "c.swift")
+        XCTAssertEqual(model.selectedPath, "c.swift")
+        await type("typed", in: model)
+        await model.save()
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("c.swift"), encoding: .utf8), "typed")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("a.swift").path))
+
+        model.reveal(relativePath: "sub")
+        await model.moveEntry(try row("c.swift", in: model), intoDirWithPath: "target")
+        XCTAssertEqual(model.draftText, "", "the editor must let go of the old place")
+        model.editorChanged("typed on")
+        await model.save()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("c.swift").path))
     }
 
     /// a.swift, b.swift ("other"), gone.swift, sub/inner.swift ("inner") and the empty folder target.
@@ -598,6 +619,13 @@ final class FilesEditorPersistenceTests: XCTestCase {
     }
 
     /// The host sends its state after every change of the explorer or of an edit session.
+    /// Types and waits until the host has the text.
+    private func type(_ text: String, in model: FilesViewModel) async {
+        let revision = model.syncDetail
+        model.editorChanged(text)
+        await waitUntil("the host to have the typed text") { model.syncDetail != revision }
+    }
+
     private func receiveHostState(_ model: FilesViewModel) async {
         hostRevision += 1
         let revision = hostRevision

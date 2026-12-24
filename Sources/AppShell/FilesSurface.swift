@@ -1233,7 +1233,10 @@ final class FilesViewModel: ObservableObject {
 
     var selectedPath: String? { selectedEntry?.relativePath }
     /// The file in the editor. The selected row can also be a folder, or a file that did not open.
-    private var openPath: String? { sessionID == nil ? selectedPath : sessionPath }
+    private var openPath: String? {
+        if sessionID != nil { return sessionPath }
+        return selectedEntry?.isDirectory == true ? nil : selectedPath
+    }
     var visibleText: String { draftText.isEmpty ? renderedText : draftText }
 
     init(
@@ -1729,6 +1732,8 @@ final class FilesViewModel: ObservableObject {
                 setDraft("")
                 renderedText = ""
                 isDirty = false
+            } else if selectedPath == entry.relativePath {
+                selectedEntry = nil
             }
             refreshTree()
         } catch {
@@ -1754,9 +1759,9 @@ final class FilesViewModel: ObservableObject {
                 openTabs[tabIndex] = renamed
                 persistOpenTabs()
             }
-            if reloads, let renamed {
+            if let renamed, reloads || selectedPath == entry.relativePath {
                 selectedEntry = renamed
-                loadFile(renamed)
+                if reloads { loadFile(renamed) }
             }
         } catch {
             errorText = String(describing: error)
@@ -1777,6 +1782,8 @@ final class FilesViewModel: ObservableObject {
             setDraft("")
             renderedText = ""
             isDirty = false
+        } else if let selectedPath, relativePaths.contains(selectedPath) {
+            selectedEntry = nil
         }
         let deletedIDs = Set(entries.map(\.id))
         openTabs.removeAll { deletedIDs.contains($0.id) }
@@ -2054,7 +2061,8 @@ final class FilesViewModel: ObservableObject {
     /// it, waits until the user saves or discards. Returns true when the operation must not run.
     private func refuseIfUnsavedEdits(_ entry: FileEntry) -> Bool {
         let folder = entry.relativePath + "/"
-        guard isTabDirty(entry) || openTabs.contains(where: { $0.relativePath.hasPrefix(folder) && isTabDirty($0) }) else { return false }
+        guard isTabDirty(entry) || dirtyPaths.contains(where: { $0.hasPrefix(folder) })
+            || openTabs.contains(where: { $0.relativePath.hasPrefix(folder) && isTabDirty($0) }) else { return false }
         errorText = L("Save or discard your changes to %1$@ before renaming or moving it.", entry.name)
         return true
     }
@@ -2063,7 +2071,7 @@ final class FilesViewModel: ObservableObject {
         guard openPath == path, let sessionID else { return }
         _ = try? router?.filesEditClose(sessionID: sessionID)
         self.sessionID = nil
-        if sessionPath == path { sessionPath = nil }
+        sessionPath = nil
         sessionCache.removeValue(forKey: path)
     }
 
