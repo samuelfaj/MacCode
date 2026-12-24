@@ -5,7 +5,9 @@ Tests/AppShellTests/PaneActionTests.swift:1930: error: -[AppShellTests.PaneActio
 Tests/AppShellTests/PaneActionTests.swift:1931: error: -[AppShellTests.PaneActionTests test_closingFilesTab_asksAboutTextTypedSinceTheLastWindowRefresh] : XCTAssertNotNil failed - Cancel must keep the tab
 Tests/AppShellTests/PaneActionTests.swift:1940: error: -[AppShellTests.PaneActionTests test_closingFilesTab_asksAboutTextTheHostHasNotReceivedYet] : XCTAssertEqual failed: ("[]") is not equal to ("["Close “Files” with unsaved changes?"]")
 Tests/AppShellTests/PaneActionTests.swift:1941: error: -[AppShellTests.PaneActionTests test_closingFilesTab_asksAboutTextTheHostHasNotReceivedYet] : XCTAssertNotNil failed - Cancel must keep the tab
-Tests/AppShellTests/PaneActionTests.swift:1952: error: -[AppShellTests.PaneActionTests test_closingFilesTab_doesNotAskOnceTheTextIsSaved] : XCTAssertEqual failed: ("["Close “Files” with unsaved changes?"]") is not equal to ("[]") - nothing is unsaved
-Tests/AppShellTests/PaneActionTests.swift:1953: error: -[AppShellTests.PaneActionTests test_closingFilesTab_doesNotAskOnceTheTextIsSaved] : XCTAssertNil failed: "SurfaceDescriptor(id: 9DF91DCB-776F-4736-9F51-F7DB6BA86734, type: CoreModel.SurfaceType.files, tit
-'AppShellTests.xctest' 	 Executed 3 tests, with 6 failures (0 unexpected) in 13.037 (13.038) seconds
-FAIL AppShellTests.PaneActionTests (test_closingFilesTab_asksAboutTextTypedSinceTheLastWindowRefresh, _asksAboutTextTheHostHasNotReceivedYet, _doesNotAskOnceTheTextIsSaved)
+Tests/AppShellTests/PaneActionTests.swift:1952: error: -[AppShellTests.PaneActionTests test_closingFilesTab_asksAboutTextInAFileThatIsNotOnScreen] : XCTAssertEqual failed: ("[]") is not equal to ("["Close “Files” with unsaved changes?"]")
+Tests/AppShellTests/PaneActionTests.swift:1953: error: -[AppShellTests.PaneActionTests test_closingFilesTab_asksAboutTextInAFileThatIsNotOnScreen] : XCTAssertNotNil failed - Cancel must keep the tab
+Tests/AppShellTests/PaneActionTests.swift:1965: error: -[AppShellTests.PaneActionTests test_closingFilesTab_doesNotAskOnceTheTextIsSaved] : XCTAssertEqual failed: ("["Close “Files” with unsaved changes?"]") is not equal to ("[]") - nothing is unsaved
+Tests/AppShellTests/PaneActionTests.swift:1966: error: -[AppShellTests.PaneActionTests test_closingFilesTab_doesNotAskOnceTheTextIsSaved] : XCTAssertNil failed: "SurfaceDescriptor(id: 64BEF3B6-06E4-4EF7-8FFD-7A26FE495B98, type: CoreModel.SurfaceType.files, tit
+'AppShellTests.xctest' 	 Executed 4 tests, with 8 failures (0 unexpected) in 6.667 (6.668) seconds
+FAIL AppShellTests.PaneActionTests (the four test_closingFilesTab_ tests)

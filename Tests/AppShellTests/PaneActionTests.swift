@@ -1941,7 +1941,20 @@ final class PaneActionTests: XCTestCase {
         XCTAssertNotNil(filesTab(ctx), "Cancel must keep the tab")
     }
 
-    /// WHY: saving refreshes no window either, so the same outdated copy asked about text already on disk.
+    /// WHY: closing the pane tab closes every file open in it, not only the one on screen.
+    func test_closingFilesTab_asksAboutTextInAFileThatIsNotOnScreen() throws {
+        let (ctx, files, view) = try makeOpenFileTab()
+        files.model.editorChanged("typed")
+        files.reveal(relativePath: "b.txt")
+        XCTAssertEqual(files.model.draftText, "other")
+        XCTAssertFalse(files.model.isDirty)
+
+        XCTAssertEqual(alertsCancelled { view.closeSelectedSurface() }, [L("Close “%1$@” with unsaved changes?", "Files")])
+        XCTAssertNotNil(filesTab(ctx), "Cancel must keep the tab")
+    }
+
+    /// WHY: saving refreshes no window either. After a refresh that came while the text was unsaved,
+    /// the same outdated copy asked about text already on disk.
     func test_closingFilesTab_doesNotAskOnceTheTextIsSaved() async throws {
         let (ctx, files, view) = try makeOpenFileTab()
         files.model.editorChanged("typed")
@@ -1958,13 +1971,14 @@ final class PaneActionTests: XCTestCase {
         return pane.surfaces.first { $0.type == .files }
     }
 
-    /// A pane whose selected tab is Files with a.txt ("base") open in the editor.
+    /// A pane whose selected tab is Files with a.txt ("base") open in the editor, next to b.txt ("other").
     private func makeOpenFileTab() throws -> (AppContext, FilesSurface, PaneTabsView) {
         let (ctx, router) = try makeContext()
         let root = NSTemporaryDirectory() + "RC2PaneFiles-" + UUID().uuidString
         try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(atPath: root) }
         try "base".write(toFile: root + "/a.txt", atomically: true, encoding: .utf8)
+        try "other".write(toFile: root + "/b.txt", atomically: true, encoding: .utf8)
         let ws = try router.createWorkspace(name: "files", cwd: root)
         let desc = try router.createSurface(workspace: ws.id, type: .files, paneID: nil, title: "Files")
         let files = try XCTUnwrap(SurfaceRegistry.shared.surface(desc.id) as? FilesSurface)
