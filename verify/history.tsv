@@ -715,3 +715,4 @@ ts	id	event	commit	hash	note	result
 2026-12-24T18:36:54Z	notices-users-language	sync	b78688b32	eb35a6daff08350a	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T18:42:47Z	bots-switches-of-settings	run	189e0cd4b	e9000653c684dad2	exit 0, 96.2 s	holds
 2026-12-24T18:44:23Z	bots-switches-of-settings	sync	189e0cd4b	e9000653c684dad2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:25:55Z	accounts-distill-path	add	2c45c6feb	67f90adf97fc21e0	Accounts, Auto routing, usage and the sign-in renewal of Bots in a VM call the Distill program whose path Settings holds at that moment, also when the path changed after launch	unchecked

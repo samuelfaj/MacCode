@@ -66,7 +66,8 @@ final class DistillAccountsTests: XCTestCase {
     }
 
     private func makeAccounts(mode: String = "ok") -> DistillAccounts {
-        DistillAccounts(home: home, binaryPath: script.path,
+        let program: String = script.path
+        return DistillAccounts(home: home, binaryPath: program,
             environment: ["PATH": "/usr/bin:/bin", "FAKE_MODE": mode, "FAKE_LOG": log.path, "FAKE_PID": pidFile.path],
             openURL: { _ in })
     }
