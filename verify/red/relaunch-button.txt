@@ -1,0 +1,6 @@
+# relaunch-button - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'AppInstanceLockTests'
+# defect: AppInstanceLock.acquire asks for the lock once, as on main bda2392e1, also for the instance the button starts.
+Tests/AppShellTests/AppInstanceLockTests.swift:60: error: -[AppShellTests.AppInstanceLockTests test_theInstanceFromTheRelaunchButtonWaitsForTheOldOneToQuit] : Asynchronous wait failed: Exceeded timeout of 5 seconds, with unfulfilled expectations: "the new instance takes over".
+'AppShellTests.xctest' 	 Executed 6 tests, with 1 failure (0 unexpected) in 7.423 (7.424) seconds
+FAIL AppShellTests.AppInstanceLockTests (test_theInstanceFromTheRelaunchButtonWaitsForTheOldOneToQuit)
