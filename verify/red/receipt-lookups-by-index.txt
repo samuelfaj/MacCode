@@ -1,0 +1,9 @@
+# receipt-lookups-by-index - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'AgentOrchestrationRuntimeTests/testReceiptLookupsDoNotReadTheWholeAuditLog'
+# defect: AgentOrchestrationRuntime.swift and Schema.swift of main e9f371bfa, where every lookup compares the text of all receipts.
+Tests/AgentRuntimeTests/AgentOrchestrationRuntimeTests.swift:1945: error: -[AgentRuntimeTests.AgentOrchestrationRuntimeTests testReceiptLookupsDoNotReadTheWholeAuditLog] : XCTAssertTrue failed - idx_audit_log_receipt_id: ["SEARCH audit_log USING INDEX idx_audit_log_action_id (action=?)", "SEARCH audit_log USING INDEX i
+Tests/AgentRuntimeTests/AgentOrchestrationRuntimeTests.swift:1945: error: -[AgentRuntimeTests.AgentOrchestrationRuntimeTests testReceiptLookupsDoNotReadTheWholeAuditLog] : XCTAssertTrue failed - idx_audit_log_receipt_run: ["SEARCH audit_log USING INDEX idx_audit_log_action_id (action=?)", "SEARCH audit_log USING INDEX 
+Tests/AgentRuntimeTests/AgentOrchestrationRuntimeTests.swift:1945: error: -[AgentRuntimeTests.AgentOrchestrationRuntimeTests testReceiptLookupsDoNotReadTheWholeAuditLog] : XCTAssertTrue failed - idx_audit_log_receipt_thread: ["SEARCH audit_log USING INDEX idx_audit_log_action_id (action=?)", "SEARCH audit_log USING IND
+Tests/AgentRuntimeTests/AgentOrchestrationRuntimeTests.swift:1947: error: -[AgentRuntimeTests.AgentOrchestrationRuntimeTests testReceiptLookupsDoNotReadTheWholeAuditLog] : XCTAssertEqual failed: ("["SEARCH audit_log USING INDEX idx_audit_log_action_id (action=?)", "SEARCH audit_log USING INDEX idx_audit_log_action_id (
+'AgentRuntimeTests.xctest' 	 Executed 1 test, with 4 failures (0 unexpected) in 1.265 (1.265) seconds
+FAIL AgentRuntimeTests.AgentOrchestrationRuntimeTests (the test of the command)

@@ -28,6 +28,11 @@ public final class UnixSocketServer: @unchecked Sendable {
     /// Peak per-connection outbound EventBus stream backlog. Was 1 MiB; 512 KiB
     /// matches LineBuffer / provider pipe ceilings.
     static let maxStreamQueuedBytes = 512 * 1024
+    /// Events of one stream that wait for its client: all that the bus keeps for a replay, and what comes meanwhile.
+    static let maxStreamPendingBytes = EventBus.defaultRecentByteLimit + maxStreamQueuedBytes
+    /// The next kept event is queued when the client has read all but this much. Below the smallest limit of the queue.
+    static let streamPageBytes = 32 * 1024
+    static let streamReadTimeout: TimeInterval = 1
     /// Upper bound on the half-close wait for a stream replay. Longer than a
     /// slow client session, short enough that one stuck subscriber cannot hold
     /// every disconnecting Unix connection's fd open.
@@ -472,7 +477,7 @@ public final class UnixSocketServer: @unchecked Sendable {
         // on the EventBus delivery lane every subscriber and publisher shares.
         let streamLane = UnixStreamEncodeLane(
             label: "rc2.unix.stream-encode",
-            maxPendingBytes: Self.maxStreamQueuedBytes
+            maxPendingBytes: Self.maxStreamPendingBytes
         )
         defer {
             pipeline.close()
@@ -574,6 +579,7 @@ public final class UnixSocketServer: @unchecked Sendable {
                             return replacement.generation
                         },
                         install: { streamGeneration in
+                            let replayEnd = EventBus.shared.currentSeq
                             let id = EventBus.shared.subscribe(since: since, asynchronous: true) { ev in
                                 guard streamSubscription.isCurrent(streamGeneration) else { return }
                                 var nodeBudget = 128
@@ -591,6 +597,8 @@ public final class UnixSocketServer: @unchecked Sendable {
                                     ]
                                     let resp = JSONRPCResponse(id: req.id, result: .object(payload))
                                     guard let data = Self.encode(response: resp, encoder: streamEncoder) else { return }
+                                    // The kept events come all at once: they go at the pace of the client.
+                                    if ev.seq <= replayEnd { streamLane.waitForClient(outbound, before: data.count) }
                                     guard let result = streamSubscription.enqueueIfCurrent(
                                         streamGeneration,
                                         { outbound.enqueue(data) }
@@ -1022,6 +1030,7 @@ private final class UnixStreamEncodeLane: @unchecked Sendable {
     private let maxPendingBytes: Int
     private var pendingBytes = 0
     private var closed = false
+    private var clientStalled = false // used on `queue` only
 
     init(label: String, maxPendingBytes: Int) {
         self.queue = DispatchQueue(label: label)
@@ -1037,6 +1046,15 @@ private final class UnixStreamEncodeLane: @unchecked Sendable {
         lock.lock()
         closed = true
         lock.unlock()
+    }
+
+    /// Called on the lane for a kept event. A replay can be larger than the queue of the connection, so the event
+    /// waits until the client has read most of what is queued. A client that does not read is not waited for again
+    /// before it does: the limit of the queue cuts it off.
+    func waitForClient(_ outbound: WebSocketOutboundQueue, before byteCount: Int) {
+        let limit = max(0, UnixSocketServer.streamPageBytes - byteCount)
+        if clientStalled, outbound.queuedByteCount > limit { return }
+        clientStalled = outbound.waitForRoom(atMost: limit, timeout: UnixSocketServer.streamReadTimeout) == .timedOut
     }
 
     /// Waits until every submitted encode/enqueue has run. Called before the
