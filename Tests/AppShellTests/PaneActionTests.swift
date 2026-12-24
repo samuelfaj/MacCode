@@ -2047,6 +2047,58 @@ final class PaneActionTests: XCTestCase {
         XCTAssertEqual(model.selectedPath, "sub")
     }
 
+    func test_aFileTabKnowsItsFileWhenTheUserComesBackToIt() throws {
+        // WHY: every state event rebuilt the tabs from their paths, as code files. Coming back to an
+        // image tab showed "Files error" instead of the image, and a Markdown tab lost its preview.
+        let (_, files, _) = try makeOpenFileTab()
+        let model = files.model
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        for name in ["one", "two"] {
+            try png.write(to: URL(fileURLWithPath: model.root + "/\(name).png"))
+            try "# Title".write(toFile: model.root + "/\(name).md", atomically: true, encoding: .utf8)
+        }
+        try "text".write(toFile: model.root + "/two.txt", atomically: true, encoding: .utf8)
+        try Data([0x63, 0x61, 0x66, 0xE9]).write(to: URL(fileURLWithPath: model.root + "/latin.txt"))
+        for name in ["three.md", "four.md"] { try "# Title".write(toFile: model.root + "/\(name)", atomically: true, encoding: .utf8) }
+        model.loadDirectory("")
+        for name in ["one.png", "one.md", "b.txt"] { files.reveal(relativePath: name) }
+        // Known by their paths only, like the tabs after a restart or Reopen Closed Tab.
+        model.mergeOpenTabs(["two.png", "two.md", "two.txt", "latin.txt"])
+        drainMainQueue(seconds: 0.2)
+        func open(_ name: String) throws {
+            model.activateTab(try XCTUnwrap(model.openTabs.first { $0.relativePath == name }))
+            drainMainQueue(seconds: 0.2)
+        }
+
+        for (name, kind) in [("one.png", "image"), ("one.md", "markdown"), ("two.png", "image"), ("two.md", "markdown"), ("b.txt", "code"), ("two.txt", "code"), ("two.png", "image")] {
+            try open(name)
+            XCTAssertNil(model.errorText, name)
+            XCTAssertEqual(model.selectedEntry?.kind, kind, name)
+            if kind == "image" {
+                XCTAssertEqual(model.selectedEntry?.size, png.count, "a large picture asks before it loads")
+            } else {
+                XCTAssertEqual(model.draftText, try String(contentsOfFile: model.root + "/" + name, encoding: .utf8), name)
+            }
+        }
+
+        try open("latin.txt")
+        XCTAssertNotNil(model.errorText, "text that is not UTF-8 is an error, not an empty file")
+
+        // Unsaved text stays in the editor when its file is deleted, or can no longer be written.
+        for (name, change) in [("three.md", { try FileManager.default.removeItem(atPath: $0) }),
+                               ("four.md", { try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: $0) })] as [(String, (String) throws -> Void)] {
+            files.reveal(relativePath: name)
+            drainMainQueue(seconds: 0.2)
+            model.editorChanged("typed in \(name)")
+            try open("one.png")
+            try change(model.root + "/" + name)
+            try open(name)
+            XCTAssertNil(model.errorText, name)
+            XCTAssertEqual(model.draftText, "typed in \(name)")
+            XCTAssertTrue(["code", "text", "markdown"].contains(model.selectedEntry?.kind), "the editor shows \(name)")
+        }
+    }
+
     /// A pane whose selected tab is Files with a.txt ("base") open in the editor, next to b.txt ("other").
     private func makeOpenFileTab() throws -> (AppContext, FilesSurface, PaneTabsView) {
         let (ctx, router) = try makeContext()
