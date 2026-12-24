@@ -7829,7 +7829,7 @@ public final class BotsViewModel: ObservableObject {
     }
 
     public func memoryFileTexts(for bot: BotDefinition) -> [BotMemoryFileText] {
-        guard isMemoryActive else { return [] }
+        guard settingsStore.reload().isBotMemoryActive else { return [] }
         return ((try? botHome(for: bot).readBootstrapMemory()) ?? []).map {
             BotMemoryFileText(path: $0.path, body: $0.body)
         }
@@ -8725,7 +8725,8 @@ public final class BotsViewModel: ObservableObject {
     }
 
     private func refreshFlags() {
-        let settings = settingsStore.load()
+        // Settings writes through a store of its own, so this store's cache does not see the change.
+        let settings = settingsStore.reload()
         isControlPlaneActive = settings.isBotControlPlaneActive
         isMemoryActive = settings.isBotMemoryActive
         isAutonomyActive = settings.isBotAutonomyActive
