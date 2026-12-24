@@ -1158,7 +1158,10 @@ ts	id	event	commit	hash	note	result
 2026-12-24T22:48:26Z	recovery-beside-start	run	e1388c06d	b9efc53bef824217	exit 0, 9.4 s	holds
 2026-12-24T22:48:36Z	recovery-beside-start	sync	e1388c06d	b9efc53bef824217	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T22:49:24Z	queue-start-failure-loop	run	e1388c06d	7bb1b3e38936436f	exit 0, 10.3 s	holds
+2026-12-24T22:49:25Z	stream-replay-paced	add	7fe1c8375	c05d1da4450a7980	A client of events.stream on the Mac's socket that reads gets every kept event of up to 512 KiB after its cursor once and in order, also when they exceed the limit of the connection, and then the new ones. A client that does not read is still cut off. Not covered by the command: a second events.stream on the same connection during the replay	unchecked
+2026-12-24T22:49:35Z	stream-replay-paced	run	43ececbb9	c05d1da4450a7980	exit 0, 94.3 s	holds
 2026-12-24T22:49:35Z	queue-start-failure-loop	sync	e1388c06d	7bb1b3e38936436f	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:51:09Z	stream-replay-paced	sync	43ececbb9	c05d1da4450a7980	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T22:51:09Z	auto-retry-pending	run	e1388c06d	02fa5c6c8e071fe6	exit 0, 4.8 s	holds
 2026-12-24T22:51:14Z	auto-retry-pending	sync	e1388c06d	02fa5c6c8e071fe6	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T22:52:55Z	failure-news-after-retry	run	e1388c06d	6eb0282964b37e3f	exit 0, 16.1 s	holds
@@ -1176,3 +1179,6 @@ ts	id	event	commit	hash	note	result
 2026-12-24T22:57:56Z	cleanup-spares-agents-at-work	sync	b2b744fda	8b5375a157f0a3de	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T22:58:55Z	planned-start-follows-user	run	b2b744fda	b9efc53bef824217	exit 0, 9.8 s	holds
 2026-12-24T22:59:05Z	planned-start-follows-user	sync	b2b744fda	b9efc53bef824217	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:03:28Z	stream-replay-paced	amend	5cc2e32ea	c05d1da4450a7980	was {"property":"A client of events.stream on the Mac's socket that reads gets every kept event of up to 512 KiB after its cursor once and in order, also when they exceed the limit of the connection, and then the new ones. A client that does not read is still cut off. Not covered by the command: a second events.stream on the same connection during the replay","covers":"Sources/SocketServer/UnixSocketServer.swift","command":"scripts/isolated-sandbox.sh test --filter 'UnixSocketServerTests/testAReplayLargerThanTheStreamsLimit'","level":"sampled"} evidence: Slow writes lower the limit of the queue, so a client that pauses for more than a second can lose the rest (review, round 2)	unchecked
+2026-12-24T23:03:48Z	stream-replay-paced	run	1c5ae2d72	c05d1da4450a7980	exit 0, 54.8 s	holds
+2026-12-24T23:04:43Z	stream-replay-paced	sync	1c5ae2d72	c05d1da4450a7980	Read the diff of this branch in the covered files; its command passed	holds
