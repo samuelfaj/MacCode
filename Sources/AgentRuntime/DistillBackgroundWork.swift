@@ -26,6 +26,8 @@ struct DistillBackgroundWork: Sendable {
     private var completedAgentTurns: [String] = []
     /// Last report about any of the above.
     private(set) var lastReportAt: Date?
+    /// Last report about a subagent or a workflow.
+    private var lastAgentReportAt: Date?
 
     var isEmpty: Bool {
         subagents.isEmpty && tasks.isEmpty && workflows.isEmpty && agentTurns.isEmpty
@@ -55,7 +57,11 @@ struct DistillBackgroundWork: Sendable {
     }
 
     /// Subagents, a workflow or a turn of Distill's own work, not only commands that were left running.
-    var hasAgentsAtWork: Bool { !subagents.isEmpty || !workflows.isEmpty || !agentTurns.isEmpty }
+    /// Also just after one ended: the turn that Distill starts for it may not have announced itself yet.
+    func hasAgentsAtWork(now: Date, quietPeriod: TimeInterval) -> Bool {
+        !subagents.isEmpty || !workflows.isEmpty || !agentTurns.isEmpty
+            || lastAgentReportAt.map { now.timeIntervalSince($0) < quietPeriod } ?? false
+    }
 
     /// Folds one `session/update` or `x.ai/session_notification` update.
     /// A replayed or load-time update (`live == false`) can only retire work:
@@ -117,6 +123,7 @@ struct DistillBackgroundWork: Sendable {
         }
         if live, reported || turnChanged {
             lastReportAt = now
+            if let kind, kind.hasPrefix("subagent_") || kind == "workflow_updated" { lastAgentReportAt = now }
         }
     }
 

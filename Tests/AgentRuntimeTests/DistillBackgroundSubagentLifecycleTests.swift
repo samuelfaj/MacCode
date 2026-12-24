@@ -13,6 +13,7 @@ final class DistillBackgroundSubagentLifecycleTests: ProviderProcessTestCase {
     private struct Harness {
         let root: URL
         let thread: AgentThread
+        let threadRepo: AgentThreadRepository
         let runRepo: AgentRunRepository
         let runtime: AgentOrchestrationRuntime
         let adapter: DistillACPAdapter
@@ -94,6 +95,40 @@ final class DistillBackgroundSubagentLifecycleTests: ProviderProcessTestCase {
         )
     }
 
+    func test_automaticRetryWaitsForBackgroundSubagentsInsteadOfRestartingDistill() async throws {
+        // WHY: ten seconds after a network failure MacCode resumed the run in a new process, and that
+        // cut the subagents that the failed turn had started. A server that it had started is no reason to wait.
+        let harness = try makeHarness(quietPeriod: 0.3)
+        defer { dispose(harness) }
+        let child = UUID()
+        try await failOnTheNetwork(harness, retryAfter: 0.05, leaving: [child])
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertEqual(count(harness, "initialize"), 1, "the retry must not restart Distill while its subagent runs")
+        XCTAssertTrue(harness.coordinator.isAutoRetryPending(threadId: harness.thread.id), "it still comes")
+
+        var thread = try XCTUnwrap(harness.threadRepo.get(id: harness.thread.id))
+        thread.permissionMode = .supervised
+        try harness.threadRepo.upsert(thread)
+        let permissions = NSMutableArray()
+        harness.coordinator.onRunPrepared = { request, _ in permissions.add(request.permissionMode.rawValue) }
+        try finish(harness, child, status: "completed")
+        try await waitUntil { self.count(harness, "session/prompt") == 2 }
+        XCTAssertEqual(try receipt(harness, child).finalRunStatus, .completed, "the subagent ended on its own before the retry")
+        XCTAssertEqual(permissions as? [String], [AgentPermissionMode.supervised.rawValue], "lowered while the retry waited")
+    }
+
+    func test_stopCallsOffAnAutomaticRetryThatWaits() async throws {
+        // WHY: Stop did nothing when no run was active, so the failed run went on a moment later.
+        let harness = try makeHarness()
+        defer { dispose(harness) }
+        try await failOnTheNetwork(harness, retryAfter: 1, leaving: [])
+        try await waitUntil { harness.coordinator.isAutoRetryPending(threadId: harness.thread.id) }
+        harness.coordinator.stopRun(threadId: harness.thread.id)
+        XCTAssertFalse(harness.coordinator.isAutoRetryPending(threadId: harness.thread.id))
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        XCTAssertEqual(count(harness, "session/prompt"), 1, "nothing starts after Stop")
+    }
+
     func test_subagentSpawnedAfterTheTurnEndedJoinsThatTurn() async throws {
         // WHY: a background workflow spawns its next phase after the turn ended.
         let harness = try makeHarness()
@@ -140,7 +175,7 @@ final class DistillBackgroundSubagentLifecycleTests: ProviderProcessTestCase {
             orchestrationRuntime: runtime,
             providerAdapters: [.distill: adapter]
         )
-        return Harness(root: root, thread: thread, runRepo: runRepo, runtime: runtime, adapter: adapter, coordinator: coordinator)
+        return Harness(root: root, thread: thread, threadRepo: threadRepo, runRepo: runRepo, runtime: runtime, adapter: adapter, coordinator: coordinator)
     }
 
     private func dispose(_ harness: Harness) {
@@ -159,8 +194,18 @@ final class DistillBackgroundSubagentLifecycleTests: ProviderProcessTestCase {
         )
     }
 
-    private func plan(_ harness: Harness, spawn: [UUID], text: String) throws {
-        let plan: [String: Any] = ["spawn": spawn.map { $0.uuidString.lowercased() }, "text": text]
+    /// A full-access run starts subagents and a server and then fails on the network: MacCode will resume it by itself.
+    private func failOnTheNetwork(_ harness: Harness, retryAfter delay: TimeInterval, leaving children: [UUID]) async throws {
+        harness.coordinator.networkRetryDelays = [delay]
+        harness.coordinator.backgroundWorkRecheckInterval = 0.05
+        try plan(harness, spawn: children, text: "Started.", networkFails: true)
+        let run = request(harness, prompt: "start", permission: .fullAccess)
+        _ = try await harness.coordinator.startRun(run)
+        try await waitUntil { (try? harness.runRepo.status(of: run.runId)) == .failed }
+    }
+
+    private func plan(_ harness: Harness, spawn: [UUID], text: String, networkFails: Bool = false) throws {
+        let plan: [String: Any] = ["spawn": spawn.map { $0.uuidString.lowercased() }, "text": text, "networkFails": networkFails]
         try JSONSerialization.data(withJSONObject: plan)
             .write(to: harness.root.appendingPathComponent("next-prompt.json"))
     }
@@ -286,7 +331,11 @@ final class DistillBackgroundSubagentLifecycleTests: ProviderProcessTestCase {
                     notify(subagent("subagent_spawned", child, subagent_type="general-purpose", description="impl"))
                 text = plan.get("text", "done")
                 send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":SESSION,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}}})
-                send({"jsonrpc":"2.0","id":message["id"],"result":{"stopReason":"end_turn"}})
+                if plan.get("networkFails"):
+                    notify({"sessionUpdate":"task_backgrounded","task_id":"server","command":"npm run dev"})
+                    send({"jsonrpc":"2.0","id":message["id"],"error":{"code":-32603,"message":"Internal error","data":{"message":"error sending request for url (https://api.example.test)"}}})
+                else:
+                    send({"jsonrpc":"2.0","id":message["id"],"result":{"stopReason":"end_turn"}})
             elif method == "_x.ai/session/execution_mode/set":
                 send({"jsonrpc":"2.0","id":message["id"],"result":{"mode":params.get("mode")}})
             elif "id" in message:
