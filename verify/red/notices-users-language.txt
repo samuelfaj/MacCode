@@ -1,7 +1,7 @@
 # notices-users-language - seeded defect, typed by hand from a real run
 # command: scripts/isolated-sandbox.sh test --filter 'TitioVoiceCenterTests/test_onlyTheUsersOwnWords'
-# defect: TitioNoticeWiring.swift of main dc63f7675, where every user row decides the language.
-Tests/AppShellTests/TitioVoiceCenterTests.swift:395: error: -[AppShellTests.TitioVoiceCenterTests test_onlyTheUsersOwnWordsDecideTheLanguageOfNotices] : XCTAssertEqual failed: ("["> Replying to: “Which environment should I deploy this build to?”\n\nok", "Reviewer replied:\nThe build is ready to be deployed.\n\nThe user
-Tests/AppShellTests/TitioVoiceCenterTests.swift:396: error: -[AppShellTests.TitioVoiceCenterTests test_onlyTheUsersOwnWordsDecideTheLanguageOfNotices] : XCTAssertEqual failed: ("en") is not equal to ("pt")
-'AppShellTests.xctest' 	 Executed 1 test, with 2 failures (0 unexpected) in 2.794 (2.794) seconds
+# defect: TitioNoticeWiring.swift of main d40073d2b, where every user row decides the language.
+Tests/AppShellTests/TitioVoiceCenterTests.swift:399: error: -[AppShellTests.TitioVoiceCenterTests test_onlyTheUsersOwnWordsDecideTheLanguageOfNotices] : XCTAssertEqual failed: ("["> Replying to: “Which environment should I deploy this build to?”\n\nok", "Reviewer replied:\nThe build is ready to be deployed. Which envir
+Tests/AppShellTests/TitioVoiceCenterTests.swift:400: error: -[AppShellTests.TitioVoiceCenterTests test_onlyTheUsersOwnWordsDecideTheLanguageOfNotices] : XCTAssertEqual failed: ("en") is not equal to ("pt")
+'AppShellTests.xctest' 	 Executed 1 test, with 2 failures (0 unexpected) in 3.318 (3.319) seconds
 FAIL AppShellTests.TitioVoiceCenterTests (the test of the command)

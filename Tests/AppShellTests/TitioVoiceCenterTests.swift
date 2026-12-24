@@ -384,7 +384,11 @@ final class TitioVoiceCenterTests: XCTestCase {
             own,
             IncompleteTurnContinuation.prompt(for: .backgroundAwait),
             TransientNetworkRetry.prompt,
-            BotPeerTranscript.hostHopPrompt(peerName: "Reviewer", reply: "The build is ready to be deployed.", userText: own),
+            BotPeerTranscript.hostHopPrompt(
+                peerName: "Reviewer",
+                reply: "The build is ready to be deployed. Which environment do you want me to use, and should I update the documentation as well?",
+                userText: own
+            ),
             AgentReplyQuote.compose(excerpt: "Which environment should I deploy this build to?", text: "ok"),
         ]
         for (index, text) in rows.enumerated() {

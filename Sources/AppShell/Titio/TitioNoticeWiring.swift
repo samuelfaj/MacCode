@@ -76,12 +76,12 @@ final class TitioLanguageInputSource: @unchecked Sendable {
             guard let recent = try? messageRepo.listRecent(threadId: thread, limit: 30) else { continue }
             users += recent.filter { $0.role == .user }
         }
-        // Prompts that MacCode sends by itself, what other Bots say, and the question that a card tap quotes
-        // are not the user's words.
+        // Prompts that MacCode sends by itself, the answers of other Bots, and the question that a card tap
+        // quotes are not the user's words.
         return users
             .filter {
                 !IncompleteTurnContinuation.isSyntheticPrompt($0.content) && $0.content != TransientNetworkRetry.prompt
-                    && !BotPeerTranscript.isHostHopUserText($0.content) && !BotPeerTranscript.isPeerAskUserText($0.content)
+                    && !BotPeerTranscript.isHostHopUserText($0.content)
             }
             .sorted { $0.createdAt > $1.createdAt }.prefix(Self.recentLimit)
             .map { AgentReplyQuote.strippingQuote($0.content) }
