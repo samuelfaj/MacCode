@@ -624,3 +624,9 @@ ts	id	event	commit	hash	note	result
 2026-12-24T12:05:03Z	plan-mode-kept	run	c8a60e2e6	8a60919fdf41efd2	exit 0, 14.1 s	holds
 2026-12-24T12:05:17Z	plan-mode-kept	sync	c8a60e2e6	8a60919fdf41efd2	Only the wording of the rule changed, or main was merged in; its command passed	holds
 2026-12-24T13:18:28Z	inbox-marks-new-once	amend	c78076d84	e8ea5b0d5dd71745	was {"property":"Opening Titio's inbox marks as viewed only what is finished and not viewed yet among the newest 500 open notices, in one write per 200 items; a deleted or still running item does not stop the others. Not covered by the command: the number of events on the iPhone, and notices older than the newest 500","covers":"Sources/AppShell/Titio/TitioNoticeWiring.swift,Sources/AppShell/AppCommandRouter.swift,Sources/AppShell/ActivityService.swift,Sources/Persistence/TitioNoticeRepository.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioNoticeHookTests/test_openingTheInbox|TitioNoticeRepositoryTests/test_openRowsBeyondTheLimit'","level":"sampled"} evidence: An opening now looks at all open notices, and the test opens the real inbox instead of calling the hook	unchecked
+2026-12-24T13:27:32Z	queue-start-failure-loop	run	1e3abb93e	da4782138e829a47	exit 0, 98.4 s	holds
+2026-12-24T13:29:10Z	queue-start-failure-loop	sync	1e3abb93e	da4782138e829a47	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:29:10Z	bot-files-unsaved-draft	run	1e3abb93e	e4f81122ddd9bd2b	exit 0, 24.1 s	holds
+2026-12-24T13:29:35Z	bot-files-unsaved-draft	sync	1e3abb93e	e4f81122ddd9bd2b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:29:35Z	inbox-marks-new-once	run	1e3abb93e	e8ea5b0d5dd71745	exit 0, 4.6 s	holds
+2026-12-24T13:29:39Z	inbox-marks-new-once	sync	1e3abb93e	e8ea5b0d5dd71745	Read the diff of this branch in the covered files; its command passed	holds
