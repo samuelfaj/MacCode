@@ -1140,3 +1140,5 @@ ts	id	event	commit	hash	note	result
 2026-12-24T22:13:23Z	retry-waits-for-agents	run	6f7c0d5fa	32f1c0b09a45d150	exit 0, 12.1 s	holds
 2026-12-24T22:13:35Z	retry-waits-for-agents	sync	6f7c0d5fa	32f1c0b09a45d150	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T22:49:25Z	stream-replay-paced	add	7fe1c8375	c05d1da4450a7980	A client of events.stream on the Mac's socket that reads gets every kept event of up to 512 KiB after its cursor once and in order, also when they exceed the limit of the connection, and then the new ones. A client that does not read is still cut off. Not covered by the command: a second events.stream on the same connection during the replay	unchecked
+2026-12-24T22:49:35Z	stream-replay-paced	run	43ececbb9	c05d1da4450a7980	exit 0, 94.3 s	holds
+2026-12-24T22:51:09Z	stream-replay-paced	sync	43ececbb9	c05d1da4450a7980	Read the diff of this branch in the covered files; its command passed	holds
