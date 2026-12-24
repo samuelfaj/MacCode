@@ -323,7 +323,7 @@ final class FilesEditorPersistenceTests: XCTestCase {
         await model.save()
         XCTAssertEqual(model.draftText, "base!!")
         XCTAssertTrue(model.remoteEditConflict)
-        XCTAssertNotNil(model.saveError, "a Save that waits for the user's decision must say so")
+        XCTAssertEqual(model.saveError, L("Remote changes held -- local edits preserved"), "a Save that waits for the user's decision must say so")
         XCTAssertEqual(try textOnDisk("a.swift"), "base", "Save must not write a text the user has not chosen")
 
         model.dismissRemoteEditConflict()
@@ -352,8 +352,9 @@ final class FilesEditorPersistenceTests: XCTestCase {
         XCTAssertEqual(model.draftText, "base!")
         XCTAssertTrue(model.remoteEditConflict, "only the user may close the conflict")
         XCTAssertTrue(model.isDirty, "the local draft is still unsaved")
+        XCTAssertTrue(model.hasUnsavedTab, "closing the pane must still ask")
         await model.save()
-        XCTAssertNotNil(model.saveError)
+        XCTAssertEqual(model.saveError, L("Remote changes held -- local edits preserved"))
 
         model.loadRemoteEdit()
         XCTAssertEqual(model.draftText, "NEW base")
@@ -397,9 +398,12 @@ final class FilesEditorPersistenceTests: XCTestCase {
         model.editorChanged("base!")
         try patchFromPhone(session, revision: 1, inserting: "NEW ")
         await waitUntil("the conflict banner") { model.remoteEditConflict }
+        await model.save()
+        XCTAssertNotNil(model.saveError)
 
         model.select(photo)
         XCTAssertFalse(model.remoteEditConflict, "the picture has no conflict")
+        XCTAssertNil(model.saveError, "Retry would save the other file")
         XCTAssertEqual(hostDraft(session), "NEW base", "leaving the file must not send the undecided draft")
         try patchFromPhone(session, revision: 2, inserting: "EVEN ")
 
@@ -409,6 +413,7 @@ final class FilesEditorPersistenceTests: XCTestCase {
             try "text".write(to: root.appendingPathComponent("\(number).txt"), atomically: true, encoding: .utf8)
             model.select(try XCTUnwrap(FileEntry.placeholder(relativePath: "\(number).txt", root: root.path)))
         }
+        XCTAssertTrue(model.hasUnsavedTab, "closing the pane must still ask")
 
         model.select(shared)
         XCTAssertEqual(model.draftText, "base!")
@@ -426,12 +431,34 @@ final class FilesEditorPersistenceTests: XCTestCase {
         try patchFromPhone(session, revision: 1, inserting: "B ")
         await waitUntil("the conflict banner") { model.remoteEditConflict }
         await waitPastTypingDebounce()
+        await model.save()
+        XCTAssertNotNil(model.saveError)
 
         try patchFromPhone(session, revision: 2, inserting: "A")
         await waitUntil("the banner to close") { !model.remoteEditConflict }
+        XCTAssertNil(model.saveError, "nothing is held any more")
         try patchFromPhone(session, revision: 3, inserting: "Z")
         await waitUntil("the iPhone's next edit") { model.draftText == "ZAB base" }
         XCTAssertFalse(model.remoteEditConflict, "there is no local edit to protect")
+    }
+
+    /// WHY: Discard answers the conflict as well. The message of the Save that waited for it stayed on
+    /// screen, with a Retry for text that is gone.
+    func test_remoteConflict_endsWithDiscard() async throws {
+        let (model, session) = try openFileSharedWithPhone()
+        defer { model.close() }
+        model.editorChanged("base!")
+        try patchFromPhone(session, revision: 1, inserting: "NEW ")
+        await waitUntil("the conflict banner") { model.remoteEditConflict }
+        await model.save()
+        XCTAssertNotNil(model.saveError)
+
+        model.discard()
+        XCTAssertFalse(model.remoteEditConflict)
+        XCTAssertNil(model.saveError)
+        XCTAssertEqual(model.draftText, "base", "Discard goes back to the saved file")
+        XCTAssertEqual(hostDraft(session), "base")
+        XCTAssertFalse(model.hasUnsavedTab)
     }
 
     /// Opens a.swift ("base") on the Mac and returns the host session a paired iPhone shares with it.

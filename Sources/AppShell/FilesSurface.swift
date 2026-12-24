@@ -1191,7 +1191,12 @@ final class FilesViewModel: ObservableObject {
     @Published var conflictActive = false
     /// True when a remote edit arrived while the user had unsaved local edits.
     /// The local draft is preserved; the remote version waits in `pendingRemoteText`.
-    @Published var remoteEditConflict = false
+    @Published var remoteEditConflict = false {
+        didSet {
+            // A Save that waited for the decision is answered, or belongs to another file now.
+            if oldValue, !remoteEditConflict { saveError = nil }
+        }
+    }
     /// Non-nil when the most recent explicit Save failed. Shown as an inline
     /// banner instead of replacing the editor with the empty-state (P1 save-fail).
     @Published var saveError: String?
@@ -1491,6 +1496,8 @@ final class FilesViewModel: ObservableObject {
         if selectedEntry?.id == entry.id { return isDirty }
         return dirtyPaths.contains(entry.relativePath) || sessionCache[entry.relativePath]?.isDirty == true
     }
+
+    var hasUnsavedTab: Bool { openTabs.contains(where: isTabDirty) }
 
     private static let maximumOpenTabs = 24
 
@@ -1953,18 +1960,16 @@ final class FilesViewModel: ObservableObject {
         guard let remote = pendingRemoteText else { return }
         pendingRemoteText = nil
         remoteEditConflict = false
-        saveError = nil
         // Equal to `lastSyncedText`, so this drops the held local draft and sends nothing.
         editorChanged(remote)
         renderedText = remote
     }
 
-    /// Dismiss the remote-edit conflict notice and keep the local draft.
-    /// The pending remote text is dropped -- it is no longer needed.
+    /// Dismiss the remote-edit conflict notice and keep the local draft: it goes to the
+    /// host at once and replaces the remote text there.
     func dismissRemoteEditConflict() {
         pendingRemoteText = nil
         remoteEditConflict = false
-        saveError = nil
         flushPendingEditorChange()
     }
 
