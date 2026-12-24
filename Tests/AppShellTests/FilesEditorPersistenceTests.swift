@@ -303,6 +303,180 @@ final class FilesEditorPersistenceTests: XCTestCase {
         XCTAssertEqual(model.draftText, "local typed", "unsynced local typing must not be replaced by the remote text")
     }
 
+    /// WHY: a paired iPhone can edit the file the Mac user is typing in. The typing debounce used to
+    /// measure the local edit against the old text and send it with the iPhone's revision: "base!" became
+    /// "NEW !base", the banner that promises the local edits are preserved vanished, and Save wrote that
+    /// text to disk. Neither side may change until the user picks one, and "Keep Editing" picks this Mac.
+    func test_remoteConflict_keepsDraftAndBannerUntilTheUserKeepsEditing() async throws {
+        let (model, session) = try openFileSharedWithPhone()
+        defer { model.close() }
+        model.editorChanged("base!")
+        try patchFromPhone(session, revision: 1, inserting: "NEW ")
+        await waitUntil("the conflict banner") { model.remoteEditConflict }
+        await waitPastTypingDebounce()
+
+        XCTAssertEqual(model.draftText, "base!", "the local draft must stay exactly as typed")
+        XCTAssertTrue(model.remoteEditConflict, "the banner must stay until the user decides")
+        XCTAssertEqual(hostDraft(session), "NEW base", "the iPhone's text must not be patched with offsets of the old text")
+
+        model.editorChanged("base!!")
+        await model.save()
+        XCTAssertEqual(model.draftText, "base!!")
+        XCTAssertTrue(model.remoteEditConflict)
+        XCTAssertNotNil(model.saveError, "a Save that waits for the user's decision must say so")
+        XCTAssertEqual(try textOnDisk("a.swift"), "base", "Save must not write a text the user has not chosen")
+
+        model.dismissRemoteEditConflict()
+        XCTAssertEqual(hostDraft(session), "base!!", "Keep Editing sends the whole local draft, not a garbled merge")
+        XCTAssertNil(model.saveError, "the decision answers the Save that waited for it")
+        await model.save()
+        XCTAssertEqual(try textOnDisk("a.swift"), "base!!")
+        XCTAssertFalse(model.isDirty)
+    }
+
+    /// WHY: the iPhone saves and reopens the file while the Mac user is still deciding. Those events name
+    /// no device, so they looked like this Mac's own echo and cleared the banner without a decision.
+    /// "Load Remote" then has to drop the held typing, or the next Save puts it over the loaded text.
+    func test_remoteConflict_staysOpenWhenThePhoneSaves_andLoadRemoteDropsTheDraft() async throws {
+        let (model, session) = try openFileSharedWithPhone()
+        defer { model.close() }
+        model.editorChanged("base!")
+        try patchFromPhone(session, revision: 1, inserting: "NEW ")
+        await waitUntil("the conflict banner") { model.remoteEditConflict }
+
+        let received = model.eventReceiveCountForTests
+        _ = try await FileEditSessionStore.shared.save(sessionID: session)
+        _ = try openOnHost(model)
+        await waitUntil("the iPhone's save and reopen events") { model.eventReceiveCountForTests >= received + 2 }
+
+        XCTAssertEqual(model.draftText, "base!")
+        XCTAssertTrue(model.remoteEditConflict, "only the user may close the conflict")
+        XCTAssertTrue(model.isDirty, "the local draft is still unsaved")
+        await model.save()
+        XCTAssertNotNil(model.saveError)
+
+        model.loadRemoteEdit()
+        XCTAssertEqual(model.draftText, "NEW base")
+        XCTAssertNil(model.saveError, "the decision answers the Save that waited for it")
+        XCTAssertFalse(model.isDirty, "the iPhone already saved the loaded version")
+        await model.save()
+        XCTAssertEqual(try textOnDisk("a.swift"), "NEW base", "the dropped typing must not come back")
+    }
+
+    /// WHY: the user saves, types on, and the iPhone edits before the reply to that save arrives. The reply
+    /// is older than the iPhone's edit: taking it closed the banner and put the old revision back.
+    func test_remoteConflict_staysOpenWhenAnEarlierSaveReplies() async throws {
+        let (model, session) = try openFileSharedWithPhone()
+        defer { model.close() }
+        let router = try XCTUnwrap(router)
+        router.holdsSaveReplies = true
+        model.editorChanged("base!")
+        let saving = Task { await model.save() }
+        await waitForHeldSave(router)
+        model.editorChanged("base!!")
+        try patchFromPhone(session, revision: 2, inserting: "NEW ")
+        await waitUntil("the conflict banner") { model.remoteEditConflict }
+        router.releaseHeldSave()
+        await saving.value
+
+        XCTAssertTrue(model.remoteEditConflict, "only the user may close the conflict")
+        XCTAssertEqual(model.draftText, "base!!")
+        router.holdsSaveReplies = false
+        model.dismissRemoteEditConflict()
+        await model.save()
+        XCTAssertEqual(try textOnDisk("a.swift"), "base!!", "the kept draft must still reach the disk")
+    }
+
+    /// WHY: opening another file on the iPhone also switches the Mac's tab. An unresolved conflict must
+    /// not show over the other file, and must be there again, with the iPhone's latest text, on return.
+    func test_remoteConflict_staysWithItsFileAcrossATabSwitch() async throws {
+        let (model, session) = try openFileSharedWithPhone()
+        defer { model.close() }
+        let shared = try XCTUnwrap(model.selectedEntry)
+        let photo = try XCTUnwrap(model.entries.first { $0.relativePath == "photo.png" })
+        model.editorChanged("base!")
+        try patchFromPhone(session, revision: 1, inserting: "NEW ")
+        await waitUntil("the conflict banner") { model.remoteEditConflict }
+
+        model.select(photo)
+        XCTAssertFalse(model.remoteEditConflict, "the picture has no conflict")
+        XCTAssertEqual(hostDraft(session), "NEW base", "leaving the file must not send the undecided draft")
+        try patchFromPhone(session, revision: 2, inserting: "EVEN ")
+
+        // The iPhone saved, so the host lists the file as clean while more tabs than the limit open.
+        model.dirtyPaths = []
+        for number in 1...23 {
+            try "text".write(to: root.appendingPathComponent("\(number).txt"), atomically: true, encoding: .utf8)
+            model.select(try XCTUnwrap(FileEntry.placeholder(relativePath: "\(number).txt", root: root.path)))
+        }
+
+        model.select(shared)
+        XCTAssertEqual(model.draftText, "base!")
+        XCTAssertTrue(model.remoteEditConflict, "the undecided conflict must come back with its file")
+        model.loadRemoteEdit()
+        XCTAssertEqual(model.draftText, "EVEN NEW base", "Load Remote must load the iPhone's latest text")
+    }
+
+    /// WHY: once the iPhone's text equals what the Mac user typed there is nothing to decide. A draft still
+    /// held after that would raise the banner on the iPhone's next keystroke, over no local edit at all.
+    func test_remoteConflict_endsWhenBothSidesHaveTheSameText() async throws {
+        let (model, session) = try openFileSharedWithPhone()
+        defer { model.close() }
+        model.editorChanged("AB base")
+        try patchFromPhone(session, revision: 1, inserting: "B ")
+        await waitUntil("the conflict banner") { model.remoteEditConflict }
+        await waitPastTypingDebounce()
+
+        try patchFromPhone(session, revision: 2, inserting: "A")
+        await waitUntil("the banner to close") { !model.remoteEditConflict }
+        try patchFromPhone(session, revision: 3, inserting: "Z")
+        await waitUntil("the iPhone's next edit") { model.draftText == "ZAB base" }
+        XCTAssertFalse(model.remoteEditConflict, "there is no local edit to protect")
+    }
+
+    /// Opens a.swift ("base") on the Mac and returns the host session a paired iPhone shares with it.
+    private func openFileSharedWithPhone() throws -> (model: FilesViewModel, session: String) {
+        try "base".write(to: root.appendingPathComponent("a.swift"), atomically: true, encoding: .utf8)
+        try Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]).write(to: root.appendingPathComponent("photo.png"))
+        let model = makeModel()
+        model.loadDirectory("")
+        model.select(try XCTUnwrap(model.entries.first { $0.relativePath == "a.swift" }))
+        return (model, try openOnHost(model))
+    }
+
+    private func openOnHost(_ model: FilesViewModel) throws -> String {
+        let opened = try FileEditSessionStore.shared.open(
+            surfaceID: model.surfaceID, workspaceID: try XCTUnwrap(router).workspaceID, root: root.path, path: "a.swift")
+        return try XCTUnwrap(opened.objectValue?["session_id"]?.stringValue)
+    }
+
+    private func patchFromPhone(_ session: String, revision: Int, inserting text: String) throws {
+        _ = try FileEditSessionStore.shared.applyPatch(
+            sessionID: session, baseDraftRevision: revision, rangeLocation: 0, rangeLength: 0,
+            replacement: text, deviceID: "ios-local")
+    }
+
+    private func hostDraft(_ session: String) -> String? {
+        FileEditSessionStore.shared.session(sessionID: session)?.objectValue?["content"]?.stringValue
+    }
+
+    private func textOnDisk(_ name: String) throws -> String {
+        try String(contentsOf: root.appendingPathComponent(name), encoding: .utf8)
+    }
+
+    private func waitUntil(_ what: String, _ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(5)
+        while !condition(), Date() < deadline { try? await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertTrue(condition(), "timed out waiting for \(what)")
+    }
+
+    /// Run-loop timers fire in due order, so the typing debounce (0.15 s) has fired once this one has.
+    private func waitPastTypingDebounce() async {
+        let fired = expectation(description: "a timer due after the typing debounce")
+        Timer.scheduledTimer(withTimeInterval: 0.2, repeats: false) { _ in fired.fulfill() }
+        await fulfillment(of: [fired], timeout: 5)
+    }
+
     func test_switchingFilesWithinTypingDebounceKeepsEachDraftInItsOwnSession() async throws {
         try "first".write(to: root.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         try "second".write(to: root.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
@@ -606,6 +780,10 @@ private final class DiskRouter: FilesSurfaceRouting {
     init(root: URL, service: WorkspaceFileService) {
         self.root = root
         self.service = service
+    }
+
+    func filesEditSession(sessionID: String) throws -> JSONValue {
+        try XCTUnwrap(FileEditSessionStore.shared.session(sessionID: sessionID))
     }
 
     func filesEditClose(sessionID: String) throws -> JSONValue {
