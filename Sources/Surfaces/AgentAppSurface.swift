@@ -1439,6 +1439,9 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     // bursts into a single refresh after a short trailing delay.
     private var pendingGitRefresh: Task<Void, Never>?
     private var providerSnapshotLoadCount = 0
+    /// Loads are numbered by their start: one that answers late must not undo a newer one.
+    private var lastProviderSnapshotLoad = 0
+    private var appliedProviderSnapshotLoad = 0
     /// When the last successful `loadProviderSnapshots` finished. Used with
     /// `ModelListTTLDecision` so send/auto-admit reuses a fresh catalog instead
     /// of re-probing on every keystroke-to-send.
@@ -5747,6 +5750,8 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
 
     public func loadProviderSnapshots(forceCatalogRefresh: Bool = false) async {
         providerSnapshotLoadCount += 1
+        lastProviderSnapshotLoad += 1
+        let load = lastProviderSnapshotLoad
         providerSnapshotsLoading = true
         defer {
             providerSnapshotLoadCount = max(0, providerSnapshotLoadCount - 1)
@@ -5770,6 +5775,8 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 forceRefresh: forceCatalogRefresh,
                 runAsUser: runAsUser
             )
+            guard load > appliedProviderSnapshotLoad else { return }
+            appliedProviderSnapshotLoad = load
             self.providerSnapshotStatusMessage = nil
             self.applyProviderSnapshots(snapshots)
             self.providerSnapshotsLoadedAt = Date()
@@ -5777,6 +5784,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             // Fail open for composer usability: keep a resolved binary fallback so
             // send is not stuck on missingSnapshot after a transient probe failure.
             let fallback = await Self.localFallbackProviderSnapshots()
+            guard load > appliedProviderSnapshotLoad else { return }
             self.providerSnapshotStatusMessage = L("Provider snapshot failed. Retry from the model menu.")
             if self.providerSnapshots.isEmpty {
                 self.applyProviderSnapshots(fallback)
@@ -6552,6 +6560,8 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         retryLastPromptWhenAuthenticated: Bool
     ) async -> Bool {
         guard let pendingSignInProvider else { return false }
+        lastProviderSnapshotLoad += 1
+        let load = lastProviderSnapshotLoad
         let snapshots: [AgentProviderSnapshot]
         if let providerAuthenticationRefresher {
             snapshots = await providerAuthenticationRefresher(pendingSignInProvider)
@@ -6570,8 +6580,11 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             providerRecoveryStatusMessage = L("Could not refresh authentication status. Choose Retry to try again.")
             return false
         }
-        applyProviderSnapshots(snapshots)
-        let refreshed = snapshots.first {
+        if load > appliedProviderSnapshotLoad {
+            appliedProviderSnapshotLoad = load
+            applyProviderSnapshots(snapshots)
+        }
+        let refreshed = providerSnapshots.first {
             if let pendingSignInSnapshotID {
                 return $0.id == pendingSignInSnapshotID
             }
