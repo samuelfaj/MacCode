@@ -148,6 +148,8 @@ struct FileEntry: Identifiable, Equatable {
     // drag payload on every redraw (PERF-MAC_FILES-010). `dragPayload` is filled in by the VM,
     // which holds the workspace/surface IDs the payload needs.
     let icon: String
+    /// A tab rebuilt from its path. The rest is a guess until `loadFile` reads the file.
+    var isKnownByPathOnly = false
     var dragPayload: String?
     // Sidebar move drag payload (both files and directories can be dragged into a folder).
     var moveDragPayload: String?
@@ -190,8 +192,8 @@ struct FileEntry: Identifiable, Equatable {
             "path": .string(path),
             "relative_path": .string(relativePath),
             "type": .string(isDirectory ? "directory" : "file"),
-            "size": .number(Double(size)),
-            "modified_at": modifiedAt.map(JSONValue.number) ?? .null,
+            "size": identity["size"] ?? .number(Double(size)),
+            "modified_at": identity["modified_at"] ?? modifiedAt.map(JSONValue.number) ?? .null,
             "is_hidden": .bool(isHidden),
             "identity": .object(identity),
         ]))
@@ -200,16 +202,13 @@ struct FileEntry: Identifiable, Equatable {
         return resolved
     }
 
-    /// Kind of a tab that is known by its path only, until it is loaded.
-    static let unreadKind = "unread"
-
     /// Minimal entry for restoring a persisted open tab before its identity
     /// is read by `loadFile`.
     static func placeholder(relativePath: String, root: String) -> FileEntry? {
         let name = (relativePath as NSString).lastPathComponent
         guard !name.isEmpty else { return nil }
         let path = (root as NSString).appendingPathComponent(relativePath)
-        return FileEntry(value: .object([
+        var entry = FileEntry(value: .object([
             "name": .string(name),
             "path": .string(path),
             "relative_path": .string(relativePath),
@@ -217,12 +216,14 @@ struct FileEntry: Identifiable, Equatable {
             "size": .number(0),
             "is_hidden": .bool(false),
             "identity": .object([
-                "kind": .string(unreadKind),
+                "kind": .string("code"),
                 "mime": .string("text/plain"),
                 "is_editable": .bool(true),
                 "editability_reason": .string("editable"),
             ]),
         ]))
+        entry?.isKnownByPathOnly = true
+        return entry
     }
 
     static func icon(isDirectory: Bool, kind: String) -> String {
@@ -1516,13 +1517,11 @@ final class FilesViewModel: ObservableObject {
     }
 
     /// Rebuild tabs from persisted relative paths without listing their
-    /// directories. Identity (kind/language) is read when the tab loads, and kept
-    /// from then on: every state event comes through here.
+    /// directories. Identity (kind/language) is refreshed when the tab loads.
     private func restoreOpenTabs(_ paths: [String]) {
-        let known = Dictionary(openTabs.map { ($0.relativePath, $0) }, uniquingKeysWith: { first, _ in first })
         openTabs = paths.compactMap { relative in
             guard !relative.isEmpty else { return nil }
-            return known[relative] ?? FileEntry.placeholder(relativePath: relative, root: root)
+            return FileEntry.placeholder(relativePath: relative, root: root)
         }
     }
 
@@ -1558,12 +1557,13 @@ final class FilesViewModel: ObservableObject {
                 "reader_mode": .string(readerMode)
             ], baseRevision: nil, deviceID: "mac-local")
             var entry = entry
-            if entry.kind == FileEntry.unreadKind,
+            if entry.isKnownByPathOnly,
                let read = try? router?.fsWorkspaceRead(workspace: workspaceID, path: entry.relativePath, maxBytes: 0).objectValue,
-               let identified = read["identity"]?.objectValue.flatMap(entry.replacingIdentity) {
+               let identified = read["identity"]?.objectValue.flatMap(entry.replacingIdentity),
+               // Unsaved text stays in the editor, whatever became of its file.
+               identified.isEditable || sessionCache[entry.relativePath]?.isDirty != true {
                 entry = identified
                 selectedEntry = identified
-                if let index = openTabs.firstIndex(where: { $0.id == identified.id }) { openTabs[index] = identified }
             }
             previewURL = URL(fileURLWithPath: entry.path)
             // The snapshot holds the previous file from here on, also when this one does not open.

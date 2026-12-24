@@ -2047,7 +2047,7 @@ final class PaneActionTests: XCTestCase {
         XCTAssertEqual(model.selectedPath, "sub")
     }
 
-    func test_aFileTabKnowsItsKindWhenTheUserComesBackToIt() throws {
+    func test_aFileTabKnowsItsFileWhenTheUserComesBackToIt() throws {
         // WHY: every state event rebuilt the tabs from their paths, as code files. Coming back to an
         // image tab showed "Files error" instead of the image, and a Markdown tab lost its preview.
         let (_, files, _) = try makeOpenFileTab()
@@ -2057,17 +2057,36 @@ final class PaneActionTests: XCTestCase {
             try png.write(to: URL(fileURLWithPath: model.root + "/\(name).png"))
             try "# Title".write(toFile: model.root + "/\(name).md", atomically: true, encoding: .utf8)
         }
+        for name in ["three.md", "four.md"] { try "# Title".write(toFile: model.root + "/\(name)", atomically: true, encoding: .utf8) }
         model.loadDirectory("")
         for name in ["one.png", "one.md", "b.txt"] { files.reveal(relativePath: name) }
         // Known by their paths only, like the tabs after a restart or Reopen Closed Tab.
         model.mergeOpenTabs(["two.png", "two.md"])
         drainMainQueue(seconds: 0.2)
-
-        for (name, kind) in [("one.png", "image"), ("one.md", "markdown"), ("two.png", "image"), ("two.md", "markdown"), ("b.txt", "code"), ("two.png", "image")] {
+        func open(_ name: String) throws {
             model.activateTab(try XCTUnwrap(model.openTabs.first { $0.relativePath == name }))
             drainMainQueue(seconds: 0.2)
+        }
+
+        for (name, kind) in [("one.png", "image"), ("one.md", "markdown"), ("two.png", "image"), ("two.md", "markdown"), ("b.txt", "code"), ("two.png", "image")] {
+            try open(name)
             XCTAssertNil(model.errorText, name)
             XCTAssertEqual(model.selectedEntry?.kind, kind, name)
+            if kind == "image" { XCTAssertEqual(model.selectedEntry?.size, png.count, "a large picture asks before it loads") }
+        }
+
+        // Unsaved text stays in the editor when its file is deleted, or can no longer be written.
+        for (name, change) in [("three.md", { try FileManager.default.removeItem(atPath: $0) }),
+                               ("four.md", { try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: $0) })] as [(String, (String) throws -> Void)] {
+            files.reveal(relativePath: name)
+            drainMainQueue(seconds: 0.2)
+            model.editorChanged("typed in \(name)")
+            try open("one.png")
+            try change(model.root + "/" + name)
+            try open(name)
+            XCTAssertNil(model.errorText, name)
+            XCTAssertEqual(model.draftText, "typed in \(name)")
+            XCTAssertTrue(["code", "text", "markdown"].contains(model.selectedEntry?.kind), "the editor shows \(name)")
         }
     }
 
