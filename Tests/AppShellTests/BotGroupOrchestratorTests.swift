@@ -785,6 +785,39 @@ final class BotGroupOrchestratorTests: XCTestCase {
 
     // MARK: - Bot deleted mid-round
 
+    func test_aStartThatFailsAfterItsTurnWasStoppedOrRemovedLetsTheNextTurnStart() async throws {
+        // WHY: the bot's VM was still starting when the user pressed Stop or deleted the bot, and the
+        // start then failed. The loop that starts the turns ended there: the next message kept its
+        // spinning rows and nothing ran until another send or a relaunch.
+        for deletesTheBot in [false, true] {
+            let f = try makeFixture(anaDesktop: .dockerDesktop)
+            let gate = PreflightGate()
+            f.orchestrator.vmPreflight = { _ in
+                _ = await gate.wait()
+                return "Docker is not running"
+            }
+            let group = try await makeGroup(f, bots: [f.ana, f.bob])
+            try f.orchestrator.send(groupID: group.id, text: deletesTheBot ? "Check it" : "@ana check it")
+            let preparing = await waitUntil { gate.entered }
+            XCTAssertTrue(preparing)
+            if deletesTheBot {
+                try f.ctx.botStore.delete(id: f.ana.id)
+            } else {
+                f.orchestrator.stop(groupID: group.id)
+                try f.orchestrator.send(groupID: group.id, text: "@bob answer instead")
+            }
+            try await Task.sleep(nanoseconds: 200_000_000)
+            gate.release()
+
+            let started = await waitUntil(timeout: 3) { f.runner.requests.count == 1 }
+            XCTAssertTrue(started, deletesTheBot ? "the rest of the round answers" : "the next message is answered")
+            XCTAssertEqual(f.runner.requests.first?.threadId, try? memberThread(f, group, f.bob))
+            if let request = f.runner.requests.first { f.runner.finish(runID: request.runId, status: .completed, reply: "Here") }
+            let settled = await waitUntil(timeout: 3) { (try? self.turns(f, group).last?.state) == .completed }
+            XCTAssertTrue(settled)
+        }
+    }
+
     func test_deletingABotMidRoundLetsTheNextParticipantAnswerAndLeavesNoWaitingRow() async throws {
         // WHY: deleting a bot drops its member conversation. Its running turn
         // must not stay running forever (that blocks the whole group), and its
