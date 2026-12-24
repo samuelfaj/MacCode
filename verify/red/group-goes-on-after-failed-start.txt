@@ -1,0 +1,8 @@
+# group-goes-on-after-failed-start - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotGroupOrchestratorTests/test_aStartThatFailsAfterItsTurnWasStoppedOrRemovedLetsTheNextTurnStart'
+# defect: BotGroupOrchestrator.swift of main e9f371bfa, where such a failure ends the loop that starts the turns.
+Tests/AppShellTests/BotGroupOrchestratorTests.swift:813: error: -[AppShellTests.BotGroupOrchestratorTests test_aStartThatFailsAfterItsTurnWasStoppedOrRemovedLetsTheNextTurnStart] : XCTAssertTrue failed - the next message is answered
+Tests/AppShellTests/BotGroupOrchestratorTests.swift:813: error: -[AppShellTests.BotGroupOrchestratorTests test_aStartThatFailsAfterItsTurnWasStoppedOrRemovedLetsTheNextTurnStart] : XCTAssertTrue failed - the rest of the round answers
+Tests/AppShellTests/BotGroupOrchestratorTests.swift:817: error: -[AppShellTests.BotGroupOrchestratorTests test_aStartThatFailsAfterItsTurnWasStoppedOrRemovedLetsTheNextTurnStart] : XCTAssertTrue failed
+'AppShellTests.xctest' 	 Executed 1 test, with 4 failures (0 unexpected) in 15.181 (15.182) seconds
+FAIL AppShellTests.BotGroupOrchestratorTests (the test of the command)
