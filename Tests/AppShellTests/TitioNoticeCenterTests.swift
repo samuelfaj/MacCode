@@ -1002,6 +1002,13 @@ final class TitioNoticeHookTests: XCTestCase {
         XCTAssertNil(notice(seen, .failed), "the user has seen it and went on")
         XCTAssertNil(notice(repeated, .failed), "no late report either")
 
+        // The conversation is deleted while the retry waits, and the retry does not come.
+        context.coordinator.networkRetryDelays = [0.5]
+        let (deleted, _) = try await failedRun()
+        try context.threadRepo.delete(id: XCTUnwrap(runner.requests.last?.threadId))
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        XCTAssertNil(notice(deleted, .failed), "nobody can open it any more")
+
         // MacCode ends while the retry waits: the next start reports the failure.
         context.coordinator.networkRetryDelays = [600]
         let (left, _) = try await failedRun()

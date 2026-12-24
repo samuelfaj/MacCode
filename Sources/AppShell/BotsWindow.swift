@@ -14181,7 +14181,7 @@ public final class BotsViewModel: ObservableObject {
                   let bot = try? self.botStore.get(id: item.botID), bot.deletedAt == nil,
                   let conversation = item.conversationID.flatMap({ try? self.botStore.conversation(id: $0) }) else { return }
             do {
-                try self.botStore.upsertAttention(item)
+                guard try self.botStore.reportFailedStart(item) else { return }
                 if !conversation.isHiddenTask { self.adoptWrittenAttention(item) }
                 self.applyAttentionState(for: bot.id, conversations: self.destConversations(botID: bot.id))
                 Self.publishDestAttentionChanged()
@@ -14506,8 +14506,11 @@ public final class BotsViewModel: ObservableObject {
     /// Active Bots from the stale attention flag.
     public private(set) var followThroughApplyCountForTesting = 0
 
-    /// A failed run that no observer of this start of MacCode has seen; otherwise it is settled already.
+    /// A failed run whose end this start of MacCode has not seen. The user may have read its item before MacCode
+    /// ended: the stored event of the run stays open while a retry waits.
     func settleFailedRun(_ runId: AgentRunID, threadId: AgentThreadID) {
+        let items = try? botStore.listAttention(includeAcknowledged: true, conversationID: botStore.conversationLinked(to: threadId)?.id)
+        guard items?.contains(where: { $0.id == .failure(of: runId) }) != true else { return }
         if adoptLinkedRunTerminal(runId: runId, threadId: threadId) { refreshActiveBotCount() }
     }
 

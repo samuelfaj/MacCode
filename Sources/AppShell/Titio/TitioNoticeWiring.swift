@@ -581,11 +581,16 @@ struct TitioRequestFacts: Sendable, Equatable {
 }
 
 extension AppContext {
-    /// Waits for MacCode's own retry of a failed run. True when no run is known to have followed: the retry
-    /// did not come, and the failure is news after all.
+    /// Waits for MacCode's own retry of a failed run. True when no run followed: the retry did not come, and
+    /// the failure is news after all.
     func failureStays(run: AgentRunID, threadId: AgentThreadID) async -> Bool {
         await coordinator.automaticRetrySettled(threadId: threadId)
-        return ((try? runRepo.newestRunID(of: threadId)) ?? run) == run
+        return isNewestRun(run, of: threadId)
+    }
+
+    /// False when another run followed, or when the conversation was deleted.
+    private func isNewestRun(_ run: AgentRunID, of threadId: AgentThreadID) -> Bool {
+        do { return try runRepo.newestRunID(of: threadId) == run } catch { return true }
     }
 
     /// Replays the source event through the same classification as live intake.
@@ -604,7 +609,7 @@ extension AppContext {
             if status == .failed {
                 // MacCode's own retry decides whether this failure is news: asked again later, also after a restart.
                 if coordinator.isNextRunComing(threadId: thread) { return false }
-                if let newest = try? runRepo.newestRunID(of: thread), newest != run { return true }
+                if !isNewestRun(run, of: thread) { return true }
             }
             let inputs = await runFinishedNotificationInputs(runId: run, threadId: thread)
             // Titio's own replies have their existing direct banner path.

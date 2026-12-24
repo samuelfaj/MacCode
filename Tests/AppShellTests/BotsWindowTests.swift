@@ -543,31 +543,43 @@ final class BotsWindowTests: XCTestCase {
         }
         XCTAssertEqual(try reported(), ["Bot run failed", "Bot run failed"])
 
+        // A run fails, and the event that MacCode stores about it stays open while the retry waits.
+        context.titioNoticeCenter.start(subscribeToEvents: false)
+        func failWithStoredEvent(_ seq: Int64) async throws {
+            vm.createDeskThread()
+            let before = runner.requests.count
+            XCTAssertTrue(vm.send("Task"))
+            let started = await waitUntil(timeout: 8) {
+                runner.requests.count == before + 1 && context.coordinator.activeRunId(threadId: runner.requests[before].threadId) != nil
+            }
+            guard started else { return XCTFail("the run did not start") }
+            let left = runner.requests[before]
+            XCTAssertTrue(runner.finish(runID: left.runId, status: .failed, reply: nil))
+            context.titioNoticeCenter.handleEvent(EventBus.Event(seq: seq, kind: "agent.run.finished", payload: .object([
+                "thread_id": .string(left.threadId.value.uuidString), "run_id": .string(left.runId.value.uuidString), "status": .string("failed"),
+            ]), ts: Date().timeIntervalSince1970))
+            await context.titioNoticeCenter.idle()
+        }
+        // The retry did not come, and the user has read the item.
+        context.coordinator.networkRetryDelays = [1.5]
+        try await failWithStoredEvent(1)
+        let third = await waitUntil(timeout: 5) { (try? reported().count) == 3 }
+        XCTAssertTrue(third)
+        for item in try context.botStore.listAttention() { try context.botStore.acknowledgeAttention(id: item.id) }
+        XCTAssertEqual(try TitioNoticeObservationRepository(db: context.db).pending().map(\.seq), [1], "precondition: its event is still open")
         // MacCode ends while the retry waits: the next start reports the failure.
         context.coordinator.networkRetryDelays = [600]
-        context.titioNoticeCenter.start(subscribeToEvents: false)
-        vm.createDeskThread()
-        let before = runner.requests.count
-        XCTAssertTrue(vm.send("Task"))
-        let started = await waitUntil(timeout: 8) {
-            runner.requests.count == before + 1 && context.coordinator.activeRunId(threadId: runner.requests[before].threadId) != nil
-        }
-        guard started else { return XCTFail("the run did not start") }
-        let left = runner.requests[before]
-        XCTAssertTrue(runner.finish(runID: left.runId, status: .failed, reply: nil))
-        context.titioNoticeCenter.handleEvent(EventBus.Event(seq: 1, kind: "agent.run.finished", payload: .object([
-            "thread_id": .string(left.threadId.value.uuidString), "run_id": .string(left.runId.value.uuidString), "status": .string("failed"),
-        ]), ts: Date().timeIntervalSince1970))
-        await context.titioNoticeCenter.idle()
-        XCTAssertEqual(try reported().count, 2, "the retry can still come")
+        try await failWithStoredEvent(2)
+        XCTAssertEqual(try reported().count, 3, "the retry can still come")
         let relaunched = try makeContext()
         let relaunchedRouter = AppCommandRouter(context: relaunched)
         relaunched.router = relaunchedRouter
         let relaunchedVM = BotsViewModel(context: relaunched, router: relaunchedRouter)
         relaunchedRouter.botsViewModel = relaunchedVM
         relaunched.titioNoticeCenter.start(subscribeToEvents: false)
-        let news = await waitUntil(timeout: 5) { (try? reported().count) == 3 }
+        let news = await waitUntil(timeout: 5) { (try? reported().count) == 4 }
         XCTAssertTrue(news, "the next start reports it")
+        XCTAssertEqual(try context.botStore.listAttention().count, 1, "and does not open again what the user has read")
         withExtendedLifetime((relaunched, relaunchedVM)) {}
     }
 
