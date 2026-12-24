@@ -215,10 +215,10 @@ public final class DistillAccounts: Sendable {
     public typealias HTTPPost = @Sendable (_ url: URL, _ jsonBody: Data) async throws -> (data: Data, status: Int)
 
     private let home: URL
-    private let binaryPath: String
+    private let binaryPath: @Sendable () -> String
     private let environment: [String: String]
 
-    public init(home: URL, binaryPath: String, environment: [String: String],
+    public init(home: URL, binaryPath: @autoclosure @escaping @Sendable () -> String, environment: [String: String],
                 openURL: @escaping @Sendable (URL) -> Void) {
         self.home = home
         self.binaryPath = binaryPath
@@ -403,7 +403,7 @@ public final class DistillAccounts: Sendable {
         let data = try await runCLI(arguments, onURL: onURL)
         guard let value = try? JSONDecoder().decode(T.self, from: data) else {
             // An old CLI fails on stderr (runCLI); exit 0 with unreadable JSON means a wrong binary.
-            throw DistillAccountError.failed(L("%1$@ returned an unreadable account response. Check the Distill path in Settings.", binaryPath))
+            throw DistillAccountError.failed(L("%1$@ returned an unreadable account response. Check the Distill path in Settings.", binaryPath()))
         }
         return value
     }
@@ -420,6 +420,7 @@ public final class DistillAccounts: Sendable {
         // Accounts can be created before first-run provisioning finishes.
         // Resolve the name at launch so the newly installed CLI works without
         // requiring the user to restart MacCode.
+        let binaryPath = self.binaryPath()
         let executable = binaryPath.contains("/") ? binaryPath : DistillProvisioner.resolveInstalledBinary(
             environmentPath: environment["PATH"],
             homeDirectory: environment["HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path
