@@ -588,6 +588,18 @@ struct TitioRequestFacts: Sendable, Equatable {
 }
 
 extension AppContext {
+    /// Waits for MacCode's own retry of a failed run. True when no run followed: the retry did not come, and
+    /// the failure is news after all.
+    func failureStays(run: AgentRunID, threadId: AgentThreadID) async -> Bool {
+        await coordinator.automaticRetrySettled(threadId: threadId)
+        return isNewestRun(run, of: threadId)
+    }
+
+    /// False when another run followed, or when the conversation was deleted.
+    private func isNewestRun(_ run: AgentRunID, of threadId: AgentThreadID) -> Bool {
+        do { return try runRepo.newestRunID(of: threadId) == run } catch { return true }
+    }
+
     /// Replays the source event through the same classification as live intake.
     /// A checkpoint advances only after the canonical ledger row exists.
     func observeTitioAgentEvent(_ event: EventBus.Event) async -> Bool {
@@ -601,6 +613,11 @@ extension AppContext {
             guard let status = payload["status"]?.stringValue.flatMap(AgentRunStatus.init(rawValue:)),
                   [.completed, .failed, .interrupted].contains(status),
                   (try? threadRepo.isEphemeral(of: thread)) != true else { return true }
+            if status == .failed {
+                // MacCode's own retry decides whether this failure is news: asked again later, also after a restart.
+                if coordinator.isNextRunComing(threadId: thread) { return false }
+                if !isNewestRun(run, of: thread) { return true }
+            }
             let inputs = await runFinishedNotificationInputs(runId: run, threadId: thread)
             // Titio's own replies have their existing direct banner path.
             if inputs.titio.bot?.handle.lowercased() == TitioBot.handle { return true }
@@ -614,7 +631,12 @@ extension AppContext {
             _ = ingestTitioRunOutcome(threadId: thread, runId: run, status: status,
                 workspaceId: inputs.chrome?.workspaceId, threadTitle: inputs.chrome?.title,
                 finalMessageId: inputs.finalMessageId, facts: inputs.titio, legacy: content)
-            if inputs.titio.bot != nil && status != .completed { return true }
+            if inputs.titio.bot != nil && status != .completed {
+                // The desk writes the failure item of a Bot. It did not see the end of a run that an earlier
+                // MacCode was about to retry.
+                if status == .failed { router?.botsViewModel?.settleFailedRun(run, threadId: thread) }
+                return true
+            }
             let key: String
             if inputs.titio.bot != nil { key = TitioNoticeIDs.botReply(runId: runUUID.uuidString) }
             else if status == .failed, inputs.titio.scheduled != nil {

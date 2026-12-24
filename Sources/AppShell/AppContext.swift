@@ -1363,6 +1363,9 @@ public final class AppContext {
                     || (try? self.queuedMessageRepo.get(id: AgentQueuedMessageID(rid.value))) != nil
             }
             let drainsQueue = !failedPromptStillWaits
+            // A failure that MacCode tries again by itself is no news yet, unless a queued message goes first.
+            let retriesByItself = status == .failed && self?.coordinator.isAutoRetryPending(threadId: tid) == true
+                && (failedPromptStillWaits || (try? self?.queuedMessageRepo.list(threadId: tid))?.isEmpty != false)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 // The hand-off starts the next thread (VM preflight, guest
@@ -1429,6 +1432,7 @@ public final class AppContext {
                 // The host stopped a bot that asked the user to step in: the phone already
                 // has "Waiting for you", so the same pause sends no "Thread cancelled".
                 let pausedForUser = status == .cancelled && self.router?.botThreadAwaitsUser(tid) == true
+                if retriesByItself, await !self.failureStays(run: rid, threadId: tid) { return }
                 // Main agent only: nested/subagent workers must not fire
                 // system or private push banners (parent owns user-facing UX).
                 // The notification is the last effect of this hop; its reads
