@@ -840,3 +840,20 @@ ts	id	event	commit	hash	note	result
 2026-12-24T20:26:35Z	reaper-race	sync	35404d712	32646726b811935a	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T20:28:39Z	recovery-beside-start	run	35404d712	32646726b811935a	exit 0, 11.4 s	holds
 2026-12-24T20:28:50Z	recovery-beside-start	sync	35404d712	32646726b811935a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:30:11Z	distill-discovery-shared	run	bc9f7e603	d095448b8bf1b5a4	exit 0, 10.9 s	holds
+2026-12-24T20:30:22Z	distill-discovery-shared	sync	bc9f7e603	d095448b8bf1b5a4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:32:02Z	distill-path-same-adapter	run	bc9f7e603	104314bb474eae39	exit 0, 10.3 s	holds
+2026-12-24T20:32:12Z	distill-path-same-adapter	sync	bc9f7e603	104314bb474eae39	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:33:21Z	queue-start-failure-loop	run	bc9f7e603	7198751b3d50eb7e	exit 0, 12 s	holds
+2026-12-24T20:33:33Z	queue-start-failure-loop	sync	bc9f7e603	7198751b3d50eb7e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:34:02Z	device-stream-only-read-kinds	run	bc9f7e603	626fafb281204369	exit 0, 7.8 s	holds
+2026-12-24T20:34:10Z	device-stream-only-read-kinds	sync	bc9f7e603	626fafb281204369	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:34:31Z	thread-list-once	run	bc9f7e603	e5ecc0931038f5d7	exit 0, 6.7 s	holds
+2026-12-24T20:34:38Z	thread-list-once	sync	bc9f7e603	e5ecc0931038f5d7	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:34:54Z	auto-retry-pending	run	bc9f7e603	20ece45996031e43	exit 0, 7.9 s	holds
+2026-12-24T20:35:02Z	auto-retry-pending	sync	bc9f7e603	20ece45996031e43	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:35:28Z	plan-mode-kept	run	bc9f7e603	68068d5f4952e047	exit 0, 6.1 s	holds
+2026-12-24T20:35:34Z	plan-mode-kept	sync	bc9f7e603	68068d5f4952e047	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:36:01Z	cleanup-spares-agents-at-work	run	bc9f7e603	bfd558102d707199	exit 1, 9 s	broken
+2026-12-24T20:36:20Z	retry-waits-for-agents	run	bc9f7e603	5ff9581c26b34141	exit 0, 9.8 s	holds
+2026-12-24T20:36:30Z	retry-waits-for-agents	sync	bc9f7e603	5ff9581c26b34141	Read the diff of this branch in the covered files; its command passed	holds
