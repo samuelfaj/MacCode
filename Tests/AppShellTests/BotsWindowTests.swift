@@ -521,6 +521,31 @@ final class BotsWindowTests: XCTestCase {
         }
     }
 
+    func test_botsSwitchesOfSettingsReachTheOpenBotsPane() throws {
+        // WHY: the pane read them from a cache of its own. With Memory turned off in Settings a Bot's
+        // memory files still went into its prompts, and a control plane turned on there stayed off.
+        let context = try makeContext()
+        let vm = BotsViewModel(context: context)
+        let settings = SettingsViewModel(context: context)
+        let bot = try vm.create(name: "Piper", title: "Scout")
+        let memory = vm.memoryFileTexts(for: bot)
+        XCTAssertFalse(memory.isEmpty, "precondition: a new Bot has memory files")
+
+        // A routine or a paired device sends without anyone opening Bots.
+        settings.setBotsMemoryEnabled(false)
+        try? vm.admitDesktopSend(bot: bot)
+        XCTAssertEqual(vm.memoryFileTexts(for: bot), [])
+
+        settings.setBotsMemoryEnabled(true)
+        settings.setBotsControlPlaneEnabled(false)
+        vm.reload()
+        XCTAssertFalse(vm.isControlPlaneActive)
+        settings.setBotsControlPlaneEnabled(true)
+        vm.reload()
+        XCTAssertTrue(vm.isControlPlaneActive)
+        XCTAssertEqual(vm.memoryFileTexts(for: bot), memory)
+    }
+
     func test_deskSendPersistsHumanUserRowAndColdRestoreKeepsIt() async throws {
         // WHY: the provider gets the compiled Bot brain, but the transcript must
         // keep the teammate's own words. A real send() must persist the human

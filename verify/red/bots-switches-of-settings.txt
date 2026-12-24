@@ -1,0 +1,8 @@
+# bots-switches-of-settings - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_botsSwitchesOfSettingsReachTheOpenBotsPane'
+# defect: BotsWindow.swift of main 4feed7b7a, where the pane reads the switches from a cache of its own.
+Tests/AppShellTests/BotsWindowTests.swift:537: error: -[AppShellTests.BotsWindowTests test_botsSwitchesOfSettingsReachTheOpenBotsPane] : XCTAssertEqual failed: ("[CoreModel.BotMemoryFileText(path: "MEMORY.md", body: "# Memory\n\nDurable facts and standing decisions. Edit this file to remember or correct.\nDaily notes g
+Tests/AppShellTests/BotsWindowTests.swift:542: error: -[AppShellTests.BotsWindowTests test_botsSwitchesOfSettingsReachTheOpenBotsPane] : XCTAssertFalse failed
+Tests/AppShellTests/BotsWindowTests.swift:546: error: -[AppShellTests.BotsWindowTests test_botsSwitchesOfSettingsReachTheOpenBotsPane] : XCTAssertEqual failed: ("[]") is not equal to ("[CoreModel.BotMemoryFileText(path: "MEMORY.md", body: "# Memory\n\nDurable facts and standing decisions. Edit this file to remember or 
+'AppShellTests.xctest' 	 Executed 1 test, with 3 failures (0 unexpected) in 2.730 (2.730) seconds
+FAIL AppShellTests.BotsWindowTests (the test of the command)

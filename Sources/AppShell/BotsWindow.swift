@@ -8725,7 +8725,8 @@ public final class BotsViewModel: ObservableObject {
     }
 
     private func refreshFlags() {
-        let settings = settingsStore.load()
+        // Settings writes through a store of its own, so this store's cache does not see the change.
+        let settings = settingsStore.reload()
         isControlPlaneActive = settings.isBotControlPlaneActive
         isMemoryActive = settings.isBotMemoryActive
         isAutonomyActive = settings.isBotAutonomyActive
@@ -14387,7 +14388,8 @@ public final class BotsViewModel: ObservableObject {
     }
 
     public func admitDesktopSend(bot: BotDefinition, threadID: AgentThreadID? = nil) throws {
-        guard settingsStore.reload().isBotControlPlaneActive else { throw BotPublishError.controlPlaneDisabled }
+        refreshFlags()
+        guard isControlPlaneActive else { throw BotPublishError.controlPlaneDisabled }
         let destination = try threadID.flatMap { try botStore.threadExecutionDestination($0) }
             ?? botStore.executionDestination(botID: bot.id)
         try botStore.validateExecutionDestination(destination, botID: bot.id)
