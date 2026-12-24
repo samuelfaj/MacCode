@@ -315,7 +315,8 @@ public final class BotTeamsGroupsController: ObservableObject {
         }
     }
 
-    /// Bots keeps its room behind a workspace or a sheet of this page: nobody reads it then.
+    /// Bots keeps its room behind a workspace, and Teams or an editor opened from there covers it: nobody reads it then.
+    /// The room's own Edit sheet and a participant's private thread count as the room.
     private var isRoomOnScreen: Bool {
         isRoomVisible && sheet == nil && routerProvider()?.windowController?.isShowingBotsContent != false
     }

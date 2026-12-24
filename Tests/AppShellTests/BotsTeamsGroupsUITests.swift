@@ -391,8 +391,10 @@ final class BotsTeamsGroupsUITests: XCTestCase {
         let marked = await waitUntil { unread() }
         XCTAssertTrue(marked, "the reply came while a workspace was on screen")
         controller.presentBotsInMainContent()
-        let read = await waitUntil { !unread() }
-        XCTAssertTrue(read)
+        let read = await waitUntil {
+            !unread() && vm.teamsGroups.selectedGroup?.unread == false && vm.teamsGroups.groups.first?.unread == false
+        }
+        XCTAssertTrue(read, "in the database, in the list and in the room")
 
         // Teams opens over the last room: a failure there is not seen before that is closed.
         controller.presentWorkspaceContent()
