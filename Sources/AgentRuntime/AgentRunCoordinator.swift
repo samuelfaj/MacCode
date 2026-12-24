@@ -780,6 +780,17 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     /// How often a due auto-continuation re-checks a provider that is still
     /// running background work for the thread. Injectable so tests drive it to ~0.
     public var backgroundWorkRecheckInterval: TimeInterval = 30
+    /// How long the same commands alone hold back the check on a waiting agent: as long as MacCode keeps the
+    /// commands of a run that waits. That clean-up does not end a shell loop, only what the loop starts.
+    var backgroundCommandWaitLimit: TimeInterval = 7200
+    /// True while a process runs that the user asked to keep for this thread: the check would end it with the provider.
+    var keepsAProcess: @Sendable (AgentThreadID) -> Bool = { threadId in
+        AgentResourceReaper.KeptResourcesStore().list().contains { item in
+            guard item.kind == "process", let pid = item.pid, let start = item.startTimeSec,
+                  AgentResourceReaper.startTimeSec(pid) == start else { return false }
+            return item.ownerThreadId.map { $0.caseInsensitiveCompare(threadId.value.uuidString) == .orderedSame } ?? true
+        }
+    }
     /// Backoff before each automatic resume of a turn that failed on a transient
     /// network error (e.g. Distill "error decoding response body"). The count
     /// bounds the retries; injectable so tests drive it to ~0.
@@ -4211,7 +4222,14 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             // Distill wakes the agent itself when its background work ends, and
             // this run would restart the provider process and kill that work.
             var loggedWait = false
-            while self.backgroundWorkReporter(for: provider)?.hasLiveBackgroundWork(threadId: threadId) == true {
+            var commands: [String]?, commandLimit = Date()
+            while let reporter = self.backgroundWorkReporter(for: provider), reporter.hasLiveBackgroundWork(threadId: threadId) {
+                let running = reporter.reportedBackgroundTasks(threadId: threadId).map(\.id)
+                if running != commands || reporter.mayHaveAgentsAtWork(threadId: threadId) {
+                    commands = running
+                    commandLimit = Date().addingTimeInterval(self.backgroundCommandWaitLimit)
+                }
+                guard Date() < commandLimit || self.keepsAProcess(threadId) else { break }
                 if !loggedWait {
                     loggedWait = true
                     agentRunLog.info("run.autoContinue.waiting_background_work thread=\(threadId.value.uuidString, privacy: .public)")

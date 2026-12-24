@@ -162,6 +162,33 @@ final class DistillBackgroundSubagentLifecycleTests: ProviderProcessTestCase {
         }
     }
 
+    func test_aCommandThatNeverEndsHoldsTheCheckOnAWaitingAgentForALimitedTime() async throws {
+        // WHY: an agent waits in a shell loop for a line that a crashed build never writes. The check on it held
+        // back as long as the loop ran, so nobody went on with the task until the user wrote.
+        let harness = try makeHarness(quietPeriod: 0.1)
+        defer { dispose(harness) }
+        harness.coordinator.backgroundAwaitContinuationDelay = 0.05
+        harness.coordinator.backgroundWorkRecheckInterval = 0.05
+        harness.coordinator.backgroundCommandWaitLimit = 0.5
+        let kept = NSMutableArray(object: "a server that the user asked to keep")
+        harness.coordinator.keepsAProcess = { _ in kept.count > 0 }
+        let child = UUID()
+        try plan(harness, spawn: [child], text: "[[RC_AWAITING]]\n\nWaiting for the build log.", command: "until grep done log; do sleep 5; done")
+        let first = request(harness, prompt: "build", permission: .fullAccess)
+        _ = try await harness.coordinator.startRun(first)
+        try await waitUntil { (try? harness.runRepo.status(of: first.runId)) == .completed }
+
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertEqual(count(harness, "session/prompt"), 1, "a subagent holds it as long as it works")
+        try finish(harness, child, status: "completed")
+        _ = try await waitForReceipt(harness, child) { $0.finalRunStatus == .completed }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertEqual(count(harness, "session/prompt"), 1, "and so does a process that the user asked to keep")
+        kept.removeAllObjects()
+        try await waitUntil(timeout: 5) { self.count(harness, "session/prompt") == 2 }
+        XCTAssertEqual(count(harness, "initialize"), 2, "the check comes although the loop still runs")
+    }
+
     func test_subagentSpawnedAfterTheTurnEndedJoinsThatTurn() async throws {
         // WHY: a background workflow spawns its next phase after the turn ended.
         let harness = try makeHarness()
@@ -231,14 +258,14 @@ final class DistillBackgroundSubagentLifecycleTests: ProviderProcessTestCase {
     private func failOnTheNetwork(_ harness: Harness, retryAfter delay: TimeInterval, leaving children: [UUID]) async throws {
         harness.coordinator.networkRetryDelays = [delay]
         harness.coordinator.backgroundWorkRecheckInterval = 0.05
-        try plan(harness, spawn: children, text: "Started.", networkFails: true)
+        try plan(harness, spawn: children, text: "Started.", command: "npm run dev", networkFails: true)
         let run = request(harness, prompt: "start", permission: .fullAccess)
         _ = try await harness.coordinator.startRun(run)
         try await waitUntil { (try? harness.runRepo.status(of: run.runId)) == .failed }
     }
 
-    private func plan(_ harness: Harness, spawn: [UUID], text: String, networkFails: Bool = false) throws {
-        let plan: [String: Any] = ["spawn": spawn.map { $0.uuidString.lowercased() }, "text": text, "networkFails": networkFails]
+    private func plan(_ harness: Harness, spawn: [UUID], text: String, command: String = "", networkFails: Bool = false) throws {
+        let plan: [String: Any] = ["spawn": spawn.map { $0.uuidString.lowercased() }, "text": text, "command": command, "networkFails": networkFails]
         try JSONSerialization.data(withJSONObject: plan)
             .write(to: harness.root.appendingPathComponent("next-prompt.json"))
     }
@@ -364,8 +391,9 @@ final class DistillBackgroundSubagentLifecycleTests: ProviderProcessTestCase {
                     notify(subagent("subagent_spawned", child, subagent_type="general-purpose", description="impl"))
                 text = plan.get("text", "done")
                 send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":SESSION,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}}})
+                if plan.get("command"):
+                    notify({"sessionUpdate":"task_backgrounded","task_id":"command","command":plan["command"]})
                 if plan.get("networkFails"):
-                    notify({"sessionUpdate":"task_backgrounded","task_id":"server","command":"npm run dev"})
                     send({"jsonrpc":"2.0","id":message["id"],"error":{"code":-32603,"message":"Internal error","data":{"message":"error sending request for url (https://api.example.test)"}}})
                 else:
                     send({"jsonrpc":"2.0","id":message["id"],"result":{"stopReason":"end_turn"}})
