@@ -215,6 +215,48 @@ final class AgentAppModelPickerFixesTests: XCTestCase {
                       "the Distill VM fetch must never be replaced by another provider's catalog")
     }
 
+    func test_rowsThatStandInForDistill_keepARestoredPlanMode() async throws {
+        // WHY: at launch and in a new tab these rows are applied before Distill has answered.
+        // They offered no Plan, so a conversation left in Plan came back in Default mode with
+        // no word, and the next message made the agent edit instead of plan.
+        let vm = try makeVM()
+        vm.provider = .distill
+        vm.providerInstanceId = "distill-acp"
+        vm.interactionMode = .plan
+        let standIns = await AgentAppViewModel.localFallbackProviderSnapshots().filter { $0.provider == .distill }
+        vm.providerSnapshotLoader = { standIns }
+        await vm.loadProviderSnapshots()
+
+        XCTAssertEqual(vm.selectedProviderSnapshot?.modelListIsFallback, true, "the row under test must be the selected one")
+        XCTAssertEqual(vm.interactionMode, .plan)
+        XCTAssertNil(vm.planInteractionUnavailableReason)
+    }
+
+    func test_aMessageMeantForPlanNeverRunsInDefault_whenDistillAnswersThatItHasNoPlan() async throws {
+        // WHY: the list of a Distill without Plan turned Plan off without a word, also in the middle of
+        // the send that waited for it, and the agent edited instead of planning.
+        let vm = try makeVM()
+        vm.coordinator.replaceProvider(.distill, runner: FakeProviderRunner(provider: .distill))
+        vm.createThread(title: "plan")
+        vm.provider = .distill
+        vm.providerInstanceId = "distill-acp"
+        vm.interactionMode = .plan
+        let live = distillModel("claude/claude-fable-5")
+        vm.model = live.id
+        vm.providerSnapshotLoader = { [AgentProviderSnapshotFactory.snapshot(
+            provider: .distill, models: [live], binaryPath: "/usr/bin/true", authenticated: true,
+            interactionModesOverride: [.default], modelDiscoverySource: .live
+        )] }
+        vm.prompt = "Plan the change"
+
+        await vm.send()
+
+        XCTAssertEqual(vm.interactionMode, .plan)
+        XCTAssertEqual(vm.lastSendOutcome, .failed, "nothing may run")
+        XCTAssertEqual(vm.prompt, "Plan the change", "the text stays in the composer")
+        XCTAssertTrue(vm.statusMessage.contains("does not support plan mode"), "the user must read why: \(vm.statusMessage)")
+    }
+
     func test_fallbackNotice_hiddenWhenSnapshotBringsDifferentLiveList() async throws {
         // F10/F33 guard: the warning describes the rows on screen. Once a
         // snapshot delivers a *different* (live) list, the built-in-defaults
