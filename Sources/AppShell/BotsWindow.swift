@@ -4184,9 +4184,9 @@ public final class BotsViewModel: ObservableObject {
             syncDeskAgentVM()
         }
     }
-    /// Selecting the inbox on the Mac marks it read (hub spec §8 "Read state").
-    /// Installed once the hub resolves the inbox; a desk already showing the
-    /// inbox (restored at launch) is marked read then.
+    /// Selecting the inbox on the Mac reports it; it counts as read when it is
+    /// still on screen a moment later (hub spec §8 "Read state"). Installed once the
+    /// hub resolves the inbox; a desk already showing the inbox is reported then.
     var onTitioInboxSelected: ((BotConversationID) -> Void)? {
         didSet { if oldValue == nil { reportOpenTitioInbox() } }
     }
