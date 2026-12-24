@@ -611,3 +611,9 @@ ts	id	event	commit	hash	note	result
 2026-12-24T12:05:03Z	plan-mode-kept	run	c8a60e2e6	8a60919fdf41efd2	exit 0, 14.1 s	holds
 2026-12-24T12:05:17Z	plan-mode-kept	sync	c8a60e2e6	8a60919fdf41efd2	Only the wording of the rule changed, or main was merged in; its command passed	holds
 2026-12-24T12:44:53Z	undone-deletion-stays-undone	add	e663a76bf	32cd9ecc4f24231f	A conversation whose deletion was undone stays open in the Agent App tab that a click on it creates: deletions from before the tab opened are not applied to it. Not covered: tabs restored at launch, where the conversation is selected after the kept events	unchecked
+2026-12-24T12:46:15Z	queue-start-failure-loop	run	d2bffd32d	a722162158bb8244	exit 0, 69 s	holds
+2026-12-24T12:47:24Z	queue-start-failure-loop	sync	d2bffd32d	a722162158bb8244	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T12:50:24Z	ssh-transfer-host	run	d2bffd32d	3dcd6e6ede0ae889	exit 0, 5.2 s	holds
+2026-12-24T12:50:30Z	ssh-transfer-host	sync	d2bffd32d	3dcd6e6ede0ae889	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T12:51:24Z	bot-files-unsaved-draft	run	d2bffd32d	674428248b2b1f09	exit 0, 7.7 s	holds
+2026-12-24T12:51:31Z	bot-files-unsaved-draft	sync	d2bffd32d	674428248b2b1f09	Read the diff of this branch in the covered files; its command passed	holds
