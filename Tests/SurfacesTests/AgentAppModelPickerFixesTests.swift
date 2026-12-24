@@ -229,14 +229,32 @@ final class AgentAppModelPickerFixesTests: XCTestCase {
 
         XCTAssertEqual(vm.selectedProviderSnapshot?.modelListIsFallback, true, "the row under test must be the selected one")
         XCTAssertEqual(vm.interactionMode, .plan)
+        XCTAssertNil(vm.planInteractionUnavailableReason)
+    }
 
+    func test_aMessageMeantForPlanNeverRunsInDefault_whenDistillAnswersThatItHasNoPlan() async throws {
+        // WHY: the list of a Distill without Plan turned Plan off without a word, also in the middle of
+        // the send that waited for it, and the agent edited instead of planning.
+        let vm = try makeVM()
+        vm.coordinator.replaceProvider(.distill, runner: FakeProviderRunner(provider: .distill))
+        vm.createThread(title: "plan")
+        vm.provider = .distill
+        vm.providerInstanceId = "distill-acp"
+        vm.interactionMode = .plan
         let live = distillModel("claude/claude-fable-5")
+        vm.model = live.id
         vm.providerSnapshotLoader = { [AgentProviderSnapshotFactory.snapshot(
-            provider: .distill, models: [live], interactionModesOverride: [.default], modelDiscoverySource: .live
+            provider: .distill, models: [live], binaryPath: "/usr/bin/true", authenticated: true,
+            interactionModesOverride: [.default], modelDiscoverySource: .live
         )] }
-        await vm.loadProviderSnapshots()
-        XCTAssertEqual(vm.interactionMode, .default, "Distill itself says that it has no Plan")
-        XCTAssertTrue(vm.statusMessage.contains("does not support Plan mode"), "Plan must not end without a word")
+        vm.prompt = "Plan the change"
+
+        await vm.send()
+
+        XCTAssertEqual(vm.interactionMode, .plan)
+        XCTAssertEqual(vm.lastSendOutcome, .failed, "nothing may run")
+        XCTAssertEqual(vm.prompt, "Plan the change", "the text stays in the composer")
+        XCTAssertTrue(vm.statusMessage.contains("does not support plan mode"), "the user must read why: \(vm.statusMessage)")
     }
 
     func test_fallbackNotice_hiddenWhenSnapshotBringsDifferentLiveList() async throws {

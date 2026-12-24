@@ -2860,7 +2860,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             runStartedAt = nil
             stopScheduledLivePoll()
         }
-        normalizeInteractionModeForSelectedProvider()
+        normalizePermissionModeForSelectedProvider()
         if distillLive != nil { distillLive = nil }
         if let cachedTimeline = paintedTimelineByThread[id] {
             timeline = cachedTimeline
@@ -4547,7 +4547,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             runStartedAt = nil
             stopScheduledLivePoll()
         }
-        normalizeInteractionModeForSelectedProvider()
+        normalizePermissionModeForSelectedProvider()
         // Only invoke mark-read when unread — otherwise every soft reselect
         // (rail re-click / host refresh) forced a coalesced rail reload for no reason.
         if markRead, selectedThread.hasUnread, let markThreadRead {
@@ -5883,15 +5883,20 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 }
             }
             normalizeSelectedModelOptions()
-            normalizeInteractionModeForSelectedProvider()
+            normalizePermissionModeForSelectedProvider()
         }
     }
 
     private func normalizeInteractionModeForSelectedProvider() {
-        if interactionMode == .plan, let reason = planInteractionUnavailableReason {
+        if interactionMode == .plan, !supportsPlanInteractionForSelectedProvider {
             interactionMode = .default
-            statusMessage = reason
         }
+        normalizePermissionModeForSelectedProvider()
+    }
+
+    /// For a list that arrives or a conversation that opens: neither turns Plan off. With a provider
+    /// that has no Plan the send is refused, so a message meant for Plan never runs in Default.
+    private func normalizePermissionModeForSelectedProvider() {
         if !supportedPermissionModesForSelectedProvider.contains(permissionMode) {
             permissionMode = supportedPermissionModesForSelectedProvider.first ?? .supervised
         }
@@ -5956,7 +5961,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 binaryPath: (provider == .distill
                     ? ProcessLocator.resolveDistillAgent(provider.rawValue)
                     : ProcessLocator.resolve(provider.rawValue)) ?? "",
-                // This row stands in until the host's list arrives; without Plan it would turn a restored Plan mode off.
+                // This row stands in until the host's list arrives; without Plan a send in Plan would be refused.
                 interactionModesOverride: provider == .distill ? [.default, .plan] : nil,
                 modelDiscoverySource: .builtInFallback
             ))
@@ -7529,7 +7534,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         reasoningModel = thread.reasoningModel
         serviceTier = routing.manualSelection.serviceTier
         interactionMode = thread.effectiveInteractionMode
-        normalizeInteractionModeForSelectedProvider()
+        normalizePermissionModeForSelectedProvider()
         if let i = threads.firstIndex(where: { $0.id == thread.id }) {
             threads[i] = thread
         }
