@@ -98,11 +98,11 @@ final class DistillBackgroundSubagentLifecycleTests: ProviderProcessTestCase {
     func test_automaticRetryWaitsForBackgroundSubagentsInsteadOfRestartingDistill() async throws {
         // WHY: ten seconds after a network failure MacCode resumed the run in a new process, and that
         // cut the subagents that the failed turn had started. A server that it had started is no reason to wait.
-        let harness = try makeHarness(quietPeriod: 0.3)
+        let harness = try makeHarness(quietPeriod: 2)
         defer { dispose(harness) }
         let child = UUID()
         try await failOnTheNetwork(harness, retryAfter: 0.05, leaving: [child])
-        try await Task.sleep(nanoseconds: 1_000_000_000)
+        try await Task.sleep(nanoseconds: 2_500_000_000)
         XCTAssertEqual(count(harness, "initialize"), 1, "the retry must not restart Distill while its subagent runs")
         XCTAssertTrue(harness.coordinator.isAutoRetryPending(threadId: harness.thread.id), "it still comes")
 
@@ -112,6 +112,9 @@ final class DistillBackgroundSubagentLifecycleTests: ProviderProcessTestCase {
         let permissions = NSMutableArray()
         harness.coordinator.onRunPrepared = { request, _ in permissions.add(request.permissionMode.rawValue) }
         try finish(harness, child, status: "completed")
+        try await waitUntil(timeout: 1) { harness.coordinator.idleThreadsWithAgentsAtWork().isEmpty } // for the clean-up, at once
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(count(harness, "session/prompt"), 1, "Distill may still begin a turn for the subagent that ended")
         try await waitUntil { self.count(harness, "session/prompt") == 2 }
         XCTAssertEqual(try receipt(harness, child).finalRunStatus, .completed, "the subagent ended on its own before the retry")
         XCTAssertEqual(permissions as? [String], [AgentPermissionMode.supervised.rawValue], "lowered while the retry waited")

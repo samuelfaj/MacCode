@@ -3513,7 +3513,7 @@ public final class AppContext {
     }
 
     public func dueAgentResourceEntries(now: Date) -> [(threadId: AgentThreadID, generation: Int)] {
-        for threadId in coordinator.idleThreadsWithAgentsAtWork(now: now) {
+        for threadId in coordinator.idleThreadsWithAgentsAtWork() {
             resourceReaperState.noteAgentsAtWork(threadId: threadId, at: now)
         }
         return resourceReaperState.dueEntries(now: now, onBattery: AgentResourceReaper.isOnBattery())

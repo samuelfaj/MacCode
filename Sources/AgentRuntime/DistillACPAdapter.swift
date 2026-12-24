@@ -1207,11 +1207,14 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         }
     }
 
-    public func threadsWithAgentsAtWork(now: Date) -> Set<AgentThreadID> {
+    public func threadsWithAgentsAtWork() -> Set<AgentThreadID> {
+        synchronized { Set(sessions.values.filter { $0.isLive && $0.backgroundWork.hasAgentsAtWork }.map(\.threadId)) }
+    }
+
+    public func mayHaveAgentsAtWork(threadId: AgentThreadID) -> Bool {
         synchronized {
-            Set(sessions.values.filter {
-                $0.isLive && $0.backgroundWork.hasAgentsAtWork(now: now, quietPeriod: backgroundWorkQuietPeriod)
-            }.map(\.threadId))
+            guard let session = sessions[threadId], session.isLive else { return false }
+            return session.backgroundWork.mayHaveAgentsAtWork(now: Date(), quietPeriod: backgroundWorkQuietPeriod)
         }
     }
 

@@ -4284,10 +4284,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         Task { [weak self] in
             guard let self else { return }
             defer { self.clearPendingAutoRetry(threadId: threadId, token: token) }
-            if delay > 0 {
-                try? await Task.sleep(nanoseconds: UInt64((delay * 1_000_000_000).rounded()))
-            }
-            guard let request = await self.retryRequest(request, token: token) else { return }
+            guard let request = await self.retryRequest(request, after: delay, token: token) else { return }
             if let claim = self.autoContinuationClaimsBotVM {
                 guard await claim(threadId, request.runId) else { return }
             }
@@ -4308,18 +4305,28 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         return autoContinuationTokens[threadId] == token
     }
 
-    /// The retry starts a new provider process, so it first waits for the subagents, workflows and turns of the
-    /// provider's own that work in the old one. Nil when it must not start any more. That can take long: the
-    /// permission is the one that the thread has then.
-    private func retryRequest(_ request: AgentRunRequest, token: Int, status: AgentRunStatus = .failed) async -> AgentRunRequest? {
-        let threadId = request.threadId
+    /// The retry starts a new provider process, so after its delay it waits for the subagents, workflows and turns
+    /// of the provider's own that work in the old one. That can take long: a permission that the user chose
+    /// meanwhile counts. Nil when the retry must not start any more.
+    private func retryRequest(
+        _ planned: AgentRunRequest,
+        after delay: TimeInterval,
+        token: Int,
+        status: AgentRunStatus = .failed
+    ) async -> AgentRunRequest? {
+        let threadId = planned.threadId
+        let permissionBefore = try? threadRepo.permissionMode(of: threadId)
+        if delay > 0 {
+            try? await Task.sleep(nanoseconds: UInt64((delay * 1_000_000_000).rounded()))
+        }
         while networkRetryStillValid(threadId: threadId, token: token, status: status),
-              backgroundWorkReporter(for: request.provider)?.threadsWithAgentsAtWork(now: Date()).contains(threadId) == true {
+              backgroundWorkReporter(for: planned.provider)?.mayHaveAgentsAtWork(threadId: threadId) == true {
             try? await Task.sleep(nanoseconds: UInt64((max(0.01, backgroundWorkRecheckInterval) * 1_000_000_000).rounded()))
         }
-        guard networkRetryStillValid(threadId: threadId, token: token, status: status) else { return nil }
-        var request = request
-        if let permission = try? threadRepo.permissionMode(of: threadId) { request.permissionMode = permission }
+        guard networkRetryStillValid(threadId: threadId, token: token, status: status),
+              let permission = try? threadRepo.permissionMode(of: threadId) else { return nil }
+        var request = planned
+        if permission != permissionBefore { request.permissionMode = permission }
         return request
     }
 
@@ -5228,9 +5235,9 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     }
 
     /// Threads without a run in which agents that the last run left behind still work.
-    public func idleThreadsWithAgentsAtWork(now: Date) -> Set<AgentThreadID> {
+    public func idleThreadsWithAgentsAtWork() -> Set<AgentThreadID> {
         let reporters = backgroundWorkReportersLock.withLock { Array(backgroundWorkReporters.values) }
-        return reporters.reduce(into: Set()) { $0.formUnion($1.threadsWithAgentsAtWork(now: now)) }.subtracting(activeThreadIdsSnapshot())
+        return reporters.reduce(into: Set()) { $0.formUnion($1.threadsWithAgentsAtWork()) }.subtracting(activeThreadIdsSnapshot())
     }
 
     /// Active threads excluding delegated child runs (bot peers consulted by a
@@ -7525,10 +7532,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
                     self.onStartRetryDropped?(threadId)
                 }
             }
-            if delay > 0 {
-                try? await Task.sleep(nanoseconds: UInt64((delay * 1_000_000_000).rounded()))
-            }
-            guard let request = await self.retryRequest(request, token: token, status: expectedStatus) else { return }
+            guard let request = await self.retryRequest(request, after: delay, token: token, status: expectedStatus) else { return }
             if let claim = self.autoContinuationClaimsBotVM {
                 guard await claim(threadId, request.runId) else { return }
             }

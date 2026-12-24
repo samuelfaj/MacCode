@@ -57,10 +57,11 @@ struct DistillBackgroundWork: Sendable {
     }
 
     /// Subagents, a workflow or a turn of Distill's own work, not only commands that were left running.
-    /// Also just after one ended: the turn that Distill starts for it may not have announced itself yet.
-    func hasAgentsAtWork(now: Date, quietPeriod: TimeInterval) -> Bool {
-        !subagents.isEmpty || !workflows.isEmpty || !agentTurns.isEmpty
-            || lastAgentReportAt.map { now.timeIntervalSince($0) < quietPeriod } ?? false
+    var hasAgentsAtWork: Bool { !subagents.isEmpty || !workflows.isEmpty || !agentTurns.isEmpty }
+
+    /// Also just after a subagent or workflow ended: the turn that Distill starts for it may not have announced itself yet.
+    func mayHaveAgentsAtWork(now: Date, quietPeriod: TimeInterval) -> Bool {
+        hasAgentsAtWork || lastAgentReportAt.map { now.timeIntervalSince($0) < quietPeriod } ?? false
     }
 
     /// Folds one `session/update` or `x.ai/session_notification` update.
