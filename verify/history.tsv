@@ -1012,3 +1012,4 @@ ts	id	event	commit	hash	note	result
 2026-12-24T21:42:32Z	accounts-distill-path	run	a338af6cf	2228570da7cdedf6	exit 0, 155.9 s	holds
 2026-12-24T21:44:47Z	accounts-distill-path	run	a338af6cf	2228570da7cdedf6	exit 0, 26.6 s	holds
 2026-12-24T21:45:14Z	accounts-distill-path	sync	a338af6cf	2228570da7cdedf6	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:23:09Z	group-goes-on-after-failed-start	add	e9f371bfa	84204d2e8abb02b4	When the start of a Bot in a group fails after its turn was stopped or its Bot was removed, the next planned turn of the group starts	unchecked

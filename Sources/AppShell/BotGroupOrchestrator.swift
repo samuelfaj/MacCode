@@ -415,7 +415,8 @@ final class BotGroupOrchestrator: AgentRunObserver {
         ),
             !turns.contains(where: { $0.state == .running }),
             let head = turns.first {
-            guard await start(head) else { return }
+            // A turn that was stopped, or whose bot was removed, while it was starting does not hold up the next one.
+            guard await start(head) || (try? botStore.groupTurn(id: head.id))?.state.isTerminal == true else { return }
         }
     }
 
