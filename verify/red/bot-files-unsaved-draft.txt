@@ -28,4 +28,8 @@ Tests/AppShellTests/BotsWindowTests.swift:6882: error: -[AppShellTests.BotsWindo
 Tests/AppShellTests/BotsWindowTests.swift:6959: error: -[AppShellTests.BotsWindowTests test_clearDockerDataFromAPairedDeviceDropsUnsavedEditsToo] : XCTAssertEqual failed: ("unsaved notes") is not equal to ("a new file")
 Tests/AppShellTests/BotsWindowTests.swift:6960: error: -[AppShellTests.BotsWindowTests test_clearDockerDataFromAPairedDeviceDropsUnsavedEditsToo] : XCTAssertFalse failed
 'AppShellTests.xctest' 	 Executed 2 tests, with 7 failures (0 unexpected) in 14.449 (14.450) seconds
+# defect 4: this branch at e68ee3637, where a save that ends on another Bot's Desk did not publish, and a paired device's clear left the open editor on a closed session. Only the tests of late saves and of Clear Docker data.
+Tests/AppShellTests/BotsWindowTests.swift:6879: error: -[AppShellTests.BotsWindowTests test_studioFilesSaveThatEndsOnAnotherBotsDeskLeavesThatDeskOpen] : XCTAssertEqual failed: ("Optional("Piper on disk.")") is not equal to ("Optional("Typed soul")")
+Tests/AppShellTests/BotsWindowTests.swift:7000: error: -[AppShellTests.BotsWindowTests test_clearDockerDataFromAPairedDeviceDropsUnsavedEditsToo] : failed: caught error: "Error Domain=NSCocoaErrorDomain Code=4 "Creating a temporary file via mktemp fa
+'AppShellTests.xctest' 	 Executed 4 tests, with 2 failures (1 unexpected) in 15.460 (15.461) seconds
 FAIL AppShellTests.BotsWindowTests (seeded defects above)

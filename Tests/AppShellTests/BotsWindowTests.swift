@@ -6847,8 +6847,48 @@ final class BotsWindowTests: XCTestCase {
     }
 
     func test_studioFilesSaveThatEndsAfterAnotherBotOpensStaysWithItsOwnBot() async throws {
-        // WHY: the save had already written the file when Studio moved on. Its text became the
+        // WHY: the save had already written the file when the window moved on. Its text became the
         // instructions of the Bot opened meanwhile, and the saved Bot kept its old ones.
+        let (context, vm, piper, robin) = try await makeStudioWithASaveThatEnds { _, vm, robin in
+            vm.openStudio(robin)
+            vm.attachHomeFilesSurface(for: robin)
+        }
+        XCTAssertEqual(try vm.botHome(for: robin).readSoul(), "Robin on disk.")
+        XCTAssertEqual(vm.studioDraft.soul, "Robin on disk.")
+        XCTAssertEqual(vm.selectedBotID, robin.id)
+        XCTAssertEqual(try publishedSoul(of: piper, in: context), "Typed soul")
+
+        vm.openStudio(piper)
+        XCTAssertEqual(vm.studioDraft.soul, "Typed soul", "an older text here would go back to the file with the next Studio save")
+        XCTAssertEqual(vm.studioDraft.title, "Lead scout", "the rest of the unsaved Studio draft must stay")
+        XCTAssertNoThrow(try vm.saveStudio())
+        XCTAssertEqual(try vm.botHome(for: piper).readSoul(), "Typed soul")
+    }
+
+    func test_studioFilesSaveThatEndsOnAnotherBotsDeskLeavesThatDeskOpen() async throws {
+        // WHY: the end of the save opened the saved Bot's Studio over the Desk the user had gone to.
+        // Piper also changed its own title meanwhile: the save must not hide that from the open draft.
+        let (context, vm, piper, robin) = try await makeStudioWithASaveThatEnds { context, vm, robin in
+            let piper = try XCTUnwrap(vm.selectedBot)
+            try BotSelfConfigService(callerBotID: piper.id, store: context.botStore)
+                .apply(BotSelfConfigPatch(title: "Own title"))
+            vm.openDesk(robin)
+        }
+        XCTAssertEqual(vm.screen, .desk)
+        XCTAssertEqual(vm.selectedBotID, robin.id)
+        XCTAssertEqual(try publishedSoul(of: piper, in: context), "Typed soul")
+
+        vm.openStudio(piper)
+        XCTAssertEqual(vm.studioDraft.soul, "Typed soul")
+        XCTAssertThrowsError(try vm.saveStudio(), "the draft is older than the title Piper gave itself")
+        XCTAssertEqual(try context.botStore.get(id: piper.id)?.title, "Own title")
+    }
+
+    /// Piper's SOUL.md is saved as "Typed soul" from Studio Files; `leave` runs after the file changed
+    /// on disk and before the save ends. Robin is another Bot.
+    private func makeStudioWithASaveThatEnds(
+        after leave: (AppContext, BotsViewModel, BotDefinition) throws -> Void
+    ) async throws -> (AppContext, BotsViewModel, BotDefinition, BotDefinition) {
         defer { FileEditSessionStore.shared.resetForTests() }
         let context = try makeContext()
         let vm = BotsViewModel(context: context)
@@ -6865,21 +6905,14 @@ final class BotsWindowTests: XCTestCase {
         // This loop holds the main actor: the file changes on disk, the reply has to wait.
         let deadline = Date().addingTimeInterval(5)
         while try vm.botHome(for: piper).readSoul() != "Typed soul", Date() < deadline { usleep(1_000) }
-        vm.openStudio(robin)
-        vm.attachHomeFilesSurface(for: robin)
+        try leave(context, vm, robin)
         await save.value
+        return (context, vm, piper, robin)
+    }
 
-        XCTAssertEqual(try vm.botHome(for: robin).readSoul(), "Robin on disk.")
-        XCTAssertEqual(vm.studioDraft.soul, "Robin on disk.")
-        XCTAssertEqual(vm.selectedBotID, robin.id)
-        let revision = try XCTUnwrap(try context.botStore.get(id: piper.id)?.currentRevisionID)
-        XCTAssertEqual(try context.botStore.getRevision(id: revision)?.soul, "Typed soul")
-
-        vm.openStudio(piper)
-        XCTAssertEqual(vm.studioDraft.soul, "Typed soul", "an older text here would go back to the file with the next Studio save")
-        XCTAssertEqual(vm.studioDraft.title, "Lead scout", "the rest of the unsaved Studio draft must stay")
-        XCTAssertNoThrow(try vm.saveStudio())
-        XCTAssertEqual(try vm.botHome(for: piper).readSoul(), "Typed soul")
+    private func publishedSoul(of bot: BotDefinition, in context: AppContext) throws -> String? {
+        let revision = try XCTUnwrap(try context.botStore.get(id: bot.id)?.currentRevisionID)
+        return try context.botStore.getRevision(id: revision)?.soul
     }
 
     func test_studioFilesKeepsUnsavedEditsAcrossTheLocationPickerForBotsThatShareAVM() throws {
@@ -6944,20 +6977,32 @@ final class BotsWindowTests: XCTestCase {
         try "on disk".write(toFile: root + "/notes.txt", atomically: true, encoding: .utf8)
         try openStudioFile("notes.txt", in: vm).editorChanged("unsaved notes")
         vm.setStudioFilesLocation(.botFiles, for: bot)
-
-        let cleared = try await router.dispatchPairedBotRemote(method: "bot.docker.clear", params: [
-            "client_request_id": .string("paired-clear"),
-            "bot_id": .string(bot.id.value.uuidString.lowercased()),
-            "confirm": .string("clear"),
-        ])
-        XCTAssertEqual(cleared.objectValue?["status"]?.stringValue, "completed")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root + "/notes.txt"))
+        func clearFromAPairedDevice(_ request: String) async throws {
+            let cleared = try await router.dispatchPairedBotRemote(method: "bot.docker.clear", params: [
+                "client_request_id": .string(request),
+                "bot_id": .string(bot.id.value.uuidString.lowercased()),
+                "confirm": .string("clear"),
+            ])
+            XCTAssertEqual(cleared.objectValue?["status"]?.stringValue, "completed")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: root + "/notes.txt"))
+        }
+        try await clearFromAPairedDevice("while Bot files are on screen")
 
         vm.setStudioFilesLocation(.dockerHome, for: bot)
         try "a new file".write(toFile: root + "/notes.txt", atomically: true, encoding: .utf8)
         let model = try openStudioFile("notes.txt", in: vm)
         XCTAssertEqual(model.draftText, "a new file")
         XCTAssertFalse(model.isDirty)
+
+        vm.openStudio(bot)
+        vm.studioTab = .files
+        try await clearFromAPairedDevice("while notes.txt is on screen")
+        try "a third file".write(toFile: root + "/notes.txt", atomically: true, encoding: .utf8)
+        let next = try openStudioFile("notes.txt", in: vm)
+        XCTAssertEqual(next.draftText, "a third file")
+        next.editorChanged("typed after the clear")
+        await next.save()
+        XCTAssertEqual(try String(contentsOfFile: root + "/notes.txt", encoding: .utf8), "typed after the clear")
     }
 
     func test_studioFilesSurfaceLocksIdentityOnly() throws {

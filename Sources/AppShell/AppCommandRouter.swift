@@ -5505,7 +5505,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             }
         }
         created.onDockerClear = { [weak self] id in
-            self?.botsViewModel?.discardDockerHomeDrafts(botID: id)
+            self?.botsViewModel?.pairedDeviceDidWipeDockerHome(botID: id)
             guard let service = self?.botsViewModel?.computerGuestService else {
                 throw BotRemoteControlAuthority.Error(
                     code: -32088,

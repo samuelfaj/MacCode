@@ -8051,10 +8051,7 @@ public final class BotsViewModel: ObservableObject {
         }
         guard supportsDockerHomeFiles(for: bot),
               resolvedStudioFilesLocation(for: bot) == .dockerHome else { return }
-        homeFilesModel?.close()
-        discardDockerHomeDrafts(botID: bot.id)
-        homeFilesModel = nil
-        homeFilesRouter = nil
+        closeDockerHomeFiles(botID: bot.id)
         guestScreenURLByBot[bot.id.value] = nil
         guestRunningByBot[bot.id.value] = nil
         guestLaunchStateByBot[bot.id.value] = nil
@@ -8082,19 +8079,30 @@ public final class BotsViewModel: ObservableObject {
         }
     }
 
-    /// Clear Docker data, here or on a paired device, deletes every file of this home.
-    func discardDockerHomeDrafts(botID: BotID) {
-        FileEditSessionStore.shared.discardUnsavedDrafts(
-            workspaceID: WorkspaceID(botID.value),
-            root: BotGuestHome.url(appSupport: context.appSupportDirectory, botID: botID).path
-        )
+    /// Clear Docker data deletes every file of this home, and with them the unsaved text.
+    private func closeDockerHomeFiles(botID: BotID) {
+        let root = BotGuestHome.url(appSupport: context.appSupportDirectory, botID: botID).path
+        if homeFilesModel?.root == root {
+            homeFilesModel?.close()
+            homeFilesModel = nil
+            homeFilesRouter = nil
+        }
+        FileEditSessionStore.shared.discardUnsavedDrafts(workspaceID: WorkspaceID(botID.value), root: root)
+    }
+
+    /// A paired device cleared this Docker home, or deleted its Bot.
+    func pairedDeviceDidWipeDockerHome(botID: BotID) {
+        closeDockerHomeFiles(botID: botID)
+        guard homeFilesModel == nil, screen == .studio, studioTab == .files, selectedBotID == botID,
+              let bot = try? botStore.get(id: botID), bot.deletedAt == nil else { return }
+        attachHomeFilesSurface(for: bot)
     }
 
     var homeFilesRouterForTesting: BotHomeFilesRouter? { homeFilesRouter }
 
-    /// `botID` is the Bot whose file was saved. Studio can show another one by the time a save ends.
+    /// `botID` is the Bot whose file was saved. By the time a save ends the window can show something else.
     public func publishHomeFileIfNeeded(relativePath: String, contents: String, botID: BotID) {
-        guard studioDraft.botID == botID else {
+        guard screen == .studio, studioDraft.botID == botID else {
             publishHomeFile(relativePath, contents: contents, ofBotOutsideStudio: botID)
             return
         }
@@ -8117,6 +8125,7 @@ public final class BotsViewModel: ObservableObject {
         case BotHome.descriptionName: patch.description = contents
         default: return
         }
+        let replaced = (try? botStore.get(id: botID))?.currentRevisionID
         do {
             try BotSelfConfigService(
                 callerBotID: botID,
@@ -8133,7 +8142,8 @@ public final class BotsViewModel: ObservableObject {
         guard var draft = draftPersistenceAuthority.studioDraftsByBot[botID] else { return }
         draft.soul = patch.soul ?? draft.soul
         draft.description = patch.description ?? draft.description
-        draft.expectedRevisionID = published?.currentRevisionID
+        // A draft older than the replaced revision keeps its conflict with the settings it has not seen.
+        if draft.expectedRevisionID == replaced { draft.expectedRevisionID = published?.currentRevisionID }
         studioDraftsByBot[botID] = draft
         draftPersistenceAuthority.updateStudio(draft, for: botID)
     }
