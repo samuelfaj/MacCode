@@ -982,38 +982,73 @@ ts	id	event	commit	hash	note	result
 2026-12-24T20:37:37Z	inbox-read-on-screen	run	11dc77e36	a22982388998b1c8	exit 0, 21.9 s	holds
 2026-12-24T20:37:59Z	inbox-read-on-screen	sync	11dc77e36	a22982388998b1c8	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T20:44:16Z	failure-news-after-retry	amend	bf5d636ba	90c19c8e3655d021	was {"property":"While MacCode waits to resume a failed run by itself, that failure gives no notice and no failure item of a Bot. If the resumed run does not come, one follows, and a start of MacCode does not open the item again that the user has read. If MacCode ends while it waits and Titio's notices are on, the next start reports it. If another run starts in the conversation meanwhile (the user goes on himself, a turn of /loop) or the conversation is deleted, nothing follows. Not covered: MacCode ending while it waits with Titio's notices off, or in a conversation with Titio himself, where the failure is not reported any more. Not covered by the command: a queued message that takes the place of the retry, where the failure is reported at once, a run that could not even start, a scheduled task, and the banners of the time with Titio's notices off","covers":"Sources/AppShell/AppContext.swift,Sources/AppShell/Titio/TitioNoticeWiring.swift,Sources/AppShell/BotsWindow.swift,Sources/AgentRuntime/AgentRunCoordinator.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioNoticeHookTests/test_aFailureIsNewsOnlyWhen|BotsWindowTests/test_aFailedBotRunIsReportedOnlyWhen'","level":"sampled"} evidence: The run of a Bot that another Bot or a running agent asked for is not reported either when MacCode ends while its retry waits; the old wording denied it	unchecked
+2026-12-24T20:44:46Z	files-deleted-file-tab	add	2c45c6feb	eb9ea21cf91d0a63	The tab of a file with unsaved text whose file was deleted can be closed from its question: Save writes the file again while its folder is still there, and Don't Save closes the tab, also when the folder is gone. Not covered by the command: the question itself, a file that exists but cannot be read, and a save from a paired device, which calls the same function	unchecked
 2026-12-24T20:46:29Z	failure-news-after-retry	run	6f17fae37	90c19c8e3655d021	exit 0, 21.3 s	holds
+2026-12-24T20:46:50Z	files-remote-conflict	run	a1ce1724d	7322b14dd6cf081e	exit 0, 95.4 s	holds
 2026-12-24T20:46:50Z	failure-news-after-retry	sync	6f17fae37	90c19c8e3655d021	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:48:25Z	files-remote-conflict	sync	a1ce1724d	7322b14dd6cf081e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:48:45Z	bot-files-unsaved-draft	run	a1ce1724d	b351cd843d08d197	exit 0, 21 s	holds
+2026-12-24T20:49:06Z	bot-files-unsaved-draft	sync	a1ce1724d	b351cd843d08d197	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:49:25Z	files-pane-close-question	run	a1ce1724d	e9b0d94283d71165	exit 0, 7.7 s	holds
+2026-12-24T20:49:32Z	files-pane-close-question	sync	a1ce1724d	e9b0d94283d71165	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T20:53:37Z	retry-waits-for-agents	amend	77caef4e1	724ebc0e3e2d3cf2	was {"property":"MacCode's own retry of a failed run does not start while subagents, a workflow or a turn that Distill began by itself work in that conversation, so its new process does not cut them. It then starts with the permission that the conversation has at that moment, and a Stop while it waits calls it off. A command that was left running does not hold it. Not covered by the command: workflows and turns of Distill's own, which are asked for in the same place, and the retry of a start that failed, which waits in the same way","covers":"Sources/AgentRuntime/AgentRunCoordinator.swift,Sources/AgentRuntime/DistillACPAdapter.swift,Sources/AgentRuntime/DistillBackgroundWork.swift,Sources/CoreModel/AgentTypes.swift","command":"scripts/isolated-sandbox.sh test --filter 'DistillBackgroundSubagentLifecycleTests/(test_automaticRetry|test_stopCallsOff)'","level":"sampled"} evidence: The clean-up asked for agents at work with the clock of the adapter instead of its own time, so its rule cleanup-spares-agents-at-work broke in this branch	unchecked
+2026-12-24T20:53:37Z	files-open-file-not-row	run	a1ce1724d	7322b14dd6cf081e	exit 0, 9.5 s	holds
+2026-12-24T20:53:47Z	files-open-file-not-row	sync	a1ce1724d	7322b14dd6cf081e	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T20:55:06Z	reaper-race	run	56832ddf5	cbb205e75f27c9f2	exit 0, 112 s	holds
 2026-12-24T20:56:58Z	reaper-race	sync	56832ddf5	cbb205e75f27c9f2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:56:58Z	files-unsaved-list	run	a1ce1724d	40bc545f0d172eeb	exit 0, 9.7 s	holds
+2026-12-24T20:57:08Z	files-unsaved-list	sync	a1ce1724d	40bc545f0d172eeb	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T20:58:14Z	recovery-beside-start	run	56832ddf5	cbb205e75f27c9f2	exit 0, 19.5 s	holds
 2026-12-24T20:58:34Z	recovery-beside-start	sync	56832ddf5	cbb205e75f27c9f2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:58:34Z	files-window-own-echo	run	a1ce1724d	261f88df72ad30be	exit 0, 11.6 s	holds
+2026-12-24T20:58:45Z	files-window-own-echo	sync	a1ce1724d	261f88df72ad30be	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T20:58:59Z	distill-discovery-shared	run	56832ddf5	c07e1a0feb40852e	exit 0, 26.6 s	holds
 2026-12-24T20:59:25Z	distill-discovery-shared	sync	56832ddf5	c07e1a0feb40852e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:59:25Z	files-deleted-file-tab	run	a1ce1724d	eb9ea21cf91d0a63	exit 0, 8.5 s	holds
+2026-12-24T20:59:34Z	files-deleted-file-tab	sync	a1ce1724d	eb9ea21cf91d0a63	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T20:59:46Z	receipt-writer-queue	run	56832ddf5	1413b4be5bf4888e	exit 0, 6.8 s	holds
 2026-12-24T20:59:53Z	receipt-writer-queue	sync	56832ddf5	1413b4be5bf4888e	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:05:48Z	distill-path-same-adapter	run	56832ddf5	8d41d846b2ab216e	exit 0, 18 s	holds
 2026-12-24T21:06:06Z	distill-path-same-adapter	sync	56832ddf5	8d41d846b2ab216e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:06:06Z	queue-start-failure-loop	run	aec651297	c384be62590201ff	exit 1, 53.1 s	broken
+2026-12-24T21:07:00Z	bot-files-unsaved-draft	run	761726d7e	d40c978835938914	exit null, 125.5 s	broken
 2026-12-24T21:09:09Z	queue-start-failure-loop	run	7d94ed36b	fca63c433d2a60e5	exit 0, 30.1 s	holds
 2026-12-24T21:09:39Z	queue-start-failure-loop	sync	7d94ed36b	fca63c433d2a60e5	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:09:39Z	queue-start-failure-loop	run	7d5c11b59	c384be62590201ff	exit 0, 71.2 s	holds
+2026-12-24T21:10:50Z	queue-start-failure-loop	sync	7d5c11b59	c384be62590201ff	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:12:07Z	bot-files-unsaved-draft	run	7d94ed36b	50a5599649bb2d61	exit 0, 15.4 s	holds
 2026-12-24T21:12:22Z	bot-files-unsaved-draft	sync	7d94ed36b	50a5599649bb2d61	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:12:22Z	bot-files-unsaved-draft	run	7d5c11b59	d40c978835938914	exit 0, 20.6 s	holds
+2026-12-24T21:12:43Z	bot-files-unsaved-draft	sync	7d5c11b59	d40c978835938914	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:14:19Z	device-stream-only-read-kinds	run	7d94ed36b	f48c8d09f236ff5d	exit 0, 8.6 s	holds
 2026-12-24T21:14:27Z	device-stream-only-read-kinds	sync	7d94ed36b	f48c8d09f236ff5d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:14:27Z	files-unsaved-list	run	7d5c11b59	811afa1646e056e9	exit 0, 11.3 s	holds
 2026-12-24T21:14:39Z	auto-retry-pending	run	7d94ed36b	14ce68d28d19ac41	exit 0, 8.8 s	holds
+2026-12-24T21:14:39Z	files-unsaved-list	sync	7d5c11b59	811afa1646e056e9	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:14:48Z	auto-retry-pending	sync	7d94ed36b	14ce68d28d19ac41	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:14:48Z	files-window-own-echo	run	7d5c11b59	df38386feb7a539e	exit 0, 12.2 s	holds
 2026-12-24T21:15:00Z	bot-send-router-list	run	7d94ed36b	7c5907cbe52edd90	exit 0, 10.6 s	holds
+2026-12-24T21:15:00Z	files-window-own-echo	sync	7d5c11b59	df38386feb7a539e	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:15:11Z	bot-send-router-list	sync	7d94ed36b	7c5907cbe52edd90	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:15:11Z	bot-send-router-list	run	7d5c11b59	7c5907cbe52edd90	exit 0, 8.7 s	holds
 2026-12-24T21:15:19Z	plan-mode-kept	run	7d94ed36b	ff6899be4b823d35	exit 0, 15.3 s	holds
+2026-12-24T21:15:19Z	bot-send-router-list	sync	7d5c11b59	7c5907cbe52edd90	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:15:35Z	plan-mode-kept	sync	7d94ed36b	ff6899be4b823d35	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:15:35Z	failure-news-after-retry	run	7d5c11b59	4a2152d173f5a37d	exit 0, 21.1 s	holds
 2026-12-24T21:15:56Z	notices-users-language	run	7d94ed36b	e72e1735cce8fda6	exit 0, 14.2 s	holds
+2026-12-24T21:15:56Z	failure-news-after-retry	sync	7d5c11b59	4a2152d173f5a37d	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:16:10Z	notices-users-language	sync	7d94ed36b	e72e1735cce8fda6	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:17:04Z	inbox-read-on-screen	run	7d5c11b59	0bbcae2f5efd3de5	exit 0, 25.1 s	holds
 2026-12-24T21:17:29Z	inbox-read-on-screen	run	7d94ed36b	0bbcae2f5efd3de5	exit 0, 24.2 s	holds
+2026-12-24T21:17:29Z	inbox-read-on-screen	sync	7d5c11b59	0bbcae2f5efd3de5	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:17:54Z	inbox-read-on-screen	sync	7d94ed36b	0bbcae2f5efd3de5	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:18:18Z	notices-users-language	run	7d5c11b59	e72e1735cce8fda6	exit 0, 8.4 s	holds
 2026-12-24T21:18:26Z	cleanup-spares-agents-at-work	run	7d94ed36b	071280017fcb892d	exit 0, 10.1 s	holds
+2026-12-24T21:18:26Z	notices-users-language	sync	7d5c11b59	e72e1735cce8fda6	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:18:36Z	cleanup-spares-agents-at-work	sync	7d94ed36b	071280017fcb892d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:18:41Z	inbox-marks-new-once	run	7d5c11b59	9d14fedc76988a91	exit 0, 7 s	holds
 2026-12-24T21:18:48Z	retry-waits-for-agents	run	7d94ed36b	2ca62ad9ff1157e0	exit 0, 9.8 s	holds
+2026-12-24T21:18:48Z	inbox-marks-new-once	sync	7d5c11b59	9d14fedc76988a91	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:18:58Z	retry-waits-for-agents	sync	7d94ed36b	2ca62ad9ff1157e0	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:19:07Z	failure-news-after-retry	run	7d94ed36b	4181090051134ea0	exit 0, 19.8 s	holds
 2026-12-24T21:19:27Z	failure-news-after-retry	sync	7d94ed36b	4181090051134ea0	Read the diff of this branch in the covered files; its command passed	holds
