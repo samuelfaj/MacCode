@@ -494,11 +494,26 @@ final class BotsWindowTests: XCTestCase {
         try await Task.sleep(nanoseconds: 800_000_000)
         try await answer("While the desk is on screen")
         XCTAssertFalse(try unread(), "read as it lands")
+
+        // Hiding the open Bot opens the desk of the next one, here behind a workspace.
         controller.presentWorkspaceContent()
+        let other = try vm.create(name: "Otto", title: "Scout", provider: .grok, model: "grok-4.6")
+        vm.openDesk(other)
+        conversation = try XCTUnwrap(context.botStore.listConversations(botID: bot.id).first)
+        conversation.unread = true
+        try context.botStore.upsertConversation(conversation)
+        vm.setHidden(id: other.id, hidden: true)
+        XCTAssertEqual(vm.selectedBotID, bot.id, "precondition: the next Bot took its place")
+        XCTAssertTrue(try unread(), "nobody has seen that desk")
+
         controller.openBotInNewWindow(bot.id)
         defer { controller.botWindow(for: bot.id)?.orderOut(nil) }
         try await answer("While the Bot has a window of its own")
         XCTAssertFalse(try unread(), "read in that window")
+        let window = try XCTUnwrap(controller.botWindow(for: bot.id)?.windowController)
+        try XCTUnwrap(Mirror(reflecting: window).descendant("viewModel") as? BotsViewModel).openStudio(bot)
+        try await answer("While that window shows Studio")
+        XCTAssertTrue(try unread(), "no window shows the desk")
     }
 
     func test_aFailedBotRunIsReportedOnce_whenTheDeskSentIt() async throws {

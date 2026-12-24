@@ -5722,7 +5722,7 @@ public final class BotsViewModel: ObservableObject {
         adoptSelectedBot(bot.id)
         screen = .desk
         persistSelection()
-        if marksRead { markOpenedConversationRead(botID: bot.id) }
+        if marksRead, isDeskOnScreen(bot.id) { markOpenedConversationRead(botID: bot.id) }
         reloadSelectedBot(id: bot.id)
         syncQueuedFollowUps()
         drainQueuedFollowUp()
@@ -10996,7 +10996,7 @@ public final class BotsViewModel: ObservableObject {
             }
         case .desk, .fleet, .attention:
             if selectionMatches, let bot = selectedBot {
-                // Behind the page that the window opens with, which may be a workspace.
+                // There is no window to ask yet, and it may open with a workspace.
                 openDesk(bot, marksRead: false)
             } else {
                 screen = .desk
@@ -17051,7 +17051,7 @@ private struct StudioFocusMultiline: View {
 
 /// One bot Desk in its own window.
 public final class BotDeskWindowController: NSWindowController, NSWindowDelegate {
-    private let viewModel: BotsViewModel
+    let viewModel: BotsViewModel
     private let onClose: () -> Void
 
     public init(

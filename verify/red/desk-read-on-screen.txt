@@ -1,7 +1,8 @@
 # desk-read-on-screen - seeded defect, typed by hand from a real run
 # command: scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_anAnswerBehindAWorkspace'
-# defect: BotsWindow.swift and MainWindowController.swift of main 7fe1c8375, where the open desk counts as viewed behind a workspace.
+# defect: BotsWindow.swift and MainWindowController.swift of main, where the open desk counts as viewed behind a workspace.
 Tests/AppShellTests/BotsWindowTests.swift:478: error: -[AppShellTests.BotsWindowTests test_anAnswerBehindAWorkspaceIsNotRead] : XCTAssertTrue failed - nobody has seen the answer
 Tests/AppShellTests/BotsWindowTests.swift:487: error: -[AppShellTests.BotsWindowTests test_anAnswerBehindAWorkspaceIsNotRead] : XCTAssertTrue failed - nor at the next launch
-'AppShellTests.xctest' 	 Executed 1 test, with 2 failures (0 unexpected) in 6.708 (6.709) seconds
+Tests/AppShellTests/BotsWindowTests.swift:516: error: -[AppShellTests.BotsWindowTests test_anAnswerBehindAWorkspaceIsNotRead] : XCTAssertTrue failed - no window shows the desk
+'AppShellTests.xctest' 	 Executed 1 test, with 3 failures (0 unexpected) in 7.033 (7.033) seconds
 FAIL AppShellTests.BotsWindowTests (the test of the command)

@@ -382,9 +382,10 @@ public final class MainWindowController: NSObject, NSWindowDelegate, PaneKeyboar
     /// The main content shows the Bots destination (Titio inbox "viewing", hub spec §8).
     var isShowingBotsContent: Bool { shellContentMode == .bots }
 
-    /// The user can see the desk of this Bot: on the Bots page of this window, or in a window of its own.
+    /// The user can see the desk of this Bot: on the Bots page of this window, or in a window that a Bot has of its own.
     func isShowingDesk(of botID: BotID) -> Bool {
-        botWindows[botID] != nil || (isShowingBotsContent && sidebar.botsViewModel.isViewing(botID))
+        (isShowingBotsContent && sidebar.botsViewModel.isViewing(botID))
+            || botWindows.values.contains { $0.viewModel.isViewing(botID) }
     }
     /// The main content shows the workspace layout (focused-success suppression, §2).
     var isShowingWorkspaceContent: Bool { shellContentMode == .workspace }
