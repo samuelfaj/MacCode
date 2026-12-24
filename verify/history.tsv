@@ -963,3 +963,15 @@ ts	id	event	commit	hash	note	result
 2026-12-24T20:46:29Z	failure-news-after-retry	run	6f17fae37	90c19c8e3655d021	exit 0, 21.3 s	holds
 2026-12-24T20:46:50Z	failure-news-after-retry	sync	6f17fae37	90c19c8e3655d021	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:14:59Z	desk-read-on-screen	add	7fe1c8375	5ad1e437dc5aa4ea	An answer of a Bot counts as read on the Mac only while the window shows Bots with the desk of that Bot, or the Bot has a window of its own: an answer behind a workspace is unread, a launch behind a workspace does not mark it, and it is read half a second after the window shows that desk again. Not covered: a window that is closed or behind another app, which counts as on screen, as before, and a run that ended while MacCode was quitting, which the next start settles before there is a window	unchecked
+2026-12-24T21:16:10Z	queue-start-failure-loop	run	43d649db1	c384be62590201ff	exit 0, 53.9 s	holds
+2026-12-24T21:17:04Z	queue-start-failure-loop	sync	43d649db1	c384be62590201ff	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:17:54Z	bot-files-unsaved-draft	run	43d649db1	f6806e70737b7816	exit 0, 23.7 s	holds
+2026-12-24T21:18:18Z	bot-files-unsaved-draft	sync	43d649db1	f6806e70737b7816	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:18:36Z	bot-send-router-list	run	43d649db1	f23085b1045b4a6a	exit 0, 5.1 s	holds
+2026-12-24T21:18:41Z	bot-send-router-list	sync	43d649db1	f23085b1045b4a6a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:18:58Z	bot-failure-once	run	43d649db1	448e41e81de55761	exit 0, 8.7 s	holds
+2026-12-24T21:19:07Z	bot-failure-once	sync	43d649db1	448e41e81de55761	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:19:27Z	bots-switches-of-settings	run	43d649db1	29829f48c4cf7e22	exit 0, 11 s	holds
+2026-12-24T21:19:38Z	bots-switches-of-settings	sync	43d649db1	29829f48c4cf7e22	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:19:46Z	failure-news-after-retry	run	43d649db1	62b49f5dbdb1eb70	exit 0, 14.3 s	holds
+2026-12-24T21:20:00Z	failure-news-after-retry	sync	43d649db1	62b49f5dbdb1eb70	Read the diff of this branch in the covered files; its command passed	holds
