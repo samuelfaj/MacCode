@@ -1,0 +1,7 @@
+# bot-send-router-list - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotDeskRoutingParityTests/test_aBotSendUsesTheRoutersProviderList'
+# defect: BotsWindow.swift of main 2bc526719, where each Bot send writes the list from when Bots loaded over the router's.
+Tests/AppShellTests/BotDeskRoutingParityTests.swift:126: error: -[AppShellTests.BotDeskRoutingParityTests test_aBotSendUsesTheRoutersProviderList_becauseTheDesksCopyMissesALaterSignIn] : XCTAssertTrue failed - the account is connected
+Tests/AppShellTests/BotDeskRoutingParityTests.swift:127: error: -[AppShellTests.BotDeskRoutingParityTests test_aBotSendUsesTheRoutersProviderList_becauseTheDesksCopyMissesALaterSignIn] : XCTAssertEqual failed: ("Optional(false)") is not equal to ("Optional(true)")
+'AppShellTests.xctest' 	 Executed 1 test, with 2 failures (0 unexpected) in 7.471 (7.472) seconds
+FAIL AppShellTests.BotDeskRoutingParityTests (the test of the command)

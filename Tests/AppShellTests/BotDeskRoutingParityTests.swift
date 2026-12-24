@@ -106,6 +106,28 @@ final class BotDeskRoutingParityTests: XCTestCase {
         f.runner.finish(runID: request.runId, status: .completed, reply: "ok")
     }
 
+    func test_aBotSendUsesTheRoutersProviderList_becauseTheDesksCopyMissesALaterSignIn() async throws {
+        // WHY: the desk reads the list when Bots loads. An account connected later reached the router
+        // only, and each Bot send put the desk's old list back in its place: the send was refused as
+        // signed out, and so were the next sends of every conversation.
+        let f = try makeFixture()
+        let bot = try f.vm.create(name: "Piper", title: "Scout")
+        try await Task.sleep(nanoseconds: 100_000_000)  // the list that opening Bots reads
+        let signedIn = try XCTUnwrap(f.vm.providers.first)
+        let signedOut = AgentProviderSnapshotFactory.snapshot(
+            provider: .distill, models: signedIn.models, binaryPath: "/usr/bin/true", authenticated: false, id: signedIn.id
+        )
+        f.vm.replaceProvidersForTests([signedOut])
+        f.router.rememberProviderSnapshotsForSend([signedIn])
+
+        _ = try f.vm.enqueueHostMessage(botID: bot.id, text: "go", conversationID: nil)
+
+        let started = await waitUntil { !f.runner.requests.isEmpty }
+        XCTAssertTrue(started, "the account is connected")
+        XCTAssertEqual(f.router.cachedProviderSnapshotsForSend().first?.authenticated, true)
+        if let request = f.runner.requests.first { f.runner.finish(runID: request.runId, status: .completed, reply: "ok") }
+    }
+
     func test_receiptlessHostSendToANewConversation_resolvesTheDistillDefault() async throws {
         // WHY: an unlinked, never-opened conversation has no saved route; the
         // send must resolve like a new Agent App thread (last-used Distill
