@@ -1,0 +1,7 @@
+# auto-retry-pending - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'TimerWorkOffMainTests/test_scheduledRunEndsWhenTheUserGoesOn'
+# defect: AgentRunCoordinator.swift of main c492c2084, where a retry that a newer start cancelled still counts as waiting.
+Tests/AppShellTests/TimerWorkOffMainTests.swift:321: error: -[AppShellTests.TimerWorkOffMainTests test_scheduledRunEndsWhenTheUserGoesOnInItsConversationWhileARetryWaits] : XCTAssertEqual failed: ("[CoreModel.ScheduledTaskRunStatus.running]") is not equal to ("[CoreModel.ScheduledTaskRunStatus.failed]") - nothing will retry it a
+Tests/AppShellTests/TimerWorkOffMainTests.swift:322: error: -[AppShellTests.TimerWorkOffMainTests test_scheduledRunEndsWhenTheUserGoesOnInItsConversationWhileARetryWaits] : XCTAssertNoThrow failed: threw error "Invalid scheduled task row: This scheduled task already has 1 active run(s) (limit 1)." - Run Now must work again
+'AppShellTests.xctest' 	 Executed 1 test, with 2 failures (0 unexpected) in 2.629 (2.629) seconds
+FAIL AppShellTests.TimerWorkOffMainTests (the test of the command)

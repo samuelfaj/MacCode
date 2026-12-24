@@ -497,3 +497,12 @@ ts	id	event	commit	hash	note	result
 2026-12-24T08:42:24Z	recovery-beside-start	sync	a9d65bfd1	e8889e596b870f39	One comment changed in AgentRunCoordinator.swift; its command passed	holds
 2026-12-24T08:42:24Z	queue-start-failure-loop	run	a9d65bfd1	d282cd511ab58c29	exit 0, 10.6 s	holds
 2026-12-24T08:42:34Z	queue-start-failure-loop	sync	a9d65bfd1	d282cd511ab58c29	One comment changed in AgentRunCoordinator.swift; its command passed	holds
+2026-12-24T08:44:26Z	auto-retry-pending	add	32d71c3fb	3c9c1cb21b6a5f41	A failed run counts as waiting for its automatic retry only while that retry will still start: a newer start on the thread or a stop ends the wait at once, so a scheduled occurrence then ends as failed, and the task can run again	unchecked
+2026-12-24T08:45:58Z	reaper-race	run	32d71c3fb	b662f8280b18e9fb	exit 0, 88.5 s	holds
+2026-12-24T08:47:27Z	reaper-race	sync	32d71c3fb	b662f8280b18e9fb	Read the diff of AgentRunCoordinator.swift: the pending-retry flag now carries its token; outside this rule's code; its command passed	holds
+2026-12-24T08:49:19Z	recovery-beside-start	run	32d71c3fb	b662f8280b18e9fb	exit 0, 6.5 s	holds
+2026-12-24T08:49:25Z	recovery-beside-start	sync	32d71c3fb	b662f8280b18e9fb	Read the diff of AgentRunCoordinator.swift: the pending-retry flag now carries its token; outside this rule's code; its command passed	holds
+2026-12-24T08:49:25Z	queue-start-failure-loop	run	32d71c3fb	67acd18b1ed6f0b9	exit 0, 11.3 s	holds
+2026-12-24T08:49:37Z	queue-start-failure-loop	sync	32d71c3fb	67acd18b1ed6f0b9	Read the diff of AgentRunCoordinator.swift: the pending-retry flag now carries its token; outside this rule's code; its command passed	holds
+2026-12-24T08:51:11Z	auto-retry-pending	run	32d71c3fb	3c9c1cb21b6a5f41	exit 0, 5.8 s	holds
+2026-12-24T08:51:17Z	auto-retry-pending	sync	32d71c3fb	3c9c1cb21b6a5f41	Read the diff of AgentRunCoordinator.swift: the pending-retry flag now carries its token; outside this rule's code; its command passed	holds
