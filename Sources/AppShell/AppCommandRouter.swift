@@ -4114,6 +4114,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         }
         // Socket-driven thread mutations (create/rename/delete/read)
         // refresh this already-open surface — fixes the stale-VM gap.
+        let seqAtOpen = EventBus.shared.currentSeq
         let queueSubscriptionToken = EventBus.shared.subscribe(
             since: nil,
             filter: .agentThreadAndQueue
@@ -4124,11 +4125,15 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             ) else { return }
             DispatchQueue.main.async {
                 guard let agent else { return }
-                agent.viewModel.handleThreadLifecycleEvent(
-                    kind: ev.kind,
-                    threadId: ev.payload.objectValue?["thread_id"]?.stringValue,
-                    threadIds: ev.payload.objectValue?["thread_ids"]?.arrayValue?.compactMap(\.stringValue)
-                )
+                // A deletion from before this tab opened is already in the rows it reads. Undo may
+                // have brought the thread back since, and it can be the one this tab just opened.
+                if ev.seq > seqAtOpen {
+                    agent.viewModel.handleThreadLifecycleEvent(
+                        kind: ev.kind,
+                        threadId: ev.payload.objectValue?["thread_id"]?.stringValue,
+                        threadIds: ev.payload.objectValue?["thread_ids"]?.arrayValue?.compactMap(\.stringValue)
+                    )
+                }
                 agent.viewModel.handleQueueLifecycleEvent(
                     kind: ev.kind,
                     threadId: ev.payload.objectValue?["thread_id"]?.stringValue,
@@ -9557,7 +9562,11 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     public func refreshDistillProviderCatalog() async {
         cachedProviderSnapshotsAt = nil
         providerProbeCache = providerProbeCache.filter { $0.key.provider != .distill }
-        _ = await listAgentProviderSnapshots(runAsUser: nil, forceCatalogRefresh: true)
+        let listed = await listAgentProviderSnapshots(runAsUser: nil, forceCatalogRefresh: true)
+        // A listing that failed holds only the built-in models. The open Bots pane keeps the list it has then.
+        if !listed.contains(where: { $0.provider == .distill && $0.modelListIsFallback }) {
+            botsViewModel?.adoptProviderList(listed)
+        }
         for surface in SurfaceRegistry.shared.all() {
             guard let agent = surface as? AgentAppSurface else { continue }
             await agent.viewModel.loadProviderSnapshots(forceCatalogRefresh: true)

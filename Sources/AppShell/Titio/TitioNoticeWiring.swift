@@ -76,7 +76,15 @@ final class TitioLanguageInputSource: @unchecked Sendable {
             guard let recent = try? messageRepo.listRecent(threadId: thread, limit: 30) else { continue }
             users += recent.filter { $0.role == .user }
         }
-        return users.sorted { $0.createdAt > $1.createdAt }.prefix(Self.recentLimit).map(\.content)
+        // Prompts that MacCode sends by itself, the answers of other Bots, and the question that a card tap
+        // quotes are not the user's words.
+        return users
+            .filter {
+                !IncompleteTurnContinuation.isSyntheticPrompt($0.content) && $0.content != TransientNetworkRetry.prompt
+                    && !BotPeerTranscript.isHostHopUserText($0.content)
+            }
+            .sorted { $0.createdAt > $1.createdAt }.prefix(Self.recentLimit)
+            .map { AgentReplyQuote.strippingQuote($0.content) }
     }
 }
 
@@ -721,10 +729,16 @@ extension AppCommandRouter {
                 language: language
             )
             let linked = try vm.ensureTitioInboxThread(bot: bot, conversation: ensured.conversation)
-            vm.onTitioInboxSelected = { [weak ctx] _ in
-                ctx?.titioNoticeCenter.markInboxRead()
-                // The user is now reading the inbox: the pet stops talking over it.
-                (NSApp?.delegate as? AppDelegate)?.petController?.reevaluateSpeech()
+            vm.onTitioInboxSelected = { [weak self, weak vm, weak ctx] inbox in
+                // At launch the desk selects its newest conversation behind the workspace on screen, and one click
+                // selects step by step: only an inbox that is still on screen a moment later was seen.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    guard self?.windowController?.isShowingBotsContent == true,
+                          vm?.isDeskShowing(conversationID: inbox) == true else { return }
+                    ctx?.titioNoticeCenter.markInboxRead()
+                    // The user is now reading the inbox: the pet stops talking over it.
+                    (NSApp?.delegate as? AppDelegate)?.petController?.reevaluateSpeech()
+                }
             }
             if ensured.created {
                 EventBus.shared.publish(kind: .botConversationUpdated, payload: .object([

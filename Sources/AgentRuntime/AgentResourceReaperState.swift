@@ -80,6 +80,17 @@ public final class AgentResourceReaperState {
         )
     }
 
+    /// Agents that the thread's last run left behind still work and need their commands: its grace runs from the
+    /// last look that found them at work, also when it had run out or a pass had been here before. It is the grace
+    /// of a run that waits: whether a turn that the provider began by itself said so at its end is not known here.
+    public func noteAgentsAtWork(threadId: AgentThreadID, at now: Date) {
+        lastGeneration += 1
+        endedThreads[threadId] = Entry(
+            end: AgentResourceThreadEnd(endedAt: now, awaiting: true, immediate: false),
+            generation: lastGeneration
+        )
+    }
+
     /// Archive/delete: stop the thread's processes without waiting for a grace.
     public func noteThreadRemoved(threadId: AgentThreadID) {
         lastGeneration += 1

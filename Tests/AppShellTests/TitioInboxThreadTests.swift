@@ -389,6 +389,73 @@ final class TitioInboxThreadTests: XCTestCase {
         XCTAssertEqual(openedAgain, [[later]], "what was viewed is not written again")
     }
 
+    func test_theInboxStaysUnreadUntilItIsOnScreen() async throws {
+        // WHY: at launch the desk selects Titio's newest conversation behind the workspace that the
+        // window opens with. That counted as reading the inbox, and failures of the last session
+        // were gone before the user saw them.
+        try await checkTheInboxIsReadOnlyOnScreen(goesElsewhereFirst: false)
+    }
+
+    func test_theInboxStaysUnreadWhileTheUserGoesElsewhere() async throws {
+        // WHY: one click selects step by step. The desk had the inbox selected when the user went to another
+        // Bot or to another conversation of Titio, and that counted as reading it.
+        try await checkTheInboxIsReadOnlyOnScreen(goesElsewhereFirst: true)
+    }
+
+    private func checkTheInboxIsReadOnlyOnScreen(goesElsewhereFirst: Bool) async throws {
+        let (context, router, vm) = try makeFixture()
+        defer { withExtendedLifetime(vm) {} } // router.botsViewModel is weak
+        let other = try context.botStore.create(name: "Dev", title: "Builds", description: "", provider: .distill)
+        let target = try XCTUnwrap(router.resolveTitioInbox(language: .en))
+        let notices = TitioNoticeRepository(db: context.db)
+        func unread(after what: () throws -> Void) async throws -> Int {
+            try what()
+            try await Task.sleep(nanoseconds: 900_000_000) // longer than an inbox must be on screen to count
+            await context.titioNoticeCenter.idle()
+            return try notices.inboxState().unreadCount
+        }
+        func fail(_ run: String) {
+            context.titioNoticeCenter.ingest(TitioNoticeFact(
+                key: "run.\(run).failed", kind: .runFailed,
+                source: TitioNoticeSource(threadId: AgentThreadID().value.uuidString), facts: TitioNoticeFacts(title: "Build")
+            ))
+        }
+        let reported = try await unread { fail("R1") }
+        XCTAssertEqual(reported, 1)
+
+        // The next launch: the window's sidebar builds the desk, the shell shows a workspace.
+        let controller = MainWindowController(context: context, router: router)
+        router.windowController = controller
+        defer { controller.window.orderOut(nil) }
+        XCTAssertEqual(router.botsViewModel?.selectedConversation?.id, target.conversationID,
+                       "precondition: the desk opens on the inbox")
+        let atLaunch = try await unread { _ = router.resolveTitioInbox(language: .en) }
+        XCTAssertEqual(atLaunch, 1, "nobody has seen it yet")
+
+        if goesElsewhereFirst {
+            let besideIt = try await unread { XCTAssertTrue(try router.openBotsDesk(botID: other.id)) }
+            XCTAssertEqual(besideIt, 1, "the user went to another Bot")
+            let chat = BotConversation(botID: target.botID, title: "Chat")
+            try context.botStore.upsertConversation(chat)
+            let passedOver = try await unread { XCTAssertTrue(try router.openBotsDesk(botID: target.botID, conversationID: chat.id)) }
+            XCTAssertEqual(passedOver, 1, "the desk selects the inbox on the way to another conversation of Titio")
+        }
+        let opened = try await unread { XCTAssertTrue(try router.openBotsDesk(botID: target.botID, conversationID: target.conversationID)) }
+        XCTAssertEqual(opened, 0)
+
+        // The desk stays on the inbox behind a workspace or Studio: coming back reads what came meanwhile.
+        controller.presentWorkspaceContent()
+        let behind = try await unread { fail("R2") }
+        XCTAssertEqual(behind, 1)
+        let again = try await unread { XCTAssertTrue(try router.openBotsDesk(botID: target.botID)) }
+        XCTAssertEqual(again, 0)
+        router.botsViewModel?.screen = .studio
+        let inStudio = try await unread { fail("R3") }
+        XCTAssertEqual(inStudio, 1)
+        let back = try await unread { XCTAssertTrue(try router.openBotsDesk(botID: target.botID)) }
+        XCTAssertEqual(back, 0)
+    }
+
     /// Posts a free-text question notice into the real inbox and taps
     /// "Reply here", so the hub holds a live arm.
     private func armReplyHere(_ context: AppContext, target: TitioInboxTarget) async throws -> String {

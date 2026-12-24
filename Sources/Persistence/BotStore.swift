@@ -519,10 +519,11 @@ public final class BotStore: @unchecked Sendable {
     }
 
     public func setHidden(id: BotID, hidden: Bool, now: Date = Date()) throws {
+        // `directory_epoch` stays: the folder with the Bot's memory, skills and files is named after it.
         try db.performSync { database in
             let statement = try database.prepare("""
                 UPDATE bots
-                SET hidden = ?, directory_epoch = directory_epoch + 1, updated_at = ?
+                SET hidden = ?, updated_at = ?
                 WHERE id = ? AND deleted_at IS NULL;
                 """)
             defer { statement.reset() }
@@ -865,8 +866,17 @@ public final class BotStore: @unchecked Sendable {
 
     /// BotHome memory is global to the Bot. A workspace pin does not grant
     /// that memory; only an authorized general pin with memory access does.
+    /// Every run and the Bot's own memory tools ask here, so the switch of Settings holds for all of them. It is
+    /// asked last: some of those tools ask only to have the calling conversation checked.
     public func globalMemoryUnavailableReason(
         botID: BotID, threadID: AgentThreadID?, runID: AgentRunID? = nil
+    ) throws -> String? {
+        if let reason = try contextMemoryUnavailableReason(botID: botID, threadID: threadID, runID: runID) { return reason }
+        return SettingsStore(db: db).load().isBotMemoryActive ? nil : "Memory is turned off for Bots in Settings."
+    }
+
+    private func contextMemoryUnavailableReason(
+        botID: BotID, threadID: AgentThreadID?, runID: AgentRunID?
     ) throws -> String? {
         guard let threadID else { return nil }
         guard let conversation = try conversationLinked(to: threadID), conversation.botID == botID else {

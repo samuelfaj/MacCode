@@ -2407,9 +2407,6 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
     ) async -> Bool {
         guard await awaitDeletionResolution(activityID: activityID) else { return false }
         guard let router else { return false }
-        if !plan.providerSnapshots.isEmpty {
-            router.rememberProviderSnapshotsForSend(plan.providerSnapshots)
-        }
         beforeBotRunDispatchForTesting?(plan.started.runID)
         guard let current = handoffs[activityID] else { return false }
         let isPeer = current.peerRunID == plan.started.runID
@@ -3889,6 +3886,7 @@ public final class BotsViewModel: ObservableObject {
                 return
             }
             persistScreen()
+            if screen != oldValue { reportOpenTitioInbox() }
             router?.windowController?.refreshBotsChromeTitle()
             publishInterestedDeskThreadID()
             syncDeskAgentVM()
@@ -4186,15 +4184,17 @@ public final class BotsViewModel: ObservableObject {
             syncDeskAgentVM()
         }
     }
-    /// Selecting the inbox on the Mac marks it read (hub spec §8 "Read state").
-    /// Installed once the hub resolves the inbox; a desk already showing the
-    /// inbox (restored at launch) is marked read then.
+    /// Selecting the inbox on the Mac reports it; it counts as read when it is
+    /// still on screen a moment later (hub spec §8 "Read state"). Installed once the
+    /// hub resolves the inbox; a desk already showing the inbox is reported then.
     var onTitioInboxSelected: ((BotConversationID) -> Void)? {
-        didSet {
-            guard oldValue == nil, let inbox = titioInboxConversationID,
-                  selectedConversation?.id == inbox else { return }
-            onTitioInboxSelected?(inbox)
-        }
+        didSet { if oldValue == nil { reportOpenTitioInbox() } }
+    }
+    /// The desk keeps its selection while the window or the desk shows something else, so both report the inbox
+    /// again when they come back.
+    func reportOpenTitioInbox() {
+        guard let inbox = titioInboxConversationID, selectedConversation?.id == inbox else { return }
+        onTitioInboxSelected?(inbox)
     }
     @Published public private(set) var attentionItems: [BotAttentionItem] = []
     /// Agent App VM pinned to the selected conversation's linked thread.
@@ -7829,7 +7829,7 @@ public final class BotsViewModel: ObservableObject {
     }
 
     public func memoryFileTexts(for bot: BotDefinition) -> [BotMemoryFileText] {
-        guard isMemoryActive else { return [] }
+        guard settingsStore.reload().isBotMemoryActive else { return [] }
         return ((try? botHome(for: bot).readBootstrapMemory()) ?? []).map {
             BotMemoryFileText(path: $0.path, body: $0.body)
         }
@@ -8725,7 +8725,8 @@ public final class BotsViewModel: ObservableObject {
     }
 
     private func refreshFlags() {
-        let settings = settingsStore.load()
+        // Settings writes through a store of its own, so this store's cache does not see the change.
+        let settings = settingsStore.reload()
         isControlPlaneActive = settings.isBotControlPlaneActive
         isMemoryActive = settings.isBotMemoryActive
         isAutonomyActive = settings.isBotAutonomyActive
@@ -10044,8 +10045,14 @@ public final class BotsViewModel: ObservableObject {
         return BotMentionParser.suggestions(query: query, bots: bots, excluding: selectedBotID)
     }
 
+    /// The composer's models and the check of an added file use this copy; an account changed since Bots loaded.
+    func adoptProviderList(_ snapshots: [AgentProviderSnapshot]) {
+        providers = snapshots
+    }
+
     func replaceProvidersForTests(_ snapshots: [AgentProviderSnapshot]) {
         providers = snapshots
+        resolvedRouter()?.rememberProviderSnapshotsForSend(snapshots)
     }
 
     /// Cheap user-catalog fingerprint used on every composer reevaluation. Entry
@@ -13776,11 +13783,6 @@ public final class BotsViewModel: ObservableObject {
                 ),
                 runsInGuest: inGuest
             )
-            // Dest already listed Source on open. Stamp that catalog so
-            // sendAgentMessage preflight does not rediscover models.
-            if !providers.isEmpty {
-                router.rememberProviderSnapshotsForSend(providers)
-            }
             try persistDeskHumanUserMessage(
                 threadID: prepared.thread.id,
                 runID: prepared.runID,

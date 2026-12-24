@@ -521,6 +521,81 @@ final class BotsWindowTests: XCTestCase {
         }
     }
 
+    func test_botsSwitchesOfSettingsReachTheOpenBotsPane() throws {
+        // WHY: the pane read them from a cache of its own. With Memory turned off in Settings a Bot's
+        // memory files still went into its prompts, and a control plane turned on there stayed off.
+        let context = try makeContext()
+        let vm = BotsViewModel(context: context)
+        let settings = SettingsViewModel(context: context)
+        let bot = try vm.create(name: "Piper", title: "Scout")
+        let memory = vm.memoryFileTexts(for: bot)
+        XCTAssertFalse(memory.isEmpty, "precondition: a new Bot has memory files")
+
+        settings.setBotsMemoryEnabled(false)
+        XCTAssertEqual(vm.memoryFileTexts(for: bot), [])
+
+        settings.setBotsMemoryEnabled(true)
+        settings.setBotsControlPlaneEnabled(false)
+        vm.reload()
+        XCTAssertFalse(vm.isControlPlaneActive)
+        settings.setBotsControlPlaneEnabled(true)
+        vm.reload()
+        XCTAssertTrue(vm.isControlPlaneActive)
+        XCTAssertEqual(vm.memoryFileTexts(for: bot), memory)
+    }
+
+    func test_aBotsMemoryStaysOutOfEveryRunWhileItIsOff() async throws {
+        // WHY: with Memory turned off in Settings, a scheduled run used the value from when Bots was opened,
+        // and a run that another Bot asked for never looked at the switch: memory went to the provider.
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .codex)
+        context.coordinator.replaceProvider(.codex, runner: runner)
+        router.rememberProviderSnapshotsForSend([
+            AgentProviderSnapshotFactory.snapshot(
+                provider: .codex,
+                models: [AgentModelDescriptor(id: "gpt-5", label: "GPT-5", provider: .codex)],
+                binaryPath: "/usr/bin/true",
+                authenticated: true,
+                id: "codex"
+            ),
+        ])
+        let vm = BotsViewModel(context: context, router: router)
+        let settings = SettingsViewModel(context: context)
+        let piper = try vm.create(name: "Piper", title: "Seller", provider: .codex)
+        let quinn = try vm.create(name: "Quinn", title: "CRM Controller", provider: .codex)
+        for bot in [piper, quinn] {
+            try BotHome(appSupportDirectory: context.appSupportDirectory, bot: bot)
+                .writeFile(relativePath: "MEMORY.md", contents: "LIKES-DARK-MODE")
+        }
+        vm.openDesk(piper)
+        vm.setDeskProvider(.codex)
+        // A schedule carries the place where it runs.
+        var scheduled = BotDeskRouting(provider: .codex, providerInstanceID: "codex", model: "gpt-5")
+        scheduled.executionDestination = .mac
+        func prompt(_ start: () throws -> Void) async throws -> String {
+            let before = runner.requests.count
+            try start()
+            let started = await waitUntil(timeout: 8) { runner.requests.count == before + 1 }
+            XCTAssertTrue(started)
+            let request = try XCTUnwrap(runner.requests.last)
+            runner.finish(runID: request.runId, status: .completed, reply: "Done")
+            return request.prompt
+        }
+        for isOn in [false, true] {
+            settings.setBotsMemoryEnabled(isOn)
+            let schedule = try await prompt {
+                _ = try vm.enqueueHostMessage(botID: piper.id, text: "Check", conversationID: nil, routing: scheduled)
+            }
+            let asked = try await prompt {
+                _ = try submitPeerHandoffForTesting(context: context, router: router, viewModel: vm, peer: quinn, prompt: "@\(quinn.handle) ASK")
+            }
+            XCTAssertEqual(schedule.contains("LIKES-DARK-MODE"), isOn, "a scheduled run")
+            XCTAssertEqual(asked.contains("LIKES-DARK-MODE"), isOn, "a run that another Bot asked for")
+        }
+    }
+
     func test_deskSendPersistsHumanUserRowAndColdRestoreKeepsIt() async throws {
         // WHY: the provider gets the compiled Bot brain, but the transcript must
         // keep the teammate's own words. A real send() must persist the human
@@ -3425,6 +3500,29 @@ final class BotsWindowTests: XCTestCase {
         )
         XCTAssertFalse(source.contains("BotsRosterList"), "the shell has no second Bots column")
         XCTAssertFalse(source.contains("showsRosterRail"))
+    }
+
+    func test_hidingABotKeepsItsMemorySkillsAndFiles() throws {
+        // WHY: Hide, and Unhide again, each gave the Bot a new, empty home folder. What it had learned, its
+        // skills and the files of its work stayed behind in the old one, where neither the Bot nor Studio looks.
+        let context = try makeContext()
+        let vm = BotsViewModel(context: context)
+        let bot = try vm.create(name: "Piper", title: "Scout")
+        let home = BotHome(appSupportDirectory: context.appSupportDirectory, bot: bot)
+        try home.writeFile(relativePath: "MEMORY.md", contents: "LIKES-DARK-MODE")
+        let skill = try home.createOwnedSkill(slug: "weekly-report")
+        let work = home.filesURL.appendingPathComponent("draft.txt")
+        try "draft".write(to: work, atomically: true, encoding: .utf8)
+
+        for hidden in [true, false] {
+            vm.setHidden(id: bot.id, hidden: hidden)
+            let bot = try XCTUnwrap(context.botStore.get(id: bot.id))
+            XCTAssertEqual(bot.hidden, hidden)
+            XCTAssertTrue(vm.memoryFileTexts(for: bot).contains { $0.body.contains("LIKES-DARK-MODE") }, "hidden: \(hidden)")
+            let now = BotHome(appSupportDirectory: context.appSupportDirectory, bot: bot)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: now.root.appendingPathComponent(skill).path), "hidden: \(hidden)")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: now.filesURL.appendingPathComponent("draft.txt").path), "hidden: \(hidden)")
+        }
     }
 
     func test_showHiddenSurvivesRelaunch_becauseShowHiddenIsUserWorkflowState() throws {
