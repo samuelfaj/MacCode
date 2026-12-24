@@ -561,3 +561,7 @@ ts	id	event	commit	hash	note	result
 2026-12-24T10:35:01Z	files-window-own-echo	run	8b81b2eca	8e323c4f64dc62d1	exit 0, 7.3 s	holds
 2026-12-24T10:35:08Z	files-window-own-echo	sync	8b81b2eca	8e323c4f64dc62d1	Read the diff of AppCommandRouter.swift and WorkspaceFileService.swift: only the list of unsaved files of a Files tab changes, on restore, reopen and a closed session; its command passed	holds
 2026-12-24T11:15:20Z	bot-failure-once	amend	a3acc7143	6a14775a72b4ad37	was {"property":"A failed run of a Bot has exactly one failure item, however many places see the end of the run","covers":"Sources/AppShell/BotsWindow.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_aFailedDeskSendIsReportedOnce'","level":"sampled"} evidence: Review of PR 283: a failed start and a handoff wrote a second failure item for the same run	unchecked
+2026-12-24T11:19:28Z	bot-files-unsaved-draft	run	203e14aa8	9a2717e8db4756d1	exit 0, 90.4 s	holds
+2026-12-24T11:20:59Z	bot-files-unsaved-draft	sync	203e14aa8	9a2717e8db4756d1	Read the diff of BotsWindow.swift: only the id and the writers of a run's failure item changed; its command passed	holds
+2026-12-24T11:23:25Z	bot-failure-once	run	203e14aa8	6a14775a72b4ad37	exit 0, 11.9 s	holds
+2026-12-24T11:23:37Z	bot-failure-once	sync	203e14aa8	6a14775a72b4ad37	Read the diff of BotsWindow.swift: only the id and the writers of a run's failure item changed; its command passed	holds
