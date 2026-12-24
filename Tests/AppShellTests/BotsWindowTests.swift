@@ -542,6 +542,33 @@ final class BotsWindowTests: XCTestCase {
             }
         }
         XCTAssertEqual(try reported(), ["Bot run failed", "Bot run failed"])
+
+        // MacCode ends while the retry waits: the next start reports the failure.
+        context.coordinator.networkRetryDelays = [600]
+        context.titioNoticeCenter.start(subscribeToEvents: false)
+        vm.createDeskThread()
+        let before = runner.requests.count
+        XCTAssertTrue(vm.send("Task"))
+        let started = await waitUntil(timeout: 8) {
+            runner.requests.count == before + 1 && context.coordinator.activeRunId(threadId: runner.requests[before].threadId) != nil
+        }
+        guard started else { return XCTFail("the run did not start") }
+        let left = runner.requests[before]
+        XCTAssertTrue(runner.finish(runID: left.runId, status: .failed, reply: nil))
+        context.titioNoticeCenter.handleEvent(EventBus.Event(seq: 1, kind: "agent.run.finished", payload: .object([
+            "thread_id": .string(left.threadId.value.uuidString), "run_id": .string(left.runId.value.uuidString), "status": .string("failed"),
+        ]), ts: Date().timeIntervalSince1970))
+        await context.titioNoticeCenter.idle()
+        XCTAssertEqual(try reported().count, 2, "the retry can still come")
+        let relaunched = try makeContext()
+        let relaunchedRouter = AppCommandRouter(context: relaunched)
+        relaunched.router = relaunchedRouter
+        let relaunchedVM = BotsViewModel(context: relaunched, router: relaunchedRouter)
+        relaunchedRouter.botsViewModel = relaunchedVM
+        relaunched.titioNoticeCenter.start(subscribeToEvents: false)
+        let news = await waitUntil(timeout: 5) { (try? reported().count) == 3 }
+        XCTAssertTrue(news, "the next start reports it")
+        withExtendedLifetime((relaunched, relaunchedVM)) {}
     }
 
     func test_aFailedBotRunIsReportedOnce_whenAnotherBotAskedForIt() async throws {

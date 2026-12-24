@@ -1138,9 +1138,14 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         return pendingAutoRetryThreads[threadId].map { $0 == autoContinuationTokens[threadId] } ?? false
     }
 
+    /// True while an automatic retry waits on the thread, or a start that calls it off: that run is stored later.
+    public func isNextRunComing(threadId: AgentThreadID) -> Bool {
+        isAutoRetryPending(threadId: threadId) || hasPendingProviderStart(threadId: threadId)
+    }
+
     /// Returns once no automatic retry waits on the thread: it has started, or it will not come.
     public func automaticRetrySettled(threadId: AgentThreadID) async {
-        while isAutoRetryPending(threadId: threadId), !Task.isCancelled {
+        while isNextRunComing(threadId: threadId), !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
     }

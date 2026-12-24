@@ -985,6 +985,23 @@ final class TitioNoticeHookTests: XCTestCase {
         XCTAssertNil(notice(dropped, .failed), "the retry can still come")
         await waitFor("the retry did not come: the failure is news") { notice(dropped, .failed) != nil }
 
+        // The user goes on himself while the retry waits. His run is stored some time after the retry was called off.
+        context.coordinator.networkRetryDelays = [600]
+        let (seen, _) = try await failedRun()
+        let conversation = try XCTUnwrap(runner.requests.last?.threadId)
+        let environment = context.coordinator.runEnvironmentProvider
+        context.coordinator.runEnvironmentProvider = { provider, thread, base in
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            return await environment?(provider, thread, base) ?? [:]
+        }
+        let users = AgentRunRequest(threadId: conversation, provider: .distill, model: "m", cwd: directory, prompt: "go on")
+        _ = try await context.coordinator.startRun(users)
+        context.coordinator.runEnvironmentProvider = environment
+        XCTAssertTrue(runner.finish(runID: users.runId, status: .completed, reply: "Done"))
+        await waitFor("the user's run") { notice(users.runId, .completed) != nil }
+        XCTAssertNil(notice(seen, .failed), "the user has seen it and went on")
+        XCTAssertNil(notice(repeated, .failed), "no late report either")
+
         // MacCode ends while the retry waits: the next start reports the failure.
         context.coordinator.networkRetryDelays = [600]
         let (left, _) = try await failedRun()

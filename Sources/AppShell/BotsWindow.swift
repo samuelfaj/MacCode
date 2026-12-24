@@ -14139,7 +14139,7 @@ public final class BotsViewModel: ObservableObject {
             // state; dest must not scan the fleet to settle.
             try botStore.upsertConversation(next)
             adoptFollowThroughConversation(next)
-            if !retries, let kind = BotsDeskFollowThrough.attentionKind(for: status, terminalReason: reason) {
+            if let kind = BotsDeskFollowThrough.attentionKind(for: status, terminalReason: reason) {
                 let item = BotAttentionItem(
                     id: .failure(of: run?.id ?? runID),
                     botID: bot.id,
@@ -14148,8 +14148,12 @@ public final class BotsViewModel: ObservableObject {
                     title: BotsDeskFollowThrough.attentionTitle(for: status, terminalReason: reason),
                     detail: run?.errorMessage ?? L("The supervised turn ended without a clean completion.")
                 )
-                try botStore.upsertAttention(item)
-                if !next.isHiddenTask { adoptWrittenAttention(item) }
+                if retries, let run {
+                    reportFailure(item, unlessRetried: run)
+                } else {
+                    try botStore.upsertAttention(item)
+                    if !next.isHiddenTask { adoptWrittenAttention(item) }
+                }
             }
             applyAttentionState(
                 for: bot.id,
@@ -14159,12 +14163,6 @@ public final class BotsViewModel: ObservableObject {
         } catch {
             errorMessage = String(describing: error)
         }
-        if retries, let run {
-            Task { [weak self, context] in
-                guard await context.failureStays(run: run.id, threadId: run.threadId) else { return }
-                self?.applyFollowThrough(bot: bot, conversation: conversation, run: run)
-            }
-        }
         isStopping = false
         clearDeskSendInFlight(for: bot.id)
         if BotsDeskFollowThrough.isTerminal(status) {
@@ -14172,6 +14170,23 @@ public final class BotsViewModel: ObservableObject {
             drainHostQueuedFollowUp(bot: bot, conversation: next)
             if isViewing(bot.id) {
                 drainQueuedFollowUp()
+            }
+        }
+    }
+
+    /// Writes the failure item of a run that MacCode waits to go on with, once that is known not to happen.
+    private func reportFailure(_ item: BotAttentionItem, unlessRetried run: AgentRun) {
+        Task { [weak self, context] in
+            guard await context.failureStays(run: run.id, threadId: run.threadId), let self,
+                  let bot = try? self.botStore.get(id: item.botID), bot.deletedAt == nil,
+                  let conversation = item.conversationID.flatMap({ try? self.botStore.conversation(id: $0) }) else { return }
+            do {
+                try self.botStore.upsertAttention(item)
+                if !conversation.isHiddenTask { self.adoptWrittenAttention(item) }
+                self.applyAttentionState(for: bot.id, conversations: self.destConversations(botID: bot.id))
+                Self.publishDestAttentionChanged()
+            } catch {
+                self.errorMessage = String(describing: error)
             }
         }
     }
@@ -14490,6 +14505,11 @@ public final class BotsViewModel: ObservableObject {
     /// Finish events and relaunch must settle that row, not just refresh
     /// Active Bots from the stale attention flag.
     public private(set) var followThroughApplyCountForTesting = 0
+
+    /// A failed run that no observer of this start of MacCode has seen; otherwise it is settled already.
+    func settleFailedRun(_ runId: AgentRunID, threadId: AgentThreadID) {
+        if adoptLinkedRunTerminal(runId: runId, threadId: threadId) { refreshActiveBotCount() }
+    }
 
     /// `false` only when this terminal already settled — the caller pairs its
     /// Active Bots refresh with the `true` pass so the duplicate callback does
