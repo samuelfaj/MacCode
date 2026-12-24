@@ -1,0 +1,9 @@
+# files-window-own-echo - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'PaneActionTests/test_fileTabStaysClosed'
+# defect: AppCommandRouter.swift of main 5fdacd579, where the state events of the window's own open, Save and Discard look like another device's.
+Tests/AppShellTests/PaneActionTests.swift:2001: error: -[AppShellTests.PaneActionTests test_fileTabStaysClosedAfterItsTextWasDiscardedOrSaved] : XCTAssertEqual failed: ("["a.txt", "b.txt"]") is not equal to ("["b.txt"]") - Don't Save
+Tests/AppShellTests/PaneActionTests.swift:2001: error: -[AppShellTests.PaneActionTests test_fileTabStaysClosedAfterItsTextWasDiscardedOrSaved] : XCTAssertEqual failed: ("["a.txt", "b.txt"]") is not equal to ("["b.txt"]") - Save
+Tests/AppShellTests/PaneActionTests.swift:2005: error: -[AppShellTests.PaneActionTests test_fileTabStaysClosedAfterItsTextWasDiscardedOrSaved] : XCTAssertEqual failed: ("6953") is not equal to ("4303") - nothing changes any more
+Tests/AppShellTests/PaneActionTests.swift:2005: error: -[AppShellTests.PaneActionTests test_fileTabStaysClosedAfterItsTextWasDiscardedOrSaved] : XCTAssertEqual failed: ("7004") is not equal to ("4364") - nothing changes any more
+'AppShellTests.xctest' 	 Executed 1 test, with 4 failures (0 unexpected) in 6.542 (6.542) seconds
+FAIL AppShellTests.PaneActionTests (the test of the command)

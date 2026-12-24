@@ -1971,6 +1971,42 @@ final class PaneActionTests: XCTestCase {
         return pane.surfaces.first { $0.type == .files }
     }
 
+    /// WHY: closing a changed file tab makes the host send its state twice, first with the closed file selected,
+    /// then with its neighbour. The window took both for files another device had opened. The tab came back, and
+    /// each file opened again answered the other without end, at 100 % of a core.
+    func test_fileTabStaysClosedAfterItsTextWasDiscardedOrSaved() throws {
+        for saves in [false, true] {
+            let (ctx, files, _) = try makeOpenFileTab()
+            let model = files.model
+            files.reveal(relativePath: "b.txt")
+            drainMainQueue(seconds: 0.1)
+            files.reveal(relativePath: "a.txt")
+            drainMainQueue(seconds: 0.1)
+            let typedFile = try XCTUnwrap(model.selectedEntry)
+            model.editorChanged("typed")
+            waitUntil("the host must list the file as unsaved") { filesTab(ctx)?.isDirty == true }
+
+            if saves {
+                let saved = expectation(description: "saved and closed")
+                Task { await model.saveThenClose(typedFile); saved.fulfill() }
+                wait(for: [saved], timeout: 5)
+                XCTAssertNil(model.saveError)
+            } else {
+                model.discard()
+                XCTAssertFalse(model.isDirty)
+                model.closeTab(typedFile)
+            }
+            drainMainQueue(seconds: 0.5)
+
+            XCTAssertEqual(model.openTabs.map(\.relativePath), ["b.txt"], saves ? "Save" : "Don't Save")
+            XCTAssertEqual(model.selectedPath, "b.txt", saves ? "Save" : "Don't Save")
+            let received = model.eventReceiveCountForTests
+            drainMainQueue(seconds: 0.3)
+            XCTAssertEqual(model.eventReceiveCountForTests, received, "nothing changes any more")
+            files.close()
+        }
+    }
+
     /// A pane whose selected tab is Files with a.txt ("base") open in the editor, next to b.txt ("other").
     private func makeOpenFileTab() throws -> (AppContext, FilesSurface, PaneTabsView) {
         let (ctx, router) = try makeContext()
