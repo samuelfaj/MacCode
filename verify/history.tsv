@@ -1186,3 +1186,21 @@ ts	id	event	commit	hash	note	result
 2026-12-24T23:23:36Z	group-goes-on-after-failed-start	run	cf06123c5	84204d2e8abb02b4	exit 0, 114.7 s	holds
 2026-12-24T23:25:31Z	group-goes-on-after-failed-start	sync	cf06123c5	84204d2e8abb02b4	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T23:52:00Z	waiting-agent-is-checked	add	0fb0d3628	11617709c81f7553	MacCode's check on an agent that said that it waits comes when the same commands have run alone for two hours, also when one of them never ends. Subagents, a workflow and a turn that Distill began by itself hold it back as long as they work, and the two hours begin again after them and with every new command, except after a turn of Distill's own that begins and ends between two looks. A process that the user asked to keep for that conversation holds it back for as long as it runs. The check exists only with full access. Not covered by the command: the two hours themselves, which the test shortens, the list of kept processes, which it replaces, a new command, and workflows and turns of Distill's own, which are asked for in the same place	unchecked
+2026-12-24T23:52:55Z	reaper-race	run	7ed5cdbcf	11617709c81f7553	exit 0, 29.1 s	holds
+2026-12-24T23:53:25Z	reaper-race	sync	7ed5cdbcf	11617709c81f7553	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:53:32Z	recovery-beside-start	run	7ed5cdbcf	11617709c81f7553	exit 0, 6.9 s	holds
+2026-12-24T23:53:39Z	recovery-beside-start	sync	7ed5cdbcf	11617709c81f7553	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:53:47Z	queue-start-failure-loop	run	7ed5cdbcf	d62b1fd61572e607	exit 0, 12.1 s	holds
+2026-12-24T23:53:59Z	queue-start-failure-loop	sync	7ed5cdbcf	d62b1fd61572e607	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:54:39Z	auto-retry-pending	run	7ed5cdbcf	0e9cf076c3e40889	exit 0, 6.4 s	holds
+2026-12-24T23:54:45Z	auto-retry-pending	sync	7ed5cdbcf	0e9cf076c3e40889	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:54:53Z	failure-news-after-retry	run	7ed5cdbcf	e2cc887057aa9d32	exit 0, 15 s	holds
+2026-12-24T23:55:08Z	failure-news-after-retry	sync	7ed5cdbcf	e2cc887057aa9d32	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:55:16Z	cleanup-spares-agents-at-work	run	7ed5cdbcf	89050d3ab9b306f0	exit 0, 6.3 s	holds
+2026-12-24T23:55:22Z	cleanup-spares-agents-at-work	sync	7ed5cdbcf	89050d3ab9b306f0	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:57:35Z	retry-waits-for-agents	run	7ed5cdbcf	5511f6f228789708	exit 0, 17.4 s	holds
+2026-12-24T23:57:52Z	retry-waits-for-agents	sync	7ed5cdbcf	5511f6f228789708	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:58:20Z	planned-start-follows-user	run	7ed5cdbcf	11617709c81f7553	exit 0, 10.4 s	holds
+2026-12-24T23:58:30Z	planned-start-follows-user	sync	7ed5cdbcf	11617709c81f7553	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:58:38Z	waiting-agent-is-checked	run	7ed5cdbcf	11617709c81f7553	exit 0, 7.3 s	holds
+2026-12-24T23:58:45Z	waiting-agent-is-checked	sync	7ed5cdbcf	11617709c81f7553	Read the diff of this branch in the covered files; its command passed	holds
