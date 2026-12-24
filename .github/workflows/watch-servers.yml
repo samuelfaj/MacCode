@@ -5,7 +5,8 @@ name: Watch servers
 # changed this schedule when a run fails.
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    # Not on the round minutes: GitHub delays or drops scheduled runs when many start at once.
+    - cron: "3-58/5 * * * *"
   workflow_dispatch:
 
 permissions:
