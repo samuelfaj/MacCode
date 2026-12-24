@@ -57,7 +57,8 @@ final class BotTeamGroupService {
     private final class Viewer {
         weak var owner: AnyObject?
         var groupID: BotGroupID?
-        init(owner: AnyObject) { self.owner = owner }
+        let isOnScreen: () -> Bool
+        init(owner: AnyObject, isOnScreen: @escaping () -> Bool) { self.owner = owner; self.isOnScreen = isOnScreen }
     }
     private var viewers: [Viewer] = []
 
@@ -289,20 +290,20 @@ final class BotTeamGroupService {
 
     // MARK: - Attention
 
-    /// `viewer` shows `groupID`'s room now (nil: no room on screen).
-    func setViewing(_ groupID: BotGroupID?, by viewer: AnyObject) {
+    /// `viewer` shows `groupID`'s room (nil: none), and `isOnScreen` says whether the window shows the viewer.
+    func setViewing(_ groupID: BotGroupID?, by viewer: AnyObject, isOnScreen: @escaping () -> Bool = { true }) {
         viewers.removeAll { $0.owner == nil }
         if let entry = viewers.first(where: { $0.owner === viewer }) {
             entry.groupID = groupID
         } else if groupID != nil {
-            let entry = Viewer(owner: viewer)
+            let entry = Viewer(owner: viewer, isOnScreen: isOnScreen)
             entry.groupID = groupID
             viewers.append(entry)
         }
     }
 
     func isViewing(_ groupID: BotGroupID) -> Bool {
-        viewers.contains { $0.owner != nil && $0.groupID == groupID }
+        viewers.contains { $0.owner != nil && $0.groupID == groupID && $0.isOnScreen() }
     }
 
     private func noteTurnChanged(_ turn: BotGroupTurn) {
