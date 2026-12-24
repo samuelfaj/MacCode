@@ -556,3 +556,7 @@ ts	id	event	commit	hash	note	result
 2026-12-24T10:35:01Z	files-window-own-echo	run	8b81b2eca	8e323c4f64dc62d1	exit 0, 7.3 s	holds
 2026-12-24T10:35:08Z	files-window-own-echo	sync	8b81b2eca	8e323c4f64dc62d1	Read the diff of AppCommandRouter.swift and WorkspaceFileService.swift: only the list of unsaved files of a Files tab changes, on restore, reopen and a closed session; its command passed	holds
 2026-12-24T11:11:47Z	bot-send-router-list	add	2bc526719	d7ea865525b67c55	A run of a Bot is checked against the router's own list of providers: an account connected after Bots loaded is enough for the next Bot send, and a Bot send never puts an older list back	unchecked
+2026-12-24T11:12:02Z	bot-files-unsaved-draft	run	b795a6758	0e799cf0bb700703	exit 0, 90.6 s	holds
+2026-12-24T11:13:33Z	bot-files-unsaved-draft	sync	b795a6758	0e799cf0bb700703	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T11:13:50Z	bot-send-router-list	run	b795a6758	d7ea865525b67c55	exit 0, 8.1 s	holds
+2026-12-24T11:13:58Z	bot-send-router-list	sync	b795a6758	d7ea865525b67c55	Read the diff of this branch in the covered files; its command passed	holds
