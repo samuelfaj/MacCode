@@ -97,6 +97,7 @@ final class TransientNetworkRetryCoordinatorTests: XCTestCase {
         let resumed = runner.requests[1]
         XCTAssertEqual(resumed.providerThreadId, "session-1", "resume the same provider session")
         XCTAssertEqual(resumed.prompt, TransientNetworkRetry.prompt)
+        XCTAssertEqual(resumed.permissionMode, .supervised, "the rights of the run, not the full access of its conversation")
         XCTAssertEqual(resumed.reasoningEffort, .high)
         XCTAssertEqual(resumed.distillMainEffortSelection, .automatic)
         XCTAssertEqual(resumed.distillReasoningEffortSelection, .fixed(.low))
