@@ -350,6 +350,7 @@ final class TitioInboxThreadTests: XCTestCase {
         // whole Activity: memory went from 1.5 to 4.9 GB, and a new request waited behind the loop. Results
         // behind more than 500 open notices were never reached and stayed unread in Activity.
         let (context, router, vm) = try makeFixture()
+        defer { withExtendedLifetime(vm) {} } // router.botsViewModel is weak
         let target = try XCTUnwrap(router.resolveTitioInbox(language: .en))
         let center = context.titioNoticeCenter
         center.start(subscribeToEvents: false)
@@ -372,6 +373,7 @@ final class TitioInboxThreadTests: XCTestCase {
             try context.db.performSync { try $0.execute("UPDATE titio_notices SET state = 'posted';") }
             let since = EventBus.shared.snapshot().lastSeq
             try open()
+            try await Task.sleep(nanoseconds: 900_000_000) // longer than an inbox must be on screen to count
             await center.idle()
             return EventBus.shared.snapshot().recent.filter { $0.seq > since && $0.kind == "notification.read" }.compactMap {
                 $0.payload.objectValue?["activity_item_ids"]?.arrayValue?.compactMap(\.stringValue).sorted()
@@ -382,7 +384,11 @@ final class TitioInboxThreadTests: XCTestCase {
         for _ in 0..<500 { _ = try notice() }  // their runs are gone
         new.append(try finishedRun())
 
-        let opened = try await written { try openInbox(vm, router: router, target: target) }
+        let controller = MainWindowController(context: context, router: router)
+        router.windowController = controller
+        defer { controller.window.orderOut(nil) }
+        _ = router.resolveTitioInbox(language: .en)
+        let opened = try await written { XCTAssertTrue(try router.openBotsDesk(botID: target.botID, conversationID: target.conversationID)) }
         XCTAssertEqual(opened, [new.sorted()], "one write for all that is new")
         let later = try finishedRun()
         let openedAgain = try await written { center.markInboxRead() }
