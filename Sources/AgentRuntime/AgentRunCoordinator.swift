@@ -2323,9 +2323,9 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         guard hasDurableRunningState || pendingStart != nil else {
             lock.lock()
             pendingThreadStops.remove(threadId)
-            // Nothing runs, but a failed run may still wait to be resumed.
+            // Nothing runs, but MacCode may be about to start a run by itself: a retry, or its check on an agent that waits.
+            autoContinuationTokens[threadId] = (autoContinuationTokens[threadId] ?? 0) + 1
             let retryWaited = pendingAutoRetryThreads.removeValue(forKey: threadId) != nil
-            if retryWaited { autoContinuationTokens[threadId] = (autoContinuationTokens[threadId] ?? 0) + 1 }
             lock.unlock()
             if retryWaited { onStartRetryDropped?(threadId) }
             return durableStatus
@@ -4203,6 +4203,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         Task { [weak self] in
             guard let self else { return }
             defer { self.clearScheduledAutoContinuation(threadId: threadId, token: token) }
+            let permissionBefore = try? self.threadRepo.permissionMode(of: threadId)
             if delay > 0 {
                 try? await Task.sleep(nanoseconds: UInt64((delay * 1_000_000_000).rounded()))
             }
@@ -4219,6 +4220,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
                 try? await Task.sleep(nanoseconds: UInt64((interval * 1_000_000_000).rounded()))
                 guard self.backgroundAwaitContinuationStillValid(threadId: threadId, token: token) else { return }
             }
+            guard let request = self.withPermissionChosen(since: permissionBefore, request) else { return }
             if let claim = self.autoContinuationClaimsBotVM {
                 guard await claim(threadId, request.runId) else { return }
             }
@@ -4323,10 +4325,17 @@ public final class AgentRunCoordinator: @unchecked Sendable {
               backgroundWorkReporter(for: planned.provider)?.mayHaveAgentsAtWork(threadId: threadId) == true {
             try? await Task.sleep(nanoseconds: UInt64((max(0.01, backgroundWorkRecheckInterval) * 1_000_000_000).rounded()))
         }
-        guard networkRetryStillValid(threadId: threadId, token: token, status: status),
-              let permission = try? threadRepo.permissionMode(of: threadId) else { return nil }
+        guard networkRetryStillValid(threadId: threadId, token: token, status: status) else { return nil }
+        return withPermissionChosen(since: permissionBefore, planned)
+    }
+
+    /// A run that MacCode starts by itself can wait for hours: a permission that the user chose meanwhile counts.
+    /// Nil when it cannot be read, because the user may have taken rights away. Without `before` nobody can say that he
+    /// chose another one, so the planned one stays.
+    private func withPermissionChosen(since before: AgentPermissionMode?, _ planned: AgentRunRequest) -> AgentRunRequest? {
+        guard let permission = try? threadRepo.permissionMode(of: planned.threadId) else { return nil }
         var request = planned
-        if permission != permissionBefore { request.permissionMode = permission }
+        if let before, permission != before { request.permissionMode = permission }
         return request
     }
 

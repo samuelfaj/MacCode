@@ -132,6 +132,36 @@ final class DistillBackgroundSubagentLifecycleTests: ProviderProcessTestCase {
         XCTAssertEqual(count(harness, "session/prompt"), 1, "nothing starts after Stop")
     }
 
+    func test_theCheckOnAWaitingAgentFollowsWhatTheUserDidMeanwhile() async throws {
+        // WHY: an agent can wait for hours. Stop did nothing then, because no run was active, and the check that
+        // followed started with the full access of the run before, also when the user had taken it away.
+        for stops in [false, true] {
+            let harness = try makeHarness(quietPeriod: 0.1)
+            defer { dispose(harness) }
+            harness.coordinator.backgroundAwaitContinuationDelay = 0.05
+            harness.coordinator.backgroundWorkRecheckInterval = 0.05
+            let child = UUID()
+            try plan(harness, spawn: [child], text: "[[RC_AWAITING]]\n\nWaiting for the helper to finish.")
+            let first = request(harness, prompt: "start a helper", permission: .fullAccess)
+            _ = try await harness.coordinator.startRun(first)
+            try await waitUntil { (try? harness.runRepo.status(of: first.runId)) == .completed }
+
+            try await Task.sleep(nanoseconds: 300_000_000) // the check is planned a moment after the run ended
+            try harness.threadRepo.setPermissionMode(of: harness.thread.id, permissionMode: .supervised)
+            let permissions = NSMutableArray()
+            harness.coordinator.onRunPrepared = { request, _ in permissions.add(request.permissionMode.rawValue) }
+            if stops { harness.coordinator.stopRun(threadId: harness.thread.id) }
+            try finish(harness, child, status: "completed")
+            if stops {
+                try await Task.sleep(nanoseconds: 2_500_000_000)
+                XCTAssertEqual(count(harness, "session/prompt"), 1, "nothing starts after Stop")
+            } else {
+                try await waitUntil { self.count(harness, "session/prompt") == 2 }
+                XCTAssertEqual(permissions as? [String], [AgentPermissionMode.supervised.rawValue])
+            }
+        }
+    }
+
     func test_subagentSpawnedAfterTheTurnEndedJoinsThatTurn() async throws {
         // WHY: a background workflow spawns its next phase after the turn ended.
         let harness = try makeHarness()
