@@ -975,3 +975,12 @@ ts	id	event	commit	hash	note	result
 2026-12-24T21:19:38Z	bots-switches-of-settings	sync	43d649db1	29829f48c4cf7e22	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:19:46Z	failure-news-after-retry	run	43d649db1	62b49f5dbdb1eb70	exit 0, 14.3 s	holds
 2026-12-24T21:20:00Z	failure-news-after-retry	sync	43d649db1	62b49f5dbdb1eb70	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:20:30Z	inbox-read-on-screen	run	7e8999101	e4bc7b53bc3793b4	exit 0, 20.7 s	holds
+2026-12-24T21:20:34Z	inbox-read-on-screen	run	7e8999101	e4bc7b53bc3793b4	exit 0, 35.6 s	holds
+2026-12-24T21:21:09Z	inbox-read-on-screen	sync	7e8999101	e4bc7b53bc3793b4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:21:48Z	notices-users-language	run	7e8999101	e72e1735cce8fda6	exit 0, 8.9 s	holds
+2026-12-24T21:21:57Z	notices-users-language	sync	7e8999101	e72e1735cce8fda6	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:24:52Z	inbox-marks-new-once	run	7e8999101	9d14fedc76988a91	exit 0, 13.5 s	holds
+2026-12-24T21:25:06Z	inbox-marks-new-once	sync	7e8999101	9d14fedc76988a91	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:25:54Z	desk-read-on-screen	run	7e8999101	5ad1e437dc5aa4ea	exit 0, 16.8 s	holds
+2026-12-24T21:26:11Z	desk-read-on-screen	sync	7e8999101	5ad1e437dc5aa4ea	Read the diff of this branch in the covered files; its command passed	holds
