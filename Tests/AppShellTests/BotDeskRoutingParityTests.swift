@@ -155,6 +155,16 @@ final class BotDeskRoutingParityTests: XCTestCase {
 
         f.vm.addAttachments([file])
         XCTAssertEqual(f.vm.attachments.count, 1, f.vm.errorMessage ?? "")
+
+        // A listing that failed knows only the built-in models: the pane keeps its list and the chosen model.
+        f.vm.deskRouting.model = "main-c"
+        f.router.providerSnapshotsOverrideForTesting = [AgentProviderSnapshotFactory.snapshot(
+            provider: .distill, models: [AgentModelDescriptor(id: "built-in", label: "Built-in", provider: .distill)],
+            binaryPath: "/usr/bin/true", authenticated: true, id: "distill-acp", modelDiscoverySource: .builtInFallback
+        )]
+        await f.router.refreshDistillProviderCatalog()
+        XCTAssertEqual(f.vm.providers.first?.models.map(\.id), ["main-c"])
+        XCTAssertEqual(f.vm.deskRouting.model, "main-c")
     }
 
     func test_receiptlessHostSendToANewConversation_resolvesTheDistillDefault() async throws {
