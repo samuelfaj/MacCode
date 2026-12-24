@@ -556,3 +556,15 @@ ts	id	event	commit	hash	note	result
 2026-12-24T10:35:01Z	files-window-own-echo	run	8b81b2eca	8e323c4f64dc62d1	exit 0, 7.3 s	holds
 2026-12-24T10:35:08Z	files-window-own-echo	sync	8b81b2eca	8e323c4f64dc62d1	Read the diff of AppCommandRouter.swift and WorkspaceFileService.swift: only the list of unsaved files of a Files tab changes, on restore, reopen and a closed session; its command passed	holds
 2026-12-24T11:47:47Z	inbox-marks-new-once	add	d52adfe36	cfd175649f8ee348	Opening Titio's inbox marks as viewed only what is finished and not viewed yet among the newest 500 open notices, in one write per 200 items; a deleted or still running item does not stop the others. Not covered by the command: the number of events on the iPhone, and notices older than the newest 500	unchecked
+2026-12-24T11:48:04Z	queue-start-failure-loop	run	635d3cda5	897e0e2cf6f1e3dc	exit 0, 44 s	holds
+2026-12-24T11:48:48Z	queue-start-failure-loop	sync	635d3cda5	897e0e2cf6f1e3dc	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T11:49:02Z	ssh-transfer-host	run	635d3cda5	36f77309a6640f8a	exit 0, 11.3 s	holds
+2026-12-24T11:49:13Z	ssh-transfer-host	sync	635d3cda5	36f77309a6640f8a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T11:55:03Z	bot-files-unsaved-draft	run	635d3cda5	ecce2c53085015c3	exit 0, 17.6 s	holds
+2026-12-24T11:55:21Z	bot-files-unsaved-draft	sync	635d3cda5	ecce2c53085015c3	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T11:57:42Z	files-unsaved-list	run	635d3cda5	e3c72d6c5cab14ce	exit 0, 21.5 s	holds
+2026-12-24T11:58:03Z	files-unsaved-list	sync	635d3cda5	e3c72d6c5cab14ce	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T12:01:06Z	files-window-own-echo	run	635d3cda5	c4b537ea69d0dfab	exit 0, 13.8 s	holds
+2026-12-24T12:01:20Z	files-window-own-echo	sync	635d3cda5	c4b537ea69d0dfab	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T12:04:37Z	inbox-marks-new-once	run	635d3cda5	cfd175649f8ee348	exit 0, 8.4 s	holds
+2026-12-24T12:04:46Z	inbox-marks-new-once	sync	635d3cda5	cfd175649f8ee348	Read the diff of this branch in the covered files; its command passed	holds
