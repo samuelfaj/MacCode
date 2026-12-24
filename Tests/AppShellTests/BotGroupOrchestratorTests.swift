@@ -186,6 +186,19 @@ final class BotGroupOrchestratorTests: XCTestCase {
 
     // MARK: - Immediate path, order, projection, events
 
+    func test_aGroupTurnHasNoMemoryWhileItIsOffInSettings() async throws {
+        // WHY: a turn of a group never looked at the switch, so memory that was turned off went to the provider.
+        let f = try makeFixture()
+        try BotHome(appSupportDirectory: f.ctx.appSupportDirectory, bot: f.ana)
+            .writeFile(relativePath: "MEMORY.md", contents: "LIKES-DARK-MODE")
+        SettingsStore(db: f.ctx.db).update { $0.botsMemoryEnabled = false }
+        let group = try await makeGroup(f, bots: [f.ana, f.bob])
+        try f.orchestrator.send(groupID: group.id, text: "@ana plan the launch")
+        let started = await waitUntil { f.runner.requests.count == 1 }
+        XCTAssertTrue(started)
+        XCTAssertFalse(try request(f, onThreadOf: f.ana, in: group).prompt.contains("LIKES-DARK-MODE"))
+    }
+
     func test_sendShowsUserAndWaitingRowsAtOnceThenBotsAnswerInOrderReplacingTheirRows() async throws {
         let f = try makeFixture()
         try BotHome(appSupportDirectory: f.ctx.appSupportDirectory, bot: f.ana)

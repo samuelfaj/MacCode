@@ -531,9 +531,7 @@ final class BotsWindowTests: XCTestCase {
         let memory = vm.memoryFileTexts(for: bot)
         XCTAssertFalse(memory.isEmpty, "precondition: a new Bot has memory files")
 
-        // A routine or a paired device sends without anyone opening Bots.
         settings.setBotsMemoryEnabled(false)
-        try? vm.admitDesktopSend(bot: bot)
         XCTAssertEqual(vm.memoryFileTexts(for: bot), [])
 
         settings.setBotsMemoryEnabled(true)
@@ -544,6 +542,59 @@ final class BotsWindowTests: XCTestCase {
         vm.reload()
         XCTAssertTrue(vm.isControlPlaneActive)
         XCTAssertEqual(vm.memoryFileTexts(for: bot), memory)
+    }
+
+    func test_aBotsMemoryStaysOutOfEveryRunWhileItIsOff() async throws {
+        // WHY: with Memory turned off in Settings, a scheduled run used the value from when Bots was opened,
+        // and a run that another Bot asked for never looked at the switch: memory went to the provider.
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .codex)
+        context.coordinator.replaceProvider(.codex, runner: runner)
+        router.rememberProviderSnapshotsForSend([
+            AgentProviderSnapshotFactory.snapshot(
+                provider: .codex,
+                models: [AgentModelDescriptor(id: "gpt-5", label: "GPT-5", provider: .codex)],
+                binaryPath: "/usr/bin/true",
+                authenticated: true,
+                id: "codex"
+            ),
+        ])
+        let vm = BotsViewModel(context: context, router: router)
+        let settings = SettingsViewModel(context: context)
+        let piper = try vm.create(name: "Piper", title: "Seller", provider: .codex)
+        let quinn = try vm.create(name: "Quinn", title: "CRM Controller", provider: .codex)
+        for bot in [piper, quinn] {
+            try BotHome(appSupportDirectory: context.appSupportDirectory, bot: bot)
+                .writeFile(relativePath: "MEMORY.md", contents: "LIKES-DARK-MODE")
+        }
+        vm.openDesk(piper)
+        vm.setDeskProvider(.codex)
+        // A schedule carries the place where it runs.
+        var scheduled = BotDeskRouting(provider: .codex, providerInstanceID: "codex", model: "gpt-5")
+        scheduled.executionDestination = .mac
+        func prompt(_ start: () throws -> Void) async throws -> String {
+            let before = runner.requests.count
+            try start()
+            let started = await waitUntil(timeout: 8) { runner.requests.count == before + 1 }
+            XCTAssertTrue(started)
+            let request = try XCTUnwrap(runner.requests.last)
+            runner.finish(runID: request.runId, status: .completed, reply: "Done")
+            return request.prompt
+        }
+        for isOn in [false, true] {
+            settings.setBotsMemoryEnabled(isOn)
+            let schedule = try await prompt {
+                _ = try vm.enqueueHostMessage(botID: piper.id, text: "Check", conversationID: nil, routing: scheduled)
+            }
+            let asked = try await prompt {
+                _ = try submitPeerHandoffForTesting(context: context, router: router, viewModel: vm, peer: quinn, prompt: "@\(quinn.handle) ASK")
+            }
+            XCTAssertEqual(schedule.contains("LIKES-DARK-MODE"), isOn, "a scheduled run")
+            XCTAssertEqual(asked.contains("LIKES-DARK-MODE"), isOn, "a run that another Bot asked for")
+            XCTAssertEqual(try context.botStore.globalMemoryUnavailableReason(botID: piper.id, threadID: nil) == nil, isOn, "the Bot's own memory tools")
+        }
     }
 
     func test_deskSendPersistsHumanUserRowAndColdRestoreKeepsIt() async throws {
