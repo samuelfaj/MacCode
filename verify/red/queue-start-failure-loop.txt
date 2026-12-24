@@ -1,5 +1,5 @@
 # queue-start-failure-loop - seeded defect, typed by hand from a real run
-# command: scripts/isolated-sandbox.sh test --filter 'ProviderSnapshotRuntimeTests/test_(queuedStartThatFailed|messageForcedWhileAQueuedStart|queueStaysBehind|queueMovesOnOnce)|AgentAppQueuedMessageAndHelperTests/test_retryAfterAFailedQueuedStart'
+# command: scripts/isolated-sandbox.sh test --filter 'ProviderSnapshotRuntimeTests/test_(retryRunsThe|queuedStartThatFailed|messageForcedWhileAQueuedStart|queueStaysBehind|queueMovesOn|editedMessageRuns)|AgentAppBotRunActorTests/test_editedMessageOnABotThread|AgentQueuedMessageRepositoryTests/test_update_modifies|AgentAppQueuedMessageAndHelperTests/test_retryAfterAFailedQueuedStart'
 # defect: the Sources of main 4f7aecefe. The finish of a start that failed arms another drain, so the queued message starts again at once, without an end.
 # The run also selected two older tests; their lines are left out. One of them, testPublicEnqueuePersistsHeldIntentAndCannotDrainAcrossRevocationOrRestart, fails here for want of RC_CONTEXT_PROBE_ROOT and is 1 of the 5 AppShellTests and 1 of their 10 failures below.
 Tests/AppShellTests/ProviderSnapshotRuntimeTests.swift:4406: error: -[AppShellTests.ProviderSnapshotRuntimeTests test_queuedStartThatFailedWaitsForOneForceInsteadOfRepeating] : XCTAssertFalse failed - a queued message whose start failed must not start again by itself
@@ -39,6 +39,14 @@ Tests/PersistenceTests/AgentQueuedMessageRepositoryTests.swift:211: error: -[Per
 Tests/PersistenceTests/AgentQueuedMessageRepositoryTests.swift:213: error: -[PersistenceTests.AgentQueuedMessageRepositoryTests test_update_modifiesTextAndAttachments] : XCTAssertEqual failed: ("Optional(1)") is not equal to ("Optional(2)")
  Executed 1 test, with 3 failures (0 unexpected) in 0.150 (0.150) seconds
  Executed 5 tests, with 14 failures (0 unexpected) in 35.916 (35.916) seconds
+# defect: AgentAppSurface.swift of main 6fbf470da, where Retry takes the newest message for the failed one. Only the two tests of Retry with another prompt.
+Tests/AppShellTests/ProviderSnapshotRuntimeTests.swift:4432: error: -[AppShellTests.ProviderSnapshotRuntimeTests test_retryRunsTheQueuedMessageThatFailedToStartAgain] : XCTAssertEqual failed: ("Optional(44CA266E-394A-4486-B1EE-1EF8FDDF9EBB)") is not equal to ("Optional(05CD36B0-B7A7-4AF4-A4F4-DB4908
+Tests/AppShellTests/ProviderSnapshotRuntimeTests.swift:4433: error: -[AppShellTests.ProviderSnapshotRuntimeTests test_retryRunsTheQueuedMessageThatFailedToStartAgain] : XCTAssertEqual failed: ("["deploy", "other prompt", "other prompt"]") is not equal to ("["deploy", "other prompt"]") - Retry must n
+'AppShellTests.xctest' 	 Executed 2 tests, with 2 failures (0 unexpected) in 2.792 (2.792) seconds
+# defect: the first version of that fix (09add9a24), where Retry runs only the queued message although the other prompt failed too.
+Tests/AppShellTests/ProviderSnapshotRuntimeTests.swift:4444: error: -[AppShellTests.ProviderSnapshotRuntimeTests test_retryRunsTheOtherPromptFirstWhenItFailedToo] : XCTAssertTrue failed - the other prompt, then the queue
+Tests/AppShellTests/ProviderSnapshotRuntimeTests.swift:4446: error: -[AppShellTests.ProviderSnapshotRuntimeTests test_retryRunsTheOtherPromptFirstWhenItFailedToo] : XCTAssertEqual failed: ("["deploy", "other prompt"]") is not equal to ("["deploy", "other prompt", "other prompt"]")
+'AppShellTests.xctest' 	 Executed 2 tests, with 2 failures (0 unexpected) in 13.498 (13.499) seconds
 FAIL PersistenceTests.AgentQueuedMessageRepositoryTests, AppShellTests.AgentAppBotRunActorTests, AppShellTests.ProviderSnapshotRuntimeTests (seeded defect above)
 exit 1
 # defect: the final Sources without the line that sets onQueuedMessageEdited in AppCommandRouter.swift. An edit in the window does not reach paired devices.

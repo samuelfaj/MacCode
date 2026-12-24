@@ -5317,6 +5317,17 @@ public final class AgentRunRepository: @unchecked Sendable {
         return AgentRunStatus(rawValue: st.columnText(0) ?? "") ?? .pending
     }
 
+    /// Status of the thread's newest run that is none of `excluded`.
+    public func latestStatus(for threadId: AgentThreadID, excluding excluded: [AgentRunID]) throws -> AgentRunStatus? {
+        let marks = excluded.map { _ in "?" }.joined(separator: ",")
+        // `started_at` has whole seconds; rowid keeps the order within one.
+        let st = try db.prepare("SELECT status FROM agent_runs WHERE thread_id = ? AND id NOT IN (\(marks)) ORDER BY started_at DESC, rowid DESC LIMIT 1;")
+        try st.bind(1, threadId.value.uuidString)
+        for (index, id) in excluded.enumerated() { try st.bind(Int32(index + 2), id.value.uuidString) }
+        guard try st.step() else { return nil }
+        return st.columnText(0).flatMap(AgentRunStatus.init(rawValue:))
+    }
+
     /// Cheap provider probe for usage ticks. Avoids the full
     /// 10-column `get` (including `error_message`) when only `provider` seeds
     /// the in-memory usage accumulator. Returns nil when the durable row is gone.
