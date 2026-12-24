@@ -10038,6 +10038,11 @@ public final class BotsViewModel: ObservableObject {
         return BotMentionParser.suggestions(query: query, bots: bots, excluding: selectedBotID)
     }
 
+    /// The composer's models and the check of an added file use this copy; an account changed since Bots loaded.
+    func adoptProviderList(_ snapshots: [AgentProviderSnapshot]) {
+        providers = snapshots
+    }
+
     func replaceProvidersForTests(_ snapshots: [AgentProviderSnapshot]) {
         providers = snapshots
         resolvedRouter()?.rememberProviderSnapshotsForSend(snapshots)

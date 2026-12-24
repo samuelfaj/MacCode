@@ -9557,7 +9557,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     public func refreshDistillProviderCatalog() async {
         cachedProviderSnapshotsAt = nil
         providerProbeCache = providerProbeCache.filter { $0.key.provider != .distill }
-        _ = await listAgentProviderSnapshots(runAsUser: nil, forceCatalogRefresh: true)
+        let listed = await listAgentProviderSnapshots(runAsUser: nil, forceCatalogRefresh: true)
+        botsViewModel?.adoptProviderList(listed)
         for surface in SurfaceRegistry.shared.all() {
             guard let agent = surface as? AgentAppSurface else { continue }
             await agent.viewModel.loadProviderSnapshots(forceCatalogRefresh: true)

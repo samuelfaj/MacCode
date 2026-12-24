@@ -128,6 +128,35 @@ final class BotDeskRoutingParityTests: XCTestCase {
         if let request = f.runner.requests.first { f.runner.finish(runID: request.runId, status: .completed, reply: "ok") }
     }
 
+    func test_connectingAnAccountReachesTheOpenBotsPane() async throws {
+        // WHY: only the router listed again after an account was connected. A new Bot conversation went on
+        // refusing an added file as signed out until Bots was opened again.
+        let f = try makeFixture()
+        let bot = try f.vm.create(name: "Piper", title: "Scout")
+        f.vm.openDesk(bot)
+        try await Task.sleep(nanoseconds: 100_000_000)  // the list that opening Bots reads
+        func list(signedIn: Bool) -> [AgentProviderSnapshot] {
+            [AgentProviderSnapshotFactory.snapshot(
+                provider: .distill, models: [AgentModelDescriptor(id: "main-c", label: "Main C", provider: .distill)],
+                binaryPath: "/usr/bin/true", authenticated: signedIn, id: "distill-acp",
+                capabilitiesOverride: AgentProviderCapabilities(
+                    supportsAttachments: true, supportedAttachmentKinds: [.file], supportedAttachmentMediaTypes: ["*/*"]
+                )
+            )]
+        }
+        f.vm.replaceProvidersForTests(list(signedIn: false))
+        let file = directory + "/note.txt"
+        try "note".write(toFile: file, atomically: true, encoding: .utf8)
+        f.vm.addAttachments([file])
+        XCTAssertEqual(f.vm.attachments.count, 0, "precondition: signed out, a file is refused")
+
+        f.router.providerSnapshotsOverrideForTesting = list(signedIn: true)
+        await f.router.refreshDistillProviderCatalog()
+
+        f.vm.addAttachments([file])
+        XCTAssertEqual(f.vm.attachments.count, 1, f.vm.errorMessage ?? "")
+    }
+
     func test_receiptlessHostSendToANewConversation_resolvesTheDistillDefault() async throws {
         // WHY: an unlinked, never-opened conversation has no saved route; the
         // send must resolve like a new Agent App thread (last-used Distill
