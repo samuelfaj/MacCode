@@ -437,6 +437,90 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertNil(request.environment["RC_TOKEN_SAVER_POST_TOOL_USE"])
     }
 
+    func test_aFailedBotRunIsReportedOnce_whenTheDeskSentIt() async throws {
+        // WHY: the send that waits for its run and the run observer each wrote a failure
+        // item, so one failure gave two notices and two banners. So did a run that could not start.
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .grok)
+        context.coordinator.replaceProvider(.grok, runner: runner)
+        router.rememberProviderSnapshotsForSend([
+            AgentProviderSnapshotFactory.snapshot(
+                provider: .grok,
+                models: [AgentModelDescriptor(id: "grok-4.6", label: "Grok 4.6", provider: .grok)],
+                binaryPath: "/usr/bin/true",
+                authenticated: true,
+                id: "grok"
+            ),
+        ])
+        let vm = BotsViewModel(context: context, router: router)
+        let bot = try vm.create(name: "Piper", title: "Scout", provider: .grok, model: "grok-4.6")
+        vm.openDesk(bot)
+        vm.deskRouting = BotDeskRouting(provider: .grok, providerInstanceID: "grok", model: "grok-4.6", routingMode: .manual)
+        for (index, text) in ["First task", "Second task"].enumerated() {
+            vm.composerText = text
+            XCTAssertTrue(vm.send())
+            let started = await waitUntil(timeout: 8) { runner.requests.count == index + 1 }
+            XCTAssertTrue(started)
+            XCTAssertTrue(runner.finish(runID: runner.requests[index].runId, status: .failed, reply: nil))
+            func reported() throws -> [String] { try context.botStore.listAttention(includeAcknowledged: true).map(\.title) }
+            _ = await waitUntil(timeout: 5) { ((try? reported().count) ?? 0) > index }
+            try await Task.sleep(nanoseconds: 500_000_000)
+            XCTAssertEqual(try reported(), Array(repeating: "Bot run failed", count: index + 1), "one item per failed run")
+        }
+        runner.startFailure = AgentRunError.spawnFailed("no account can serve this model")
+        vm.composerText = "Third task"
+        XCTAssertTrue(vm.send())
+        let failed = await waitUntil(timeout: 8) { ((try? context.botStore.listAttention(includeAcknowledged: true).count) ?? 0) > 2 }
+        XCTAssertTrue(failed)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        let items = try context.botStore.listAttention(includeAcknowledged: true)
+        XCTAssertEqual(items.map(\.title), Array(repeating: "Bot run failed", count: 3), "one item for the run that could not start")
+        XCTAssertTrue(items.contains { $0.detail.contains("no account can serve this model") }, "with the provider's own words")
+
+        // The run that ends can no longer be read: its item still carries the id that the sender uses.
+        let unreadable = AgentRunID()
+        let thread = try XCTUnwrap(vm.selectedConversation?.linkedAgentThreadID)
+        vm.adoptLinkedRunTerminalForTests(runId: unreadable, threadId: thread)
+        XCTAssertTrue(try context.botStore.listAttention(includeAcknowledged: true).contains { $0.id.value == unreadable.value })
+    }
+
+    func test_aFailedBotRunIsReportedOnce_whenAnotherBotAskedForIt() async throws {
+        // WHY: the handoff that waits for the run and the run observer each wrote a failure item.
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .codex)
+        context.coordinator.replaceProvider(.codex, runner: runner)
+        let vm = BotsViewModel(context: context, router: router)
+        let piper = try vm.create(name: "Piper", title: "Seller", provider: .codex)
+        let quinn = try vm.create(name: "Quinn", title: "CRM Controller", provider: .codex)
+        vm.openDesk(piper)
+        vm.setDeskProvider(.codex)
+        for (index, starts) in [true, false].enumerated() {
+            if !starts { runner.startFailure = AgentRunError.spawnFailed("no account can serve this model") }
+            vm.createDeskThread()
+            let origin = try XCTUnwrap(vm.selectedConversation)
+            let milestone = try submitPeerHandoffForTesting(
+                context: context, router: router, viewModel: vm, peer: quinn, prompt: "@\(quinn.handle) ASK_\(index)"
+            )
+            if starts {
+                let started = await waitUntil(timeout: 5) { runner.requests.count == 1 }
+                XCTAssertTrue(started)
+                XCTAssertTrue(runner.finish(runID: runner.requests[0].runId, status: .failed, reply: nil))
+            }
+            let settled = await waitUntil(timeout: 5) {
+                vm.peerHandoffSnapshotsForTesting(originConversationID: origin.id, originThreadID: nil).first?.phase == .needsAttention
+            }
+            XCTAssertTrue(settled)
+            await milestone.value
+            try await Task.sleep(nanoseconds: 500_000_000)
+            XCTAssertEqual(try context.botStore.listAttention(includeAcknowledged: true).map(\.title),
+                           Array(repeating: "Bot run failed", count: index + 1), "one item per failed run")
+        }
+    }
+
     func test_deskSendPersistsHumanUserRowAndColdRestoreKeepsIt() async throws {
         // WHY: the provider gets the compiled Bot brain, but the transcript must
         // keep the teammate's own words. A real send() must persist the human
@@ -21254,6 +21338,7 @@ final class ControlledBotHandoffRunner: AgentProviderRunner, @unchecked Sendable
     private var capturedRequests: [AgentRunRequest] = []
     private var capturedCancellationRequests: [AgentRunID] = []
     private let defersCancellationForTesting: Bool
+    var startFailure: Error?
 
     init(provider: AgentProvider, defersCancellationForTesting: Bool = false) {
         self.provider = provider
@@ -21276,6 +21361,7 @@ final class ControlledBotHandoffRunner: AgentProviderRunner, @unchecked Sendable
         _ request: AgentRunRequest,
         onEvent: @escaping @Sendable (AgentRunEvent) -> Void
     ) async throws -> AgentRunHandle {
+        if let startFailure { throw startFailure }
         let turnID = "turn-\(request.runId.value.uuidString.lowercased())"
         lock.lock()
         capturedRequests.append(request)
