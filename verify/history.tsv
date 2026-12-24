@@ -777,3 +777,15 @@ ts	id	event	commit	hash	note	result
 2026-12-24T19:27:54Z	plan-mode-kept	sync	3c9e8fee2	f6dde91de81b9873	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T19:28:11Z	cleanup-spares-agents-at-work	run	3c9e8fee2	3f8a001635ed9d25	exit 0, 8.4 s	holds
 2026-12-24T19:28:19Z	cleanup-spares-agents-at-work	sync	3c9e8fee2	3f8a001635ed9d25	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:44:04Z	queue-start-failure-loop	run	c074d2a46	bacdb65e8efbbbb1	exit 0, 127.5 s	holds
+2026-12-24T19:46:11Z	queue-start-failure-loop	sync	c074d2a46	bacdb65e8efbbbb1	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:46:29Z	bot-files-unsaved-draft	run	c074d2a46	a6f0655f2f318e8d	exit 0, 14.5 s	holds
+2026-12-24T19:46:43Z	bot-files-unsaved-draft	sync	c074d2a46	a6f0655f2f318e8d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:46:57Z	bot-send-router-list	run	c074d2a46	07f024535bd62a71	exit 0, 8.4 s	holds
+2026-12-24T19:47:06Z	bot-send-router-list	sync	c074d2a46	07f024535bd62a71	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:51:13Z	plan-mode-kept	run	c074d2a46	9e05396d5e6041d7	exit 0, 16.2 s	holds
+2026-12-24T19:51:29Z	plan-mode-kept	sync	c074d2a46	9e05396d5e6041d7	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:53:33Z	provider-list-newest-wins	run	c074d2a46	2682a3b694aeec39	exit 0, 14.7 s	holds
+2026-12-24T19:53:48Z	provider-list-newest-wins	sync	c074d2a46	2682a3b694aeec39	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:57:34Z	built-in-list-is-announced	run	c074d2a46	542c8cfad676163b	exit 0, 10.9 s	holds
+2026-12-24T19:57:45Z	built-in-list-is-announced	sync	c074d2a46	542c8cfad676163b	Read the diff of this branch in the covered files; its command passed	holds
