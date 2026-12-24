@@ -15,6 +15,7 @@ import os
 extension Notification.Name {
     static let rc2RemoteAccessSettingChanged = Notification.Name("rc2RemoteAccessSettingChanged")
     static let rc2PrivateAccountChanged = Notification.Name("rc2PrivateAccountChanged")
+    static let rc2RelayRetryRequested = Notification.Name("rc2RelayRetryRequested")
     static let rc2InsomniaSettingChanged = Notification.Name("rc2InsomniaSettingChanged")
 }
 

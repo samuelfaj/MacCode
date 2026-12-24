@@ -1,0 +1,15 @@
+# account-failure-plain: planted 'if trimmed == card || trimmed == L("Failed to start: %1$@", card) { return nil }' -> 'if trimmed.hasSuffix(card) { return nil }' in Sources/Surfaces/AgentAppSurface.swift
+# command: scripts/isolated-sandbox.sh test --filter 'AgentErrorRecoveryWireTests|AgentRunErrorWireTests|DistillAccountRouteFailureTests|test_statusAndEmptyQueueErrorsRemainRenderEligible|test_threadTheProviderNeverOpened_showsNoRefreshNotice'
+	 Executed 1 test, with 0 failures (0 unexpected) in 0.435 (0.435) seconds
+Tests/SurfacesTests/AgentAppUXGapsTests.swift:91: error: -[SurfacesTests.AgentAppUXGapsTests test_statusAndEmptyQueueErrorsRemainRenderEligible] : XCTAssertEqual failed: ("nil") is not equal to ("Optional("Could not save the mode: disk full")") - another action that failed for the same reason still shows
+Test Case '-[SurfacesTests.AgentAppUXGapsTests test_statusAndEmptyQueueErrorsRemainRenderEligible]' failed (0.814 seconds).
+	 Executed 1 test, with 1 failure (0 unexpected) in 0.814 (0.814) seconds
+	 Executed 10 tests, with 0 failures (0 unexpected) in 0.002 (0.003) seconds
+	 Executed 12 tests, with 1 failure (0 unexpected) in 1.251 (1.252) seconds
+	 Executed 12 tests, with 1 failure (0 unexpected) in 1.251 (1.253) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+FAIL AgentErrorRecoveryWireTests (planted defect above)

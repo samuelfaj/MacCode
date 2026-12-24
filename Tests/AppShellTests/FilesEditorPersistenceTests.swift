@@ -422,6 +422,31 @@ final class FilesEditorPersistenceTests: XCTestCase {
         XCTAssertEqual(model.draftText, "EVEN NEW base", "Load Remote must load the iPhone's latest text")
     }
 
+    /// WHY: when the next file did not open, the shared file stayed active without its held typing. The
+    /// iPhone's next save then marked it clean, and going back showed the iPhone's text without a question.
+    func test_remoteConflict_comesBackAfterAFileThatDoesNotOpen() async throws {
+        let (model, session) = try openFileSharedWithPhone()
+        defer { model.close() }
+        let shared = try XCTUnwrap(model.selectedEntry)
+        model.editorChanged("base!")
+        try patchFromPhone(session, revision: 1, inserting: "NEW ")
+        await waitUntil("the conflict banner") { model.remoteEditConflict }
+        await model.save()
+
+        model.select(try XCTUnwrap(FileEntry.placeholder(relativePath: "photo.png", root: root.path)))
+        XCTAssertNotNil(model.errorText, "a picture restored as a tab claims to be editable and does not open")
+        XCTAssertFalse(model.remoteEditConflict, "the picture has no conflict")
+        XCTAssertNil(model.saveError, "Retry would save the shared file from under the picture")
+        let received = model.eventReceiveCountForTests
+        _ = try await FileEditSessionStore.shared.save(sessionID: session)
+        await waitUntil("the iPhone's save event") { model.eventReceiveCountForTests > received }
+
+        model.select(shared)
+        XCTAssertEqual(model.draftText, "base!")
+        XCTAssertTrue(model.remoteEditConflict, "the undecided conflict must come back with its file")
+        XCTAssertTrue(model.hasUnsavedTab)
+    }
+
     /// WHY: once the iPhone's text equals what the Mac user typed there is nothing to decide. A draft still
     /// held after that would raise the banner on the iPhone's next keystroke, over no local edit at all.
     func test_remoteConflict_endsWhenBothSidesHaveTheSameText() async throws {

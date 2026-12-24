@@ -4,6 +4,7 @@ import AppKit
 import Network
 import CoreModel
 import Persistence
+import RemoteCodeTreaty
 import AgentRuntime
 import SocketServer
 import Surfaces
@@ -105,7 +106,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     private var bonjourPublicationGeneration = UUID()
     public private(set) var bonjourPublicationState: BonjourPublicationState = .stopped
     private var directAccessSupervisor: DirectAccessLifecycleSupervisor?
-    private var relayHostClient: RelayHostClient?
+    private var relayHostClients: [RelayHostClient] = []
     private var relayPathMonitor: NWPathMonitor?
     private var relayHostKeyRetryWorkItem: DispatchWorkItem?
     private var relayHostKeyRetryAttempt = 0
@@ -376,6 +377,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
                                                name: .rc2RemoteAccessSettingChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(privateAccountChanged),
                                                name: .rc2PrivateAccountChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(relayRetryRequested),
+                                               name: .rc2RelayRetryRequested, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(keybindingsReloaded),
                                                name: .rc2KeybindingsReloaded, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -729,10 +732,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         directAccessSupervisor?.shutdown()
         directAccessSupervisor = nil
         cancelRelayHostKeyRetry()
-        relayHostClient?.stop()
-        relayHostClient = nil
-        relayPathMonitor?.cancel()
-        relayPathMonitor = nil
+        stopRelayHostClients()
         providerSessionReaperTimer?.invalidate()
         ccrRetentionTimer?.invalidate()
         diagnosticsHeartbeatTimer?.invalidate()
@@ -1495,15 +1495,36 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     }
 
     @objc private func privateAccountChanged() {
-        relayHostClient?.accountChanged()
+        for client in relayHostClients { client.accountChanged() }
     }
 
-    /// Starts the relay host client with the HTTP server. It idles until the Private account has a session token.
+    @objc private func relayRetryRequested() {
+        // No clients: the Keychain did not give the relay key the last time.
+        guard !relayHostClients.isEmpty else { return configureRelay() }
+        for client in relayHostClients { client.reconnectNow(keepingSocket: true) }
+    }
+
+    private func stopRelayHostClients() {
+        relayPathMonitor?.cancel()
+        relayPathMonitor = nil
+        for client in relayHostClients { client.stop() }
+        relayHostClients = []
+    }
+
+    /// `RC_RELAY_URL` replaces the relays; commas separate several.
+    nonisolated static func relayBases(environment: [String: String]) -> [URL] {
+        let custom = (environment["RC_RELAY_URL"] ?? "").split(separator: ",").compactMap {
+            URL(string: $0.trimmingCharacters(in: .whitespaces))
+        }
+        return custom.isEmpty ? RelayEndpoints.defaultBases : custom
+    }
+
+    /// Starts one relay host client per relay with the HTTP server: the iPhone gets through while either
+    /// relay is up. They idle until the Private account has a session token.
     private func configureRelay() {
         guard let context else { return }
         cancelRelayHostKeyRetry()
-        relayHostClient?.stop()
-        relayHostClient = nil
+        stopRelayHostClients()
         httpServer?.relayAvailable = { false }
         // Lazy: the Keychain key is only created when pairing or the relay first needs it.
         let keyStore = relayHostKeyStore
@@ -1520,26 +1541,28 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             return
         }
         relayHostKeyRetryAttempt = 0
-        let base = ProcessInfo.processInfo.environment["RC_RELAY_URL"].flatMap(URL.init(string:))
-            ?? URL(string: "wss://relay.remotecode.io")!
-        http.relayURLString = base.absoluteString
+        let bases = Self.relayBases(environment: ProcessInfo.processInfo.environment)
+        http.relayURLString = bases[0].absoluteString
         let accountStore = PrivateAccountSessionStore(repo: context.settingsRepo)
         let trust = DeviceTrustRepository(db: context.db)
-        let client = RelayHostClient(
-            server: http,
-            relayBase: base,
-            serverId: context.liveActivityHostIdentity.serverId,
-            hostStatic: hostKey,
-            accessToken: { accountStore.load()?.accessToken },
-            refreshAccessToken: { [bridge = context.privateNotificationBridge] in
-                await bridge.refreshRejectedAccessToken($0)
-            },
-            trustedDeviceForRelayKey: { (try? trust.deviceIdForRelayKey($0)) ?? nil }
-        )
-        http.relayAvailable = { [weak client] in client?.isConnected ?? false }
-        relayHostClient = client
-        client.start()
-        startRelayPathMonitor(client)
+        let clients = bases.map { base in
+            RelayHostClient(
+                server: http,
+                relayBase: base,
+                serverId: context.liveActivityHostIdentity.serverId,
+                hostStatic: hostKey,
+                accessToken: { accountStore.load()?.accessToken },
+                accountId: { accountStore.load()?.user.id },
+                refreshAccessToken: { [bridge = context.privateNotificationBridge] in
+                    await bridge.refreshRejectedAccessToken($0)
+                },
+                trustedDeviceForRelayKey: { (try? trust.deviceIdForRelayKey($0)) ?? nil }
+            )
+        }
+        http.relayAvailable = { RelayHostClient.currentStatus == .connected }
+        relayHostClients = clients
+        for client in clients { client.start() }
+        startRelayPathMonitor(clients)
     }
 
     /// A failed Keychain read is transient (locked, first unlock, denied for a
@@ -1572,21 +1595,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         relayHostKeyRetryWorkItem = nil
     }
 
-    /// Reconnects the relay host when the network changes (interface, Wi-Fi network or
-    /// gateway switch, or the path coming back after going offline). Otherwise the dead
-    /// host socket lingers until the 25 s receive limit and iPhones cannot reach the Mac.
-    private func startRelayPathMonitor(_ client: RelayHostClient) {
-        relayPathMonitor?.cancel()
+    /// Tells the relay hosts when the network changes (interface, Wi-Fi network or gateway
+    /// switch, or the path coming back after going offline). Otherwise a dead host socket
+    /// lingers until the 25 s receive limit and iPhones cannot reach the Mac.
+    private func startRelayPathMonitor(_ clients: [RelayHostClient]) {
         let monitor = NWPathMonitor()
         var lastSignature: String?
-        monitor.pathUpdateHandler = { [weak client] path in
+        monitor.pathUpdateHandler = { path in
             guard path.status == .satisfied else { lastSignature = "offline"; return }
             let interfaces = path.availableInterfaces.map { "\($0.type):\($0.name)" }.sorted()
             let gateways = path.gateways.map { "\($0)" }.sorted()
             let signature = (interfaces + ["|"] + gateways).joined(separator: ",")
             defer { lastSignature = signature }
             guard let previous = lastSignature, previous != signature else { return }
-            client?.reconnectNow()
+            for client in clients { client.networkChanged() }
         }
         monitor.start(queue: .global(qos: .utility))
         relayPathMonitor = monitor
@@ -1601,7 +1623,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     @objc private func workspaceDidWake() {
         hangWatchdogAwakeState.value = .awake
         lifecycleRecorder?.record("hang_watchdog_awake state=awake")
-        relayHostClient?.reconnectNow()
+        for client in relayHostClients { client.reconnectNow() }
         guard let context else { return }
         let remoteEnabled = ((try? context.settingsRepo.get("remote_access_enabled")) ?? "0") == "1"
         do {
@@ -1723,8 +1745,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
                 },
                 stopServer: { [weak self] in
                     self?.cancelRelayHostKeyRetry()
-                    self?.relayHostClient?.stop()
-                    self?.relayHostClient = nil
+                    self?.stopRelayHostClients()
                     self?.httpServer?.stop()
                     self?.httpServer = nil
                     self?.httpServerConfiguration = nil

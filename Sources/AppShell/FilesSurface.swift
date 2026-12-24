@@ -1548,6 +1548,10 @@ final class FilesViewModel: ObservableObject {
                 "reader_mode": .string(readerMode)
             ], baseRevision: nil, deviceID: "mac-local")
             previewURL = URL(fileURLWithPath: entry.path)
+            // The snapshot holds the previous file from here on, also when this one does not open.
+            sessionID = nil
+            sessionPath = nil
+            isDirty = false
             if entry.isEditable {
                 if let cached = sessionCache[entry.relativePath], cached.isDirty {
                     restoreSession(cached)
@@ -1557,9 +1561,6 @@ final class FilesViewModel: ObservableObject {
                 }
                 sessionPath = entry.relativePath
             } else {
-                sessionID = nil
-                sessionPath = nil
-                isDirty = false
                 let read = try router?.fsWorkspaceRead(workspace: workspaceID, path: entry.relativePath, maxBytes: WorkspaceFileLimits.readBytes)
                 let readObject = read?.objectValue ?? [:]
                 let resolved = readObject["identity"]?.objectValue.flatMap(entry.replacingIdentity)

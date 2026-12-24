@@ -1792,6 +1792,9 @@ public enum AgentThreadTitle {
     public static let defaultTitle = "New thread"
     public static let legacyDefaultTitle = "Thread"
     public static let displayLimit = 28
+    /// A title is the whole first line of the first message, 18 KB in one real case. Paired devices show two lines of
+    /// it, and long titles were most of the conversation list they download.
+    public static let wireLimit = 200
     /// Nested-worker titles from AgentAppMiddleware (`"Subagent · …"`).
     public static let subagentTitlePrefix = "Subagent ·"
 
@@ -1847,6 +1850,9 @@ public enum AgentThreadTitle {
         }
         return defaultTitle
     }
+
+    /// The title a paired device gets. Every payload uses it: a device compares titles from different payloads.
+    public static func wire(_ title: String) -> String { String(title.prefix(wireLimit)) }
 
     public static func display(_ title: String, limit: Int = displayLimit) -> String {
         // The stored placeholder stays English (other code matches on it); show it translated.

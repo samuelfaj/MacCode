@@ -1437,7 +1437,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             "id": .string(thread.id.value.uuidString),
             "thread_id": .string(thread.id.value.uuidString),
             "workspace_id": thread.workspaceId.map { .string($0.value.uuidString) } ?? .null,
-            "title": .string(thread.title),
+            "title": .string(AgentThreadTitle.wire(thread.title)),
             "display_title": .string(AgentThreadTitle.display(thread.title)),
             "displayTitle": .string(AgentThreadTitle.display(thread.title)),
             "provider": .string(thread.provider.rawValue),
@@ -2286,6 +2286,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     ) -> JSONValue {
         guard case .object(var object) = connectionSnapshotJSON(thread) else { return .null }
         object["id"] = .string(thread.id.value.uuidString)
+        object["title"] = .string(AgentThreadTitle.wire(thread.title))
         object["workspaceId"] = thread.workspaceId
             .map { .string($0.value.uuidString) }
             ?? .null
@@ -7857,7 +7858,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             EventBus.shared.publish(kind: .agentThreadRenamed, payload: .object([
                 "thread_id": .string(t.id.value.uuidString),
                 "workspace_id": t.workspaceId.map { .string($0.value.uuidString) } ?? .null,
-                "title": .string(t.title),
+                "title": .string(AgentThreadTitle.wire(t.title)),
                 "display_title": .string(AgentThreadTitle.display(t.title)),
                 "displayTitle": .string(AgentThreadTitle.display(t.title)),
                 "provider_locked": .bool(true),

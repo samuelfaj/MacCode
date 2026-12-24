@@ -22,4 +22,11 @@ Tests/AppShellTests/FilesEditorPersistenceTests.swift:406: error: -[AppShellTest
 Tests/AppShellTests/FilesEditorPersistenceTests.swift:439: error: -[AppShellTests.FilesEditorPersistenceTests test_remoteConflict_endsWhenBothSidesHaveTheSameText] : XCTAssertNil failed: "Remote changes held -- local edits preserved" - nothing is held any more
 Tests/AppShellTests/FilesEditorPersistenceTests.swift:458: error: -[AppShellTests.FilesEditorPersistenceTests test_remoteConflict_endsWithDiscard] : XCTAssertNil failed: "Remote changes held -- local edits preserved"
 'AppShellTests.xctest' 	 Executed 6 tests, with 3 failures (0 unexpected) in 2.329 (2.330) seconds
-FAIL AppShellTests.FilesEditorPersistenceTests (15 failures, seeded defect above)
+# defect 3: this branch at a885341f8, where a file that does not open left the shared file active without its held text.
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:438: error: -[AppShellTests.FilesEditorPersistenceTests test_remoteConflict_comesBackAfterAFileThatDoesNotOpen] : XCTAssertFalse failed - the picture has no conflict
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:439: error: -[AppShellTests.FilesEditorPersistenceTests test_remoteConflict_comesBackAfterAFileThatDoesNotOpen] : XCTAssertNil failed: "Remote changes held -- local edits preserved" - Retry would save the s
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:445: error: -[AppShellTests.FilesEditorPersistenceTests test_remoteConflict_comesBackAfterAFileThatDoesNotOpen] : XCTAssertEqual failed: ("NEW base") is not equal to ("base!")
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:446: error: -[AppShellTests.FilesEditorPersistenceTests test_remoteConflict_comesBackAfterAFileThatDoesNotOpen] : XCTAssertTrue failed - the undecided conflict must come back with its file
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:447: error: -[AppShellTests.FilesEditorPersistenceTests test_remoteConflict_comesBackAfterAFileThatDoesNotOpen] : XCTAssertTrue failed
+'AppShellTests.xctest' 	 Executed 7 tests, with 5 failures (0 unexpected) in 3.139 (3.139) seconds
+FAIL AppShellTests.FilesEditorPersistenceTests (seeded defects above)
