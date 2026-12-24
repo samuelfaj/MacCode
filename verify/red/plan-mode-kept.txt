@@ -1,0 +1,8 @@
+# plan-mode-kept - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'AgentAppModelPickerFixesTests/test_rowsThatStandInForDistill|DistillACPAdapterTests/test_discoveryStillFallsBackWhenInitializeFails'
+# defect: DistillACPAdapter.swift and AgentAppSurface.swift of main fd7a3ffde, where the rows that stand in for Distill offer no Plan.
+Tests/AgentRuntimeTests/DistillACPAdapterTests.swift:154: error: -[AgentRuntimeTests.DistillACPAdapterTests test_discoveryStillFallsBackWhenInitializeFails_becauseThereIsNoLiveCatalogToKeep] : XCTAssertEqual failed: ("[CoreModel.AgentInteractionMode.default]") is not equal to ("[CoreModel.AgentInteractionMode.default, 
+Tests/SurfacesTests/AgentAppModelPickerFixesTests.swift:231: error: -[SurfacesTests.AgentAppModelPickerFixesTests test_rowsThatStandInForDistill_keepARestoredPlanMode] : XCTAssertEqual failed: ("default") is not equal to ("plan")
+'SurfacesTests.xctest' 	 Executed 1 test, with 1 failure (0 unexpected) in 1.649 (1.650) seconds
+'AgentRuntimeTests.xctest' 	 Executed 1 test, with 1 failure (0 unexpected) in 1.547 (1.547) seconds
+FAIL SurfacesTests.AgentAppModelPickerFixesTests, AgentRuntimeTests.DistillACPAdapterTests (both tests of the command)

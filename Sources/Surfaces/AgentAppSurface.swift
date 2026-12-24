@@ -5955,6 +5955,8 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 binaryPath: (provider == .distill
                     ? ProcessLocator.resolveDistillAgent(provider.rawValue)
                     : ProcessLocator.resolve(provider.rawValue)) ?? "",
+                // This row stands in until Distill answers; without Plan it would turn a restored Plan mode off.
+                interactionModesOverride: provider == .distill ? [.default, .plan] : nil,
                 modelDiscoverySource: .builtInFallback
             ))
         }

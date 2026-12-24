@@ -595,7 +595,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                 ? DistillACPDiscoveryResult(
                     models: Self.fallbackModels,
                     isFallback: true,
-                    interactionModes: [.default],
+                    interactionModes: interactionModes,
                     permissionModes: Self.defaultPermissionModes,
                     capabilities: AgentProviderCapabilities(supportsDistillMainEffortAuto: true),
                     discoveryCacheKey: cacheKey
@@ -612,7 +612,8 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
             result = DistillACPDiscoveryResult(
                 models: Self.fallbackModels,
                 isFallback: true,
-                interactionModes: [.default],
+                // No answer, no advertised modes: same as a session that omits them.
+                interactionModes: Self.interactionModes(availableModeIDs: [], advertisedPlanModeID: nil),
                 permissionModes: Self.defaultPermissionModes,
                 capabilities: AgentProviderCapabilities(supportsDistillMainEffortAuto: true),
                 discoveryCacheKey: cacheKey

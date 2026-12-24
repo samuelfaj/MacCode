@@ -215,6 +215,29 @@ final class AgentAppModelPickerFixesTests: XCTestCase {
                       "the Distill VM fetch must never be replaced by another provider's catalog")
     }
 
+    func test_rowsThatStandInForDistill_keepARestoredPlanMode() async throws {
+        // WHY: at launch and in a new tab these rows are applied before Distill has answered.
+        // They offered no Plan, so a conversation left in Plan came back in Default mode with
+        // no word, and the next message made the agent edit instead of plan.
+        let vm = try makeVM()
+        vm.provider = .distill
+        vm.providerInstanceId = "distill-acp"
+        vm.interactionMode = .plan
+        let standIns = await AgentAppViewModel.localFallbackProviderSnapshots().filter { $0.provider == .distill }
+        vm.providerSnapshotLoader = { standIns }
+        await vm.loadProviderSnapshots()
+
+        XCTAssertEqual(vm.selectedProviderSnapshot?.modelListIsFallback, true, "the row under test must be the selected one")
+        XCTAssertEqual(vm.interactionMode, .plan)
+
+        let live = distillModel("claude/claude-fable-5")
+        vm.providerSnapshotLoader = { [AgentProviderSnapshotFactory.snapshot(
+            provider: .distill, models: [live], interactionModesOverride: [.default], modelDiscoverySource: .live
+        )] }
+        await vm.loadProviderSnapshots()
+        XCTAssertEqual(vm.interactionMode, .default, "Distill itself says that it has no Plan")
+    }
+
     func test_fallbackNotice_hiddenWhenSnapshotBringsDifferentLiveList() async throws {
         // F10/F33 guard: the warning describes the rows on screen. Once a
         // snapshot delivers a *different* (live) list, the built-in-defaults

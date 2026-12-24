@@ -149,6 +149,9 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
         XCTAssertEqual(result.models, DistillACPAdapter.fallbackModels)
         XCTAssertTrue(result.models.contains { $0.id == "auto" }, "Auto routing must stay selectable on the built-in list")
         XCTAssertEqual(result.capabilities, AgentProviderCapabilities(supportsDistillMainEffortAuto: true))
+        // A failed start says nothing about modes. Without Plan here, a conversation in Plan mode
+        // silently went on in Default mode, and the agent edited files instead of planning.
+        XCTAssertEqual(result.interactionModes, [.default, .plan])
     }
 
     func test_fallbackDiscoveryIsNotCached_soTheNextOpenRetriesLive() async throws {
