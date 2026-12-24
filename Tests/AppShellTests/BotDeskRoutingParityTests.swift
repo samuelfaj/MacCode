@@ -134,6 +134,7 @@ final class BotDeskRoutingParityTests: XCTestCase {
         let f = try makeFixture()
         let bot = try f.vm.create(name: "Piper", title: "Scout")
         f.vm.openDesk(bot)
+        XCTAssertTrue(f.vm.createDeskThread())
         try await Task.sleep(nanoseconds: 100_000_000)  // the list that opening Bots reads
         func list(signedIn: Bool) -> [AgentProviderSnapshot] {
             [AgentProviderSnapshotFactory.snapshot(
