@@ -610,4 +610,18 @@ ts	id	event	commit	hash	note	result
 2026-12-24T12:04:57Z	bot-failure-once	sync	ecff3f96f	5404f487137e5747	Read the diff of BotsWindow.swift: only the id and the writers of a run's failure item changed; its command passed	holds
 2026-12-24T12:05:03Z	plan-mode-kept	run	c8a60e2e6	8a60919fdf41efd2	exit 0, 14.1 s	holds
 2026-12-24T12:05:17Z	plan-mode-kept	sync	c8a60e2e6	8a60919fdf41efd2	Only the wording of the rule changed, or main was merged in; its command passed	holds
+2026-12-24T12:44:53Z	undone-deletion-stays-undone	add	e663a76bf	32cd9ecc4f24231f	A conversation whose deletion was undone stays open in the Agent App tab that a click on it creates: deletions from before the tab opened are not applied to it. Not covered: tabs restored at launch, where the conversation is selected after the kept events	unchecked
+2026-12-24T12:46:15Z	queue-start-failure-loop	run	d2bffd32d	a722162158bb8244	exit 0, 69 s	holds
+2026-12-24T12:47:24Z	queue-start-failure-loop	sync	d2bffd32d	a722162158bb8244	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T12:50:24Z	ssh-transfer-host	run	d2bffd32d	3dcd6e6ede0ae889	exit 0, 5.2 s	holds
+2026-12-24T12:50:30Z	ssh-transfer-host	sync	d2bffd32d	3dcd6e6ede0ae889	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T12:51:24Z	bot-files-unsaved-draft	run	d2bffd32d	674428248b2b1f09	exit 0, 7.7 s	holds
+2026-12-24T12:51:31Z	bot-files-unsaved-draft	sync	d2bffd32d	674428248b2b1f09	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T12:53:10Z	files-window-own-echo	run	4f8789fa6	46cf0eef79a1b7f7	exit 0, 7.4 s	holds
+2026-12-24T13:13:24Z	files-unsaved-list	run	156acbe7e	fbd5327cb69e18d6	exit 0, 10.3 s	holds
+2026-12-24T13:13:34Z	files-unsaved-list	sync	156acbe7e	fbd5327cb69e18d6	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:13:34Z	files-window-own-echo	run	156acbe7e	46cf0eef79a1b7f7	exit 0, 7.4 s	holds
+2026-12-24T13:13:42Z	files-window-own-echo	sync	156acbe7e	46cf0eef79a1b7f7	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:13:42Z	undone-deletion-stays-undone	run	156acbe7e	32cd9ecc4f24231f	exit 0, 4.9 s	holds
+2026-12-24T13:13:47Z	undone-deletion-stays-undone	sync	156acbe7e	32cd9ecc4f24231f	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T13:54:11Z	bots-switches-of-settings	add	4feed7b7a	4432f4f7f154340c	The Bots pane follows the switches of Settings (control plane, memory, autonomy) when it is opened again and before each run of a Bot: with Memory off no memory file goes into a prompt	unchecked
