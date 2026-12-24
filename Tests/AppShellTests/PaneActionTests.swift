@@ -1978,10 +1978,14 @@ final class PaneActionTests: XCTestCase {
         for saves in [false, true] {
             let (ctx, files, _) = try makeOpenFileTab()
             let model = files.model
+            // Two opens in a row: the echo of one must not bring the other file back.
             files.reveal(relativePath: "b.txt")
-            drainMainQueue(seconds: 0.1)
             files.reveal(relativePath: "a.txt")
-            drainMainQueue(seconds: 0.1)
+            drainMainQueue(seconds: 0.2)
+            let opened = model.eventReceiveCountForTests
+            drainMainQueue(seconds: 0.2)
+            XCTAssertEqual(model.eventReceiveCountForTests, opened, "nothing changes after the two opens")
+            XCTAssertEqual(model.selectedPath, "a.txt")
             let typedFile = try XCTUnwrap(model.selectedEntry)
             model.editorChanged("typed")
             waitUntil("the host must list the file as unsaved") { filesTab(ctx)?.isDirty == true }
