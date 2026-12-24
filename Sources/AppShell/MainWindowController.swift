@@ -1408,7 +1408,6 @@ public final class MainWindowController: NSObject, NSWindowDelegate, PaneKeyboar
         sidebar.setSettingsSelected(false)
         persistBotsShellDestination()
         installBotsContent()
-        botsViewModel?.reportOpenTitioInbox()
         updateCollapsedWorkspaceHeader()
         shellLog.debug("shellContentMode=bots")
     }

@@ -722,9 +722,10 @@ extension AppCommandRouter {
                 language: language
             )
             let linked = try vm.ensureTitioInboxThread(bot: bot, conversation: ensured.conversation)
-            vm.onTitioInboxSelected = { [weak self, weak ctx] _ in
+            vm.onTitioInboxSelected = { [weak self, weak vm, weak ctx] inbox in
                 // At launch the desk selects its newest conversation behind the workspace on screen.
-                guard self?.windowController?.isShowingBotsContent == true else { return }
+                guard self?.windowController?.isShowingBotsContent == true,
+                      vm?.isDeskShowing(conversationID: inbox) == true else { return }
                 ctx?.titioNoticeCenter.markInboxRead()
                 // The user is now reading the inbox: the pet stops talking over it.
                 (NSApp?.delegate as? AppDelegate)?.petController?.reevaluateSpeech()
