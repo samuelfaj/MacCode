@@ -12483,7 +12483,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         let located = try locateSurface(surface)
         let root = try workspaceCwd(located.workspaceID)
         let opened = try FileEditSessionStore.shared.open(surfaceID: surface, workspaceID: located.workspaceID, root: root, path: path)
-        return try recordOpenedFile(opened, surface: surface, path: path)
+        return try recordOpenedFile(opened, surface: surface, path: path, deviceID: "mac-local")
     }
 
     public func filesEditOpenOffMain(surface: SurfaceID, path: String) async throws -> JSONValue {
@@ -12505,10 +12505,12 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         guard current.descriptor.metadata["files_state_revision"] == revision else {
             throw JSONRPCError(code: -32012, message: "files state revision conflict", data: try filesStateGet(surface: surface))
         }
-        return try recordOpenedFile(FileEditSessionStore.shared.commit(prepared), surface: surface, path: path)
+        return try recordOpenedFile(FileEditSessionStore.shared.commit(prepared), surface: surface, path: path, deviceID: "mac-host")
     }
 
-    private func recordOpenedFile(_ opened: JSONValue, surface: SurfaceID, path: String) throws -> JSONValue {
+    /// The Files window follows the selection of every state event that is not `mac-local`. The echo of
+    /// its own open must be: two of them in flight would otherwise answer each other without end.
+    private func recordOpenedFile(_ opened: JSONValue, surface: SurfaceID, path: String, deviceID: String) throws -> JSONValue {
         if let sessionID = opened.objectValue?["session_id"]?.stringValue {
             let relativePath = opened.objectValue?["relative_path"]?.stringValue ?? path
             var paths = try filesStateGet(surface: surface).objectValue?["open_tabs"]?.arrayValue?.compactMap(\.stringValue) ?? []
@@ -12517,7 +12519,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 "selected_path": .string(relativePath),
                 "open_tabs": .array(paths.map(JSONValue.string)),
                 "edit_session_id": .string(sessionID)
-            ], baseRevision: nil, deviceID: "mac-host")
+            ], baseRevision: nil, deviceID: deviceID)
         }
         return opened
     }
@@ -13407,7 +13409,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         }
     }
 
-    private func updateFilesDirty(surface: SurfaceID, path: String, dirty: Bool, updatedBy: String = "mac-host") throws {
+    /// Saving and discarding move no selection, so by default the Files window does not follow the one in the state.
+    private func updateFilesDirty(surface: SurfaceID, path: String, dirty: Bool, updatedBy: String = "mac-local") throws {
         let located = try locateSurface(surface)
         var state = try filesStateGet(surface: surface).objectValue ?? [:]
         var dirtyPaths: [String] = []

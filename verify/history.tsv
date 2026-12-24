@@ -506,5 +506,17 @@ ts	id	event	commit	hash	note	result
 2026-12-24T08:49:37Z	queue-start-failure-loop	sync	32d71c3fb	67acd18b1ed6f0b9	Read the diff of AgentRunCoordinator.swift: the pending-retry flag now carries its token; outside this rule's code; its command passed	holds
 2026-12-24T08:51:11Z	auto-retry-pending	run	32d71c3fb	3c9c1cb21b6a5f41	exit 0, 5.8 s	holds
 2026-12-24T08:51:17Z	auto-retry-pending	sync	32d71c3fb	3c9c1cb21b6a5f41	Read the diff of AgentRunCoordinator.swift: the pending-retry flag now carries its token; outside this rule's code; its command passed	holds
+2026-12-24T09:18:26Z	files-window-own-echo	add	5fdacd579	3242109e9b634d91	The Files window never follows a state event that its own open, Save or Discard caused: a changed file tab closed with Save or Don't Save stays closed, and the window and the host then exchange no further events	unchecked
+2026-12-24T09:18:26Z	queue-start-failure-loop	run	5fdacd579	edefeee3b0126ce3	exit 0, 15 s	holds
 2026-12-24T09:18:29Z	auto-retry-pending	amend	0cf2f69f4	3c9c1cb21b6a5f41	was {"property":"A failed run counts as waiting for its automatic retry only while that retry will still start: a newer start on the thread or a stop ends the wait at once, so a scheduled occurrence then ends as failed, and the task can run again","covers":"Sources/AgentRuntime/AgentRunCoordinator.swift,Sources/AppShell/ScheduledTaskRuntime.swift","command":"scripts/isolated-sandbox.sh test --filter 'TimerWorkOffMainTests/test_scheduledRunEndsWhenTheUserGoesOn'","level":"sampled"} evidence: Review round 1 of PR 276: a run the user started meanwhile decides the result when the scheduler sees it active	unchecked
+2026-12-24T09:18:42Z	queue-start-failure-loop	sync	5fdacd579	edefeee3b0126ce3	Read the diff of AppCommandRouter.swift: only the author of three Files state events changed; its command passed	holds
 2026-12-24T09:18:42Z	auto-retry-pending	run	0cf2f69f4	3c9c1cb21b6a5f41	exit 0, 13.3 s	holds
+2026-12-24T09:19:20Z	ssh-transfer-host	run	5fdacd579	4c14fa0e314195df	exit 0, 5.7 s	holds
+2026-12-24T09:19:25Z	ssh-transfer-host	sync	5fdacd579	4c14fa0e314195df	Read the diff of AppCommandRouter.swift: only the author of three Files state events changed; its command passed	holds
+2026-12-24T09:19:26Z	bot-files-unsaved-draft	run	5fdacd579	f68cd671f9cd6914	exit 0, 19.8 s	holds
+2026-12-24T09:19:45Z	bot-files-unsaved-draft	sync	5fdacd579	f68cd671f9cd6914	Read the diff of AppCommandRouter.swift: only the author of three Files state events changed; its command passed	holds
+2026-12-24T09:19:46Z	files-window-own-echo	run	5fdacd579	3242109e9b634d91	exit 0, 7.3 s	holds
+2026-12-24T09:19:53Z	files-window-own-echo	sync	5fdacd579	3242109e9b634d91	Read the diff of AppCommandRouter.swift: only the author of three Files state events changed; its command passed	holds
+2026-12-24T09:35:40Z	files-window-own-echo	run	2472db8b8	3242109e9b634d91	exit 0, 14.5 s	holds
+2026-12-24T09:35:55Z	queue-start-failure-loop	run	2472db8b8	0bb2e5e434008469	exit 0, 11.3 s	holds
+2026-12-24T09:36:06Z	queue-start-failure-loop	sync	2472db8b8	0bb2e5e434008469	Read the diff of AppCommandRouter.swift: only the author of three Files state events changed; its command passed	holds
