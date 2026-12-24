@@ -662,3 +662,5 @@ ts	id	event	commit	hash	note	result
 2026-12-24T13:57:42Z	undone-deletion-stays-undone	run	52b3a1f42	421241e1852979a8	exit 0, 6.8 s	holds
 2026-12-24T13:57:49Z	undone-deletion-stays-undone	sync	52b3a1f42	421241e1852979a8	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T15:31:18Z	hidden-bot-keeps-home	add	dc63f7675	db33984cb32297df	Hiding a Bot and showing it again leave it in the same home folder, with its memory, its own skills and the files of its work. Not covered by the command: the same from a paired device, which calls the same function	unchecked
+2026-12-24T15:45:28Z	hidden-bot-keeps-home	run	2e6d7da9f	db33984cb32297df	exit 0, 9.6 s	holds
+2026-12-24T15:45:38Z	hidden-bot-keeps-home	sync	2e6d7da9f	db33984cb32297df	Read the diff of this branch in the covered files; its command passed	holds
