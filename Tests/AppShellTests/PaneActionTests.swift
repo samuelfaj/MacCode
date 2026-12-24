@@ -2074,7 +2074,11 @@ final class PaneActionTests: XCTestCase {
             try open(name)
             XCTAssertNil(model.errorText, name)
             XCTAssertEqual(model.selectedEntry?.kind, kind, name)
-            if kind == "image" { XCTAssertEqual(model.selectedEntry?.size, png.count, "a large picture asks before it loads") }
+            if kind == "image" {
+                XCTAssertEqual(model.selectedEntry?.size, png.count, "a large picture asks before it loads")
+            } else {
+                XCTAssertEqual(model.draftText, try String(contentsOfFile: model.root + "/" + name, encoding: .utf8), name)
+            }
         }
 
         try open("latin.txt")
