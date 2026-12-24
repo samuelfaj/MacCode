@@ -5888,7 +5888,7 @@ public final class BotsViewModel: ObservableObject {
         screen = .desk
         persistSelection()
         guard navigationFreshnessIsCurrent(generation, botID: botID) else { return }
-        markOpenedConversationRead(botID: botID)
+        if isDeskOnScreen(botID) { markOpenedConversationRead(botID: botID) }
         guard navigationFreshnessIsCurrent(generation, botID: botID) else { return }
         _ = refreshPublishedIdentity(for: botID)
         guard navigationFreshnessIsCurrent(generation, botID: botID) else { return }

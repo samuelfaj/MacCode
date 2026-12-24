@@ -497,12 +497,13 @@ final class BotsWindowTests: XCTestCase {
 
         // Hiding the open Bot opens the desk of the next one, here behind a workspace.
         controller.presentWorkspaceContent()
+        try await answer("While a workspace is on screen again")
         let other = try vm.create(name: "Otto", title: "Scout", provider: .grok, model: "grok-4.6")
         vm.openDesk(other)
-        conversation = try XCTUnwrap(context.botStore.listConversations(botID: bot.id).first)
-        conversation.unread = true
-        try context.botStore.upsertConversation(conversation)
+        await vm.waitForNavigationFreshnessForTesting()
+        XCTAssertTrue(try unread(), "precondition")
         vm.setHidden(id: other.id, hidden: true)
+        await vm.waitForNavigationFreshnessForTesting()
         XCTAssertEqual(vm.selectedBotID, bot.id, "precondition: the next Bot took its place")
         XCTAssertTrue(try unread(), "nobody has seen that desk")
 

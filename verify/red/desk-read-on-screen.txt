@@ -3,6 +3,8 @@
 # defect: BotsWindow.swift and MainWindowController.swift of main, where the open desk counts as viewed behind a workspace.
 Tests/AppShellTests/BotsWindowTests.swift:478: error: -[AppShellTests.BotsWindowTests test_anAnswerBehindAWorkspaceIsNotRead] : XCTAssertTrue failed - nobody has seen the answer
 Tests/AppShellTests/BotsWindowTests.swift:487: error: -[AppShellTests.BotsWindowTests test_anAnswerBehindAWorkspaceIsNotRead] : XCTAssertTrue failed - nor at the next launch
-Tests/AppShellTests/BotsWindowTests.swift:516: error: -[AppShellTests.BotsWindowTests test_anAnswerBehindAWorkspaceIsNotRead] : XCTAssertTrue failed - no window shows the desk
-'AppShellTests.xctest' 	 Executed 1 test, with 3 failures (0 unexpected) in 7.033 (7.033) seconds
+Tests/AppShellTests/BotsWindowTests.swift:504: error: -[AppShellTests.BotsWindowTests test_anAnswerBehindAWorkspaceIsNotRead] : XCTAssertTrue failed - precondition
+Tests/AppShellTests/BotsWindowTests.swift:508: error: -[AppShellTests.BotsWindowTests test_anAnswerBehindAWorkspaceIsNotRead] : XCTAssertTrue failed - nobody has seen that desk
+Tests/AppShellTests/BotsWindowTests.swift:517: error: -[AppShellTests.BotsWindowTests test_anAnswerBehindAWorkspaceIsNotRead] : XCTAssertTrue failed - no window shows the desk
+'AppShellTests.xctest' 	 Executed 1 test, with 5 failures (0 unexpected) in 7.392 (7.392) seconds
 FAIL AppShellTests.BotsWindowTests (the test of the command)
