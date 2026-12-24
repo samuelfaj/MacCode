@@ -556,3 +556,9 @@ ts	id	event	commit	hash	note	result
 2026-12-24T10:35:01Z	files-window-own-echo	run	8b81b2eca	8e323c4f64dc62d1	exit 0, 7.3 s	holds
 2026-12-24T10:35:08Z	files-window-own-echo	sync	8b81b2eca	8e323c4f64dc62d1	Read the diff of AppCommandRouter.swift and WorkspaceFileService.swift: only the list of unsaved files of a Files tab changes, on restore, reopen and a closed session; its command passed	holds
 2026-12-24T11:42:44Z	schedule-worker-live-list	add	d52adfe36	f2d13e4d4a7f7935	A scheduled task whose Worker is missing from the list of models is refused only when Distill itself answered with that list. With the built-in list of MacCode the task runs, and it can be saved and resumed. Not covered by the command: the check of the Worker that Distill makes when the run starts	unchecked
+2026-12-24T11:43:55Z	schedule-conversation-deleted	run	d7cec3f2a	f2d13e4d4a7f7935	exit 0, 25.8 s	holds
+2026-12-24T11:44:21Z	schedule-conversation-deleted	sync	d7cec3f2a	f2d13e4d4a7f7935	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T11:45:29Z	auto-retry-pending	run	d7cec3f2a	b67a78a03a21112f	exit 0, 8.5 s	holds
+2026-12-24T11:45:38Z	auto-retry-pending	sync	d7cec3f2a	b67a78a03a21112f	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T11:47:45Z	schedule-worker-live-list	run	d7cec3f2a	f2d13e4d4a7f7935	exit 0, 8.4 s	holds
+2026-12-24T11:47:53Z	schedule-worker-live-list	sync	d7cec3f2a	f2d13e4d4a7f7935	Read the diff of this branch in the covered files; its command passed	holds
