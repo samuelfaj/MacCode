@@ -595,3 +595,4 @@ ts	id	event	commit	hash	note	result
 2026-12-24T12:04:28Z	schedule-worker-live-list	sync	c8a60e2e6	f2d13e4d4a7f7935	Only the wording of the rule changed, or main was merged in; its command passed	holds
 2026-12-24T12:05:03Z	plan-mode-kept	run	c8a60e2e6	8a60919fdf41efd2	exit 0, 14.1 s	holds
 2026-12-24T12:05:17Z	plan-mode-kept	sync	c8a60e2e6	8a60919fdf41efd2	Only the wording of the rule changed, or main was merged in; its command passed	holds
+2026-12-24T12:44:53Z	undone-deletion-stays-undone	add	e663a76bf	32cd9ecc4f24231f	A conversation whose deletion was undone stays open in the Agent App tab that a click on it creates: deletions from before the tab opened are not applied to it. Not covered: tabs restored at launch, where the conversation is selected after the kept events	unchecked
