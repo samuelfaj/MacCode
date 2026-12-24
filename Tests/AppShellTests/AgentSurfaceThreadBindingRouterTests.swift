@@ -1852,6 +1852,35 @@ final class AgentSurfaceThreadBindingRouterTests: XCTestCase {
         )
     }
 
+    func test_openAgentThread_keepsTheConversationInANewTab_whenItsDeletionWasUndone() async throws {
+        // WHY: a new tab also receives the events kept from before it opened. The deletion that the user
+        // had undone came back that way and closed the conversation right after the click that opened it.
+        let dir = NSTemporaryDirectory() + "RC2Bind-OpenUndone-" + UUID().uuidString
+        let (ctx, router) = try makeRouter(dir)
+        let controller = MainWindowController(context: ctx, router: router)
+        router.windowController = controller
+        defer { controller.window.orderOut(nil) }
+        let workspace = try router.createWorkspace(name: "UNDONE", cwd: NSTemporaryDirectory())
+        defer { closeAndUnregisterAgentSurfaces(workspace: workspace.id) }
+        let thread = try router.createAgentThread(
+            workspace: workspace.id, title: "kept", provider: .codex, model: "fake-model",
+            permissionMode: .supervised, reasoningEffort: .medium
+        )
+        let first = try XCTUnwrap(agentSurfaces(in: workspace.id).first)
+        first.viewModel.selectThread(thread.id)
+        let deleted = await first.viewModel.deleteThread(thread.id)
+        XCTAssertTrue(deleted)
+        XCTAssertTrue(first.viewModel.undoLastThreadDeletion())
+        try router.closeSurface(workspace: workspace.id, surface: first.descriptor.id)
+        XCTAssertTrue(agentSurfaces(in: workspace.id).isEmpty, "precondition: the click must open a new tab")
+
+        let opened = try router.openAgentThread(thread: thread.id, markRead: false)
+        try await Task.sleep(nanoseconds: 300_000_000)  // the kept events arrive on the main queue
+
+        let surface = try XCTUnwrap(SurfaceRegistry.shared.surface(opened.id) as? AgentAppSurface)
+        XCTAssertEqual(surface.viewModel.selectedThreadId, thread.id)
+    }
+
     func test_openAgentThread_missingThread_throwsWorkspaceNotFound() throws {
         let dir = NSTemporaryDirectory() + "RC2Bind-OpenMissingThread-" + UUID().uuidString
         let (ctx, router) = try makeRouter(dir)
