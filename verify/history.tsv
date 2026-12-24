@@ -858,3 +858,23 @@ ts	id	event	commit	hash	note	result
 2026-12-24T20:24:35Z	inbox-marks-new-once	amend	7bcc4991f	6ac50dafea03956e	was {"property":"Opening Titio's inbox marks as viewed what is finished and not viewed yet among all open notices, in one write per 200 items; a deleted or still running item does not stop the others. Not covered by the command: more than 200 new items at once, the items of notifications and of scheduled runs without a conversation, and the number of events on the iPhone","covers":"Sources/AppShell/Titio/TitioNoticeCenter.swift,Sources/AppShell/Titio/TitioNoticeWiring.swift,Sources/AppShell/AppCommandRouter.swift,Sources/AppShell/ActivityService.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioInboxThreadTests/test_openingTheInboxMarksOnlyWhatIsNewInOneWrite'","level":"sampled"} evidence: Since #299 an inbox counts as read only when it stays on screen, so the test opens it in a window and waits for that	unchecked
 2026-12-24T20:26:46Z	queue-start-failure-loop	run	22a33e346	d9e81cdc146e9dd4	exit 0, 112.7 s	holds
 2026-12-24T20:28:39Z	queue-start-failure-loop	sync	22a33e346	d9e81cdc146e9dd4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:31:50Z	ssh-transfer-host	run	11dc77e36	8ef2c72f53549d17	exit 0, 11.7 s	holds
+2026-12-24T20:32:02Z	ssh-transfer-host	sync	11dc77e36	8ef2c72f53549d17	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:33:07Z	bot-files-unsaved-draft	run	11dc77e36	7f0023b4dc62f77b	exit 0, 14.3 s	holds
+2026-12-24T20:33:21Z	bot-files-unsaved-draft	sync	11dc77e36	7f0023b4dc62f77b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:33:45Z	files-unsaved-list	run	11dc77e36	47dab7b611129e71	exit 0, 17.5 s	holds
+2026-12-24T20:34:02Z	files-unsaved-list	sync	11dc77e36	47dab7b611129e71	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:34:20Z	files-window-own-echo	run	11dc77e36	e20ea7b4529c9fec	exit 0, 10.6 s	holds
+2026-12-24T20:34:31Z	files-window-own-echo	sync	11dc77e36	e20ea7b4529c9fec	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:34:45Z	inbox-marks-new-once	run	11dc77e36	6112552be9c9c50c	exit 0, 8.6 s	holds
+2026-12-24T20:34:54Z	inbox-marks-new-once	sync	11dc77e36	6112552be9c9c50c	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:35:19Z	bot-send-router-list	run	11dc77e36	18fde434505cc763	exit 0, 8.7 s	holds
+2026-12-24T20:35:28Z	bot-send-router-list	sync	11dc77e36	18fde434505cc763	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:35:55Z	undone-deletion-stays-undone	run	11dc77e36	47989781372fd623	exit 0, 5.8 s	holds
+2026-12-24T20:36:01Z	undone-deletion-stays-undone	sync	11dc77e36	47989781372fd623	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:36:15Z	provider-list-newest-wins	run	11dc77e36	abf384f5c25696eb	exit 0, 5.5 s	holds
+2026-12-24T20:36:20Z	provider-list-newest-wins	sync	11dc77e36	abf384f5c25696eb	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:36:38Z	notices-users-language	run	11dc77e36	a0e4c64f6e6709fd	exit 0, 6.2 s	holds
+2026-12-24T20:36:44Z	notices-users-language	sync	11dc77e36	a0e4c64f6e6709fd	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:37:37Z	inbox-read-on-screen	run	11dc77e36	a22982388998b1c8	exit 0, 21.9 s	holds
+2026-12-24T20:37:59Z	inbox-read-on-screen	sync	11dc77e36	a22982388998b1c8	Read the diff of this branch in the covered files; its command passed	holds
