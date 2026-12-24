@@ -37,9 +37,9 @@ public final class AppInstanceLock {
         close(fd)
     }
 
-    /// `arguments` are the process's own: a relaunched instance waits for the old
-    /// one to let go, any other is refused at once.
-    public static func acquire(directory: URL, pid: pid_t = getpid(), arguments: [String] = [], relaunchWait: TimeInterval = 30) -> Outcome {
+    /// A relaunched instance waits for the old one to let go, any other is
+    /// refused at once.
+    public static func acquire(directory: URL, pid: pid_t = getpid(), arguments: [String] = CommandLine.arguments, relaunchWait: TimeInterval = 30) -> Outcome {
         let deadline = Date().addingTimeInterval(arguments.contains(relaunchArgument) ? relaunchWait : 0)
         while true {
             let outcome = tryAcquire(directory: directory, pid: pid)

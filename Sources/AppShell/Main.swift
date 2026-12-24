@@ -111,7 +111,7 @@ struct RemoteCodeMain {
         // App Support, so it never contends with the user's app.
         let instanceLock: AppInstanceLock?
         let appSupportDirectory = AppPaths.appSupportDirectory(for: channel, override: appSupportOverride)
-        switch AppInstanceLock.acquire(directory: appSupportDirectory, arguments: CommandLine.arguments) {
+        switch AppInstanceLock.acquire(directory: appSupportDirectory) {
         case .acquired(let lock):
             instanceLock = lock
         case .heldByOther(let holderPID):

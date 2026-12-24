@@ -867,12 +867,17 @@ public final class SettingsViewModel: ObservableObject {
     /// Open a fresh instance and quit this one, so every window picks up the
     /// new interface language.
     public func relaunch() {
+        guard !isRelaunching else { return }
+        isRelaunching = true
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: Self.relaunchConfiguration()) { app, error in
             DispatchQueue.main.async {
-                if app != nil { NSApp.terminate(nil) } else if let error { NSAlert(error: error).runModal() }
+                self.isRelaunching = false
+                if app != nil { return NSApp.terminate(nil) }
+                SidebarViewModel.defaultOperationErrorPresenter(message: L("Relaunch MacCode"), detail: error?.localizedDescription ?? "")
             }
         }
     }
+    private var isRelaunching = false
 
     static func relaunchConfiguration() -> NSWorkspace.OpenConfiguration {
         let configuration = NSWorkspace.OpenConfiguration()

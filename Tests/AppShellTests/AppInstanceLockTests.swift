@@ -35,9 +35,11 @@ final class AppInstanceLockTests: XCTestCase {
         let first = acquireOrFail(dir)
         XCTAssertNotNil(first)
 
+        let asked = Date()
         guard case .heldByOther(let holder) = AppInstanceLock.acquire(directory: dir) else {
             return XCTFail("a second instance on the same App Support must be refused so it cannot share the database, port and run marker")
         }
+        XCTAssertLessThan(Date().timeIntervalSince(asked), 5, "only the instance of the relaunch button may wait")
         XCTAssertEqual(holder, getpid(), "the refused instance must learn the holder's pid so it can activate the running app instead")
         withExtendedLifetime(first) {}
     }

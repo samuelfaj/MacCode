@@ -448,3 +448,7 @@ ts	id	event	commit	hash	note	result
 2026-12-24T06:49:05Z	relaunch-button	run	bda2392e1	ee27a65bc69c2592	exit 0, 15.2 s	holds
 2026-12-24T06:50:54Z	distill-path-same-adapter	run	bda2392e1	fba52a832364338c	exit 0, 20 s	holds
 2026-12-24T06:51:14Z	distill-path-same-adapter	sync	bda2392e1	fba52a832364338c	Read the diff of SettingsWindow.swift: only relaunch() changed, outside this rule's code; its command passed	holds
+2026-12-24T07:07:16Z	relaunch-button	amend	999b74e65	8f9444a72c92840d	was {"property":"The instance that Relaunch MacCode starts takes over the App Support directory once the old instance has quit, or gives up after a bounded wait; any other second instance is refused at once, and never do two instances use the directory at the same time","covers":"Sources/AppLifecycleSupport/AppInstanceLock.swift,Sources/AppShell/SettingsWindow.swift,Sources/AppShell/Main.swift","command":"scripts/isolated-sandbox.sh test --filter 'AppInstanceLockTests'","level":"sampled"} evidence: Review round 1 of PR 269: Main.swift needs no change any more, the lock reads the process's own arguments	unchecked
+2026-12-24T07:07:17Z	relaunch-button	run	999b74e65	8f9444a72c92840d	exit 0, 26.7 s	holds
+2026-12-24T07:07:43Z	distill-path-same-adapter	run	999b74e65	4bd21e7c56160eef	exit 0, 6.1 s	holds
+2026-12-24T07:07:49Z	distill-path-same-adapter	sync	999b74e65	4bd21e7c56160eef	Read the diff of SettingsWindow.swift: only relaunch() changed, outside this rule's code; its command passed	holds
