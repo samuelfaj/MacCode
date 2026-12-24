@@ -29,7 +29,7 @@ Tests/AppShellTests/FilesEditorPersistenceTests.swift:445: error: -[AppShellTest
 Tests/AppShellTests/FilesEditorPersistenceTests.swift:446: error: -[AppShellTests.FilesEditorPersistenceTests test_remoteConflict_comesBackAfterAFileThatDoesNotOpen] : XCTAssertTrue failed - the undecided conflict must come back with its file
 Tests/AppShellTests/FilesEditorPersistenceTests.swift:447: error: -[AppShellTests.FilesEditorPersistenceTests test_remoteConflict_comesBackAfterAFileThatDoesNotOpen] : XCTAssertTrue failed
 'AppShellTests.xctest' 	 Executed 7 tests, with 5 failures (0 unexpected) in 3.139 (3.139) seconds
-# defect 4: this branch at 1b6c2d076, where a selected folder decided about the unsaved mark of the open file.
+# defect 4: this branch with the state-event line of 1b6c2d076 put back, where a selected folder decided about the unsaved mark of the open file.
 Tests/AppShellTests/FilesEditorPersistenceTests.swift:469: error: -[AppShellTests.FilesEditorPersistenceTests test_remoteConflict_staysWhileAFolderIsSelected] : XCTAssertEqual failed: ("NEW base") is not equal to ("base!")
 Tests/AppShellTests/FilesEditorPersistenceTests.swift:470: error: -[AppShellTests.FilesEditorPersistenceTests test_remoteConflict_staysWhileAFolderIsSelected] : XCTAssertTrue failed - only the user may close the conflict
 Tests/AppShellTests/FilesEditorPersistenceTests.swift:471: error: -[AppShellTests.FilesEditorPersistenceTests test_remoteConflict_staysWhileAFolderIsSelected] : XCTAssertTrue failed
