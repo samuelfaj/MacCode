@@ -13646,8 +13646,11 @@ public struct AgentAppView: View {
     private static let threadRailWidthRange: ClosedRange<CGFloat> = 320...360
     private static let threadRailIdealWidth: CGFloat = 320
     private static let conversationMinimumWidth: CGFloat = 560
-    static func visibleStatusMessage(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// `shownError` is what the error card says already; the strip does not repeat it.
+    static func visibleStatusMessage(_ raw: String, shownError: String? = nil) -> String? {
+        let trimmed = AgentErrorRecoveryAction.displayText(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        if let shownError, !shownError.isEmpty,
+           trimmed.hasSuffix(AgentErrorRecoveryAction.displayText(shownError)) { return nil }
         return trimmed.isEmpty ? nil : trimmed
     }
 
@@ -19681,7 +19684,7 @@ public struct AgentAppView: View {
         )
         let candidates = AgentSystemStripPresentation.items(
             historyReplayNotice: vm.historyReplayNotice,
-            statusMessage: Self.visibleStatusMessage(vm.statusMessage),
+            statusMessage: Self.visibleStatusMessage(vm.statusMessage, shownError: vm.timeline.error),
             providerSnapshotStatus: vm.providerThreadSnapshotStatusMessage,
             standaloneQueueStatus: queueStandalone,
             similarWork: vm.selectedSimilarWorkNotice
