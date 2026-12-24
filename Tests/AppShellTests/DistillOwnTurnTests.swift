@@ -10,7 +10,8 @@ import XCTest
 @MainActor
 final class DistillOwnTurnTests: XCTestCase {
     func test_theAnswerAfterBackgroundWorkIsPartOfTheConversation() async throws {
-        for failed in [false, true] {
+        // `short`: the turn is over before MacCode has made a run of it.
+        for (failed, short) in [(false, false), (true, false), (true, true)] {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("own-turn-" + UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
             ProviderProcessOwnership.shared.configure(fileURL: root.appendingPathComponent("provider-processes.json"))
@@ -35,22 +36,28 @@ final class DistillOwnTurnTests: XCTestCase {
                 ((try? ctx.messageRepo.list(threadId: thread.id)) ?? []).filter { $0.role == role }.map(\.content)
             }
 
+            let go = root.appendingPathComponent("go")
+            if short { try Data().write(to: go) }
             let text = failed ? "Start the build, NETWORK DOWN" : "Start the build"
             let sent = try await router.sendAgentMessage(
                 thread: thread.id, text: text, provider: nil, model: nil, permissionMode: nil, reasoningEffort: nil
             )
             let first = try XCTUnwrap(sent.runId)
             await waitUntil("the user's turn ends") { (try? ctx.runRepo.status(of: first)) == (failed ? .failed : .completed) }
-            await waitUntil("Distill's own turn counts as running") { ctx.coordinator.activeThreadIdsSnapshot().contains(thread.id) }
-            XCTAssertFalse(ctx.coordinator.isAutoRetryPending(threadId: thread.id), "Distill went on: no retry beside its turn")
-
-            try Data().write(to: root.appendingPathComponent("go"))
+            if !short {
+                await waitUntil("Distill's own turn counts as running") { ctx.coordinator.activeRunId(threadId: thread.id) != nil }
+                XCTAssertFalse(ctx.coordinator.isAutoRetryPending(threadId: thread.id), "Distill went on: no retry beside its turn")
+                try Data().write(to: go)
+            }
             await waitUntil("its answer is stored") { rows(.assistant).last == "The build passed" }
             await waitUntil("and it ends") { ctx.coordinator.activeThreadIdsSnapshot().isEmpty }
             XCTAssertEqual(rows(.user).count, 2)
             XCTAssertTrue(IncompleteTurnContinuation.isSyntheticPrompt(rows(.user).last ?? ""), "shown as a system line")
+            // That turn was about the build. The task that the network interrupted still has to go on.
+            if failed { await waitUntil("then the failed task goes on") { rows(.assistant).last == "Went on" } }
             try await Task.sleep(nanoseconds: 1_500_000_000)
-            XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("prompts"), encoding: .utf8), "x", "one prompt was sent")
+            XCTAssertEqual(rows(.user).last == TransientNetworkRetry.prompt, failed)
+            XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("prompts"), encoding: .utf8), failed ? "xx" : "x")
         }
     }
 
@@ -76,10 +83,14 @@ final class DistillOwnTurnTests: XCTestCase {
             result = {"sessionId": sid, "models": {"availableModels": [{"modelId": "m", "name": "M"}], "currentModelId": "m"}}
         elif method == "session/set_model":
             result = {"_meta": {"model": {"Ok": p.get("modelId")}, "canonicalModelId": p.get("modelId")}}
+        elif method == "_x.ai/session/execution_mode/set":
+            result = {"mode": p.get("mode")}
         if method != "session/prompt":
             send({"jsonrpc": "2.0", "id": m["id"], "result": result}); continue
         with (here / "prompts").open("a") as f: f.write("x")
         def say(text, prompt=None): send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "_meta": {"promptId": prompt or "user"}, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+        if (here / "prompts").read_text() != "x":
+            say("Went on"); send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}}); continue
         say("Build started")
         time.sleep(0.3)
         if "NETWORK DOWN" in json.dumps(p):

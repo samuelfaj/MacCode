@@ -684,6 +684,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     private var networkRetryCounts: [AgentThreadID: Int] = [:]
     /// Token of the automatic retry each thread is waiting to start. A newer start or a stop ends the wait.
     private var pendingAutoRetryThreads: [AgentThreadID: Int] = [:]
+    /// Threads whose automatic retry gave way to a turn that the provider started by itself: it comes after that turn.
+    private var retriesAfterProviderTurn: Set<AgentThreadID> = []
     // PERF-MAC_AGENT-006: last assistant text persisted per thread, to dedup the
     // turnCompleted/finished pair without reloading the whole thread history.
     private var lastPersistedAssistantContent: [AgentThreadID: String] = [:]
@@ -1545,8 +1547,13 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         // window was followed by an unrequested autonomous "continue" turn built
         // from the old run's metadata.
         if !isAutoContinuation {
+            let owesRetry = attachPromptId != nil && isAutoRetryPending(threadId: request.threadId)
             resetAutoContinuationStreak(request.threadId)
             invalidateScheduledAutoContinuation(request.threadId)
+            lock.lock()
+            retriesAfterProviderTurn.remove(request.threadId)
+            if owesRetry { retriesAfterProviderTurn.insert(request.threadId) }
+            lock.unlock()
         }
         // A Mac handoff starts a new session: nothing of the guest's is resumed.
         let recoveryContext = request.providerThreadId == nil && macHandoff == nil
@@ -1777,6 +1784,10 @@ public final class AgentRunCoordinator: @unchecked Sendable {
                 markStopRequested(threadId: effectiveRequest.threadId, runId: runId)
                 throw AgentRunAcceptanceError.cancelled
             }
+            // Set before the start: a turn that the provider began by itself can be over before `sendTurn` returns.
+            lock.lock()
+            activeRunMetadata[runId] = (effectiveRequest.provider, effectiveRequest.providerInstanceId, effectiveRequest.model, effectiveRequest.cwd, effectiveRequest.serviceTier, effectiveRequest.permissionMode, effectiveRequest.interactionMode, adapterKey, binaryIdentity, effectiveRequest.reasoningEffort, effectiveRequest.distillMainEffortSelection, effectiveRequest.distillReasoningEffortSelection, effectiveRequest.distillExecutionMode)
+            lock.unlock()
             handle = try await runner.sendTurn(effectiveRequest) { ev in
                 coordinator.handle(event: ev, runId: runId, threadId: effectiveRequest.threadId)
             }
@@ -1880,7 +1891,6 @@ public final class AgentRunCoordinator: @unchecked Sendable {
                     capability: delegationCapability
                 )
             }
-            activeRunMetadata[runId] = (effectiveRequest.provider, effectiveRequest.providerInstanceId, effectiveRequest.model, effectiveRequest.cwd, effectiveRequest.serviceTier, effectiveRequest.permissionMode, effectiveRequest.interactionMode, adapterKey, binaryIdentity, effectiveRequest.reasoningEffort, effectiveRequest.distillMainEffortSelection, effectiveRequest.distillReasoningEffortSelection, effectiveRequest.distillExecutionMode)
             // A runner may emit synchronously before sendTurn returns. Preserve
             // the sequence already assigned to those buffered events instead of
             // resetting it and reusing seq 1 for a different event. Also seed
@@ -4225,13 +4235,18 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         runMetadata: RunMetadata?,
         resumeCursor: String?
     ) {
-        if status == .completed {
+        lock.lock()
+        // The provider's own turn does not finish the task of the failed run before it. A nudge that is
+        // scheduled for that turn goes on with the task as well.
+        let owesRetry = retriesAfterProviderTurn.remove(threadId) != nil
+            && scheduledAutoContinuations[threadId].map { $0 == autoContinuationTokens[threadId] } != true
+        lock.unlock()
+        if status == .completed, !owesRetry {
             lock.lock(); networkRetryCounts[threadId] = nil; lock.unlock()
             return
         }
-        guard status == .failed,
-              let runMetadata,
-              TransientNetworkRetry.isRetryableInterruption(errorMessage) else { return }
+        guard let runMetadata,
+              status == .completed || (status == .failed && TransientNetworkRetry.isRetryableInterruption(errorMessage)) else { return }
         lock.lock()
         let attempt = (networkRetryCounts[threadId] ?? 0) + 1
         guard attempt <= networkRetryDelays.count else {
@@ -4271,7 +4286,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             if delay > 0 {
                 try? await Task.sleep(nanoseconds: UInt64((delay * 1_000_000_000).rounded()))
             }
-            guard self.networkRetryStillValid(threadId: threadId, token: token) else { return }
+            guard self.networkRetryStillValid(threadId: threadId, token: token, status: status) else { return }
             if let claim = self.autoContinuationClaimsBotVM {
                 guard await claim(threadId, request.runId) else { return }
             }
@@ -4386,6 +4401,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         }
 
         lock.lock()
+        activeRunMetadata.removeValue(forKey: runId)
         rememberRunThreadOwnershipLocked(runId: runId, threadId: request.threadId)
         let eventSequence = allocateStreamSequenceLocked(runId: runId, threadId: request.threadId)
         pendingStartFailures[runId] = PendingStartFailure(

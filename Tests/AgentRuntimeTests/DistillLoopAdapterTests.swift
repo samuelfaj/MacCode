@@ -112,7 +112,7 @@ final class DistillLoopAdapterTests: ProviderProcessTestCase {
         XCTAssertEqual(fixture.lastLoops.last?.isEmpty, true, "GUI must be told the loop is gone")
     }
 
-    func test_everyTurnThatDistillStartsByItselfIsAnnouncedAndDelivered_exceptOneThatEndedWithoutAWord() async throws {
+    func test_everyTurnThatDistillStartsAfterBackgroundWorkIsAnnouncedAndDelivered_exceptOneThatEndedWithoutAWord() async throws {
         // WHY: only the turn after a subagent was announced. What Distill answered after a background
         // command, a workflow or several of them was neither shown nor stored.
         let fixture = try Fixture(name: "own-turns")
@@ -124,7 +124,7 @@ final class DistillLoopAdapterTests: ProviderProcessTestCase {
         let systemLine = IncompleteTurnContinuation.prompt(for: .backgroundAwait)
         for (index, turn) in [
             ("task-completed-toolu_1", systemLine), ("workflow-completed-wf_1-23", systemLine),
-            ("notifications-1", systemLine), ("subagent-completed-1", systemLine), ("scheduler-fired-1", "Loop iteration"),
+            ("notifications-1", systemLine), ("subagent-completed-1", systemLine),
         ].enumerated() {
             let deadline = Date().addingTimeInterval(3)
             while fixture.wakeCallbacks.count <= index, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
@@ -140,7 +140,16 @@ final class DistillLoopAdapterTests: ProviderProcessTestCase {
             XCTAssertEqual(finished.status, .completed)
             XCTAssertEqual(run.assistantText, wake.promptId)
         }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(fixture.wakeCallbacks.count, 4, "a turn of another kind is not followed")
         XCTAssertEqual(fixture.recordedMethods().filter { $0 == "session/prompt" }.count, 1)
+
+        // One of these turns switched the mode of the session: the user's next message sets it back.
+        XCTAssertEqual(fixture.recordedMethods().filter { $0 == "session/set_mode" }.count, 1)
+        let next = LoopEventBox(log: fixture.log)
+        _ = try await fixture.adapter.sendTurn(fixture.request("next")) { next.append($0) }
+        _ = try await next.waitForFinish()
+        XCTAssertEqual(fixture.recordedMethods().filter { $0 == "session/set_mode" }.count, 2)
     }
 
     func test_hasLiveSessionIsFalseWithoutASession_becauseGuestRecoveryOpensNothing() async throws {
@@ -357,9 +366,11 @@ private final class Fixture: @unchecked Sendable {
                     # Folded into another turn: it ends without a word, and a later update still carries its id.
                     ext("_x.ai/session_notification", {"sessionUpdate": "turn_completed", "prompt_id": "task-completed-folded", "stop_reason": "cancelled"}, with_meta=False)
                     chunk(SID, "LATE", {"promptId": "task-completed-folded"})
-                    for own in ["task-completed-toolu_1", "workflow-completed-wf_1-23", "notifications-1", "subagent-completed-1", "scheduler-fired-1"]:
+                    for own in ["task-completed-toolu_1", "workflow-completed-wf_1-23", "notifications-1", "subagent-completed-1"]:
                         wake_chunks(own, [own])
+                        if own.startswith("task"): send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": SID, "_meta": {"promptId": own}, "update": {"sessionUpdate": "current_mode_update", "currentModeId": "plan"}}})
                         wake_done(own)
+                    wake_chunks("goal-summary-1", ["GOAL"])
                 elif "TIMING" in text:
                     wake_lines()
                     time.sleep(0.2)
