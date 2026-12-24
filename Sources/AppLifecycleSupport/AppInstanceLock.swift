@@ -23,6 +23,9 @@ public final class AppInstanceLock {
     }
 
     public static let fileName = ".instance.lock"
+    /// Passed to the instance that replaces a running one. It starts while the
+    /// old one still quits, which takes seconds when runs have to end.
+    public static let relaunchArgument = "--relaunched"
 
     private let fd: Int32
 
@@ -34,7 +37,18 @@ public final class AppInstanceLock {
         close(fd)
     }
 
-    public static func acquire(directory: URL, pid: pid_t = getpid()) -> Outcome {
+    /// A relaunched instance waits for the old one to let go, any other is
+    /// refused at once.
+    public static func acquire(directory: URL, pid: pid_t = getpid(), arguments: [String] = CommandLine.arguments, relaunchWait: TimeInterval = 30) -> Outcome {
+        let deadline = Date().addingTimeInterval(arguments.contains(relaunchArgument) ? relaunchWait : 0)
+        while true {
+            let outcome = tryAcquire(directory: directory, pid: pid)
+            guard case .heldByOther = outcome, Date() < deadline else { return outcome }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+    }
+
+    private static func tryAcquire(directory: URL, pid: pid_t) -> Outcome {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let path = directory.appendingPathComponent(fileName).path
         let fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0o644)
