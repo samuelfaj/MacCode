@@ -1047,3 +1047,15 @@ ts	id	event	commit	hash	note	result
 2026-12-24T21:44:47Z	accounts-distill-path	run	a338af6cf	2228570da7cdedf6	exit 0, 26.6 s	holds
 2026-12-24T21:45:14Z	accounts-distill-path	sync	a338af6cf	2228570da7cdedf6	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:56:49Z	files-tab-kind	amend	8469cc74a	268bcecddd7ddb49	was {"property":"A tab of Files that is known by its path only takes the kind, size and date of its file when it is opened: images, Markdown and text show as from the list, also after another tab, a restart or a reopened tab. A text file that cannot be decoded gives an error, not an empty editor. Unsaved text stays in the editor when its file is deleted or can no longer be written. Not covered by the command: PDF and video, which take the way of an image, and the picture on screen","covers":"Sources/AppShell/FilesSurface.swift","command":"scripts/isolated-sandbox.sh test --filter 'PaneActionTests/test_aFileTabKnowsItsFileWhenTheUserComesBackToIt'","level":"sampled"} evidence: A file of a type that MacCode does not know as text and that is not UTF-8, such as a .csv in Latin-1, shows its details and no error; the old wording denied it	unchecked
+2026-12-24T22:00:05Z	files-remote-conflict	run	51165988e	0fcbe4e03470e499	exit 0, 95.1 s	holds
+2026-12-24T22:01:41Z	files-remote-conflict	sync	51165988e	0fcbe4e03470e499	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:03:20Z	files-pane-close-question	run	51165988e	683daeea0200fa48	exit 0, 7.9 s	holds
+2026-12-24T22:03:28Z	files-pane-close-question	sync	51165988e	683daeea0200fa48	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:04:10Z	files-open-file-not-row	run	51165988e	0fcbe4e03470e499	exit 0, 5.6 s	holds
+2026-12-24T22:04:15Z	files-open-file-not-row	sync	51165988e	0fcbe4e03470e499	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:05:16Z	files-window-own-echo	run	51165988e	c96f6912de290f5a	exit 0, 8.3 s	holds
+2026-12-24T22:05:25Z	files-window-own-echo	sync	51165988e	c96f6912de290f5a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:06:09Z	files-tab-kind	run	51165988e	0fcbe4e03470e499	exit 0, 7.9 s	holds
+2026-12-24T22:06:17Z	files-tab-kind	sync	51165988e	0fcbe4e03470e499	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:06:29Z	files-deleted-file-tab	run	51165988e	f0519680f1d1781e	exit 0, 9.1 s	holds
+2026-12-24T22:06:38Z	files-deleted-file-tab	sync	51165988e	f0519680f1d1781e	Read the diff of this branch in the covered files; its command passed	holds
