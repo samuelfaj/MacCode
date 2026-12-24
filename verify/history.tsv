@@ -734,3 +734,15 @@ ts	id	event	commit	hash	note	result
 2026-12-24T18:42:47Z	bots-switches-of-settings	run	189e0cd4b	e9000653c684dad2	exit 0, 96.2 s	holds
 2026-12-24T18:44:23Z	bots-switches-of-settings	sync	189e0cd4b	e9000653c684dad2	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T19:06:21Z	inbox-read-on-screen	amend	eb5a9edd3	5aebed3b45f7a520	was {"property":"Titio's inbox is marked as read on the Mac only while the window shows the Bots desk with it: not at launch behind a workspace, not when the user goes to another Bot, and also when he comes back to an inbox that was selected all the time. Not covered by the command: Studio and the other pages of Bots, a Bot in a window of its own, and the paired iPhone, which marks it itself","covers":"Sources/AppShell/BotsWindow.swift,Sources/AppShell/Titio/TitioNoticeWiring.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioInboxThreadTests/test_theInboxStaysUnread'","level":"sampled"} evidence: The way to another conversation of Titio, over the inbox that the desk had selected, still marked it, and the first click on Titio after a launch could leave it unread	unchecked
+2026-12-24T19:13:50Z	bot-files-unsaved-draft	run	930839f06	86408f670fd94219	exit 0, 169 s	holds
+2026-12-24T19:16:39Z	bot-files-unsaved-draft	sync	930839f06	86408f670fd94219	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:17:17Z	bot-send-router-list	run	930839f06	27d2f756c6ffa50f	exit 0, 9.5 s	holds
+2026-12-24T19:17:26Z	bot-send-router-list	sync	930839f06	27d2f756c6ffa50f	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:17:53Z	bot-failure-once	run	930839f06	d8dc5126a9562422	exit 0, 11.2 s	holds
+2026-12-24T19:18:04Z	bot-failure-once	sync	930839f06	d8dc5126a9562422	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:20:40Z	bots-switches-of-settings	run	930839f06	ea45dae871ff83d9	exit 0, 16.3 s	holds
+2026-12-24T19:20:56Z	bots-switches-of-settings	sync	930839f06	ea45dae871ff83d9	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:21:21Z	inbox-read-on-screen	run	930839f06	d9d8ec4f61920c65	exit 0, 23.4 s	holds
+2026-12-24T19:21:44Z	inbox-read-on-screen	sync	930839f06	d9d8ec4f61920c65	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:22:19Z	notices-users-language	run	930839f06	ad8f8e8142e893bb	exit 0, 15.9 s	holds
+2026-12-24T19:22:35Z	notices-users-language	sync	930839f06	ad8f8e8142e893bb	Read the diff of this branch in the covered files; its command passed	holds
