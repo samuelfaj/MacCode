@@ -1,8 +1,10 @@
 # files-unsaved-list - seeded defect, typed by hand from a real run
-# command: scripts/isolated-sandbox.sh test --filter 'PersistenceRestoreTests/test_filesDoNotListTextAsUnsaved'
-# defect: AppCommandRouter.swift of main e0edcbbf3, where only Save and Discard take a file off the list.
+# command: scripts/isolated-sandbox.sh test --filter 'PersistenceRestoreTests/test_filesDoNotListTextAsUnsaved|PaneActionTests/test_deletingAFileWithUnsavedText|PaneActionTests/test_closingAnEditSessionLeaves'
+# defect: AppCommandRouter.swift of main 2bc526719, where only Save and Discard take a file off the list.
+Tests/AppShellTests/PaneActionTests.swift:2025: error: -[AppShellTests.PaneActionTests test_deletingAFileWithUnsavedTextTakesItOffTheUnsavedList] : XCTAssertEqual failed: ("Optional(true)") is not equal to ("Optional(false)")
+Tests/AppShellTests/PaneActionTests.swift:77: error: -[AppShellTests.PaneActionTests test_closingAnEditSessionLeavesTheSelectionOfTheWindow] : XCTAssertTrue failed - the host must forget the file with its text
 Tests/AppShellTests/PersistenceRestoreTests.swift:192: error: -[AppShellTests.PersistenceRestoreTests test_filesDoNotListTextAsUnsavedThatDiedWithTheApp] : XCTAssertEqual failed: ("Optional(["a.txt"])") is not equal to ("Optional([])")
-Tests/AppShellTests/PersistenceRestoreTests.swift:219: error: -[AppShellTests.PersistenceRestoreTests test_filesDoNotListTextAsUnsavedOnceItsSessionOrTabIsClosed] : XCTAssertEqual failed: ("Optional(["a.txt", "b.txt"])") is not equal to ("Optional(["b.txt"])")
-Tests/AppShellTests/PersistenceRestoreTests.swift:223: error: -[AppShellTests.PersistenceRestoreTests test_filesDoNotListTextAsUnsavedOnceItsSessionOrTabIsClosed] : XCTAssertEqual failed: ("Optional(["a.txt", "b.txt"])") is not equal to ("Optional([])")
-'AppShellTests.xctest' 	 Executed 2 tests, with 3 failures (0 unexpected) in 29.161 (29.162) seconds
-FAIL AppShellTests.PersistenceRestoreTests (both tests of the command)
+Tests/AppShellTests/PersistenceRestoreTests.swift:218: error: -[AppShellTests.PersistenceRestoreTests test_filesDoNotListTextAsUnsavedOnceItsSessionOrTabIsClosed] : XCTAssertEqual failed: ("Optional(["a.txt", "b.txt"])") is not equal to ("Optional(["b.txt"])") - only the closed session's text is gon
+Tests/AppShellTests/PersistenceRestoreTests.swift:222: error: -[AppShellTests.PersistenceRestoreTests test_filesDoNotListTextAsUnsavedOnceItsSessionOrTabIsClosed] : XCTAssertEqual failed: ("Optional(["a.txt", "b.txt"])") is not equal to ("Optional([])")
+'AppShellTests.xctest' 	 Executed 4 tests, with 5 failures (0 unexpected) in 4.899 (4.900) seconds
+FAIL AppShellTests.PaneActionTests, AppShellTests.PersistenceRestoreTests (all four tests of the command)

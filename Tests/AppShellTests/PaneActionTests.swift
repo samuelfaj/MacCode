@@ -2011,6 +2011,42 @@ final class PaneActionTests: XCTestCase {
         }
     }
 
+    /// WHY: deleting a file drops its unsaved text. The host still listed the file as unsaved, so the pane's
+    /// tab stayed marked for good.
+    func test_deletingAFileWithUnsavedTextTakesItOffTheUnsavedList() throws {
+        let (ctx, files, _) = try makeOpenFileTab()
+        let model = files.model
+        model.editorChanged("typed")
+        waitUntil("the host must list the file as unsaved") { filesTab(ctx)?.isDirty == true }
+
+        model.delete([try XCTUnwrap(model.selectedEntry)])
+        drainMainQueue(seconds: 0.5)
+
+        XCTAssertEqual(filesTab(ctx)?.isDirty, false)
+        XCTAssertTrue(model.openTabs.isEmpty, "the host's event about the list must not open the file again")
+    }
+
+    /// WHY: closing the edit session of a file with unsaved text changes only the unsaved list. The window
+    /// must stay where its user is, and not go back to the file the host names as selected.
+    func test_closingAnEditSessionLeavesTheSelectionOfTheWindow() throws {
+        let (ctx, files, _) = try makeOpenFileTab()
+        let model = files.model
+        let root = try XCTUnwrap(ctx.state.workspaces.values.first?.cwd)
+        try FileManager.default.createDirectory(atPath: root + "/sub", withIntermediateDirectories: true)
+        model.loadDirectory("")
+        model.editorChanged("typed")
+        waitUntil("the host must list the file as unsaved") { filesTab(ctx)?.isDirty == true }
+        files.reveal(relativePath: "sub")
+        XCTAssertEqual(model.selectedPath, "sub")
+        let session = try XCTUnwrap(try ctx.router.filesStateGet(surface: files.descriptor.id).objectValue?["edit_session_id"]?.stringValue)
+
+        _ = try ctx.router.filesEditClose(sessionID: session)
+        waitUntil("the host must forget the file with its text") { filesTab(ctx)?.isDirty == false }
+        drainMainQueue(seconds: 0.3)
+
+        XCTAssertEqual(model.selectedPath, "sub")
+    }
+
     /// A pane whose selected tab is Files with a.txt ("base") open in the editor, next to b.txt ("other").
     private func makeOpenFileTab() throws -> (AppContext, FilesSurface, PaneTabsView) {
         let (ctx, router) = try makeContext()

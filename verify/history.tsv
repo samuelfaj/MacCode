@@ -533,3 +533,14 @@ ts	id	event	commit	hash	note	result
 2026-12-24T09:36:06Z	queue-start-failure-loop	sync	2472db8b8	0bb2e5e434008469	Read the diff of AppCommandRouter.swift: only the author of three Files state events changed; its command passed	holds
 2026-12-24T09:40:02Z	auto-retry-pending	run	93f2e0d8d	389cebf256910303	exit 0, 6.8 s	holds
 2026-12-24T09:40:09Z	auto-retry-pending	sync	93f2e0d8d	389cebf256910303	Read the diff of ScheduledTaskRuntime.swift: a missing run row ends the occurrence; its command passed	holds
+2026-12-24T10:02:19Z	files-unsaved-list	amend	5e2daa66c	b91dbce625614348	was {"property":"A Files tab lists a file as unsaved only while its unsaved text exists: after a restart or Reopen Closed Tab the list is empty, and closing an edit session with unsaved text takes its file off the list. Not covered: a file deleted while its text is in a background tab, which keeps text and mark","covers":"Sources/AppShell/AppCommandRouter.swift","command":"scripts/isolated-sandbox.sh test --filter 'PersistenceRestoreTests/test_filesDoNotListTextAsUnsaved'","level":"sampled"} evidence: Review of PR 272: the event of a closed session moved the window's selection and brought a deleted file's tab back; deleting a file is now part of the promise and of the command	unchecked
+2026-12-24T10:02:19Z	queue-start-failure-loop	run	5e2daa66c	c26b45279e893a6c	exit 0, 14.2 s	holds
+2026-12-24T10:02:33Z	queue-start-failure-loop	sync	5e2daa66c	c26b45279e893a6c	Read the diff of AppCommandRouter.swift: only the list of unsaved files of a Files tab changes, on restore, reopen and a closed session; its command passed	holds
+2026-12-24T10:02:33Z	ssh-transfer-host	run	5e2daa66c	3c9309fb0d34259b	exit 0, 5.4 s	holds
+2026-12-24T10:02:39Z	ssh-transfer-host	sync	5e2daa66c	3c9309fb0d34259b	Read the diff of AppCommandRouter.swift: only the list of unsaved files of a Files tab changes, on restore, reopen and a closed session; its command passed	holds
+2026-12-24T10:02:39Z	bot-files-unsaved-draft	run	5e2daa66c	db58e40e314d78e5	exit 0, 32.2 s	holds
+2026-12-24T10:03:11Z	bot-files-unsaved-draft	sync	5e2daa66c	db58e40e314d78e5	Read the diff of AppCommandRouter.swift: only the list of unsaved files of a Files tab changes, on restore, reopen and a closed session; its command passed	holds
+2026-12-24T10:03:11Z	files-unsaved-list	run	5e2daa66c	b91dbce625614348	exit 0, 8.2 s	holds
+2026-12-24T10:03:20Z	files-unsaved-list	sync	5e2daa66c	b91dbce625614348	Read the diff of AppCommandRouter.swift: only the list of unsaved files of a Files tab changes, on restore, reopen and a closed session; its command passed	holds
+2026-12-24T10:03:20Z	files-window-own-echo	run	5e2daa66c	7ead4a3a7fb9a9fa	exit 0, 9.2 s	holds
+2026-12-24T10:03:29Z	files-window-own-echo	sync	5e2daa66c	7ead4a3a7fb9a9fa	Read the diff of AppCommandRouter.swift: only the list of unsaved files of a Files tab changes, on restore, reopen and a closed session; its command passed	holds

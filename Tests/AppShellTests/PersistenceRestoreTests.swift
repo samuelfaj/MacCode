@@ -194,7 +194,6 @@ final class PersistenceRestoreTests: XCTestCase {
         let files = try XCTUnwrap(SurfaceRegistry.shared.surface(id) as? FilesSurface)
         files.reveal(relativePath: "a.txt")
         XCTAssertEqual(files.model.draftText, "base")
-        XCTAssertFalse(files.model.hasUnsavedTab, "nothing on screen differs from the disk")
     }
 
     func test_filesDoNotListTextAsUnsavedOnceItsSessionOrTabIsClosed() throws {

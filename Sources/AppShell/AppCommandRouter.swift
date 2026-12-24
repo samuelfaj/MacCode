@@ -2028,7 +2028,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
 
     /// Unsaved text lives in memory only, so a tab that comes back has none.
     private func withoutUnsavedFiles(_ descriptor: SurfaceDescriptor) -> SurfaceDescriptor {
-        guard descriptor.isDirty, var state = Self.decodeFilesState(descriptor.metadata["files_state"]) else { return descriptor }
+        guard var state = Self.decodeFilesState(descriptor.metadata["files_state"]),
+              state["dirty_paths"]?.arrayValue?.isEmpty == false else { return descriptor }
         var restored = descriptor
         let revision = (state["revision"]?.intValue ?? 0) + 1
         state["dirty_paths"] = .array([])
