@@ -1339,12 +1339,12 @@ final class AgentOrchestrationRuntimeTests: XCTestCase {
                        "a child whose resolved parent is live stays active")
         XCTAssertFalse(stepped.contains { normalized($0) == fullScan },
                        "missing parents must be resolved by id, not by stepping every receipt row")
-        let idLookups = stepped.filter { $0.contains("json_each") }.count
+        let idLookups = stepped.filter { $0.contains("'$.id'") }.count
         XCTAssertGreaterThan(idLookups, 0, "sanity: the missing parents came from the id-filtered read")
 
         let second = try poll()
         XCTAssertEqual(second, first, "an unchanged receipt set must return the identical result")
-        XCTAssertEqual(stepped.filter { $0.contains("json_each") }.count, idLookups,
+        XCTAssertEqual(stepped.filter { $0.contains("'$.id'") }.count, idLookups,
                        "an unchanged receipt set must not re-read the same parents")
 
         // The parent finalizes (still older than the 1-row thread window): the
@@ -1352,7 +1352,7 @@ final class AgentOrchestrationRuntimeTests: XCTestCase {
         // child is projected as unknown (inactive ancestor).
         try repository.update(receipt(id: oldRoot.id, thread: selected, at: -50, updatedAt: -15, status: .finalized))
         let third = try poll()
-        XCTAssertGreaterThan(stepped.filter { $0.contains("json_each") }.count, idLookups,
+        XCTAssertGreaterThan(stepped.filter { $0.contains("'$.id'") }.count, idLookups,
                              "a receipt write must invalidate the parent memo")
         XCTAssertEqual(third.first(where: { $0.id == oldRoot.id })?.lifecycleStatus, .finalized)
         XCTAssertEqual(third.first(where: { $0.id == child.id })?.lifecycleStatus, .unknown,
@@ -1901,6 +1901,50 @@ final class AgentOrchestrationRuntimeTests: XCTestCase {
             1,
             "repeated UI polls must not append duplicate unknown lifecycle outcomes"
         )
+    }
+
+    func testReceiptLookupsDoNotReadTheWholeAuditLog() throws {
+        // WHY: the audit log keeps the receipts of months (39 MB for one user), and each lookup read all of them on the
+        // connection that the main thread uses: with 17 conversations open MacCode stood still for seconds after every
+        // new receipt (hang of 24 December 2026).
+        let (db, root) = try database()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let runtime = AgentOrchestrationRuntime(
+            repository: AgentOrchestrationRepository(db: db),
+            packageVerification: { true },
+            killSwitch: { false },
+            processIsAlive: { _ in true }
+        )
+        let thread = AgentThreadID()
+        let parentRun = AgentRunID()
+        var queries: Set<String> = []
+        db.beforeStatementStepForTesting = { if $0.contains("SELECT detail FROM audit_log") { queries.insert($0) } }
+        let parent = try runtime.recordExternalRoot(
+            runId: parentRun, threadId: thread, provider: .claude, providerInstanceId: "claude-cli", model: "opus",
+            permissionMode: .supervised, ownerProcessID: 111
+        )
+        // The child is read by its thread, its parent by its id.
+        let child = try runtime.recordExternalChild(
+            runId: AgentRunID(), threadId: AgentThreadID(), provider: .grok, providerInstanceId: "grok-cli", model: "grok",
+            nodeId: "worker", parentRunId: parentRun, parentThreadId: thread, ownerProcessID: 222
+        )
+        XCTAssertEqual(
+            Set(try runtime.activityReceipts(threadIds: [child.threadId]).map(\.id)), [parent.id, child.id]
+        )
+        db.beforeStatementStepForTesting = nil
+
+        var plans: [String] = []
+        // The newest nested workers are read from the end and only as many as asked for.
+        for query in queries where !query.contains("detail LIKE ? ORDER BY id DESC") {
+            let plan = try db.prepare("EXPLAIN QUERY PLAN " + query)
+            while try plan.step() {
+                if let step = plan.columnText(3), step.contains("audit_log") { plans.append(step) }
+            }
+        }
+        for index in ["idx_audit_log_receipt_thread", "idx_audit_log_receipt_run", "idx_audit_log_receipt_id"] {
+            XCTAssertTrue(plans.contains { $0.hasPrefix("SEARCH") && $0.contains(index) }, "\(index): \(plans)")
+        }
+        XCTAssertEqual(plans.filter { !$0.contains("idx_audit_log_receipt_") }, [], "reads all receipts")
     }
 
     func testActivityReceiptsThreadScopedIncludesParentChainAndExcludesSiblings() throws {

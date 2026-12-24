@@ -537,9 +537,10 @@ final class SchemaMigrationMatrixTests: XCTestCase {
             103,
             104,
             105,
-            106
+            106,
+            107
         ])
-        XCTAssertEqual(Schema.currentVersion, 106)
+        XCTAssertEqual(Schema.currentVersion, 107)
         XCTAssertFalse(
             Schema.steps.contains { (63...66).contains($0.version) },
             "schema versions 63-66 are retired and must never be reused"
@@ -566,7 +567,7 @@ final class SchemaMigrationMatrixTests: XCTestCase {
 
         try Schema.migrateSteps(db, Schema.steps)
         XCTAssertEqual(try maxVersion(db), Schema.currentVersion)
-        XCTAssertEqual(Schema.currentVersion, 106)
+        XCTAssertEqual(Schema.currentVersion, 107)
         XCTAssertEqual(try rowCount(db, table: "agent_run_results"), 0,
                        "v91 creates empty result projection without unsafe historical backfill")
 
@@ -649,9 +650,9 @@ final class SchemaMigrationMatrixTests: XCTestCase {
             Schema.steps.filter { $0.version == 71 }.count, 1,
             "HEAD/origin production last published step is 71"
         )
-        XCTAssertEqual(Schema.currentVersion, 106)
+        XCTAssertEqual(Schema.currentVersion, 107)
         XCTAssertEqual(
-            Schema.steps.filter { $0.version > 71 }.map(\.version), [72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106],
+            Schema.steps.filter { $0.version > 71 }.map(\.version), [72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107],
             "v72 remains the first unpublished C10 step; v73 admits winner rcs1; v74 owns context-slot receipts; v75 owns Bot context receipts; v76 owns Bot routine schedule spec; v77 owns nullable agent_runs.terminal_reason; v78 deduplicates savings retries; v79 preserves host attestations outside rolling replay; v80 owns Bot queued follow-ups; v81 indexes running thread IDs; v82 indexes audit_log(action, id); v83 indexes agent_threads(workspace_id, updated_at DESC, id DESC) for the rail list; v84 adds agent_threads.reasoning_model; v85 adds scheduled-task model fields; v86 adds thread actor/execution target; v87 adds thread guest_runtime; v88 adds Bot teams and group conversations; v89 adds bot_conversation_routing; v90 adds thread parent/fork + is_ephemeral; v91 adds agent_run_results; v92 adds Bot reply style columns; v93 adds the Titio notice ledger; v94-v102 add Bot contexts, delegations, restore holds, relay keys, Bot sort order, scheduled-task run options, virtual machines and Titio observations"
         )
         let v72 = try XCTUnwrap(Schema.steps.first { $0.version == 72 })
@@ -1317,6 +1318,24 @@ final class SchemaMigrationMatrixTests: XCTestCase {
             XCTAssertTrue(details.contains { $0.hasPrefix("SEARCH") && $0.contains(index) },
                           "\(index) must serve the NOCASE lookups, plan: \(details)")
         }
+    }
+
+    /// WHY: the audit log also holds rows that are no receipts and may hold a damaged one. Neither may stop the
+    /// migration, or MacCode would not start.
+    func test_v106ToV107IndexesReceiptsBesideRowsThatAreNoJSON() throws {
+        let db = try SQLiteDB(path: ":memory:")
+        try Schema.migrateSteps(db, Schema.steps.filter { $0.version <= 106 })
+        try db.execute("""
+            INSERT INTO audit_log(ts, action, detail) VALUES
+                ('2026-12-24T00:00:00Z', 'agent.orchestration.admitted', '{"id":"A","runId":{"value":"R"},"threadId":{"value":"T"}}'),
+                ('2026-12-24T00:00:00Z', 'agent.orchestration.lifecycle', 'cut off {'),
+                ('2026-12-24T00:00:00Z', 'pairing.request', 'iPhone'),
+                ('2026-12-24T00:00:00Z', 'agent.orchestration.admitted', NULL);
+            """)
+        try Schema.migrateSteps(db, Schema.steps.filter { $0.version <= 107 })
+        XCTAssertEqual(try maxVersion(db), 107)
+        XCTAssertEqual(try rowCount(db, table: "audit_log"), 4)
+        try db.execute("INSERT INTO audit_log(ts, action, detail) VALUES ('2026-12-24T00:00:00Z', 'agent.orchestration.lifecycle', 'cut off {');")
     }
 
     func test_v62MaintenanceQueryPlanUsesPartialUpdatedAtIndex() throws {
