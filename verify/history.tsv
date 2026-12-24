@@ -998,3 +998,13 @@ ts	id	event	commit	hash	note	result
 2026-12-24T21:18:41Z	inbox-marks-new-once	run	7d5c11b59	9d14fedc76988a91	exit 0, 7 s	holds
 2026-12-24T21:18:48Z	inbox-marks-new-once	sync	7d5c11b59	9d14fedc76988a91	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:25:55Z	accounts-distill-path	add	2c45c6feb	67f90adf97fc21e0	Accounts, Auto routing, usage and the sign-in renewal of Bots in a VM call the Distill program whose path Settings holds at that moment, also when the path changed after launch	unchecked
+2026-12-24T21:26:11Z	receipt-writer-queue	run	36aa8ef8a	6650ad03867d6e87	exit 0, 121.5 s	holds
+2026-12-24T21:28:13Z	receipt-writer-queue	sync	36aa8ef8a	6650ad03867d6e87	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:28:27Z	queue-start-failure-loop	run	36aa8ef8a	cbc306f92be02062	exit 0, 12.5 s	holds
+2026-12-24T21:28:39Z	queue-start-failure-loop	sync	36aa8ef8a	cbc306f92be02062	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:30:00Z	failure-news-after-retry	run	36aa8ef8a	b565739dc96767ee	exit 0, 18.8 s	holds
+2026-12-24T21:30:19Z	failure-news-after-retry	sync	36aa8ef8a	b565739dc96767ee	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:30:36Z	accounts-distill-path	run	36aa8ef8a	2228570da7cdedf6	exit 0, 5.2 s	holds
+2026-12-24T21:30:41Z	accounts-distill-path	sync	36aa8ef8a	2228570da7cdedf6	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:30:51Z	cleanup-spares-agents-at-work	run	36aa8ef8a	091e122b2ce1b97d	exit 0, 6 s	holds
+2026-12-24T21:30:57Z	cleanup-spares-agents-at-work	sync	36aa8ef8a	091e122b2ce1b97d	Read the diff of this branch in the covered files; its command passed	holds
