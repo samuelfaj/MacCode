@@ -750,3 +750,17 @@ ts	id	event	commit	hash	note	result
 2026-12-24T18:42:47Z	bots-switches-of-settings	run	189e0cd4b	e9000653c684dad2	exit 0, 96.2 s	holds
 2026-12-24T18:44:23Z	bots-switches-of-settings	sync	189e0cd4b	e9000653c684dad2	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T19:23:06Z	failure-news-after-retry	amend	e68023ee0	d8dc709262aa40f6	was {"property":"While MacCode waits to resume a failed run by itself, that failure gives no notice and no failure item of a Bot. If the resumed run does not come, exactly one follows, also when MacCode ended in the meantime; if the user goes on himself meanwhile, none follows. Not covered by the command: a queued message that takes the place of the retry, where the failure is reported at once, a run that could not even start, and the banners of the time with Titio's notices off","covers":"Sources/AppShell/AppContext.swift,Sources/AppShell/Titio/TitioNoticeWiring.swift,Sources/AppShell/BotsWindow.swift,Sources/AgentRuntime/AgentRunCoordinator.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioNoticeHookTests/test_aFailureIsNewsOnlyWhen|BotsWindowTests/test_aFailedBotRunIsReportedOnlyWhen'","level":"sampled"} evidence: After a restart the item of a Bot's failure opened again although the user had read it, and the failure of a deleted conversation was still reported	unchecked
+2026-12-24T19:23:13Z	queue-start-failure-loop	run	2273d76c6	ded2c2bea76ccf91	exit 0, 159.3 s	holds
+2026-12-24T19:25:53Z	queue-start-failure-loop	sync	2273d76c6	ded2c2bea76ccf91	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:26:11Z	bot-files-unsaved-draft	run	2273d76c6	0476c31025b41f56	exit 0, 24.6 s	holds
+2026-12-24T19:26:35Z	bot-files-unsaved-draft	sync	2273d76c6	0476c31025b41f56	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:26:54Z	bot-send-router-list	run	2273d76c6	c0c2625130ed7389	exit 0, 13 s	holds
+2026-12-24T19:27:07Z	bot-send-router-list	sync	2273d76c6	c0c2625130ed7389	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:27:15Z	bot-failure-once	run	2273d76c6	78f0f87f1da6bfd5	exit 0, 10.8 s	holds
+2026-12-24T19:27:26Z	bot-failure-once	sync	2273d76c6	78f0f87f1da6bfd5	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:27:32Z	bots-switches-of-settings	run	2273d76c6	e78a2b4292c5a747	exit 0, 12.8 s	holds
+2026-12-24T19:27:45Z	bots-switches-of-settings	sync	2273d76c6	e78a2b4292c5a747	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:27:54Z	failure-news-after-retry	run	2273d76c6	47f3857f8d1ff85e	exit 0, 16.9 s	holds
+2026-12-24T19:28:11Z	failure-news-after-retry	sync	2273d76c6	47f3857f8d1ff85e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:28:19Z	notices-users-language	run	2273d76c6	4dbca8a303129692	exit 0, 18.1 s	holds
+2026-12-24T19:28:38Z	notices-users-language	sync	2273d76c6	4dbca8a303129692	Read the diff of this branch in the covered files; its command passed	holds
