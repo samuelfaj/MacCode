@@ -662,3 +662,13 @@ ts	id	event	commit	hash	note	result
 2026-12-24T13:57:42Z	undone-deletion-stays-undone	run	52b3a1f42	421241e1852979a8	exit 0, 6.8 s	holds
 2026-12-24T13:57:49Z	undone-deletion-stays-undone	sync	52b3a1f42	421241e1852979a8	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T14:49:16Z	failure-news-after-retry	add	dc63f7675	65a25665ea78def0	While MacCode waits to resume a failed run by itself, that failure gives no notice and no failure item of a Bot. If the resumed run does not come, exactly one follows, also when MacCode ended in the meantime. Not covered by the command: a queued message that takes the place of the retry, where the failure is reported at once, and the banners of the time with Titio's notices off	unchecked
+2026-12-24T15:01:00Z	reaper-race	run	bd524f3dc	338543f291aab56d	exit 0, 14 s	holds
+2026-12-24T15:01:18Z	reaper-race	run	bd524f3dc	338543f291aab56d	exit 0, 6.7 s	holds
+2026-12-24T15:01:25Z	reaper-race	sync	bd524f3dc	338543f291aab56d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:04:19Z	recovery-beside-start	run	bd524f3dc	338543f291aab56d	exit 0, 9 s	holds
+2026-12-24T15:04:28Z	recovery-beside-start	sync	bd524f3dc	338543f291aab56d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:04:36Z	receipt-writer-queue	run	bd524f3dc	b8d48cca0a1b063b	exit 0, 8.8 s	holds
+2026-12-24T15:04:45Z	receipt-writer-queue	sync	bd524f3dc	b8d48cca0a1b063b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:05:05Z	queue-start-failure-loop	run	bd524f3dc	df2bed86994efbe1	exit 0, 16.3 s	holds
+2026-12-24T15:05:21Z	queue-start-failure-loop	sync	bd524f3dc	df2bed86994efbe1	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:06:50Z	bot-files-unsaved-draft	run	bd524f3dc	280508fb0ffe4a25	exit 1, 12.5 s	broken
