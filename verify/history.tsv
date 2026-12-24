@@ -828,3 +828,16 @@ ts	id	event	commit	hash	note	result
 2026-12-24T19:38:28Z	inbox-read-on-screen	run	2145f7b0e	3a21d52163c9022f	exit 0, 23.4 s	holds
 2026-12-24T19:38:52Z	inbox-read-on-screen	sync	2145f7b0e	3a21d52163c9022f	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T20:13:23Z	failure-news-after-retry	amend	31bee071b	47f3857f8d1ff85e	was {"property":"While MacCode waits to resume a failed run by itself, that failure gives no notice and no failure item of a Bot. If the resumed run does not come, exactly one follows; a start of MacCode does not open the item again that the user has read. If MacCode ends while it waits and Titio's notices are on, the next start reports it. If the user goes on himself or deletes the conversation meanwhile, nothing follows. Not covered: MacCode ending while it waits with Titio's notices off, where the failure is not reported any more. Not covered by the command: a queued message that takes the place of the retry, where the failure is reported at once, a run that could not even start, a scheduled task, and the banners of the time with Titio's notices off","covers":"Sources/AppShell/AppContext.swift,Sources/AppShell/Titio/TitioNoticeWiring.swift,Sources/AppShell/BotsWindow.swift,Sources/AgentRuntime/AgentRunCoordinator.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioNoticeHookTests/test_aFailureIsNewsOnlyWhen|BotsWindowTests/test_aFailedBotRunIsReportedOnlyWhen'","level":"sampled"} evidence: In a conversation with Titio himself the failure is not reported any more when MacCode ends while the retry waits; the old wording denied it	unchecked
+2026-12-24T20:16:27Z	reaper-race	run	82036f353	ce333198498b6438	exit 0, 140.2 s	holds
+2026-12-24T20:18:47Z	reaper-race	sync	82036f353	ce333198498b6438	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:22:02Z	recovery-beside-start	run	82036f353	ce333198498b6438	exit 0, 12.6 s	holds
+2026-12-24T20:22:14Z	recovery-beside-start	sync	82036f353	ce333198498b6438	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:22:25Z	receipt-writer-queue	run	82036f353	67e505b6ee830f11	exit 0, 7.7 s	holds
+2026-12-24T20:22:33Z	receipt-writer-queue	sync	82036f353	67e505b6ee830f11	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:22:38Z	queue-start-failure-loop	run	82036f353	5bf8c82b346de8b1	exit 0, 13 s	holds
+2026-12-24T20:22:51Z	queue-start-failure-loop	sync	82036f353	5bf8c82b346de8b1	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:22:59Z	bot-files-unsaved-draft	run	82036f353	c407727da546045d	exit 0, 25.2 s	holds
+2026-12-24T20:23:25Z	bot-files-unsaved-draft	sync	82036f353	c407727da546045d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:26:35Z	auto-retry-pending	run	82036f353	9eb6da9c21689fca	exit 0, 11 s	holds
+2026-12-24T20:26:46Z	auto-retry-pending	sync	82036f353	9eb6da9c21689fca	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:28:50Z	bot-send-router-list	run	82036f353	cb27ee2c02b9b6d5	exit 1, 9.1 s	broken
