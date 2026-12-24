@@ -1191,7 +1191,12 @@ final class FilesViewModel: ObservableObject {
     @Published var conflictActive = false
     /// True when a remote edit arrived while the user had unsaved local edits.
     /// The local draft is preserved; the remote version waits in `pendingRemoteText`.
-    @Published var remoteEditConflict = false
+    @Published var remoteEditConflict = false {
+        didSet {
+            // A Save that waited for the decision is answered, or belongs to another file now.
+            if oldValue, !remoteEditConflict { saveError = nil }
+        }
+    }
     /// Non-nil when the most recent explicit Save failed. Shown as an inline
     /// banner instead of replacing the editor with the empty-state (P1 save-fail).
     @Published var saveError: String?
@@ -1202,7 +1207,14 @@ final class FilesViewModel: ObservableObject {
     weak var router: (any FilesSurfaceRouting)?
     /// Distill-backed inline completion used by the editor. Injected by tests.
     let inlineCompletionProvider: (any InlineCompletionProviding)?
-    private var sessionID: String?
+    private var sessionID: String? {
+        didSet {
+            guard sessionID != oldValue else { return }
+            // A conflict belongs to its file; it must not show over the next one.
+            remoteEditConflict = false
+            pendingRemoteText = nil
+        }
+    }
     private var draftRevision = 0
     private var lastSyncedText = ""
     private var applying = false
@@ -1229,6 +1241,7 @@ final class FilesViewModel: ObservableObject {
         var draftRevision: Int
         var lastSyncedText: String
         var isDirty: Bool
+        var remoteEditConflict: Bool
     }
 
     var selectedPath: String? { selectedEntry?.relativePath }
@@ -1432,7 +1445,7 @@ final class FilesViewModel: ObservableObject {
         } else {
             openTabs.append(entry)
             if openTabs.count > Self.maximumOpenTabs {
-                let removable = openTabs.firstIndex(where: { !dirtyPaths.contains($0.relativePath) && $0.id != entry.id })
+                let removable = openTabs.firstIndex(where: { !isTabDirty($0) && $0.id != entry.id })
                 if let removable { removeTab(at: removable, closeSession: true) }
             }
         }
@@ -1540,6 +1553,10 @@ final class FilesViewModel: ObservableObject {
                 "reader_mode": .string(readerMode)
             ], baseRevision: nil, deviceID: "mac-local")
             previewURL = URL(fileURLWithPath: entry.path)
+            // The snapshot holds the previous file from here on, also when this one does not open.
+            sessionID = nil
+            sessionPath = nil
+            isDirty = false
             if entry.isEditable {
                 if let cached = sessionCache[entry.relativePath], cached.isDirty {
                     restoreSession(cached)
@@ -1549,9 +1566,6 @@ final class FilesViewModel: ObservableObject {
                 }
                 sessionPath = entry.relativePath
             } else {
-                sessionID = nil
-                sessionPath = nil
-                isDirty = false
                 let read = try router?.fsWorkspaceRead(workspace: workspaceID, path: entry.relativePath, maxBytes: WorkspaceFileLimits.readBytes)
                 let readObject = read?.objectValue ?? [:]
                 let resolved = readObject["identity"]?.objectValue.flatMap(entry.replacingIdentity)
@@ -1625,7 +1639,10 @@ final class FilesViewModel: ObservableObject {
 
     func save() async {
         flushPendingEditorChange()
-        guard pendingDebounceText == nil, pendingText == nil else { return }
+        guard pendingDebounceText == nil, pendingText == nil else {
+            if remoteEditConflict { saveError = L("Remote changes held -- local edits preserved") }
+            return
+        }
         guard let sessionID else { return }
         do {
             let result = try await router?.filesEditSave(sessionID: sessionID)
@@ -1644,6 +1661,9 @@ final class FilesViewModel: ObservableObject {
                 return
             }
             saveError = nil
+            // The other device edited while the save ran, so this reply may be older. The
+            // save's event brings the rest and leaves the conflict open.
+            guard !remoteEditConflict else { return }
             applyEditPayload(payload, remote: false)
         } catch {
             logFailure("save", error: error)
@@ -1840,6 +1860,11 @@ final class FilesViewModel: ObservableObject {
 
     private func applyFullDraft(_ newText: String) {
         guard let sessionID else { return }
+        guard !remoteEditConflict else {
+            // Sending now would overwrite the other device before the user chose a version.
+            pendingDebounceText = newText
+            return
+        }
         let delta = Self.minimalEdit(from: lastSyncedText, to: newText)
         applying = true
         do {
@@ -1902,9 +1927,11 @@ final class FilesViewModel: ObservableObject {
             guard payload["surface_id"]?.stringValue == surfaceID.value.uuidString,
                   payload["session_id"]?.stringValue == sessionID,
                   (payload["draft_revision"]?.intValue ?? 0) >= draftRevision else { return }
+            // This Mac holds its edits during a conflict, so a save or reopen without a
+            // device is not its echo then and must not close the conflict.
             applyEditPayload(
                 payload,
-                remote: filesEditEventIsRemote(updatedByDevice: payload["updated_by_device"]?.stringValue)
+                remote: remoteEditConflict || filesEditEventIsRemote(updatedByDevice: payload["updated_by_device"]?.stringValue)
             )
         case "files.edit.conflict":
             guard payload["surface_id"]?.stringValue == surfaceID.value.uuidString else { return }
@@ -1944,15 +1971,17 @@ final class FilesViewModel: ObservableObject {
         guard let remote = pendingRemoteText else { return }
         pendingRemoteText = nil
         remoteEditConflict = false
-        setDraft(remote)
+        // Equal to `lastSyncedText`, so this drops the held local draft and sends nothing.
+        editorChanged(remote)
         renderedText = remote
     }
 
-    /// Dismiss the remote-edit conflict notice and keep the local draft.
-    /// The pending remote text is dropped -- it is no longer needed.
+    /// Dismiss the remote-edit conflict notice and keep the local draft: it goes to the
+    /// host at once and replaces the remote text there.
     func dismissRemoteEditConflict() {
         pendingRemoteText = nil
         remoteEditConflict = false
+        flushPendingEditorChange()
     }
 
     /// Internal, not private: tests call this directly with a synthetic remote payload.
@@ -1998,7 +2027,12 @@ final class FilesViewModel: ObservableObject {
                     // Preserve the local draft. Park the remote version so the user
                     // can load it explicitly via the conflict banner ("Load Remote").
                     renderedText = update.renderedText
+                    // `draftRevision` now names the remote text; offsets measured against the
+                    // old base would land in the wrong place.
+                    lastSyncedText = content
                 } else {
+                    // Applied over local typing only when both texts are equal: nothing left to send.
+                    pendingDebounceText = nil
                     setDraft(update.draftText)
                     renderedText = update.renderedText
                 }
@@ -2084,7 +2118,8 @@ final class FilesViewModel: ObservableObject {
             draftText: draftText,
             draftRevision: draftRevision,
             lastSyncedText: lastSyncedText,
-            isDirty: isDirty
+            isDirty: isDirty,
+            remoteEditConflict: remoteEditConflict
         )
     }
 
@@ -2099,11 +2134,12 @@ final class FilesViewModel: ObservableObject {
         renderedText = snapshot.draftText
         setSyncLabel(isDirty ? L("Unsaved") : L("Up to date"), revision: draftRevision)
         // A paired device may have edited this inactive tab since the snapshot.
-        // Only refresh when every local keystroke already reached the host.
-        if snapshot.draftText == snapshot.lastSyncedText,
+        // Only refresh when every local keystroke already reached the host, or to
+        // show an undecided conflict again with the host's latest text.
+        if snapshot.remoteEditConflict || snapshot.draftText == snapshot.lastSyncedText,
            let current = try? router?.filesEditSession(sessionID: snapshot.sessionID),
            let payload = current.objectValue {
-            applyEditPayload(payload, remote: false)
+            applyEditPayload(payload, remote: snapshot.remoteEditConflict)
         }
     }
 }
