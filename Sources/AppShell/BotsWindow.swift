@@ -7998,7 +7998,7 @@ public final class BotsViewModel: ObservableObject {
         )
         if location == .botFiles {
             router.onDidSave = { [weak self] path, content in
-                self?.publishHomeFileIfNeeded(relativePath: path, contents: content)
+                self?.publishHomeFileIfNeeded(relativePath: path, contents: content, botID: bot.id)
             }
         }
         homeFilesRouter = router
@@ -8052,7 +8052,7 @@ public final class BotsViewModel: ObservableObject {
         guard supportsDockerHomeFiles(for: bot),
               resolvedStudioFilesLocation(for: bot) == .dockerHome else { return }
         homeFilesModel?.close()
-        homeFilesRouter?.discardUnsavedDrafts()
+        discardDockerHomeDrafts(botID: bot.id)
         homeFilesModel = nil
         homeFilesRouter = nil
         guestScreenURLByBot[bot.id.value] = nil
@@ -8082,9 +8082,22 @@ public final class BotsViewModel: ObservableObject {
         }
     }
 
+    /// Clear Docker data, here or on a paired device, deletes every file of this home.
+    func discardDockerHomeDrafts(botID: BotID) {
+        FileEditSessionStore.shared.discardUnsavedDrafts(
+            workspaceID: WorkspaceID(botID.value),
+            root: BotGuestHome.url(appSupport: context.appSupportDirectory, botID: botID).path
+        )
+    }
+
     var homeFilesRouterForTesting: BotHomeFilesRouter? { homeFilesRouter }
 
-    public func publishHomeFileIfNeeded(relativePath: String, contents: String) {
+    /// `botID` is the Bot whose file was saved. Studio can show another one by the time a save ends.
+    public func publishHomeFileIfNeeded(relativePath: String, contents: String, botID: BotID) {
+        guard studioDraft.botID == botID else {
+            publishHomeFile(relativePath, contents: contents, ofBotOutsideStudio: botID)
+            return
+        }
         switch relativePath {
         case BotHome.soulName:
             studioDraft.soul = contents
@@ -8095,6 +8108,34 @@ public final class BotsViewModel: ObservableObject {
         default:
             break
         }
+    }
+
+    private func publishHomeFile(_ relativePath: String, contents: String, ofBotOutsideStudio botID: BotID) {
+        var patch = BotSelfConfigPatch()
+        switch relativePath {
+        case BotHome.soulName: patch.soul = contents
+        case BotHome.descriptionName: patch.description = contents
+        default: return
+        }
+        do {
+            try BotSelfConfigService(
+                callerBotID: botID,
+                store: botStore,
+                secretStore: botSecretStore,
+                appSupportDirectory: context.appSupportDirectory
+            ).apply(patch)
+        } catch {
+            errorMessage = String(describing: error)
+            return
+        }
+        let published = refreshPublishedIdentity(for: botID)
+        // Studio brings this draft back with its Bot; the older text would return to the file.
+        guard var draft = draftPersistenceAuthority.studioDraftsByBot[botID] else { return }
+        draft.soul = patch.soul ?? draft.soul
+        draft.description = patch.description ?? draft.description
+        draft.expectedRevisionID = published?.currentRevisionID
+        studioDraftsByBot[botID] = draft
+        draftPersistenceAuthority.updateStudio(draft, for: botID)
     }
 
     public func removeSkill(skillID: String) {

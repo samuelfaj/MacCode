@@ -6846,6 +6846,42 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertTrue(model.isDirty)
     }
 
+    func test_studioFilesSaveThatEndsAfterAnotherBotOpensStaysWithItsOwnBot() async throws {
+        // WHY: the save had already written the file when Studio moved on. Its text became the
+        // instructions of the Bot opened meanwhile, and the saved Bot kept its old ones.
+        defer { FileEditSessionStore.shared.resetForTests() }
+        let context = try makeContext()
+        let vm = BotsViewModel(context: context)
+        let piper = try vm.create(name: "Piper", title: "Scout", soul: "Piper on disk.", provider: .claude)
+        let robin = try vm.create(name: "Robin", title: "Editor", soul: "Robin on disk.", provider: .claude)
+        vm.openStudio(piper)
+        vm.studioDraft.title = "Lead scout"
+        vm.attachHomeFilesSurface(for: piper)
+        let left = try openStudioFile(BotHome.soulName, in: vm)
+        left.editorChanged("Typed soul")
+
+        let save = Task { await left.save() }
+        await Task.yield()
+        // This loop holds the main actor: the file changes on disk, the reply has to wait.
+        let deadline = Date().addingTimeInterval(5)
+        while try vm.botHome(for: piper).readSoul() != "Typed soul", Date() < deadline { usleep(1_000) }
+        vm.openStudio(robin)
+        vm.attachHomeFilesSurface(for: robin)
+        await save.value
+
+        XCTAssertEqual(try vm.botHome(for: robin).readSoul(), "Robin on disk.")
+        XCTAssertEqual(vm.studioDraft.soul, "Robin on disk.")
+        XCTAssertEqual(vm.selectedBotID, robin.id)
+        let revision = try XCTUnwrap(try context.botStore.get(id: piper.id)?.currentRevisionID)
+        XCTAssertEqual(try context.botStore.getRevision(id: revision)?.soul, "Typed soul")
+
+        vm.openStudio(piper)
+        XCTAssertEqual(vm.studioDraft.soul, "Typed soul", "an older text here would go back to the file with the next Studio save")
+        XCTAssertEqual(vm.studioDraft.title, "Lead scout", "the rest of the unsaved Studio draft must stay")
+        XCTAssertNoThrow(try vm.saveStudio())
+        XCTAssertEqual(try vm.botHome(for: piper).readSoul(), "Typed soul")
+    }
+
     func test_studioFilesKeepsUnsavedEditsAcrossTheLocationPickerForBotsThatShareAVM() throws {
         // WHY: a look at Bot files and back threw away what was typed in Docker home. Bots on
         // one VM edit the same folder, so the text must come back whichever of them opened it.
@@ -6889,6 +6925,35 @@ final class BotsWindowTests: XCTestCase {
         vm.confirmClearDockerData(for: bot)
         let cleared = await waitUntil(timeout: 5) { vm.homeFilesModel != nil }
         XCTAssertTrue(cleared)
+        try "a new file".write(toFile: root + "/notes.txt", atomically: true, encoding: .utf8)
+        let model = try openStudioFile("notes.txt", in: vm)
+        XCTAssertEqual(model.draftText, "a new file")
+        XCTAssertFalse(model.isDirty)
+    }
+
+    func test_clearDockerDataFromAPairedDeviceDropsUnsavedEditsToo() async throws {
+        // WHY: the iPhone clears the same files as the Mac button. The Mac must not bring the
+        // old text back over a new file that has the same name.
+        defer { FileEditSessionStore.shared.resetForTests() }
+        let (context, vm, bot, _) = try makeDockerStudio()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        router.botsViewModel = vm
+        vm.attachHomeFilesSurface(for: bot)
+        let root = try XCTUnwrap(vm.homeFilesModel?.root)
+        try "on disk".write(toFile: root + "/notes.txt", atomically: true, encoding: .utf8)
+        try openStudioFile("notes.txt", in: vm).editorChanged("unsaved notes")
+        vm.setStudioFilesLocation(.botFiles, for: bot)
+
+        let cleared = try await router.dispatchPairedBotRemote(method: "bot.docker.clear", params: [
+            "client_request_id": .string("paired-clear"),
+            "bot_id": .string(bot.id.value.uuidString.lowercased()),
+            "confirm": .string("clear"),
+        ])
+        XCTAssertEqual(cleared.objectValue?["status"]?.stringValue, "completed")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root + "/notes.txt"))
+
+        vm.setStudioFilesLocation(.dockerHome, for: bot)
         try "a new file".write(toFile: root + "/notes.txt", atomically: true, encoding: .utf8)
         let model = try openStudioFile("notes.txt", in: vm)
         XCTAssertEqual(model.draftText, "a new file")

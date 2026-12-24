@@ -881,6 +881,11 @@ public final class FileEditSessionStore: @unchecked Sendable {
             .mapValues(\.relativePath)
     }
 
+    /// For a root whose files are being deleted.
+    public func discardUnsavedDrafts(workspaceID: WorkspaceID, root: String) {
+        for sessionID in unsavedDrafts(workspaceID: workspaceID, root: root).keys { _ = try? close(sessionID: sessionID) }
+    }
+
     /// Clears all sessions and resets the clock to real wall time.
     /// Call from test tearDown to prevent state bleeding between tests.
     public func resetForTests() {

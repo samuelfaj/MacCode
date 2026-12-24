@@ -48,13 +48,6 @@ final class BotHomeFilesRouter: FilesSurfaceRouting {
         return .object(next)
     }
 
-    /// For a home whose files are being deleted.
-    func discardUnsavedDrafts() {
-        for sessionID in FileEditSessionStore.shared.unsavedDrafts(workspaceID: workspaceID, root: root).keys {
-            _ = try? filesEditClose(sessionID: sessionID)
-        }
-    }
-
     func fsWorkspaceList(workspace: WorkspaceID, path: String?) throws -> JSONValue {
         let listed = try files.list(root: root, path: path)
         return locksBotHomeProjections ? Self.lockProjections(listed) : listed
