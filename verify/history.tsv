@@ -740,12 +740,33 @@ ts	id	event	commit	hash	note	result
 2026-12-24T19:17:26Z	bot-send-router-list	sync	930839f06	27d2f756c6ffa50f	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T19:17:53Z	bot-failure-once	run	930839f06	d8dc5126a9562422	exit 0, 11.2 s	holds
 2026-12-24T19:18:04Z	bot-failure-once	sync	930839f06	d8dc5126a9562422	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:20:21Z	cleanup-spares-agents-at-work	add	2c45c6feb	3f8a001635ed9d25	While subagents, a workflow or a turn that Distill began by itself work in a conversation without a run, no pass of the clean-up takes its commands while MacCode runs, also a pass for another conversation; what they leave behind gets two hours from the last look that found them at work, as after a turn that waits. A command that was left running alone is no such work. Not covered by the command: a workflow, which is asked for in the same place, the order of the look and the pass in AppDelegate.swift, and the stopping of a real process	unchecked
 2026-12-24T19:20:40Z	bots-switches-of-settings	run	930839f06	ea45dae871ff83d9	exit 0, 16.3 s	holds
 2026-12-24T19:20:56Z	bots-switches-of-settings	sync	930839f06	ea45dae871ff83d9	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:20:56Z	reaper-race	run	3c9e8fee2	bd04c9bfe0264256	exit 0, 8 s	holds
+2026-12-24T19:21:05Z	reaper-race	sync	3c9e8fee2	bd04c9bfe0264256	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T19:21:21Z	inbox-read-on-screen	run	930839f06	d9d8ec4f61920c65	exit 0, 23.4 s	holds
 2026-12-24T19:21:44Z	inbox-read-on-screen	sync	930839f06	d9d8ec4f61920c65	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:21:44Z	recovery-beside-start	run	3c9e8fee2	bd04c9bfe0264256	exit 0, 7.2 s	holds
+2026-12-24T19:21:52Z	recovery-beside-start	sync	3c9e8fee2	bd04c9bfe0264256	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T19:22:19Z	notices-users-language	run	930839f06	ad8f8e8142e893bb	exit 0, 15.9 s	holds
 2026-12-24T19:22:35Z	notices-users-language	sync	930839f06	ad8f8e8142e893bb	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:22:35Z	distill-discovery-shared	run	3c9e8fee2	442ca2833da032bd	exit 0, 19.8 s	holds
+2026-12-24T19:22:55Z	distill-discovery-shared	sync	3c9e8fee2	442ca2833da032bd	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:23:06Z	receipt-writer-queue	run	3c9e8fee2	09ad3cc0c613df79	exit 0, 7 s	holds
+2026-12-24T19:23:13Z	receipt-writer-queue	sync	3c9e8fee2	09ad3cc0c613df79	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:25:53Z	distill-path-same-adapter	run	3c9e8fee2	7f714e8cd0dfb97e	exit 0, 18.1 s	holds
+2026-12-24T19:26:11Z	distill-path-same-adapter	sync	3c9e8fee2	7f714e8cd0dfb97e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:26:35Z	queue-start-failure-loop	run	3c9e8fee2	fcb066406b6a4173	exit 0, 18.2 s	holds
+2026-12-24T19:26:54Z	queue-start-failure-loop	sync	3c9e8fee2	fcb066406b6a4173	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:27:07Z	device-stream-only-read-kinds	run	3c9e8fee2	855cd18c1693a8c1	exit 0, 8.2 s	holds
+2026-12-24T19:27:15Z	device-stream-only-read-kinds	sync	3c9e8fee2	855cd18c1693a8c1	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:27:26Z	auto-retry-pending	run	3c9e8fee2	aa4117a4efec41cc	exit 0, 6.3 s	holds
+2026-12-24T19:27:32Z	auto-retry-pending	sync	3c9e8fee2	aa4117a4efec41cc	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:27:45Z	plan-mode-kept	run	3c9e8fee2	f6dde91de81b9873	exit 0, 8.3 s	holds
+2026-12-24T19:27:54Z	plan-mode-kept	sync	3c9e8fee2	f6dde91de81b9873	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T19:28:11Z	cleanup-spares-agents-at-work	run	3c9e8fee2	3f8a001635ed9d25	exit 0, 8.4 s	holds
+2026-12-24T19:28:19Z	cleanup-spares-agents-at-work	sync	3c9e8fee2	3f8a001635ed9d25	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T19:32:48Z	inbox-read-on-screen	amend	1115d24f9	3a21d52163c9022f	was {"property":"Titio's inbox is marked as read on the Mac only when it is still on screen half a second after it was selected or came back: not at launch behind a workspace, not when the user goes to another Bot or to another conversation of Titio, and also when he comes back to an inbox that was selected all the time. Not covered by the command: a launch with Bots on screen, a Bot in a window of its own, and the paired iPhone, which marks it itself","covers":"Sources/AppShell/BotsWindow.swift,Sources/AppShell/MainWindowController.swift,Sources/AppShell/Titio/TitioNoticeWiring.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioInboxThreadTests/test_theInboxStaysUnread'","level":"sampled"} evidence: Opening Titio's desk clears the mark of all his conversations, also at launch behind a workspace; the old wording denied it	unchecked
 2026-12-24T19:33:31Z	bot-files-unsaved-draft	run	59a301783	88f96cc92294d67a	exit 0, 44.6 s	holds
 2026-12-24T19:34:15Z	bot-files-unsaved-draft	sync	59a301783	88f96cc92294d67a	Read the diff of this branch in the covered files; its command passed	holds
