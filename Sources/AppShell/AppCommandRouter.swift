@@ -2023,21 +2023,25 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             kept.metadata["files_state"] = encodeFilesState(state)
             for file in files where file.id != kept.id { try ctx.apply(.closeSurface(workspace, file.id)) }
         }
-        updateSurfaceDescriptor(workspace: workspace, surface: kept.id) { $0 = withoutUnsavedFiles(kept) }
+        // Paired devices are served before the restore, so the tab may already hold text of this process.
+        let held = FileEditSessionStore.shared.unsavedFiles(surfaceID: kept.id)
+        updateSurfaceDescriptor(workspace: workspace, surface: kept.id) { $0 = withoutUnsavedFiles(kept, except: held) }
     }
 
-    /// Unsaved text lives in memory only, so a tab that comes back has none.
-    private func withoutUnsavedFiles(_ descriptor: SurfaceDescriptor) -> SurfaceDescriptor {
+    /// Unsaved text lives in memory only: a tab that comes back lists no file whose text is gone.
+    private func withoutUnsavedFiles(_ descriptor: SurfaceDescriptor, except held: Set<String> = []) -> SurfaceDescriptor {
         guard var state = Self.decodeFilesState(descriptor.metadata["files_state"]),
-              state["dirty_paths"]?.arrayValue?.isEmpty == false else { return descriptor }
+              let listed = state["dirty_paths"]?.arrayValue?.compactMap(\.stringValue),
+              !held.isSuperset(of: listed) else { return descriptor }
         var restored = descriptor
+        let kept = listed.filter(held.contains)
         let revision = (state["revision"]?.intValue ?? 0) + 1
-        state["dirty_paths"] = .array([])
+        state["dirty_paths"] = .array(kept.map(JSONValue.string))
         state["revision"] = .number(Double(revision))
         restored.metadata["files_state"] = encodeFilesState(state)
         restored.metadata["files_state_revision"] = "\(revision)"
-        restored.metadata["dirty_count"] = "0"
-        restored.isDirty = false
+        restored.metadata["dirty_count"] = "\(kept.count)"
+        restored.isDirty = !kept.isEmpty
         return restored
     }
 

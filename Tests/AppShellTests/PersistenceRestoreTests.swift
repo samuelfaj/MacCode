@@ -168,7 +168,7 @@ final class PersistenceRestoreTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("files-unsaved-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root); closeAndUnregisterAllSurfaces() }
-        try "base".write(to: root.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        for name in ["a.txt", "b.txt"] { try "base".write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8) }
         var id: SurfaceID!
         do {
             let ctx = try AppContext(channel: .debug, appSupportOverride: dir)
@@ -187,10 +187,13 @@ final class PersistenceRestoreTests: XCTestCase {
         let ctx = try AppContext(channel: .debug, appSupportOverride: dir)
         let router = AppCommandRouter(context: ctx)
         ctx.router = router
+        // Paired devices are served before the restore, which waits for the folder-access question.
+        let early = try XCTUnwrap(try router.filesEditOpen(surface: id, path: "b.txt").objectValue?["session_id"]?.stringValue)
+        _ = try router.filesEditApplyPatch(sessionID: early, baseDraftRevision: 1, rangeLocation: 4, rangeLength: 0, replacement: " early", deviceID: "phone")
         router.reinstantiateRestoredSurfaces()
 
-        XCTAssertEqual(try unsavedFiles(of: id, router), [])
-        XCTAssertEqual(try router.filesStateGet(surface: id).objectValue?["open_tabs"]?.arrayValue?.compactMap(\.stringValue), ["a.txt"])
+        XCTAssertEqual(try unsavedFiles(of: id, router), ["b.txt"], "the text of a.txt died, the text of b.txt is here")
+        XCTAssertEqual(try router.filesStateGet(surface: id).objectValue?["open_tabs"]?.arrayValue?.compactMap(\.stringValue), ["a.txt", "b.txt"])
         let files = try XCTUnwrap(SurfaceRegistry.shared.surface(id) as? FilesSurface)
         files.reveal(relativePath: "a.txt")
         XCTAssertEqual(files.model.draftText, "base")
