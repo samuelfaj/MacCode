@@ -167,6 +167,38 @@ final class TimerWorkOffMainTests: XCTestCase {
         XCTAssertEqual(runs.first?.status, .completed, "the deferred pass must still finish the run")
     }
 
+    func test_scheduledRunEndsWhenItsConversationIsDeleted() async throws {
+        // WHY: deleting the conversation stops the run and takes its row along. The scheduler
+        // waited for that row without end: the task stayed Running until MacCode was restarted,
+        // later slots were skipped, and the task could be neither run nor deleted.
+        let (ctx, tmp) = try makeContext("scheduler-conversation-deleted")
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+        let store = ScheduledTaskStore(db: ctx.db)
+        let router = AppCommandRouter(context: ctx)
+        let scheduler = ScheduledTaskScheduler(context: ctx, router: router)
+        scheduler.tick()  // spends the reclaim of the launch
+        await scheduler.tickTaskForTesting?.value
+        ctx.coordinator.replaceProvider(.codex, runner: RunsUntilStopped())
+        let thread = AgentThread(title: "scheduled", provider: .codex, model: "gpt-5")
+        try ctx.threadRepo.upsert(thread)
+        let request = AgentRunRequest(threadId: thread.id, provider: .codex, model: "gpt-5", cwd: tmp, prompt: "Run tests")
+        _ = try await ctx.coordinator.startRun(request)
+        let task = makeDailyTask(title: "Nightly", nextRunAt: Date().addingTimeInterval(24 * 60 * 60))
+        try store.save(task)
+        let occurrence = try store.claimManual(taskID: task.id, now: Date(), owner: "this-process").run.id
+        try store.markStarted(runID: occurrence, threadID: thread.id, agentRunID: request.runId)
+        scheduler.tick()
+        await scheduler.tickTaskForTesting?.value
+        XCTAssertEqual(try store.run(id: occurrence)?.status, .running)
+
+        try await router.deleteAgentThread(thread: thread.id)
+        scheduler.tick()
+        await scheduler.tickTaskForTesting?.value
+
+        XCTAssertEqual(try store.run(id: occurrence)?.status, .cancelled, "nothing can end it any more")
+        XCTAssertNoThrow(try store.claimManual(taskID: task.id, now: Date(), owner: "this-process"), "Run Now must work again")
+    }
+
     func test_resumeSkipsStaleSlotWithoutAPausedTick_becauseResumeMustNotReplayPausedWork() async throws {
         // WHY: nothing may run while Schedule Tasks is paused. This slot comes due during
         // the pause with no tick after it (ticks are ~30 s apart), so resuming must still
@@ -283,7 +315,61 @@ final class TimerWorkOffMainTests: XCTestCase {
         )
     }
 
+    func test_scheduledRunEndsWhenTheUserGoesOnInItsConversationWhileARetryWaits() async throws {
+        // WHY: a scheduled run fails on the network and waits to be retried. The user writes in
+        // its conversation meanwhile, so that retry never starts, but it still counted as waiting:
+        // the task stayed Running until MacCode was restarted, later slots were skipped, and the
+        // task could be neither run nor deleted.
+        for seenWhileTheUsersRunIsActive in [false, true] {
+            let (ctx, tmp) = try makeContext("scheduler-user-goes-on")
+            defer { try? FileManager.default.removeItem(atPath: tmp) }
+            let store = ScheduledTaskStore(db: ctx.db)
+            let scheduler = ScheduledTaskScheduler(context: ctx, router: AppCommandRouter(context: ctx))
+            func tick() async {
+                scheduler.tick()
+                await scheduler.tickTaskForTesting?.value
+            }
+            await tick()  // spends the reclaim of the launch
+            let runner = OneNetworkFailureRunner()
+            ctx.coordinator.networkRetryDelays = [600]
+            ctx.coordinator.replaceProvider(.codex, runner: runner)
+            let thread = AgentThread(title: "scheduled", provider: .codex, model: "gpt-5")
+            try ctx.threadRepo.upsert(thread)
+            func run(_ prompt: String) async throws -> AgentRunID {
+                let request = AgentRunRequest(threadId: thread.id, provider: .codex, model: "gpt-5", cwd: tmp, prompt: prompt)
+                _ = try await ctx.coordinator.startRun(request)
+                return request.runId
+            }
+            let failed = try await run("Run tests")
+            let task = makeDailyTask(title: "Nightly", nextRunAt: Date().addingTimeInterval(24 * 60 * 60))
+            try store.save(task)
+            let id = try store.claimManual(taskID: task.id, now: Date(), owner: "this-process").run.id
+            try store.markStarted(runID: id, threadID: thread.id, agentRunID: failed)
+            await waitUntil { ctx.coordinator.isAutoRetryPending(threadId: thread.id) }
+            await tick()
+            XCTAssertEqual(try store.run(id: id)?.status, .running, "a retry that will come is waited for")
+
+            let users = try await run("skip the slow ones")
+            if seenWhileTheUsersRunIsActive {
+                await tick()
+                XCTAssertEqual(try store.run(id: id)?.status, .running, "the work goes on in the user's run")
+            }
+            runner.completeTheOpenRun()
+            await waitUntil { (try? ctx.runRepo.status(of: users)) == .completed }
+            await tick()
+
+            XCTAssertEqual(try store.run(id: id)?.status, seenWhileTheUsersRunIsActive ? .completed : .failed)
+            XCTAssertNoThrow(try store.claimManual(taskID: task.id, now: Date(), owner: "this-process"), "Run Now must work again")
+        }
+    }
+
     // MARK: - Fixtures
+
+    private func waitUntil(_ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(5)
+        while !condition(), Date() < deadline { try? await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(condition())
+    }
 
     private var repositoryRoot: URL {
         URL(fileURLWithPath: #filePath)
@@ -352,6 +438,34 @@ final class TimerWorkOffMainTests: XCTestCase {
     }
 }
 
+/// Drops the connection in the first run; the next one stays open until `completeTheOpenRun()`.
+private final class OneNetworkFailureRunner: AgentProviderRunner, @unchecked Sendable {
+    let provider: AgentProvider = .codex
+    private let lock = NSLock()
+    private var starts = 0
+    private var open: (@Sendable (AgentRunEvent) -> Void)?
+
+    func listModels() async -> [AgentModelDescriptor] { [] }
+
+    func startRun(_ request: AgentRunRequest, onEvent: @escaping @Sendable (AgentRunEvent) -> Void) async throws -> AgentRunHandle {
+        onEvent(.status(.running))
+        let first = lock.withLock { starts += 1; open = onEvent; return starts == 1 }
+        if first {
+            Task.detached {
+                onEvent(.error("[retryable:network] error decoding response body"))
+                onEvent(.finished(.failed, finalMessage: nil, providerThreadId: "session-1"))
+            }
+        }
+        return AgentRunHandle(runId: request.runId, process: nil) {}
+    }
+
+    func completeTheOpenRun() {
+        let onEvent = lock.withLock { open }
+        onEvent?(.event(.turnCompleted(turnId: "t", finalMessage: "done")))
+        onEvent?(.finished(.completed, finalMessage: "done", providerThreadId: "session-1"))
+    }
+}
+
 /// Records every stepped statement whose SQL mentions one of `fragments`, and
 /// optionally parks the first one until `release()` so a test can observe the
 /// caller while the database work is still in progress.
@@ -401,5 +515,16 @@ private final class StatementSpy: @unchecked Sendable {
             return !released
         }
         if first { gate.signal() }
+    }
+}
+
+private final class RunsUntilStopped: AgentProviderRunner, @unchecked Sendable {
+    let provider: AgentProvider = .codex
+    func listModels() async -> [AgentModelDescriptor] { [] }
+    func startRun(_ request: AgentRunRequest, onEvent: @escaping @Sendable (AgentRunEvent) -> Void) async throws -> AgentRunHandle {
+        onEvent(.status(.running))
+        return AgentRunHandle(runId: request.runId, process: nil) {
+            onEvent(.finished(.cancelled, finalMessage: nil, providerThreadId: nil))
+        }
     }
 }

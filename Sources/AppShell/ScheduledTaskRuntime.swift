@@ -1089,7 +1089,12 @@ public final class ScheduledTaskScheduler {
             guard let agentRunID = run.agentRunID else { continue }
             // Status + finished_at only. A leftover 10-column `get` (including
             // `error_message`) hitchs every scheduler tick while the run is live.
-            guard let chrome = try context.runRepo.terminal(of: agentRunID) else { continue }
+            guard let chrome = try context.runRepo.terminal(of: agentRunID) else {
+                // Deleting the conversation stopped the run and took its row along.
+                try store.finish(runID: run.id, status: .cancelled, at: now)
+                ScheduledTaskCrossProcess.notifyStoreChanged(reason: "cancelled")
+                continue
+            }
             switch chrome.status {
             case .completed:
                 try store.finish(runID: run.id, status: .completed, at: chrome.finishedAt ?? now)
