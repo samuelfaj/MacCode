@@ -1,0 +1,11 @@
+# cleanup-spares-agents-at-work - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'AgentResourceReapTests/test_commandsStayWhileAgentsWork'
+# defect: AppContext.swift of main 2c45c6feb, where only a run keeps the processes of a conversation.
+Tests/AppShellTests/AgentResourceReapTests.swift:59: error: -[AppShellTests.AgentResourceReapTests test_commandsStayWhileAgentsWorkAfterATurn_andForTwoHoursAfterThat] : XCTAssertEqual failed: ("true") is not equal to ("false") - own turn: a pass for another conversation
+Tests/AppShellTests/AgentResourceReapTests.swift:59: error: -[AppShellTests.AgentResourceReapTests test_commandsStayWhileAgentsWorkAfterATurn_andForTwoHoursAfterThat] : XCTAssertEqual failed: ("true") is not equal to ("false") - subagent: a pass for another conversation
+Tests/AppShellTests/AgentResourceReapTests.swift:67: error: -[AppShellTests.AgentResourceReapTests test_commandsStayWhileAgentsWorkAfterATurn_andForTwoHoursAfterThat] : XCTAssertFalse failed - own turn: it may have said that it waits
+Tests/AppShellTests/AgentResourceReapTests.swift:67: error: -[AppShellTests.AgentResourceReapTests test_commandsStayWhileAgentsWorkAfterATurn_andForTwoHoursAfterThat] : XCTAssertFalse failed - subagent: it may have said that it waits
+Tests/AppShellTests/AgentResourceReapTests.swift:68: error: -[AppShellTests.AgentResourceReapTests test_commandsStayWhileAgentsWorkAfterATurn_andForTwoHoursAfterThat] : XCTAssertEqual failed: ("[]") is not equal to ("[394D2C49-645D-499D-8CF3-DD6C335EE336]")
+Tests/AppShellTests/AgentResourceReapTests.swift:68: error: -[AppShellTests.AgentResourceReapTests test_commandsStayWhileAgentsWorkAfterATurn_andForTwoHoursAfterThat] : XCTAssertEqual failed: ("[]") is not equal to ("[B64018D2-AAD5-4B13-A4E5-8901E03188FD]")
+'AppShellTests.xctest' 	 Executed 1 test, with 6 failures (0 unexpected) in 4.440 (4.440) seconds
+FAIL AppShellTests.AgentResourceReapTests (the test of the command)
