@@ -2407,9 +2407,6 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
     ) async -> Bool {
         guard await awaitDeletionResolution(activityID: activityID) else { return false }
         guard let router else { return false }
-        if !plan.providerSnapshots.isEmpty {
-            router.rememberProviderSnapshotsForSend(plan.providerSnapshots)
-        }
         beforeBotRunDispatchForTesting?(plan.started.runID)
         guard let current = handoffs[activityID] else { return false }
         let isPeer = current.peerRunID == plan.started.runID
@@ -10044,8 +10041,14 @@ public final class BotsViewModel: ObservableObject {
         return BotMentionParser.suggestions(query: query, bots: bots, excluding: selectedBotID)
     }
 
+    /// The composer's models and the check of an added file use this copy; an account changed since Bots loaded.
+    func adoptProviderList(_ snapshots: [AgentProviderSnapshot]) {
+        providers = snapshots
+    }
+
     func replaceProvidersForTests(_ snapshots: [AgentProviderSnapshot]) {
         providers = snapshots
+        resolvedRouter()?.rememberProviderSnapshotsForSend(snapshots)
     }
 
     /// Cheap user-catalog fingerprint used on every composer reevaluation. Entry
@@ -13776,11 +13779,6 @@ public final class BotsViewModel: ObservableObject {
                 ),
                 runsInGuest: inGuest
             )
-            // Dest already listed Source on open. Stamp that catalog so
-            // sendAgentMessage preflight does not rediscover models.
-            if !providers.isEmpty {
-                router.rememberProviderSnapshotsForSend(providers)
-            }
             try persistDeskHumanUserMessage(
                 threadID: prepared.thread.id,
                 runID: prepared.runID,

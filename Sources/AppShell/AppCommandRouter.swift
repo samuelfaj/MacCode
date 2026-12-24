@@ -9562,7 +9562,11 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     public func refreshDistillProviderCatalog() async {
         cachedProviderSnapshotsAt = nil
         providerProbeCache = providerProbeCache.filter { $0.key.provider != .distill }
-        _ = await listAgentProviderSnapshots(runAsUser: nil, forceCatalogRefresh: true)
+        let listed = await listAgentProviderSnapshots(runAsUser: nil, forceCatalogRefresh: true)
+        // A listing that failed holds only the built-in models. The open Bots pane keeps the list it has then.
+        if !listed.contains(where: { $0.provider == .distill && $0.modelListIsFallback }) {
+            botsViewModel?.adoptProviderList(listed)
+        }
         for surface in SurfaceRegistry.shared.all() {
             guard let agent = surface as? AgentAppSurface else { continue }
             await agent.viewModel.loadProviderSnapshots(forceCatalogRefresh: true)
