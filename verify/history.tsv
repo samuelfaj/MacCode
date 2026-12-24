@@ -667,3 +667,11 @@ ts	id	event	commit	hash	note	result
 2026-12-24T15:20:20Z	idle-release-keeps-work	run	fe990278e	3e43554d5ff574b9	exit 0, 5.5 s	holds
 2026-12-24T15:20:25Z	idle-release-keeps-work	sync	fe990278e	3e43554d5ff574b9	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T15:46:22Z	inbox-read-on-screen	add	dc63f7675	5fe777e1b007c476	Titio's inbox is marked as read on the Mac only while the window shows Bots with the inbox selected: not at launch behind a workspace, and at the moment the window switches to Bots. Not covered: Bots on screen with the desk hidden behind Studio or the list of Bots	unchecked
+2026-12-24T16:20:09Z	bot-files-unsaved-draft	run	cba3c2b88	7129c1f5899c307b	exit 0, 79.5 s	holds
+2026-12-24T16:21:29Z	bot-files-unsaved-draft	sync	cba3c2b88	7129c1f5899c307b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:23:06Z	bot-send-router-list	run	cba3c2b88	bb3fcd530c9728ec	exit 0, 9.4 s	holds
+2026-12-24T16:23:16Z	bot-send-router-list	sync	cba3c2b88	bb3fcd530c9728ec	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:23:31Z	bot-failure-once	run	cba3c2b88	eb9394dad4add807	exit 0, 9.3 s	holds
+2026-12-24T16:23:41Z	bot-failure-once	sync	cba3c2b88	eb9394dad4add807	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:23:58Z	inbox-read-on-screen	run	cba3c2b88	5fe777e1b007c476	exit 0, 6 s	holds
+2026-12-24T16:24:04Z	inbox-read-on-screen	sync	cba3c2b88	5fe777e1b007c476	Read the diff of this branch in the covered files; its command passed	holds
