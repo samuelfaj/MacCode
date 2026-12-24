@@ -687,3 +687,15 @@ ts	id	event	commit	hash	note	result
 2026-12-24T16:34:52Z	recovery-beside-start	sync	0ec41c795	43674147a68b424b	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T16:37:11Z	distill-discovery-shared	run	0ec41c795	52ac2e340afddbea	exit 0, 11.9 s	holds
 2026-12-24T16:37:23Z	distill-discovery-shared	sync	0ec41c795	52ac2e340afddbea	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:38:42Z	distill-path-same-adapter	run	90092aa89	8e218bf466dddafa	exit 0, 7.4 s	holds
+2026-12-24T16:38:50Z	distill-path-same-adapter	sync	90092aa89	8e218bf466dddafa	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:39:54Z	queue-start-failure-loop	run	90092aa89	50e2c1e12f88c4e3	exit 0, 15.2 s	holds
+2026-12-24T16:40:09Z	queue-start-failure-loop	sync	90092aa89	50e2c1e12f88c4e3	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:41:46Z	device-stream-only-read-kinds	run	90092aa89	77843b5d97d2e1b1	exit 0, 5.4 s	holds
+2026-12-24T16:41:52Z	device-stream-only-read-kinds	sync	90092aa89	77843b5d97d2e1b1	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:42:06Z	auto-retry-pending	run	90092aa89	e83fdfc1071510de	exit 0, 6.6 s	holds
+2026-12-24T16:42:13Z	auto-retry-pending	sync	90092aa89	e83fdfc1071510de	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:42:35Z	plan-mode-kept	run	90092aa89	ec6e4cdbfe59bc2f	exit 0, 11.7 s	holds
+2026-12-24T16:42:47Z	plan-mode-kept	sync	90092aa89	ec6e4cdbfe59bc2f	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:54:44Z	distill-own-turns	run	90092aa89	dac183f58c351870	exit 0, 18.5 s	holds
+2026-12-24T16:55:02Z	distill-own-turns	sync	90092aa89	dac183f58c351870	Read the diff of this branch in the covered files; its command passed	holds
