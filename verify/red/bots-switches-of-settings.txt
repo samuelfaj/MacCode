@@ -1,11 +1,14 @@
 # bots-switches-of-settings - seeded defect, typed by hand from a real run
-# command: scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_botsSwitchesOfSettings|BotsWindowTests/test_aBotsMemoryStays|BotGroupOrchestratorTests/test_aGroupTurnHasNoMemory'
+# command: scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_botsSwitchesOfSettings|BotsWindowTests/test_aBotsMemoryStays|BotGroupOrchestratorTests/test_aGroupTurnHasNoMemory|BotSelfConfigTests/test_memoryOff'
 # defect: BotsWindow.swift and BotStore.swift of main dc63f7675, where the pane reads the switches from a cache of its own and no run asks for the Memory switch.
 Tests/AppShellTests/BotGroupOrchestratorTests.swift:199: error: -[AppShellTests.BotGroupOrchestratorTests test_aGroupTurnHasNoMemoryWhileItIsOffInSettings] : XCTAssertFalse failed
 Tests/AppShellTests/BotsWindowTests.swift:535: error: -[AppShellTests.BotsWindowTests test_botsSwitchesOfSettingsReachTheOpenBotsPane] : XCTAssertEqual failed: ("[CoreModel.BotMemoryFileText(path: "MEMORY.md", body: "# Memory\n\nDurable facts and standing decisions. Edit this file to remember or correct.\nDaily notes g
 Tests/AppShellTests/BotsWindowTests.swift:540: error: -[AppShellTests.BotsWindowTests test_botsSwitchesOfSettingsReachTheOpenBotsPane] : XCTAssertFalse failed
 Tests/AppShellTests/BotsWindowTests.swift:594: error: -[AppShellTests.BotsWindowTests test_aBotsMemoryStaysOutOfEveryRunWhileItIsOff] : XCTAssertEqual failed: ("true") is not equal to ("false") - a scheduled run
 Tests/AppShellTests/BotsWindowTests.swift:595: error: -[AppShellTests.BotsWindowTests test_aBotsMemoryStaysOutOfEveryRunWhileItIsOff] : XCTAssertEqual failed: ("true") is not equal to ("false") - a run that another Bot asked for
-Tests/AppShellTests/BotsWindowTests.swift:596: error: -[AppShellTests.BotsWindowTests test_aBotsMemoryStaysOutOfEveryRunWhileItIsOff] : XCTAssertEqual failed: ("true") is not equal to ("false") - the Bot's own memory tools
-'AppShellTests.xctest' 	 Executed 3 tests, with 6 failures (0 unexpected) in 3.693 (3.694) seconds
-FAIL AppShellTests.BotsWindowTests, AppShellTests.BotGroupOrchestratorTests (the tests of the command)
+Tests/PersistenceTests/BotSelfConfigTests.swift:204: error: -[PersistenceTests.BotSelfConfigTests test_memoryOffInSettingsRefusesOnlyMemory_andTheCallingConversationIsStillChecked] : XCTAssertEqual failed: ("["MEMORY.md"]") is not equal to ("[]")
+Tests/PersistenceTests/BotSelfConfigTests.swift:205: error: -[PersistenceTests.BotSelfConfigTests test_memoryOffInSettingsRefusesOnlyMemory_andTheCallingConversationIsStillChecked] : XCTAssertThrowsError failed: did not throw an error
+Tests/PersistenceTests/BotSelfConfigTests.swift:206: error: -[PersistenceTests.BotSelfConfigTests test_memoryOffInSettingsRefusesOnlyMemory_andTheCallingConversationIsStillChecked] : XCTAssertThrowsError failed: did not throw an error
+'PersistenceTests.xctest' 	 Executed 1 test, with 3 failures (0 unexpected) in 0.494 (0.495) seconds
+'AppShellTests.xctest' 	 Executed 3 tests, with 5 failures (0 unexpected) in 2.944 (2.945) seconds
+FAIL AppShellTests.BotsWindowTests, AppShellTests.BotGroupOrchestratorTests, PersistenceTests.BotSelfConfigTests (the tests of the command)

@@ -866,11 +866,18 @@ public final class BotStore: @unchecked Sendable {
 
     /// BotHome memory is global to the Bot. A workspace pin does not grant
     /// that memory; only an authorized general pin with memory access does.
-    /// Every run and the Bot's own memory tools ask here, so the switch of Settings holds for all of them.
+    /// Every run and the Bot's own memory tools ask here, so the switch of Settings holds for all of them. It is
+    /// asked last: some of those tools ask only to have the calling conversation checked.
     public func globalMemoryUnavailableReason(
         botID: BotID, threadID: AgentThreadID?, runID: AgentRunID? = nil
     ) throws -> String? {
-        guard SettingsStore(db: db).load().isBotMemoryActive else { return "Bot memory is turned off in Settings." }
+        if let reason = try contextMemoryUnavailableReason(botID: botID, threadID: threadID, runID: runID) { return reason }
+        return SettingsStore(db: db).load().isBotMemoryActive ? nil : "Memory is turned off for Bots in Settings."
+    }
+
+    private func contextMemoryUnavailableReason(
+        botID: BotID, threadID: AgentThreadID?, runID: AgentRunID?
+    ) throws -> String? {
         guard let threadID else { return nil }
         guard let conversation = try conversationLinked(to: threadID), conversation.botID == botID else {
             throw BotStoreError.invalidInput("The calling conversation does not belong to this Bot.")

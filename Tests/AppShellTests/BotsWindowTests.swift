@@ -593,7 +593,6 @@ final class BotsWindowTests: XCTestCase {
             }
             XCTAssertEqual(schedule.contains("LIKES-DARK-MODE"), isOn, "a scheduled run")
             XCTAssertEqual(asked.contains("LIKES-DARK-MODE"), isOn, "a run that another Bot asked for")
-            XCTAssertEqual(try context.botStore.globalMemoryUnavailableReason(botID: piper.id, threadID: nil) == nil, isOn, "the Bot's own memory tools")
         }
     }
 
