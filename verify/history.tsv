@@ -1183,3 +1183,5 @@ ts	id	event	commit	hash	note	result
 2026-12-24T23:03:48Z	stream-replay-paced	run	1c5ae2d72	c05d1da4450a7980	exit 0, 54.8 s	holds
 2026-12-24T23:04:43Z	stream-replay-paced	sync	1c5ae2d72	c05d1da4450a7980	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T23:23:09Z	group-goes-on-after-failed-start	add	e9f371bfa	84204d2e8abb02b4	When the start of a Bot in a group fails after its turn was stopped or its Bot was removed, the next planned turn of the group starts	unchecked
+2026-12-24T23:23:36Z	group-goes-on-after-failed-start	run	cf06123c5	84204d2e8abb02b4	exit 0, 114.7 s	holds
+2026-12-24T23:25:31Z	group-goes-on-after-failed-start	sync	cf06123c5	84204d2e8abb02b4	Read the diff of this branch in the covered files; its command passed	holds
