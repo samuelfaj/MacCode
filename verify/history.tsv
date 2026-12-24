@@ -985,3 +985,13 @@ ts	id	event	commit	hash	note	result
 2026-12-24T20:46:29Z	failure-news-after-retry	run	6f17fae37	90c19c8e3655d021	exit 0, 21.3 s	holds
 2026-12-24T20:46:50Z	failure-news-after-retry	sync	6f17fae37	90c19c8e3655d021	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T20:53:37Z	retry-waits-for-agents	amend	77caef4e1	724ebc0e3e2d3cf2	was {"property":"MacCode's own retry of a failed run does not start while subagents, a workflow or a turn that Distill began by itself work in that conversation, so its new process does not cut them. It then starts with the permission that the conversation has at that moment, and a Stop while it waits calls it off. A command that was left running does not hold it. Not covered by the command: workflows and turns of Distill's own, which are asked for in the same place, and the retry of a start that failed, which waits in the same way","covers":"Sources/AgentRuntime/AgentRunCoordinator.swift,Sources/AgentRuntime/DistillACPAdapter.swift,Sources/AgentRuntime/DistillBackgroundWork.swift,Sources/CoreModel/AgentTypes.swift","command":"scripts/isolated-sandbox.sh test --filter 'DistillBackgroundSubagentLifecycleTests/(test_automaticRetry|test_stopCallsOff)'","level":"sampled"} evidence: The clean-up asked for agents at work with the clock of the adapter instead of its own time, so its rule cleanup-spares-agents-at-work broke in this branch	unchecked
+2026-12-24T20:55:06Z	reaper-race	run	56832ddf5	cbb205e75f27c9f2	exit 0, 112 s	holds
+2026-12-24T20:56:58Z	reaper-race	sync	56832ddf5	cbb205e75f27c9f2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:58:14Z	recovery-beside-start	run	56832ddf5	cbb205e75f27c9f2	exit 0, 19.5 s	holds
+2026-12-24T20:58:34Z	recovery-beside-start	sync	56832ddf5	cbb205e75f27c9f2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:58:59Z	distill-discovery-shared	run	56832ddf5	c07e1a0feb40852e	exit 0, 26.6 s	holds
+2026-12-24T20:59:25Z	distill-discovery-shared	sync	56832ddf5	c07e1a0feb40852e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T20:59:46Z	receipt-writer-queue	run	56832ddf5	1413b4be5bf4888e	exit 0, 6.8 s	holds
+2026-12-24T20:59:53Z	receipt-writer-queue	sync	56832ddf5	1413b4be5bf4888e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:05:48Z	distill-path-same-adapter	run	56832ddf5	8d41d846b2ab216e	exit 0, 18 s	holds
+2026-12-24T21:06:06Z	distill-path-same-adapter	sync	56832ddf5	8d41d846b2ab216e	Read the diff of this branch in the covered files; its command passed	holds
