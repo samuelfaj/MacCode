@@ -2057,23 +2057,28 @@ final class PaneActionTests: XCTestCase {
             try png.write(to: URL(fileURLWithPath: model.root + "/\(name).png"))
             try "# Title".write(toFile: model.root + "/\(name).md", atomically: true, encoding: .utf8)
         }
+        try "text".write(toFile: model.root + "/two.txt", atomically: true, encoding: .utf8)
+        try Data([0x63, 0x61, 0x66, 0xE9]).write(to: URL(fileURLWithPath: model.root + "/latin.txt"))
         for name in ["three.md", "four.md"] { try "# Title".write(toFile: model.root + "/\(name)", atomically: true, encoding: .utf8) }
         model.loadDirectory("")
         for name in ["one.png", "one.md", "b.txt"] { files.reveal(relativePath: name) }
         // Known by their paths only, like the tabs after a restart or Reopen Closed Tab.
-        model.mergeOpenTabs(["two.png", "two.md"])
+        model.mergeOpenTabs(["two.png", "two.md", "two.txt", "latin.txt"])
         drainMainQueue(seconds: 0.2)
         func open(_ name: String) throws {
             model.activateTab(try XCTUnwrap(model.openTabs.first { $0.relativePath == name }))
             drainMainQueue(seconds: 0.2)
         }
 
-        for (name, kind) in [("one.png", "image"), ("one.md", "markdown"), ("two.png", "image"), ("two.md", "markdown"), ("b.txt", "code"), ("two.png", "image")] {
+        for (name, kind) in [("one.png", "image"), ("one.md", "markdown"), ("two.png", "image"), ("two.md", "markdown"), ("b.txt", "code"), ("two.txt", "code"), ("two.png", "image")] {
             try open(name)
             XCTAssertNil(model.errorText, name)
             XCTAssertEqual(model.selectedEntry?.kind, kind, name)
             if kind == "image" { XCTAssertEqual(model.selectedEntry?.size, png.count, "a large picture asks before it loads") }
         }
+
+        try open("latin.txt")
+        XCTAssertNotNil(model.errorText, "text that is not UTF-8 is an error, not an empty file")
 
         // Unsaved text stays in the editor when its file is deleted, or can no longer be written.
         for (name, change) in [("three.md", { try FileManager.default.removeItem(atPath: $0) }),

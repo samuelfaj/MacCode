@@ -1559,7 +1559,9 @@ final class FilesViewModel: ObservableObject {
             var entry = entry
             if entry.isKnownByPathOnly,
                let read = try? router?.fsWorkspaceRead(workspace: workspaceID, path: entry.relativePath, maxBytes: 0).objectValue,
-               let identified = read["identity"]?.objectValue.flatMap(entry.replacingIdentity),
+               let identity = read["identity"]?.objectValue, let identified = entry.replacingIdentity(identity),
+               // Text that cannot be decoded is opened as it is below: that gives the error it gives from the list.
+               identity["is_text_readable"]?.boolValue == true || !["markdown", "html", "code", "text"].contains(identified.kind),
                // Unsaved text stays in the editor, whatever became of its file.
                identified.isEditable || sessionCache[entry.relativePath]?.isDirty != true {
                 entry = identified
