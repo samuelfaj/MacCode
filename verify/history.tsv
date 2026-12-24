@@ -662,3 +662,13 @@ ts	id	event	commit	hash	note	result
 2026-12-24T13:57:42Z	undone-deletion-stays-undone	run	52b3a1f42	421241e1852979a8	exit 0, 6.8 s	holds
 2026-12-24T13:57:49Z	undone-deletion-stays-undone	sync	52b3a1f42	421241e1852979a8	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T15:20:20Z	distill-own-turns	add	dc63f7675	511345b5e4622bf3	Every turn that Distill starts by itself (after a background command, a workflow, a subagent, several of them, or for a loop) becomes a run of its conversation: the conversation counts as running while it lasts, its answer is stored, and no automatic retry of MacCode starts beside it. A turn that ended without a word makes no run. Not covered by the command: a turn that arrives while a message of the user runs, and the text of a failure in such a turn	unchecked
+2026-12-24T15:20:33Z	distill-discovery-shared	run	359343b67	511345b5e4622bf3	exit 0, 9.5 s	holds
+2026-12-24T15:20:43Z	distill-discovery-shared	sync	359343b67	511345b5e4622bf3	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:21:00Z	distill-path-same-adapter	run	359343b67	6a59baeb8313f477	exit 0, 7.2 s	holds
+2026-12-24T15:21:07Z	distill-path-same-adapter	sync	359343b67	6a59baeb8313f477	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:21:15Z	device-stream-only-read-kinds	run	359343b67	12ee16439cb02abd	exit 0, 4.6 s	holds
+2026-12-24T15:21:20Z	device-stream-only-read-kinds	sync	359343b67	12ee16439cb02abd	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:21:26Z	plan-mode-kept	run	359343b67	6155834fdfa4a1cf	exit 0, 5.2 s	holds
+2026-12-24T15:21:31Z	plan-mode-kept	sync	359343b67	6155834fdfa4a1cf	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:21:36Z	distill-own-turns	run	359343b67	511345b5e4622bf3	exit 0, 12.5 s	holds
+2026-12-24T15:21:48Z	distill-own-turns	sync	359343b67	511345b5e4622bf3	Read the diff of this branch in the covered files; its command passed	holds
