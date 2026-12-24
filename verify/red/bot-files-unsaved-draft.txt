@@ -1,0 +1,22 @@
+# bot-files-unsaved-draft - seeded defects, typed by hand from real runs
+# command: scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/(test_studioFilesKeeps|test_clearDockerDataAlsoDrops)'
+# defect 1: Sources of main 68e855b09, where opening another home closes the session that holds the only copy of the text.
+Tests/AppShellTests/BotsWindowTests.swift:6794: error: -[AppShellTests.BotsWindowTests test_studioFilesKeepsUnsavedEditsWhileAnotherBotIsOpen] : XCTAssertEqual failed: ("Optional(Set([]))") is not equal to ("Optional(Set(["SOUL.md"]))") - the file list must mark the unsaved file before it is opened
+Tests/AppShellTests/BotsWindowTests.swift:6796: error: -[AppShellTests.BotsWindowTests test_studioFilesKeepsUnsavedEditsWhileAnotherBotIsOpen] : XCTAssertEqual failed: ("Piper on disk.") is not equal to ("Unsaved soul")
+Tests/AppShellTests/BotsWindowTests.swift:6797: error: -[AppShellTests.BotsWindowTests test_studioFilesKeepsUnsavedEditsWhileAnotherBotIsOpen] : XCTAssertTrue failed - Save must be available for the kept text
+Tests/AppShellTests/BotsWindowTests.swift:6803: error: -[AppShellTests.BotsWindowTests test_studioFilesKeepsUnsavedEditsWhileAnotherBotIsOpen] : XCTAssertEqual failed: ("Piper on disk.") is not equal to ("Unsaved soul")
+Tests/AppShellTests/BotsWindowTests.swift:6845: error: -[AppShellTests.BotsWindowTests test_studioFilesKeepsTheTextOfASaveStillRunningWhenAnotherBotOpens] : XCTAssertEqual failed: ("Piper on disk.") is not equal to ("Typed soul")
+Tests/AppShellTests/BotsWindowTests.swift:6846: error: -[AppShellTests.BotsWindowTests test_studioFilesKeepsTheTextOfASaveStillRunningWhenAnotherBotOpens] : XCTAssertTrue failed
+Tests/AppShellTests/BotsWindowTests.swift:6872: error: -[AppShellTests.BotsWindowTests test_studioFilesKeepsUnsavedEditsAcrossTheLocationPickerForBotsThatShareAVM] : XCTAssertEqual failed: ("on disk") is not equal to ("unsaved notes")
+Tests/AppShellTests/BotsWindowTests.swift:6873: error: -[AppShellTests.BotsWindowTests test_studioFilesKeepsUnsavedEditsAcrossTheLocationPickerForBotsThatShareAVM] : XCTAssertTrue failed
+ Executed 4 tests, with 8 failures (0 unexpected) in 13.264 (13.265) seconds
+# defect 2: the fix without the new session id, the shared VM owner and the drop on Clear Docker data.
+Tests/AppShellTests/BotsWindowTests.swift:6839: error: -[AppShellTests.BotsWindowTests test_studioFilesKeepsTheTextOfASaveStillRunningWhenAnotherBotOpens] : XCTAssertEqual failed: ("Typed soul") is not equal to ("Robin on disk.")
+Tests/AppShellTests/BotsWindowTests.swift:6840: error: -[AppShellTests.BotsWindowTests test_studioFilesKeepsTheTextOfASaveStillRunningWhenAnotherBotOpens] : XCTAssertEqual failed: ("Typed soul") is not equal to ("Robin on disk.")
+Tests/AppShellTests/BotsWindowTests.swift:6846: error: -[AppShellTests.BotsWindowTests test_studioFilesKeepsTheTextOfASaveStillRunningWhenAnotherBotOpens] : XCTAssertTrue failed
+Tests/AppShellTests/BotsWindowTests.swift:6872: error: -[AppShellTests.BotsWindowTests test_studioFilesKeepsUnsavedEditsAcrossTheLocationPickerForBotsThatShareAVM] : XCTAssertEqual failed: ("on disk") is not equal to ("unsaved notes")
+Tests/AppShellTests/BotsWindowTests.swift:6873: error: -[AppShellTests.BotsWindowTests test_studioFilesKeepsUnsavedEditsAcrossTheLocationPickerForBotsThatShareAVM] : XCTAssertTrue failed
+Tests/AppShellTests/BotsWindowTests.swift:6894: error: -[AppShellTests.BotsWindowTests test_clearDockerDataAlsoDropsUnsavedEditsKeptFromAnEarlierVisit] : XCTAssertEqual failed: ("unsaved notes") is not equal to ("a new file")
+Tests/AppShellTests/BotsWindowTests.swift:6895: error: -[AppShellTests.BotsWindowTests test_clearDockerDataAlsoDropsUnsavedEditsKeptFromAnEarlierVisit] : XCTAssertFalse failed
+ Executed 4 tests, with 7 failures (0 unexpected) in 15.796 (15.797) seconds
+FAIL AppShellTests.BotsWindowTests (seeded defects above)

@@ -6763,6 +6763,138 @@ final class BotsWindowTests: XCTestCase {
         reopened.homeFilesModel?.close()
     }
 
+    /// Lists the attached home again and opens one file, as a click on its row does.
+    private func openStudioFile(_ path: String, in vm: BotsViewModel) throws -> FilesViewModel {
+        let model = try XCTUnwrap(vm.homeFilesModel)
+        model.loadDirectory("")
+        model.reveal(relativePath: path)
+        XCTAssertEqual(model.selectedPath, path)
+        return model
+    }
+
+    func test_studioFilesKeepsUnsavedEditsWhileAnotherBotIsOpen() async throws {
+        // WHY: opening another Bot's Files closed the edit session that held the
+        // only copy of the typed text, without asking. Coming back showed the old file.
+        defer { FileEditSessionStore.shared.resetForTests() }
+        let vm = BotsViewModel(context: try makeContext())
+        let piper = try vm.create(name: "Piper", title: "Scout", soul: "Piper on disk.", provider: .claude)
+        let robin = try vm.create(name: "Robin", title: "Editor", soul: "Robin on disk.", provider: .claude)
+        vm.openStudio(piper)
+        vm.attachHomeFilesSurface(for: piper)
+        try openStudioFile(BotHome.soulName, in: vm).editorChanged("Unsaved soul")
+
+        vm.openStudio(robin)
+        vm.attachHomeFilesSurface(for: robin)
+        let other = try openStudioFile(BotHome.soulName, in: vm)
+        XCTAssertEqual(other.draftText, "Robin on disk.", "one Bot's unsaved text must never show in another Bot's file")
+        XCTAssertFalse(other.isDirty)
+
+        vm.openStudio(piper)
+        vm.attachHomeFilesSurface(for: piper)
+        XCTAssertEqual(vm.homeFilesModel?.dirtyPaths, [BotHome.soulName], "the file list must mark the unsaved file before it is opened")
+        let model = try openStudioFile(BotHome.soulName, in: vm)
+        XCTAssertEqual(model.draftText, "Unsaved soul")
+        XCTAssertTrue(model.isDirty, "Save must be available for the kept text")
+        XCTAssertEqual(try vm.botHome(for: piper).readSoul(), "Piper on disk.", "keeping the text must not save it")
+
+        await model.save()
+        XCTAssertNil(model.saveError)
+        XCTAssertFalse(model.isDirty)
+        XCTAssertEqual(try vm.botHome(for: piper).readSoul(), "Unsaved soul")
+        XCTAssertEqual(try vm.botHome(for: robin).readSoul(), "Robin on disk.")
+
+        vm.openStudio(robin)
+        vm.attachHomeFilesSurface(for: robin)
+        try vm.botHome(for: piper).writeSoul("Changed on disk")
+        vm.openStudio(piper)
+        vm.attachHomeFilesSurface(for: piper)
+        XCTAssertEqual(try openStudioFile(BotHome.soulName, in: vm).draftText, "Changed on disk", "a file without unsaved text must be read again")
+    }
+
+    func test_studioFilesKeepsTheTextOfASaveStillRunningWhenAnotherBotOpens() async throws {
+        // WHY: the switch fails a save that has not reached the disk yet. Its text must stay
+        // with its Bot, and must not become the instructions of the Bot opened meanwhile.
+        defer {
+            FileEditSessionStore.shared.onSaveDiskWorkForTests = nil
+            FileEditSessionStore.shared.resetForTests()
+        }
+        let vm = BotsViewModel(context: try makeContext())
+        let piper = try vm.create(name: "Piper", title: "Scout", soul: "Piper on disk.", provider: .claude)
+        let robin = try vm.create(name: "Robin", title: "Editor", soul: "Robin on disk.", provider: .claude)
+        vm.openStudio(piper)
+        vm.attachHomeFilesSurface(for: piper)
+        let left = try openStudioFile(BotHome.soulName, in: vm)
+        left.editorChanged("Typed soul")
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        FileEditSessionStore.shared.onSaveDiskWorkForTests = { entered.signal(); release.wait() }
+        let save = Task { await left.save() }
+        let saving = await waitUntil(timeout: 5) { entered.wait(timeout: .now()) == .success }
+        XCTAssertTrue(saving)
+
+        vm.openStudio(robin)
+        vm.attachHomeFilesSurface(for: robin)
+        release.signal()
+        await save.value
+        XCTAssertEqual(try vm.botHome(for: robin).readSoul(), "Robin on disk.")
+        XCTAssertEqual(vm.studioDraft.soul, "Robin on disk.")
+
+        vm.openStudio(piper)
+        vm.attachHomeFilesSurface(for: piper)
+        let model = try openStudioFile(BotHome.soulName, in: vm)
+        XCTAssertEqual(model.draftText, "Typed soul")
+        XCTAssertTrue(model.isDirty)
+    }
+
+    func test_studioFilesKeepsUnsavedEditsAcrossTheLocationPickerForBotsThatShareAVM() throws {
+        // WHY: a look at Bot files and back threw away what was typed in Docker home. Bots on
+        // one VM edit the same folder, so the text must come back whichever of them opened it.
+        defer { FileEditSessionStore.shared.resetForTests() }
+        let (context, vm, piper, _) = try makeDockerStudio()
+        let robin = try vm.create(name: "Robin", title: "Editor", provider: .claude, desktopKind: .dockerDesktop)
+        let machine = try context.botStore.saveVirtualMachine(name: "Research")
+        for bot in [piper, robin] {
+            try context.botStore.writeExecutionDestination(.virtualMachine(machine.id), botID: bot.id)
+        }
+        vm.openStudio(piper)
+        vm.setStudioFilesLocation(.dockerHome, for: piper)
+        let sharedRoot = try XCTUnwrap(vm.homeFilesModel?.root)
+        try "on disk".write(toFile: sharedRoot + "/notes.txt", atomically: true, encoding: .utf8)
+
+        vm.openStudio(robin)
+        vm.setStudioFilesLocation(.dockerHome, for: robin)
+        XCTAssertEqual(vm.homeFilesModel?.root, sharedRoot)
+        try openStudioFile("notes.txt", in: vm).editorChanged("unsaved notes")
+
+        vm.setStudioFilesLocation(.botFiles, for: robin)
+        vm.setStudioFilesLocation(.dockerHome, for: robin)
+        let model = try openStudioFile("notes.txt", in: vm)
+        XCTAssertEqual(model.draftText, "unsaved notes")
+        XCTAssertTrue(model.isDirty)
+    }
+
+    func test_clearDockerDataAlsoDropsUnsavedEditsKeptFromAnEarlierVisit() async throws {
+        // WHY: the owner confirmed that every file goes. Text kept from an earlier visit
+        // must not come back over a new file that has the same name.
+        defer { FileEditSessionStore.shared.resetForTests() }
+        let (_, vm, bot, _) = try makeDockerStudio()
+        vm.attachHomeFilesSurface(for: bot)
+        XCTAssertEqual(vm.studioFilesLocation, .dockerHome)
+        let root = try XCTUnwrap(vm.homeFilesModel?.root)
+        try "on disk".write(toFile: root + "/notes.txt", atomically: true, encoding: .utf8)
+        try openStudioFile("notes.txt", in: vm).editorChanged("unsaved notes")
+        vm.setStudioFilesLocation(.botFiles, for: bot)
+        vm.setStudioFilesLocation(.dockerHome, for: bot)
+
+        vm.confirmClearDockerData(for: bot)
+        let cleared = await waitUntil(timeout: 5) { vm.homeFilesModel != nil }
+        XCTAssertTrue(cleared)
+        try "a new file".write(toFile: root + "/notes.txt", atomically: true, encoding: .utf8)
+        let model = try openStudioFile("notes.txt", in: vm)
+        XCTAssertEqual(model.draftText, "a new file")
+        XCTAssertFalse(model.isDirty)
+    }
+
     func test_studioFilesSurfaceLocksIdentityOnly() throws {
         // WHY: IDENTITY.md is still generated. MEMORY.md is the bot's
         // own file — locking it would send Forget/Correct back to a store.

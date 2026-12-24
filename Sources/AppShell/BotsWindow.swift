@@ -7966,6 +7966,8 @@ public final class BotsViewModel: ObservableObject {
     public func attachHomeFilesSurface(for bot: BotDefinition) {
         let location = resolvedStudioFilesLocation(for: bot)
         let root: URL
+        // Bots that share a VM share its home, and with it the unsaved edits kept there.
+        var ownerID = bot.id
         switch location {
         case .botFiles:
             let home = botHome(for: bot)
@@ -7976,6 +7978,7 @@ public final class BotsViewModel: ObservableObject {
                 let resourceID = try botStore.guestResourceID(botID: bot.id)
                 try computerGuestService?.prepareHome(botID: resourceID)
                 root = try BotGuestHome.ensure(appSupport: context.appSupportDirectory, botID: resourceID)
+                ownerID = resourceID
             } catch {
                 errorMessage = String(describing: error)
                 return
@@ -7985,8 +7988,9 @@ public final class BotsViewModel: ObservableObject {
         if let model = homeFilesModel, model.root == root.path {
             return
         }
+        homeFilesRouter?.keepsUnsavedDrafts = true
         homeFilesModel?.close()
-        let workspaceID = WorkspaceID(bot.id.value)
+        let workspaceID = WorkspaceID(ownerID.value)
         let router = BotHomeFilesRouter(
             root: root.path,
             workspaceID: workspaceID,
@@ -7999,7 +8003,7 @@ public final class BotsViewModel: ObservableObject {
         }
         homeFilesRouter = router
         let model = FilesViewModel(
-            surfaceID: SurfaceID(bot.id.value),
+            surfaceID: SurfaceID(ownerID.value),
             workspaceID: workspaceID,
             root: root.path,
             router: router
@@ -8048,6 +8052,7 @@ public final class BotsViewModel: ObservableObject {
         guard supportsDockerHomeFiles(for: bot),
               resolvedStudioFilesLocation(for: bot) == .dockerHome else { return }
         homeFilesModel?.close()
+        homeFilesRouter?.discardUnsavedDrafts()
         homeFilesModel = nil
         homeFilesRouter = nil
         guestScreenURLByBot[bot.id.value] = nil
