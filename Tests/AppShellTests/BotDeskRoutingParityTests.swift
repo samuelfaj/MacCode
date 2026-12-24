@@ -106,6 +106,68 @@ final class BotDeskRoutingParityTests: XCTestCase {
         f.runner.finish(runID: request.runId, status: .completed, reply: "ok")
     }
 
+    func test_aBotSendUsesTheRoutersProviderList_becauseTheDesksCopyMissesALaterSignIn() async throws {
+        // WHY: the desk reads the list when Bots loads. An account connected later reached the router
+        // only, and each Bot send put the desk's old list back in its place: the send was refused as
+        // signed out, and so were the next sends of every conversation.
+        let f = try makeFixture()
+        let bot = try f.vm.create(name: "Piper", title: "Scout")
+        try await Task.sleep(nanoseconds: 100_000_000)  // the list that opening Bots reads
+        let signedIn = try XCTUnwrap(f.vm.providers.first)
+        let signedOut = AgentProviderSnapshotFactory.snapshot(
+            provider: .distill, models: signedIn.models, binaryPath: "/usr/bin/true", authenticated: false, id: signedIn.id
+        )
+        f.vm.replaceProvidersForTests([signedOut])
+        f.router.rememberProviderSnapshotsForSend([signedIn])
+
+        _ = try f.vm.enqueueHostMessage(botID: bot.id, text: "go", conversationID: nil)
+
+        let started = await waitUntil { !f.runner.requests.isEmpty }
+        XCTAssertTrue(started, "the account is connected")
+        XCTAssertEqual(f.router.cachedProviderSnapshotsForSend().first?.authenticated, true)
+        if let request = f.runner.requests.first { f.runner.finish(runID: request.runId, status: .completed, reply: "ok") }
+    }
+
+    func test_connectingAnAccountReachesTheOpenBotsPane() async throws {
+        // WHY: only the router listed again after an account was connected. A new Bot conversation went on
+        // refusing an added file as signed out until Bots was opened again.
+        let f = try makeFixture()
+        let bot = try f.vm.create(name: "Piper", title: "Scout")
+        f.vm.openDesk(bot)
+        XCTAssertTrue(f.vm.createDeskThread())
+        try await Task.sleep(nanoseconds: 100_000_000)  // the list that opening Bots reads
+        func list(signedIn: Bool) -> [AgentProviderSnapshot] {
+            [AgentProviderSnapshotFactory.snapshot(
+                provider: .distill, models: [AgentModelDescriptor(id: "main-c", label: "Main C", provider: .distill)],
+                binaryPath: "/usr/bin/true", authenticated: signedIn, id: "distill-acp",
+                capabilitiesOverride: AgentProviderCapabilities(
+                    supportsAttachments: true, supportedAttachmentKinds: [.file], supportedAttachmentMediaTypes: ["*/*"]
+                )
+            )]
+        }
+        f.vm.replaceProvidersForTests(list(signedIn: false))
+        let file = directory + "/note.txt"
+        try "note".write(toFile: file, atomically: true, encoding: .utf8)
+        f.vm.addAttachments([file])
+        XCTAssertEqual(f.vm.attachments.count, 0, "precondition: signed out, a file is refused")
+
+        f.router.providerSnapshotsOverrideForTesting = list(signedIn: true)
+        await f.router.refreshDistillProviderCatalog()
+
+        f.vm.addAttachments([file])
+        XCTAssertEqual(f.vm.attachments.count, 1, f.vm.errorMessage ?? "")
+
+        // A listing that failed knows only the built-in models: the pane keeps its list and the chosen model.
+        f.vm.deskRouting.model = "main-c"
+        f.router.providerSnapshotsOverrideForTesting = [AgentProviderSnapshotFactory.snapshot(
+            provider: .distill, models: [AgentModelDescriptor(id: "built-in", label: "Built-in", provider: .distill)],
+            binaryPath: "/usr/bin/true", authenticated: true, id: "distill-acp", modelDiscoverySource: .builtInFallback
+        )]
+        await f.router.refreshDistillProviderCatalog()
+        XCTAssertEqual(f.vm.providers.first?.models.map(\.id), ["main-c"])
+        XCTAssertEqual(f.vm.deskRouting.model, "main-c")
+    }
+
     func test_receiptlessHostSendToANewConversation_resolvesTheDistillDefault() async throws {
         // WHY: an unlinked, never-opened conversation has no saved route; the
         // send must resolve like a new Agent App thread (last-used Distill
