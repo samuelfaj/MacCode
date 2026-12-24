@@ -9,6 +9,7 @@ final class DistillAccountRouteFailureTests: XCTestCase {
         for text in [
             "Distill ACP RPC error: Authentication required: No available account route for this session",
             "Distill ACP RPC error: Authentication required: Saved account route is unavailable",
+            "Distill ACP RPC error: Authentication required: Selected model has no available account: every account that can run this model has used up its quota",
         ] {
             let failure = DistillACPFailureTaxonomy.normalize(diagnostic: text, context: .start)
             XCTAssertEqual(failure.category, .rateLimited, text)
