@@ -523,3 +523,5 @@ ts	id	event	commit	hash	note	result
 2026-12-24T09:35:40Z	files-window-own-echo	run	2472db8b8	3242109e9b634d91	exit 0, 14.5 s	holds
 2026-12-24T09:35:55Z	queue-start-failure-loop	run	2472db8b8	0bb2e5e434008469	exit 0, 11.3 s	holds
 2026-12-24T09:36:06Z	queue-start-failure-loop	sync	2472db8b8	0bb2e5e434008469	Read the diff of AppCommandRouter.swift: only the author of three Files state events changed; its command passed	holds
+2026-12-24T09:40:02Z	auto-retry-pending	run	93f2e0d8d	389cebf256910303	exit 0, 6.8 s	holds
+2026-12-24T09:40:09Z	auto-retry-pending	sync	93f2e0d8d	389cebf256910303	Read the diff of ScheduledTaskRuntime.swift: a missing run row ends the occurrence; its command passed	holds
