@@ -1,4 +1,5 @@
 import XCTest
+import AgentRuntime
 import CoreModel
 import ServiceManagement
 import Persistence
@@ -222,6 +223,27 @@ final class ScheduledTaskRuntimeTests: XCTestCase {
         task.reasoningModel = "reason"
         task.distillReasoningEffortSelection = .fixed(.high)
         XCTAssertNoThrow(try ScheduledTaskExecutor.validateModelConfiguration(task, snapshot: snapshot))
+    }
+
+    @MainActor
+    func test_distillScheduleKeepsAWorkerThatOnlyALiveListKnows() throws {
+        // WHY: when Distill does not answer in time, MacCode falls back to its built-in list. That list
+        // has no ChatGPT or Claude model, so a task with such a Worker failed, and a one-time task never ran.
+        func snapshot(_ source: AgentModelDiscoverySource) -> AgentProviderSnapshot {
+            AgentProviderSnapshotFactory.snapshot(
+                provider: .distill, models: DistillRunner.listModels(installedVersion: nil), modelDiscoverySource: source
+            )
+        }
+        var task = makeHourly(nextRunAt: nil)
+        task.provider = .distill
+        task.model = "grok-4.6"
+        task.distillMainEffortSelection = .automatic
+        task.reasoningModel = "claude/claude-opus-5-6"
+        XCTAssertNoThrow(try ScheduledTaskExecutor.validateModelConfiguration(task, snapshot: snapshot(.builtInFallback)))
+        XCTAssertThrowsError(try ScheduledTaskExecutor.validateModelConfiguration(task, snapshot: snapshot(.live)), "a live list does know") {
+            XCTAssertEqual(($0 as? ScheduledTaskPreflightError)?.description,
+                           ScheduledTaskPreflightError.unsupportedModel("claude/claude-opus-5-6").description)
+        }
     }
 
     @MainActor
