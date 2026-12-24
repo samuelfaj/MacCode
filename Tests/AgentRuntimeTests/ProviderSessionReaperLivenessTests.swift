@@ -237,6 +237,26 @@ final class ProviderSessionReaperLivenessTests: XCTestCase {
         XCTAssertEqual(try f.sessionRepo.get(threadId: building)?.status, .interrupted)
     }
 
+    func test_aCompletedSessionIsKeptWhileItsBackgroundWorkRuns() throws {
+        // WHY: an agent starts a build, subagents or a workflow in the background and ends its turn. Two minutes
+        // later its process was stopped, and the work with it: only a turn that had failed or was interrupted
+        // kept its process.
+        let f = try makeFixture("reaper-background-work")
+        let old = Date(timeIntervalSince1970: 1_000)
+        let cutoff = Date(timeIntervalSince1970: 2_000)
+        let waiting = try f.thread(row: .completed, updatedAt: old, resident: .completed)
+        f.adapter.setToolsMayStillRun(waiting, true)
+        let idle = try f.thread(row: .completed, updatedAt: old, resident: .completed)
+
+        XCTAssertEqual(try f.tick(cutoff: cutoff).stoppedThreadIds, [idle])
+        XCTAssertTrue(f.adapter.hasSession(threadId: waiting), "its process runs the work")
+        XCTAssertEqual(try f.sessionRepo.get(threadId: waiting)?.status, .completed)
+
+        f.adapter.setToolsMayStillRun(waiting, false)
+        XCTAssertEqual(try f.tick(cutoff: cutoff).stoppedThreadIds, [waiting], "released once the work is over")
+        XCTAssertFalse(f.adapter.hasSession(threadId: waiting))
+    }
+
     func test_releaseWaitsOutAFinishInFlightAndAReservedStart() throws {
         // WHY (S-F3 review): the cap targets sessions that finished seconds ago.
         // Releasing one whose finish (or a queued follow-up start) is still in
