@@ -661,4 +661,12 @@ ts	id	event	commit	hash	note	result
 2026-12-24T13:56:14Z	bot-send-router-list	sync	52b3a1f42	9e2ab81c933f8fee	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T13:57:42Z	undone-deletion-stays-undone	run	52b3a1f42	421241e1852979a8	exit 0, 6.8 s	holds
 2026-12-24T13:57:49Z	undone-deletion-stays-undone	sync	52b3a1f42	421241e1852979a8	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T14:59:34Z	idle-release-keeps-work	add	dc63f7675	285d612b7ee07da2	The release of idle sessions never stops the process of a session that still works in the background (a build, subagents, a workflow), whatever the status of its last run; once that work is over the session is released at the next look. Not covered by the command: how Distill reports such work	unchecked
+2026-12-24T15:00:33Z	idle-release-keeps-work	run	8bb8f3941	285d612b7ee07da2	exit 0, 16 s	holds
+2026-12-24T15:00:49Z	idle-release-keeps-work	sync	8bb8f3941	285d612b7ee07da2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:20:20Z	idle-release-keeps-work	run	fe990278e	3e43554d5ff574b9	exit 0, 5.5 s	holds
+2026-12-24T15:20:25Z	idle-release-keeps-work	sync	fe990278e	3e43554d5ff574b9	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:31:18Z	hidden-bot-keeps-home	add	dc63f7675	db33984cb32297df	Hiding a Bot and showing it again leave it in the same home folder, with its memory, its own skills and the files of its work. Not covered by the command: the same from a paired device, which calls the same function	unchecked
+2026-12-24T15:45:28Z	hidden-bot-keeps-home	run	2e6d7da9f	db33984cb32297df	exit 0, 9.6 s	holds
+2026-12-24T15:45:38Z	hidden-bot-keeps-home	sync	2e6d7da9f	db33984cb32297df	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T16:24:26Z	provider-list-newest-wins	add	dc63f7675	27608fe005437cb0	A provider listing that ends after a newer one has stored its result changes neither the tab nor the router's list, also when it fails	unchecked
