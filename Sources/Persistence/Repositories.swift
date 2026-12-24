@@ -5317,6 +5317,14 @@ public final class AgentRunRepository: @unchecked Sendable {
         return AgentRunStatus(rawValue: st.columnText(0) ?? "") ?? .pending
     }
 
+    public func newestRunID(of threadId: AgentThreadID) throws -> AgentRunID? {
+        // `started_at` has whole seconds; rowid keeps the order within one.
+        let st = try db.prepare("SELECT id FROM agent_runs WHERE thread_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1;")
+        try st.bind(1, threadId.value.uuidString)
+        guard try st.step() else { return nil }
+        return st.columnText(0).flatMap(UUID.init(uuidString:)).map(AgentRunID.init)
+    }
+
     /// Status of the thread's newest run that is none of `excluded`.
     public func latestStatus(for threadId: AgentThreadID, excluding excluded: [AgentRunID]) throws -> AgentRunStatus? {
         let marks = excluded.map { _ in "?" }.joined(separator: ",")

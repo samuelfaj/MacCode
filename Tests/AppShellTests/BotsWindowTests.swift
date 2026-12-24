@@ -441,6 +441,7 @@ final class BotsWindowTests: XCTestCase {
         // WHY: the send that waits for its run and the run observer each wrote a failure
         // item, so one failure gave two notices and two banners. So did a run that could not start.
         let context = try makeContext()
+        context.coordinator.networkRetryDelays = []
         let router = AppCommandRouter(context: context)
         context.router = router
         let runner = ControlledBotHandoffRunner(provider: .grok)
@@ -486,9 +487,106 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertTrue(try context.botStore.listAttention(includeAcknowledged: true).contains { $0.id.value == unreadable.value })
     }
 
+    func test_aFailedBotRunIsReportedOnlyWhenMacCodesOwnRetryDoesNotCome() async throws {
+        // WHY: a network drop gave "Bot run failed", a notice and a banner, and seconds later MacCode
+        // went on with the run by itself and the Bot answered.
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .codex)
+        context.coordinator.replaceProvider(.codex, runner: runner)
+        context.coordinator.networkRetryDelays = [0.5]
+        router.rememberProviderSnapshotsForSend([
+            AgentProviderSnapshotFactory.snapshot(
+                provider: .codex,
+                models: [AgentModelDescriptor(id: "gpt-5", label: "GPT-5", provider: .codex)],
+                binaryPath: "/usr/bin/true",
+                authenticated: true,
+                id: "codex"
+            ),
+        ])
+        let vm = BotsViewModel(context: context, router: router)
+        let piper = try vm.create(name: "Piper", title: "Seller", provider: .codex)
+        let quinn = try vm.create(name: "Quinn", title: "CRM Controller", provider: .codex)
+        vm.openDesk(piper)
+        vm.setDeskProvider(.codex)
+        func reported() throws -> [String] { try context.botStore.listAttention(includeAcknowledged: true).map(\.title) }
+        for (index, askedByABot) in [false, true].enumerated() {
+            for retryComes in [true, false] {
+                context.coordinator.autoContinuationClaimsBotVM = { _, _ in retryComes }
+                vm.createDeskThread()
+                let before = runner.requests.count
+                if askedByABot {
+                    _ = try submitPeerHandoffForTesting(context: context, router: router, viewModel: vm, peer: quinn, prompt: "@\(quinn.handle) ASK")
+                } else {
+                    XCTAssertTrue(vm.send("Task"))
+                }
+                // MacCode retries a run only when its start is complete.
+                let started = await waitUntil(timeout: 8) {
+                    runner.requests.count == before + 1 && context.coordinator.activeRunId(threadId: runner.requests[before].threadId) != nil
+                }
+                XCTAssertTrue(started)
+                XCTAssertTrue(runner.finish(runID: runner.requests[before].runId, status: .failed, reply: nil))
+                try await Task.sleep(nanoseconds: 200_000_000)
+                XCTAssertEqual(try reported().count, index, "the retry can still come")
+                if retryComes {
+                    let retried = await waitUntil(timeout: 8) { runner.requests.count == before + 2 }
+                    guard retried else { return XCTFail("the retry did not start") }
+                    XCTAssertTrue(runner.finish(runID: runner.requests[before + 1].runId, status: .completed, reply: "Done"))
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                    XCTAssertEqual(try reported().count, index, "the Bot went on and answered")
+                } else {
+                    let news = await waitUntil(timeout: 5) { (try? reported().count) == index + 1 }
+                    XCTAssertTrue(news, "the retry did not come")
+                }
+            }
+        }
+        XCTAssertEqual(try reported(), ["Bot run failed", "Bot run failed"])
+
+        // A run fails, and the event that MacCode stores about it stays open while the retry waits.
+        context.titioNoticeCenter.start(subscribeToEvents: false)
+        func failWithStoredEvent(_ seq: Int64) async throws {
+            vm.createDeskThread()
+            let before = runner.requests.count
+            XCTAssertTrue(vm.send("Task"))
+            let started = await waitUntil(timeout: 8) {
+                runner.requests.count == before + 1 && context.coordinator.activeRunId(threadId: runner.requests[before].threadId) != nil
+            }
+            guard started else { return XCTFail("the run did not start") }
+            let left = runner.requests[before]
+            XCTAssertTrue(runner.finish(runID: left.runId, status: .failed, reply: nil))
+            context.titioNoticeCenter.handleEvent(EventBus.Event(seq: seq, kind: "agent.run.finished", payload: .object([
+                "thread_id": .string(left.threadId.value.uuidString), "run_id": .string(left.runId.value.uuidString), "status": .string("failed"),
+            ]), ts: Date().timeIntervalSince1970))
+            await context.titioNoticeCenter.idle()
+        }
+        // The retry did not come, and the user has read the item.
+        context.coordinator.networkRetryDelays = [1.5]
+        try await failWithStoredEvent(1)
+        let third = await waitUntil(timeout: 5) { (try? reported().count) == 3 }
+        XCTAssertTrue(third)
+        for item in try context.botStore.listAttention() { try context.botStore.acknowledgeAttention(id: item.id) }
+        XCTAssertEqual(try TitioNoticeObservationRepository(db: context.db).pending().map(\.seq), [1], "precondition: its event is still open")
+        // MacCode ends while the retry waits: the next start reports the failure.
+        context.coordinator.networkRetryDelays = [600]
+        try await failWithStoredEvent(2)
+        XCTAssertEqual(try reported().count, 3, "the retry can still come")
+        let relaunched = try makeContext()
+        let relaunchedRouter = AppCommandRouter(context: relaunched)
+        relaunched.router = relaunchedRouter
+        let relaunchedVM = BotsViewModel(context: relaunched, router: relaunchedRouter)
+        relaunchedRouter.botsViewModel = relaunchedVM
+        relaunched.titioNoticeCenter.start(subscribeToEvents: false)
+        let news = await waitUntil(timeout: 5) { (try? reported().count) == 4 }
+        XCTAssertTrue(news, "the next start reports it")
+        XCTAssertEqual(try context.botStore.listAttention().count, 1, "and does not open again what the user has read")
+        withExtendedLifetime((relaunched, relaunchedVM)) {}
+    }
+
     func test_aFailedBotRunIsReportedOnce_whenAnotherBotAskedForIt() async throws {
         // WHY: the handoff that waits for the run and the run observer each wrote a failure item.
         let context = try makeContext()
+        context.coordinator.networkRetryDelays = []
         let router = AppCommandRouter(context: context)
         context.router = router
         let runner = ControlledBotHandoffRunner(provider: .codex)

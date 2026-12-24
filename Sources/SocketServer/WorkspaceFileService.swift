@@ -762,8 +762,9 @@ public final class FileEditSessionStore: @unchecked Sendable {
         saveHook: (@Sendable () -> Void)?
     ) throws -> [String: JSONValue] {
         saveHook?()
-        let currentData = try readEditableFileData(path: snapshot.path)
-        guard hash(currentData) == snapshot.baseHash else {
+        // A file that was deleted meanwhile has no other text to protect: saving writes it again.
+        let isGone = !FileManager.default.fileExists(atPath: snapshot.path)
+        guard try isGone || hash(readEditableFileData(path: snapshot.path)) == snapshot.baseHash else {
             throw DiskChangedConflict(payload: sessionJSON(snapshot, includeContent: true))
         }
         let data = encodeText(snapshot.draftText, encoding: snapshot.encoding)
@@ -782,7 +783,9 @@ public final class FileEditSessionStore: @unchecked Sendable {
             throw JSONRPCError(code: -32012, message: "draft revision conflict", data: .object(fresh))
         }
         do {
-            try atomicWrite(data, to: URL(fileURLWithPath: session.path))
+            let file = URL(fileURLWithPath: session.path)
+            // Fails when the file came back in this moment; the next save compares it as usual.
+            if isGone { try data.write(to: file, options: .withoutOverwriting) } else { try atomicWrite(data, to: file) }
         } catch {
             lock.unlock()
             throw error
