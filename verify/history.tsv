@@ -1168,3 +1168,11 @@ ts	id	event	commit	hash	note	result
 2026-12-24T22:55:09Z	retry-waits-for-agents	run	e1388c06d	150c612d7cc301e7	exit 0, 21.1 s	holds
 2026-12-24T22:55:31Z	retry-waits-for-agents	sync	e1388c06d	150c612d7cc301e7	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T22:55:37Z	planned-start-follows-user	amend	e1388c06d	b9efc53bef824217	was {"property":"Stop of a conversation calls off a run that MacCode is about to start in it by itself, also when no run is active: its retry of a failed run and its check on an agent that waits for background work. Both start with the permission that the conversation has at that moment, not with that of the run before. Not covered by the command: the retry, which has a test of its own, and the background work itself, which Stop does not end","covers":"Sources/AgentRuntime/AgentRunCoordinator.swift","command":"scripts/isolated-sandbox.sh test --filter 'DistillBackgroundSubagentLifecycleTests/test_theCheckOnAWaitingAgent'","level":"sampled"} evidence: Since #311 the start takes the permission of the conversation only when it changed during the wait (review, round 2)	unchecked
+2026-12-24T22:56:03Z	queue-start-failure-loop	run	b2b744fda	2fbdf07c1638f88f	exit 0, 56 s	holds
+2026-12-24T22:57:00Z	queue-start-failure-loop	sync	b2b744fda	2fbdf07c1638f88f	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:57:14Z	failure-news-after-retry	run	b2b744fda	dd620a2b03d09e9b	exit 0, 17.7 s	holds
+2026-12-24T22:57:32Z	failure-news-after-retry	sync	b2b744fda	dd620a2b03d09e9b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:57:43Z	cleanup-spares-agents-at-work	run	b2b744fda	8b5375a157f0a3de	exit 0, 12.9 s	holds
+2026-12-24T22:57:56Z	cleanup-spares-agents-at-work	sync	b2b744fda	8b5375a157f0a3de	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:58:55Z	planned-start-follows-user	run	b2b744fda	b9efc53bef824217	exit 0, 9.8 s	holds
+2026-12-24T22:59:05Z	planned-start-follows-user	sync	b2b744fda	b9efc53bef824217	Read the diff of this branch in the covered files; its command passed	holds
