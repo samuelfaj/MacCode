@@ -2010,7 +2010,6 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             var state = Self.decodeFilesState(kept.metadata["files_state"]) ?? [:]
             var seen = Set<String>()
             var paths: [String] = []
-            var dirty = Set<String>()
             for file in files {
                 let old = Self.decodeFilesState(file.metadata["files_state"]) ?? [:]
                 let open = old["open_tabs"]?.arrayValue?.compactMap(\.stringValue) ?? []
@@ -2018,15 +2017,32 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 for path in open + (selected.map { [$0] } ?? []) where !path.isEmpty && seen.insert(path).inserted {
                     paths.append(path)
                 }
-                dirty.formUnion(old["dirty_paths"]?.arrayValue?.compactMap(\.stringValue) ?? [])
             }
             state["open_tabs"] = .array(paths.map(JSONValue.string))
-            state["dirty_paths"] = .array(dirty.sorted().map(JSONValue.string))
             state["surface_id"] = .string(kept.id.value.uuidString)
             kept.metadata["files_state"] = encodeFilesState(state)
             for file in files where file.id != kept.id { try ctx.apply(.closeSurface(workspace, file.id)) }
         }
-        updateSurfaceDescriptor(workspace: workspace, surface: kept.id) { $0 = kept }
+        // Paired devices are served before the restore, so the tab may already hold text of this process.
+        let held = FileEditSessionStore.shared.unsavedFiles(surfaceID: kept.id)
+        updateSurfaceDescriptor(workspace: workspace, surface: kept.id) { $0 = withoutUnsavedFiles(kept, except: held) }
+    }
+
+    /// Unsaved text lives in memory only: a tab that comes back lists no file whose text is gone.
+    private func withoutUnsavedFiles(_ descriptor: SurfaceDescriptor, except held: Set<String> = []) -> SurfaceDescriptor {
+        guard var state = Self.decodeFilesState(descriptor.metadata["files_state"]),
+              let listed = state["dirty_paths"]?.arrayValue?.compactMap(\.stringValue),
+              !held.isSuperset(of: listed) else { return descriptor }
+        var restored = descriptor
+        let kept = listed.filter(held.contains)
+        let revision = (state["revision"]?.intValue ?? 0) + 1
+        state["dirty_paths"] = .array(kept.map(JSONValue.string))
+        state["revision"] = .number(Double(revision))
+        restored.metadata["files_state"] = encodeFilesState(state)
+        restored.metadata["files_state_revision"] = "\(revision)"
+        restored.metadata["dirty_count"] = "\(kept.count)"
+        restored.isDirty = !kept.isEmpty
+        return restored
     }
 
     private func remapIDs(in node: LayoutNode, idMap: [SurfaceID: SurfaceID]) -> LayoutNode {
@@ -3123,7 +3139,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         var desc = makeSurface(type: entry.descriptor.type, title: entry.descriptor.title,
                                workspace: workspace, cwd: cwd, initialThreadId: reopenThreadId,
                                sideThreadId: reopenedSideThreadId,
-                               restoringFrom: entry.descriptor)
+                               restoringFrom: withoutUnsavedFiles(entry.descriptor))
         if let reopenedSideThreadId {
             desc.metadata["side_thread"] = reopenedSideThreadId.value.uuidString
         }
@@ -12592,7 +12608,14 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     }
 
     public func filesEditClose(sessionID: String) throws -> JSONValue {
-        try FileEditSessionStore.shared.close(sessionID: sessionID)
+        let result = try FileEditSessionStore.shared.close(sessionID: sessionID)
+        // The text went with the session. A clean one was not listed.
+        if let body = result.objectValue, body["dirty"]?.boolValue == true,
+           let sid = body["surface_id"]?.stringValue.flatMap(UUID.init).map(SurfaceID.init),
+           let path = body["path"]?.stringValue {
+            try? updateFilesDirty(surface: sid, path: path, dirty: false)
+        }
+        return result
     }
 
     public func browserWait(surface: SurfaceID, selector: String, timeoutMs: Int) async throws -> String {

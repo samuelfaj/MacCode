@@ -159,6 +159,77 @@ final class PersistenceRestoreTests: XCTestCase {
         XCTAssertEqual(reopened.id, fresh.id, "reopening must not duplicate an existing Files surface")
     }
 
+    func test_filesDoNotListTextAsUnsavedThatDiedWithTheApp() throws {
+        // WHY: unsaved text lives in memory only. The list of unsaved files came back
+        // after a restart without it: the tab said "Unsaved changes" about the text on
+        // disk, closing it asked about changes that did not exist, and renaming the
+        // file was refused until the user saved or discarded nothing.
+        let dir = NSTemporaryDirectory() + "RC2Persist-" + UUID().uuidString
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("files-unsaved-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root); closeAndUnregisterAllSurfaces() }
+        for name in ["a.txt", "b.txt"] { try "base".write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        var id: SurfaceID!
+        do {
+            let ctx = try AppContext(channel: .debug, appSupportOverride: dir)
+            let router = AppCommandRouter(context: ctx)
+            ctx.router = router
+            let workspace = try router.createWorkspace(name: "UNSAVED", cwd: root.path)
+            id = try router.filesOpenTab(workspace: workspace.id, sourceSurface: nil, paneID: nil, path: "a.txt").id
+            let session = try XCTUnwrap(try router.filesEditOpen(surface: id, path: "a.txt").objectValue?["session_id"]?.stringValue)
+            _ = try router.filesEditApplyPatch(sessionID: session, baseDraftRevision: 1, rangeLocation: 4, rangeLength: 0, replacement: " typed", deviceID: "mac-local")
+            XCTAssertEqual(try unsavedFiles(of: id, router), ["a.txt"])
+            ctx.saveSnapshot()
+            closeAndUnregisterAllSurfaces()
+            FileEditSessionStore.shared.resetForTests()  // the app quits
+        }
+
+        let ctx = try AppContext(channel: .debug, appSupportOverride: dir)
+        let router = AppCommandRouter(context: ctx)
+        ctx.router = router
+        // Paired devices are served before the restore, which waits for the folder-access question.
+        let early = try XCTUnwrap(try router.filesEditOpen(surface: id, path: "b.txt").objectValue?["session_id"]?.stringValue)
+        _ = try router.filesEditApplyPatch(sessionID: early, baseDraftRevision: 1, rangeLocation: 4, rangeLength: 0, replacement: " early", deviceID: "phone")
+        router.reinstantiateRestoredSurfaces()
+
+        XCTAssertEqual(try unsavedFiles(of: id, router), ["b.txt"], "the text of a.txt died, the text of b.txt is here")
+        XCTAssertEqual(try router.filesStateGet(surface: id).objectValue?["open_tabs"]?.arrayValue?.compactMap(\.stringValue), ["a.txt", "b.txt"])
+        let files = try XCTUnwrap(SurfaceRegistry.shared.surface(id) as? FilesSurface)
+        files.reveal(relativePath: "a.txt")
+        XCTAssertEqual(files.model.draftText, "base")
+    }
+
+    func test_filesDoNotListTextAsUnsavedOnceItsSessionOrTabIsClosed() throws {
+        // WHY: a session closed with unsaved text, and a Files tab closed without saving,
+        // drop the text. The list kept the file, also in the tab that Reopen Closed Tab brings back.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("files-unsaved-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root); closeAndUnregisterAllSurfaces(); FileEditSessionStore.shared.resetForTests() }
+        for name in ["a.txt", "b.txt"] { try "base".write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        let ctx = try AppContext(channel: .debug, appSupportOverride: root.appendingPathComponent("support").path)
+        let router = AppCommandRouter(context: ctx)
+        ctx.router = router
+        let workspace = try router.createWorkspace(name: "UNSAVED", cwd: root.path)
+        let id = try router.filesOpenTab(workspace: workspace.id, sourceSurface: nil, paneID: nil, path: "a.txt").id
+        let sessions = try ["a.txt", "b.txt"].map { path in
+            let session = try XCTUnwrap(try router.filesEditOpen(surface: id, path: path).objectValue?["session_id"]?.stringValue)
+            _ = try router.filesEditApplyPatch(sessionID: session, baseDraftRevision: 1, rangeLocation: 4, rangeLength: 0, replacement: " typed", deviceID: "mac-local")
+            return session
+        }
+
+        _ = try router.filesEditClose(sessionID: sessions[0])
+        XCTAssertEqual(try unsavedFiles(of: id, router), ["b.txt"], "only the closed session's text is gone")
+
+        try router.closeSurface(workspace: workspace.id, surface: id)
+        let reopened = try XCTUnwrap(try router.reopenClosedSurface(workspace: workspace.id))
+        XCTAssertEqual(try unsavedFiles(of: reopened.id, router), [])
+        XCTAssertFalse(reopened.isDirty)
+    }
+
+    private func unsavedFiles(of id: SurfaceID, _ router: AppCommandRouter) throws -> [String]? {
+        try router.filesStateGet(surface: id).objectValue?["dirty_paths"]?.arrayValue?.compactMap(\.stringValue)
+    }
+
     func test_terminalHistoryKeepsRestoredSurfaceIDAcrossRelaunch() throws {
         let dir = NSTemporaryDirectory() + "RC2Persist-" + UUID().uuidString
         let marker = "remote-code-update-history-marker\n"
