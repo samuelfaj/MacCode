@@ -679,3 +679,11 @@ ts	id	event	commit	hash	note	result
 2026-12-24T16:23:58Z	inbox-read-on-screen	run	cba3c2b88	5fe777e1b007c476	exit 0, 6 s	holds
 2026-12-24T16:24:04Z	inbox-read-on-screen	sync	cba3c2b88	5fe777e1b007c476	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T17:20:21Z	inbox-read-on-screen	amend	0f55a01b0	4104c51675a2031d	was {"property":"Titio's inbox is marked as read on the Mac only while the window shows Bots with the inbox selected: not at launch behind a workspace, and at the moment the window switches to Bots. Not covered: Bots on screen with the desk hidden behind Studio or the list of Bots","covers":"Sources/AppShell/BotsWindow.swift,Sources/AppShell/MainWindowController.swift,Sources/AppShell/Titio/TitioNoticeWiring.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioInboxThreadTests/test_theInboxStaysUnreadUntilBotsIsOnScreen'","level":"sampled"} evidence: Going to another Bot from a workspace marked the inbox as read, because the desk still had it selected	unchecked
+2026-12-24T17:24:26Z	bot-files-unsaved-draft	run	f72162aa4	9c8259034cb55547	exit 0, 12.6 s	holds
+2026-12-24T17:24:39Z	bot-files-unsaved-draft	sync	f72162aa4	9c8259034cb55547	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:26:48Z	bot-send-router-list	run	f72162aa4	ee235adb1d64bbd3	exit 0, 9.6 s	holds
+2026-12-24T17:26:58Z	bot-send-router-list	sync	f72162aa4	ee235adb1d64bbd3	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:28:15Z	bot-failure-once	run	f72162aa4	cd775ff80b02e52a	exit 0, 10.4 s	holds
+2026-12-24T17:28:25Z	bot-failure-once	sync	f72162aa4	cd775ff80b02e52a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:29:59Z	inbox-read-on-screen	run	f72162aa4	4104c51675a2031d	exit 0, 10.1 s	holds
+2026-12-24T17:30:09Z	inbox-read-on-screen	sync	f72162aa4	4104c51675a2031d	Read the diff of this branch in the covered files; its command passed	holds
