@@ -1,0 +1,6 @@
+# built-in-list-is-announced - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'AgentAppModelPickerFixesTests/test_fallbackNotice_staysWhenOnlyTheSecondFetchIsLive'
+# defect: AgentAppSurface.swift of main dc63f7675, where the notice follows the last fetch and not the rows shown.
+Tests/SurfacesTests/AgentAppModelPickerFixesTests.swift:301: error: -[SurfacesTests.AgentAppModelPickerFixesTests test_fallbackNotice_staysWhenOnlyTheSecondFetchIsLive] : XCTAssertTrue failed
+'SurfacesTests.xctest' 	 Executed 1 test, with 1 failure (0 unexpected) in 1.188 (1.189) seconds
+FAIL SurfacesTests.AgentAppModelPickerFixesTests (the test of the command)
