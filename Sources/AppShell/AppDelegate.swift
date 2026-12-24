@@ -1499,7 +1499,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     }
 
     @objc private func relayRetryRequested() {
-        for client in relayHostClients { client.reconnectNow() }
+        // No clients: the Keychain did not give the relay key the last time.
+        guard !relayHostClients.isEmpty else { return configureRelay() }
+        for client in relayHostClients { client.reconnectNow(keepingSocket: true) }
     }
 
     private func stopRelayHostClients() {

@@ -29,9 +29,12 @@ jobs:
           check https://relay2.remotecode.io/healthz '^ok$'
           check https://private.remotecode.io/health '"ok":true'
           [ -n "$down" ] || exit 0
-          echo "::error::No good answer from$down"
-          # One e-mail an hour, not one every five minutes.
-          told="$(gh run list --workflow watch-servers.yml --branch main --status failure \
-            --created ">=$(date -u -d '1 hour ago' +%FT%TZ)" --json databaseId -q length || true)"
-          [ "${told:-0}" -eq 0 ] && exit 1
-          echo "The owner was told less than an hour ago."
+          # One e-mail an hour about the same servers, not one every five minutes. Another server that fails is news.
+          last="$(gh run list --workflow watch-servers.yml --branch main --status failure --limit 1 \
+            --created ">=$(date -u -d '1 hour ago' +%FT%TZ)" --json databaseId -q '.[].databaseId' || true)"
+          if [ -n "$last" ] && gh run view "$last" --log | grep -qF "Down:$down."; then
+            echo "The owner was told about$down less than an hour ago."
+            exit 0
+          fi
+          echo "::error::Down:$down."
+          exit 1

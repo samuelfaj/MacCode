@@ -88,6 +88,8 @@ final class AgentAppUXGapsTests: XCTestCase {
         XCTAssertEqual(AgentAppView.visibleStatusMessage("Draft save failed", shownError: failure), "Draft save failed",
                        "another problem still shows")
         XCTAssertEqual(AgentAppView.visibleStatusMessage("Draft save failed", shownError: ""), "Draft save failed")
+        XCTAssertEqual(AgentAppView.visibleStatusMessage("Could not save the mode: disk full", shownError: "disk full"),
+                       "Could not save the mode: disk full", "another action that failed for the same reason still shows")
         XCTAssertEqual(AgentAppView.standaloneQueueStatusMessage("Queue send failed: disk full", queuedCount: 0),
                        "Queue send failed: disk full",
                        "the first queue insertion error must remain visible even when no row exists")

@@ -617,6 +617,38 @@ final class RelayHostClientTests: XCTestCase {
         XCTAssertEqual(attempts.value, 2, "reconnectNow reopens the host socket without waiting out the backoff")
     }
 
+    func testAPersonsRequestEndsTheWaitAndKeepsADialThatIsRunning() async throws {
+        // WHY: on a slow link a dial takes seconds. Each click on the dot closed it and counted a failure, so three
+        // clicks turned the dot red and blamed the internet connection.
+        let relaySides = SocketList()
+        let mac = client { _ in
+            let (macSide, relaySide) = MemorySocket.pair()
+            relaySides.append(relaySide)
+            return macSide
+        }
+        mac.start()
+        defer { mac.stop() }
+        let dialed = try await eventually { relaySides.get().count == 1 }
+        XCTAssertTrue(dialed)
+        for _ in 0..<3 { mac.reconnectNow(keepingSocket: true) }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(relaySides.get().count, 1)
+        try await relaySides.get()[0].sendText(#"{"type":"hello","mux":1}"#)
+        let open = try await eventually { mac.isConnected }
+        XCTAssertTrue(open, "the dial that was running got through")
+
+        let attempts = AttemptCounter()
+        let waiting = client { _ in attempts.increment(); return RejectedUpgradeSocket(status: 503) }
+        waiting.start()
+        defer { waiting.stop() }
+        let failed = try await eventually { attempts.value == 1 }
+        XCTAssertTrue(failed)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        waiting.reconnectNow(keepingSocket: true)
+        let again = try await eventually(0.4) { attempts.value == 2 }
+        XCTAssertTrue(again, "the first wait is 0.8 s or longer")
+    }
+
     func testRelay401RenewsTheAccessTokenBeforeTheNextAttempt() async throws {
         // WHY: the relay answers 401 once the short-lived account token expires. Retrying the
         // same token kept the Mac off the relay for good, so phones could only reach it on LAN.

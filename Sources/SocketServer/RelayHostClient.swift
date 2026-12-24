@@ -227,13 +227,14 @@ public final class RelayHostClient: @unchecked Sendable {
         }
     }
 
-    /// Wake or a person's request: drop the current host socket and reconnect without waiting out backoff.
-    public func reconnectNow() {
+    /// Wake: drop the current host socket and reconnect without waiting out backoff. `keepingSocket` is for a person's
+    /// request: it only ends the wait, so asking twice does not cut a dial that needs a few seconds.
+    public func reconnectNow(keepingSocket: Bool = false) {
         lock.lock()
         guard running else { lock.unlock(); return }
         skipWait = true
         let sleeper = sleepTask
-        let host = hostSocket
+        let host = keepingSocket ? nil : hostSocket
         lock.unlock()
         host?.close(code: 1000)
         sleeper?.cancel()

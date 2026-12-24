@@ -13649,8 +13649,10 @@ public struct AgentAppView: View {
     /// `shownError` is what the error card says already; the strip does not repeat it.
     static func visibleStatusMessage(_ raw: String, shownError: String? = nil) -> String? {
         let trimmed = AgentErrorRecoveryAction.displayText(raw).trimmingCharacters(in: .whitespacesAndNewlines)
-        if let shownError, !shownError.isEmpty,
-           trimmed.hasSuffix(AgentErrorRecoveryAction.displayText(shownError)) { return nil }
+        if let shownError, !shownError.isEmpty {
+            let card = AgentErrorRecoveryAction.displayText(shownError)
+            if trimmed == card || trimmed == L("Failed to start: %1$@", card) { return nil }
+        }
         return trimmed.isEmpty ? nil : trimmed
     }
 
