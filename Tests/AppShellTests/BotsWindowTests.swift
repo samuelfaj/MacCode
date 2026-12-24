@@ -3503,6 +3503,29 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertFalse(source.contains("showsRosterRail"))
     }
 
+    func test_hidingABotKeepsItsMemorySkillsAndFiles() throws {
+        // WHY: Hide, and Unhide again, each gave the Bot a new, empty home folder. What it had learned, its
+        // skills and the files of its work stayed behind in the old one, where neither the Bot nor Studio looks.
+        let context = try makeContext()
+        let vm = BotsViewModel(context: context)
+        let bot = try vm.create(name: "Piper", title: "Scout")
+        let home = BotHome(appSupportDirectory: context.appSupportDirectory, bot: bot)
+        try home.writeFile(relativePath: "MEMORY.md", contents: "LIKES-DARK-MODE")
+        let skill = try home.createOwnedSkill(slug: "weekly-report")
+        let work = home.filesURL.appendingPathComponent("draft.txt")
+        try "draft".write(to: work, atomically: true, encoding: .utf8)
+
+        for hidden in [true, false] {
+            vm.setHidden(id: bot.id, hidden: hidden)
+            let bot = try XCTUnwrap(context.botStore.get(id: bot.id))
+            XCTAssertEqual(bot.hidden, hidden)
+            XCTAssertTrue(vm.memoryFileTexts(for: bot).contains { $0.body.contains("LIKES-DARK-MODE") }, "hidden: \(hidden)")
+            let now = BotHome(appSupportDirectory: context.appSupportDirectory, bot: bot)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: now.root.appendingPathComponent(skill).path), "hidden: \(hidden)")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: now.filesURL.appendingPathComponent("draft.txt").path), "hidden: \(hidden)")
+        }
+    }
+
     func test_showHiddenSurvivesRelaunch_becauseShowHiddenIsUserWorkflowState() throws {
         // WHY: Hide is only recoverable from Show hidden. Closing RemoteCode
         // used to drop that toggle, so hidden teammates vanished again.
