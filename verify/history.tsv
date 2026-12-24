@@ -414,3 +414,7 @@ ts	id	event	commit	hash	note	result
 2026-12-24T05:24:20Z	ssh-transfer-host	run	e68ee3637	dc36f49aee92d471	exit 0, 9.6 s	holds
 2026-12-24T05:24:50Z	queue-start-failure-loop	sync	e68ee3637	1f20d2e1e3cd86b5	Read the diff of AppCommandRouter.swift: the Clear Docker data hook calls the view model, outside this rule's code; its command passed	holds
 2026-12-24T05:24:50Z	ssh-transfer-host	sync	e68ee3637	dc36f49aee92d471	Read the diff of AppCommandRouter.swift: the Clear Docker data hook calls the view model, outside this rule's code; its command passed	holds
+2026-12-24T06:10:57Z	files-open-file-not-row	add	5759d127f	69d9c33fdcc62436	Unsaved text in the Files editor belongs to the open file, whichever row is selected: selecting a folder or a file that does not open and then opening another file keeps it, moving or renaming a selected folder leaves the open file alone, and renaming or moving a file with unsaved text in any tab, or a folder around it, is refused. Not covered: deleting such a file, which drops the text after the user confirmed	unchecked
+2026-12-24T06:10:57Z	files-open-file-not-row	run	5759d127f	69d9c33fdcc62436	exit 0, 66.6 s	holds
+2026-12-24T06:12:03Z	files-pane-close-question	run	5759d127f	94d903d9fb45696e	exit 0, 11.2 s	holds
+2026-12-24T06:13:37Z	files-pane-close-question	sync	5759d127f	94d903d9fb45696e	Read the diff of FilesSurface.swift: isTabDirty now asks for the open file instead of the selected row, which is what hasUnsavedTab needs; its command passed on this tree	holds

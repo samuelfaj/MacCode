@@ -1,0 +1,15 @@
+# files-open-file-not-row - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'FilesEditorPersistenceTests/(test_renameAndMoveAreRefusedForUnsavedText|test_unsavedTextSurvivesASelection|test_movingOrRenamingASelectedFolder)'
+# defect: FilesSurface.swift of main e1b084534, which takes the selected row for the open file.
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:508: error: -[AppShellTests.FilesEditorPersistenceTests test_renameAndMoveAreRefusedForUnsavedTextThatIsNotOnScreen] : XCTAssertEqual failed: ("nil") is not equal to ("Optional("Save or discard your changes
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:511: error: -[AppShellTests.FilesEditorPersistenceTests test_renameAndMoveAreRefusedForUnsavedTextThatIsNotOnScreen] : XCTAssertEqual failed: ("Optional("JSONRPCError(code: -32602, message: \"not found\", d
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:512: error: -[AppShellTests.FilesEditorPersistenceTests test_renameAndMoveAreRefusedForUnsavedTextThatIsNotOnScreen] : XCTAssertEqual failed: threw error "Error Domain=NSCocoaErrorDomain Code=260 "The file 
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:523: error: -[AppShellTests.FilesEditorPersistenceTests test_renameAndMoveAreRefusedForUnsavedTextThatIsNotOnScreen] : XCTAssertEqual failed: threw error "Error Domain=NSCocoaErrorDomain Code=260 "The file 
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:551: error: -[AppShellTests.FilesEditorPersistenceTests test_unsavedTextSurvivesASelectionThatIsNotAnOpenFile] : XCTAssertEqual failed: ("base") is not equal to ("typed once") - after sub was selected
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:551: error: -[AppShellTests.FilesEditorPersistenceTests test_unsavedTextSurvivesASelectionThatIsNotAnOpenFile] : XCTAssertEqual failed: ("base") is not equal to ("typed twice") - after gone.swift was select
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:568: error: -[AppShellTests.FilesEditorPersistenceTests test_movingOrRenamingASelectedFolderLeavesTheOpenFileAlone] : XCTAssertNil failed: "JSONRPCError(code: -32602, message: "not a file", data: Optional(S
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:575: error: -[AppShellTests.FilesEditorPersistenceTests test_movingOrRenamingASelectedFolderLeavesTheOpenFileAlone] : XCTAssertEqual failed: ("") is not equal to ("typed on")
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:578: error: -[AppShellTests.FilesEditorPersistenceTests test_movingOrRenamingASelectedFolderLeavesTheOpenFileAlone] : XCTAssertEqual failed: ("base") is not equal to ("typed on")
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:580: error: -[AppShellTests.FilesEditorPersistenceTests test_movingOrRenamingASelectedFolderLeavesTheOpenFileAlone] : XCTAssertEqual failed: ("base") is not equal to ("typed on")
+'AppShellTests.xctest' 	 Executed 3 tests, with 10 failures (2 unexpected) in 2.758 (2.759) seconds
+FAIL AppShellTests.FilesEditorPersistenceTests (the three tests of the command)
