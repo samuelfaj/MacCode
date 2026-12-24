@@ -10629,10 +10629,9 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         // A queued message whose start failed is still in the queue: its row is
         // the retry, a copy would run it again when the queue moves on. It need
         // not be the newest message, another prompt may have run since.
-        let waiting = queuedMessages.filter { ($0.durableState ?? .queued) == .queued }
-        if forceQueuedMessage != nil, let queued = waiting.first(where: {
-            coordinator.isStartFailure(threadId: $0.threadId, runId: AgentRunID($0.id.value))
-        }) ?? waiting.first(where: { $0.id.value == failedMessage?.id.value }) {
+        let waiting = queuedMessages.filter { $0.threadId == selectedThreadId && ($0.durableState ?? .queued) == .queued }
+        let failedRun = selectedThreadId.flatMap { coordinator.queuedRunToRetry(threadId: $0, waiting: waiting.map { AgentRunID($0.id.value) }) }
+        if forceQueuedMessage != nil, let queued = waiting.first(where: { $0.id.value == failedRun?.value ?? failedMessage?.id.value }) {
             clearVisibleErrorForNewUserMessage()
             await forceQueuedMessageNow(queued)
             return
