@@ -597,7 +597,9 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                     isFallback: true,
                     interactionModes: interactionModes,
                     permissionModes: Self.defaultPermissionModes,
-                    capabilities: AgentProviderCapabilities(supportsDistillMainEffortAuto: true),
+                    capabilities: AgentProviderCapabilities(
+                        supportsPlanReview: interactionModes.contains(.plan), supportsDistillMainEffortAuto: true
+                    ),
                     discoveryCacheKey: cacheKey
                 )
                 : DistillACPDiscoveryResult(
@@ -615,7 +617,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                 // No answer, no advertised modes: same as a session that omits them.
                 interactionModes: Self.interactionModes(availableModeIDs: [], advertisedPlanModeID: nil),
                 permissionModes: Self.defaultPermissionModes,
-                capabilities: AgentProviderCapabilities(supportsDistillMainEffortAuto: true),
+                capabilities: AgentProviderCapabilities(supportsPlanReview: true, supportsDistillMainEffortAuto: true),
                 discoveryCacheKey: cacheKey
             )
         }

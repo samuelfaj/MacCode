@@ -148,10 +148,25 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
         XCTAssertTrue(result.isFallback)
         XCTAssertEqual(result.models, DistillACPAdapter.fallbackModels)
         XCTAssertTrue(result.models.contains { $0.id == "auto" }, "Auto routing must stay selectable on the built-in list")
-        XCTAssertEqual(result.capabilities, AgentProviderCapabilities(supportsDistillMainEffortAuto: true))
         // A failed start says nothing about modes. Without Plan here, a conversation in Plan mode
-        // silently went on in Default mode, and the agent edited files instead of planning.
+        // silently went on in Default mode, on the Mac and on the iPhone, and the agent edited files.
         XCTAssertEqual(result.interactionModes, [.default, .plan])
+        XCTAssertEqual(result.capabilities, AgentProviderCapabilities(supportsPlanReview: true, supportsDistillMainEffortAuto: true))
+    }
+
+    func test_discoveryWithoutModelsKeepsPlan_becauseTheBuiltInListSaysNothingAboutModes() async throws {
+        let root = try makeTempRoot("distill-acp-discovery-no-models")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (harness, _) = try writeDiscoveryHarness(
+            root: root,
+            initializeReply: #"{"result":{"protocolVersion":1,"agentCapabilities":{}}}"#
+        )
+
+        let result = await DistillACPAdapter(binaryNameOverride: harness.path, discoveryCwd: root.path).discoveryResult()
+
+        XCTAssertTrue(result.isFallback)
+        XCTAssertEqual(result.interactionModes, [.default, .plan])
+        XCTAssertTrue(result.capabilities.supportsPlanReview)
     }
 
     func test_fallbackDiscoveryIsNotCached_soTheNextOpenRetriesLive() async throws {
@@ -255,6 +270,29 @@ final class DistillACPAdapterTests: ProviderProcessTestCase {
         try harness.write(to: harnessURL, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: harnessURL.path)
         return (harnessURL, requestsURL)
+    }
+
+    func test_aPlanTurnIsRefusedWhenTheSessionListsItsModesWithoutPlan_becauseItMustNotRunInDefault() async throws {
+        // WHY: the row that stands in for Distill offers Plan before Distill has answered. If the
+        // session then has no Plan, the prompt must not go out in another mode.
+        let root = try makeTempRoot("distill-acp-no-plan-mode")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (harness, requestsURL) = try writeWorkerHarness(
+            root: root, initializeCapabilities: "{}", workerResult: "{}",
+            sessionOpenJSON: #"{"modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"}]}}"#
+        )
+        let adapter = DistillACPAdapter(binaryNameOverride: harness.path)
+        defer { adapter.stopAll() }
+        do {
+            _ = try await adapter.startSession(AgentRunRequest(
+                threadId: AgentThreadID(), provider: .distill, model: "grok-4.6", cwd: root.path, prompt: "Go",
+                interactionMode: .plan
+            )) { _ in }
+            XCTFail("a session without Plan must refuse the turn")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("did not advertise Plan mode"), "\(error)")
+        }
+        XCTAssertFalse(try recordedRequests(requestsURL).contains { $0["method"] as? String == "session/prompt" })
     }
 
     func test_agentSwitchingItselfIntoPlanModeIsUndoneOnTheNextTurn_becauseTheUserChoseFullAccess() async throws {

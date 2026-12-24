@@ -5888,8 +5888,9 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     }
 
     private func normalizeInteractionModeForSelectedProvider() {
-        if interactionMode == .plan, !supportsPlanInteractionForSelectedProvider {
+        if interactionMode == .plan, let reason = planInteractionUnavailableReason {
             interactionMode = .default
+            statusMessage = reason
         }
         if !supportedPermissionModesForSelectedProvider.contains(permissionMode) {
             permissionMode = supportedPermissionModesForSelectedProvider.first ?? .supervised
@@ -5955,7 +5956,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 binaryPath: (provider == .distill
                     ? ProcessLocator.resolveDistillAgent(provider.rawValue)
                     : ProcessLocator.resolve(provider.rawValue)) ?? "",
-                // This row stands in until Distill answers; without Plan it would turn a restored Plan mode off.
+                // This row stands in until the host's list arrives; without Plan it would turn a restored Plan mode off.
                 interactionModesOverride: provider == .distill ? [.default, .plan] : nil,
                 modelDiscoverySource: .builtInFallback
             ))

@@ -236,6 +236,7 @@ final class AgentAppModelPickerFixesTests: XCTestCase {
         )] }
         await vm.loadProviderSnapshots()
         XCTAssertEqual(vm.interactionMode, .default, "Distill itself says that it has no Plan")
+        XCTAssertTrue(vm.statusMessage.contains("does not support Plan mode"), "Plan must not end without a word")
     }
 
     func test_fallbackNotice_hiddenWhenSnapshotBringsDifferentLiveList() async throws {

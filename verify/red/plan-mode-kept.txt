@@ -1,8 +1,12 @@
 # plan-mode-kept - seeded defect, typed by hand from a real run
-# command: scripts/isolated-sandbox.sh test --filter 'AgentAppModelPickerFixesTests/test_rowsThatStandInForDistill|DistillACPAdapterTests/test_discoveryStillFallsBackWhenInitializeFails'
-# defect: DistillACPAdapter.swift and AgentAppSurface.swift of main fd7a3ffde, where the rows that stand in for Distill offer no Plan.
-Tests/AgentRuntimeTests/DistillACPAdapterTests.swift:154: error: -[AgentRuntimeTests.DistillACPAdapterTests test_discoveryStillFallsBackWhenInitializeFails_becauseThereIsNoLiveCatalogToKeep] : XCTAssertEqual failed: ("[CoreModel.AgentInteractionMode.default]") is not equal to ("[CoreModel.AgentInteractionMode.default, 
+# command: scripts/isolated-sandbox.sh test --filter 'AgentAppModelPickerFixesTests/test_rowsThatStandInForDistill|DistillACPAdapterTests/test_discoveryStillFallsBackWhenInitializeFails|DistillACPAdapterTests/test_discoveryWithoutModelsKeepsPlan|DistillACPAdapterTests/test_aPlanTurnIsRefused'
+# defect: DistillACPAdapter.swift and AgentAppSurface.swift of main 2bc526719, where the rows that stand in for Distill offer no Plan. The refusal of a Plan turn is not part of the defect.
+Tests/AgentRuntimeTests/DistillACPAdapterTests.swift:153: error: -[AgentRuntimeTests.DistillACPAdapterTests test_discoveryStillFallsBackWhenInitializeFails_becauseThereIsNoLiveCatalogToKeep] : XCTAssertEqual failed: ("[CoreModel.AgentInteractionMode.default]") is not equal to ("[CoreModel.AgentInteractionMode.default, 
+Tests/AgentRuntimeTests/DistillACPAdapterTests.swift:154: error: -[AgentRuntimeTests.DistillACPAdapterTests test_discoveryStillFallsBackWhenInitializeFails_becauseThereIsNoLiveCatalogToKeep] : XCTAssertEqual failed: ("AgentProviderCapabilities(supportsAttachments: false, supportedAttachmentKinds: [], supportedAttachmen
+Tests/AgentRuntimeTests/DistillACPAdapterTests.swift:168: error: -[AgentRuntimeTests.DistillACPAdapterTests test_discoveryWithoutModelsKeepsPlan_becauseTheBuiltInListSaysNothingAboutModes] : XCTAssertEqual failed: ("[CoreModel.AgentInteractionMode.default]") is not equal to ("[CoreModel.AgentInteractionMode.default, Co
+Tests/AgentRuntimeTests/DistillACPAdapterTests.swift:169: error: -[AgentRuntimeTests.DistillACPAdapterTests test_discoveryWithoutModelsKeepsPlan_becauseTheBuiltInListSaysNothingAboutModes] : XCTAssertTrue failed
 Tests/SurfacesTests/AgentAppModelPickerFixesTests.swift:231: error: -[SurfacesTests.AgentAppModelPickerFixesTests test_rowsThatStandInForDistill_keepARestoredPlanMode] : XCTAssertEqual failed: ("default") is not equal to ("plan")
-'SurfacesTests.xctest' 	 Executed 1 test, with 1 failure (0 unexpected) in 1.649 (1.650) seconds
-'AgentRuntimeTests.xctest' 	 Executed 1 test, with 1 failure (0 unexpected) in 1.547 (1.547) seconds
-FAIL SurfacesTests.AgentAppModelPickerFixesTests, AgentRuntimeTests.DistillACPAdapterTests (both tests of the command)
+Tests/SurfacesTests/AgentAppModelPickerFixesTests.swift:239: error: -[SurfacesTests.AgentAppModelPickerFixesTests test_rowsThatStandInForDistill_keepARestoredPlanMode] : XCTAssertTrue failed - Plan must not end without a word
+'SurfacesTests.xctest' 	 Executed 1 test, with 2 failures (0 unexpected) in 1.250 (1.250) seconds
+'AgentRuntimeTests.xctest' 	 Executed 3 tests, with 4 failures (0 unexpected) in 4.315 (4.316) seconds
+FAIL SurfacesTests.AgentAppModelPickerFixesTests, AgentRuntimeTests.DistillACPAdapterTests (three of the four tests of the command)
