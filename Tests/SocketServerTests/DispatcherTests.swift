@@ -5262,6 +5262,63 @@ final class DispatcherTests: XCTestCase {
     }
 
     @MainActor
+    func test_agentThreadListIsNotSentAgainToADeviceThatHasIt() async throws {
+        // WHY: the phone reads the list of every workspace each time it comes back and every 12 seconds on its home
+        // screen. On a real Mac that was 95 KB each time with nothing changed.
+        let router = FakeRouter()
+        router.threadStore = [AgentThread(workspaceId: nil, title: "one", provider: .claude, model: "fake-model")]
+        let d = JSONRPCDispatcher(router: router)
+        func list(_ params: [String: JSONValue]?) async -> JSONValue? {
+            await d.dispatch(JSONRPCRequest(jsonrpc: "2.0", id: .number(1), method: "agent.thread.list", params: params)).result
+        }
+        let plain = await list(nil)
+        XCTAssertEqual(plain?.arrayValue?.count, 1, "a device that does not ask keeps the plain list")
+
+        let first = await list(["known_digest": .string("")])?.objectValue
+        XCTAssertEqual(first?["threads"], plain)
+        let digest = try XCTUnwrap(first?["digest"])
+        let again = await list(["known_digest": digest])
+        XCTAssertEqual(again, .object(["digest": digest]))
+
+        router.activeAgentRuns[router.threadStore[0].id] = AgentActiveRunSnapshot(runId: AgentRunID(), startedAt: Date())
+        let running = await list(["known_digest": digest])?.objectValue
+        XCTAssertNotNil(running?["threads"], "a run that started must reach the phone's badge")
+        XCTAssertNotEqual(running?["digest"], digest)
+
+        router.threadStore = []
+        let empty = await list(["known_digest": digest])?.objectValue
+        XCTAssertEqual(empty?["threads"], .array([]), "the last conversation of a workspace can go away")
+    }
+
+    @MainActor
+    func test_everyThreadPayloadCutsAnEndlessTitleAtTheSamePlace() async throws {
+        // WHY: a title is the whole first line of the first message, 18 KB in one real case, and long titles were most of
+        // the list a phone downloads. The phone compares titles between payloads, so all of them must cut alike.
+        let router = FakeRouter()
+        let long = String(repeating: "título longo ", count: 400)
+        let thread = AgentThread(workspaceId: nil, title: long, provider: .claude, model: "fake-model")
+        router.threadStore = [thread]
+        let d = JSONRPCDispatcher(router: router)
+        let expected = JSONValue.string(String(long.prefix(AgentThreadTitle.wireLimit)))
+
+        let list = await d.dispatch(JSONRPCRequest(jsonrpc: "2.0", id: .number(1), method: "agent.thread.list", params: nil))
+        XCTAssertEqual(list.result?.arrayValue?.first?.objectValue?["title"], expected)
+
+        var renamed: JSONValue?
+        let token = EventBus.shared.subscribe(since: nil) { event in
+            if event.kind == "agent.thread.renamed" { renamed = event.payload.objectValue?["title"] }
+        }
+        defer { EventBus.shared.unsubscribe(token) }
+        let reply = await d.dispatch(JSONRPCRequest(jsonrpc: "2.0", id: .number(2), method: "agent.thread.rename", params: [
+            "thread_id": .string(thread.id.value.uuidString), "title": .string(long)
+        ]))
+        XCTAssertEqual(reply.result?.objectValue?["title"], expected)
+        XCTAssertEqual(renamed, expected)
+        XCTAssertEqual(router.threadStore.first?.title.trimmingCharacters(in: .whitespaces), long.trimmingCharacters(in: .whitespaces),
+                       "the Mac keeps the whole title")
+    }
+
+    @MainActor
     func test_agentThreadListReturnsOnlyTheRequestedThreads() async throws {
         // WHY: a phone opening one Bot chat needs that chat's row to know
         // whether a run is live. With no way to name it, every open

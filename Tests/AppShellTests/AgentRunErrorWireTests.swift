@@ -6,6 +6,14 @@ import SocketServer
 
 /// `agent.run.error` / `agent.run.failed` carry the action iOS renders.
 final class AgentRunErrorWireTests: XCTestCase {
+    func test_anAccountFailureKeepsTheWordsInstalledIPhonesLookFor() {
+        // WHY: released iPhone builds find this error by its first words. The plain text the Mac shows would reach
+        // them as an unknown error, without its own explanation.
+        let raw = "[retryable:rate-limit] No Distill account can serve this model now (quota used up or unavailable). Choose Auto or another model, or wait for the quota reset: Distill ACP RPC error: Authentication required: No available account route for this session"
+        XCTAssertEqual(AgentRunErrorWire.fields(message: raw, recoverable: false),
+                       ["message": .string(raw), "recovery_action": .string("retry")])
+    }
+
     func test_failedRunFields_carryDisplayTextAndRecoveryAction() {
         let raw = "[fresh-session:incompatible-history] The model rejected this Distill session's history; Retry starts a new Distill session: boom"
         let fields = AgentRunErrorWire.fields(message: raw, recoverable: false)

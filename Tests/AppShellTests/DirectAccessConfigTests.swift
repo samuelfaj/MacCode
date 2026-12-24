@@ -1,3 +1,4 @@
+import RemoteCodeTreaty
 import XCTest
 import Foundation
 @testable import AppShell
@@ -85,6 +86,16 @@ final class DirectAccessConfigTests: XCTestCase {
         // stored key is never replaced (that would invalidate every paired pin).
         XCTAssertTrue(AppDelegate.shouldRetryRelayHostKey(after: RelayHostKeyStoreError.keychain(-25308)))
         XCTAssertFalse(AppDelegate.shouldRetryRelayHostKey(after: RelayHostKeyStoreError.corrupt))
+    }
+
+    func test_theMacStaysOnBothRelaysUnlessToldOtherwise() {
+        // WHY: on 2026-12-23 the only relay shared a server that stopped for five hours, and no iPhone got through.
+        XCTAssertEqual(AppDelegate.relayBases(environment: [:]).map(\.absoluteString),
+                       ["wss://relay.remotecode.io", "wss://relay2.remotecode.io"])
+        XCTAssertEqual(AppDelegate.relayBases(environment: ["RC_RELAY_URL": "ws://a:1, ws://b:2"]).map(\.absoluteString),
+                       ["ws://a:1", "ws://b:2"])
+        XCTAssertEqual(RelayEndpoints.presence(base: RelayEndpoints.defaultBases[1], serverId: "S 1", wait: 45).absoluteString,
+                       "https://relay2.remotecode.io/v1/presence?server_id=S%201&wait=45")
     }
 
     // MARK: - T019 / GAP-5: auth provider strong-retention regression

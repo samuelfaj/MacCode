@@ -76,6 +76,20 @@ final class AgentAppUXGapsTests: XCTestCase {
                        "Disk full while saving draft.",
                        "the primary status channel must produce visible banner text")
         XCTAssertNil(AgentAppView.visibleStatusMessage("   "))
+        // WHY: on 2026-12-23 the strip over the composer showed the machine tag and Distill's own words, right
+        // under a card that already said it plainly.
+        let failure = "[retryable:rate-limit] No Distill account can serve this model now (quota used up or unavailable). Choose Auto or another model, or wait for the quota reset: Distill ACP RPC error: Authentication required: No available account route for this session"
+        XCTAssertEqual(
+            AgentAppView.visibleStatusMessage("Failed to start: " + failure),
+            "None of your AI accounts can answer right now. Try again, or check Accounts & Auto in Settings.")
+        XCTAssertNil(AgentAppView.visibleStatusMessage("Failed to start: " + failure, shownError: failure),
+                     "the error card already says it")
+        XCTAssertNil(AgentAppView.visibleStatusMessage("Failed to start: disk full", shownError: "disk full"))
+        XCTAssertEqual(AgentAppView.visibleStatusMessage("Draft save failed", shownError: failure), "Draft save failed",
+                       "another problem still shows")
+        XCTAssertEqual(AgentAppView.visibleStatusMessage("Draft save failed", shownError: ""), "Draft save failed")
+        XCTAssertEqual(AgentAppView.visibleStatusMessage("Could not save the mode: disk full", shownError: "disk full"),
+                       "Could not save the mode: disk full", "another action that failed for the same reason still shows")
         XCTAssertEqual(AgentAppView.standaloneQueueStatusMessage("Queue send failed: disk full", queuedCount: 0),
                        "Queue send failed: disk full",
                        "the first queue insertion error must remain visible even when no row exists")

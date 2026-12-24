@@ -4470,7 +4470,9 @@ public final class JSONRPCDispatcher {
                 let wid: WorkspaceID? = params["workspace_id"]?.stringValue.flatMap(UUID.init).map(WorkspaceID.init)
                 let requested = try Self.requestedThreadIDs(params)
                 let threads = try await router.listAgentThreadsOffMain(workspace: wid, ids: requested)
-                guard !threads.isEmpty else { return .init(id: id, result: .array([])) }
+                // A device that repeats this read sends the digest of the last answer, "" the first time.
+                let knownDigest = params["known_digest"]?.stringValue
+                guard !threads.isEmpty || knownDigest != nil else { return .init(id: id, result: .array([])) }
                 // PERF-007: one batch query for all threads instead of N per-thread queries.
                 let (lockedThreads, guestRuntimes) = try await router.threadListMetadata(ids: requested)
                 // One store read for every thread's pending_manual_action.
@@ -4489,10 +4491,11 @@ public final class JSONRPCDispatcher {
                         pendingMacExecutionReason: router.pendingMacExecutionReason(thread: thread.id)
                     ))
                 })
-                let rows = await Task.detached(priority: .userInitiated) {
-                    Self.encodeThreadRows(threads, enrichment: enrichment)
+                let result = await Task.detached(priority: .userInitiated) {
+                    let rows = JSONValue.array(Self.encodeThreadRows(threads, enrichment: enrichment))
+                    return knownDigest.map { Self.threadListUnlessKnown(rows, digest: $0) } ?? rows
                 }.value
-                return .init(id: id, result: .array(rows))
+                return .init(id: id, result: result)
             case "agent.thread.fork", "host.agent.thread.fork":
                 guard let tid = params["thread_id"]?.stringValue.flatMap(UUID.init).map(AgentThreadID.init) else { throw JSONRPCError.invalidParams }
                 let messageID = params["message_id"]?.stringValue
@@ -6593,6 +6596,15 @@ public final class JSONRPCDispatcher {
         let pendingMacExecutionReason: String?
     }
 
+    /// `{digest, threads}`, without `threads` when the device already has exactly these rows.
+    nonisolated static func threadListUnlessKnown(_ rows: JSONValue, digest known: String) -> JSONValue {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let data = try? encoder.encode(rows) else { return rows }
+        let digest = AgentMessageTransport.bodySHA256Hex(String(decoding: data, as: UTF8.self))
+        return .object(digest == known ? ["digest": .string(digest)] : ["digest": .string(digest), "threads": rows])
+    }
+
     nonisolated static func encodeThreadRows(
         _ threads: [AgentThread],
         enrichment: [AgentThreadID: ThreadRowEnrichment]
@@ -6613,6 +6625,7 @@ public final class JSONRPCDispatcher {
     ) -> JSONValue {
         guard case .object(var object) = coder.encode(thread) else { return .null }
         let display = AgentThreadTitle.display(thread.title)
+        object["title"] = .string(AgentThreadTitle.wire(thread.title))
         object["displayTitle"] = .string(display)
         object["display_title"] = .string(display)
         object["model_selection"] = coder.encode(thread.modelSelection)
@@ -6838,6 +6851,8 @@ public final class JSONRPCDispatcher {
         rowEncodingProbeForTesting?()
         let coder = DispatcherRowEncoder()
         let decorated = events.map { event -> JSONValue in
+            var event = event
+            if case .providerRuntime(let runtime) = event { event = .providerRuntime(runtime.withoutReasoningSignature()) }
             let value = coder.encode(event)
             return decorateReplayedRunError(value) { message, recoverable in
                 runErrorFields[ReplayedRunErrorKey(message: message, recoverable: recoverable)] ?? [:]
@@ -6983,6 +6998,7 @@ public final class JSONRPCDispatcher {
     private func encodeThread(_ thread: AgentThread) -> JSONValue {
         guard case .object(var object) = encode(thread) else { return .null }
         let display = AgentThreadTitle.display(thread.title)
+        object["title"] = .string(AgentThreadTitle.wire(thread.title))
         object["displayTitle"] = .string(display)
         object["display_title"] = .string(display)
         object["model_selection"] = encode(thread.modelSelection)
@@ -7506,7 +7522,7 @@ public final class JSONRPCDispatcher {
         var payload: [String: JSONValue] = [
             "thread_id": .string(thread.id.value.uuidString),
             "workspace_id": thread.workspaceId.map { .string($0.value.uuidString) } ?? .null,
-            "title": .string(thread.title),
+            "title": .string(AgentThreadTitle.wire(thread.title)),
             "display_title": .string(AgentThreadTitle.display(thread.title)),
             "displayTitle": .string(AgentThreadTitle.display(thread.title)),
             "provider": .string(thread.provider.rawValue),

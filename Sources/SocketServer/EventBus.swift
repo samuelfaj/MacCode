@@ -2868,7 +2868,7 @@ public enum EventStreamFilter: Sendable, Equatable {
         case .full, .cellularSafe:
             guard payload["provider"]?.stringValue == AgentProvider.distill.rawValue,
                   let method = payload["method"]?.stringValue else { return false }
-            return ProviderRuntimeEvent.isLiveStatusCarrier(method: method)
+            return ProviderRuntimeEvent.isLiveStatusCarrier(method: method, payloadJSON: payload["payload_json"]?.stringValue ?? "")
         case .kindPrefixes:
             return false
         }

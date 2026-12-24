@@ -79,6 +79,21 @@ public final class URLSessionRelayWebSocket: RelayWebSocket, RelayHTTPStatusRepo
 }
 
 public enum RelayEndpoints {
+    /// The Mac stays registered on every one. The iPhone tries them in this order.
+    public static let defaultBases = [
+        URL(string: "wss://relay.remotecode.io")!,
+        URL(string: "wss://relay2.remotecode.io")!,
+    ]
+
+    /// Plain HTTPS: tells whether the Mac is registered, at once or, with `wait` seconds, when it is.
+    public static func presence(base: URL, serverId: String, wait: Int) -> URL {
+        var components = URLComponents(url: url(base, path: "/v1/presence", serverId: serverId),
+                                       resolvingAgainstBaseURL: false) ?? URLComponents()
+        components.scheme = base.scheme == "ws" ? "http" : "https"
+        components.percentEncodedQuery = (components.percentEncodedQuery ?? "") + "&wait=\(wait)"
+        return components.url ?? base
+    }
+
     public static func host(base: URL, serverId: String) -> URL {
         url(base, path: "/v1/host", serverId: serverId)
     }

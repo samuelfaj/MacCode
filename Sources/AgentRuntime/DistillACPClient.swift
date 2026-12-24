@@ -78,7 +78,8 @@ enum DistillACPFailureTaxonomy {
     /// Distill reports every account for the model as used up or unusable as
     /// "Authentication required"; signing in again cannot fix it.
     static let accountRouteMarkers = [
-        "no available account route", "saved account route is unavailable"
+        "no available account route", "saved account route is unavailable",
+        "selected model has no available account"
     ]
 
     static func normalize(_ error: Error, context: DistillACPFailureContext) -> DistillACPFailure {
