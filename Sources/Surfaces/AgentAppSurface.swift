@@ -6221,6 +6221,11 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     /// the rows on screen match the flagged fetch, so a live snapshot list
     /// never carries a false fallback warning.
     public var displayedModelListIsFallback: Bool {
+        // The picker shows the snapshot's rows, and the snapshot says where they come from.
+        if let snapshot = selectedProviderSnapshot, snapshot.modelDiscoverySource != nil,
+           snapshot.models.contains(where: { $0.provider == snapshot.provider }) {
+            return snapshot.modelListIsFallback
+        }
         guard availableModelsAreFallback else { return false }
         let options = modelOptionsForSelectedProvider
         var count = 0
@@ -19613,7 +19618,7 @@ public struct AgentAppView: View {
                     )
                     // Built-in list came from a failed discovery: retry live on open.
                     .onChange(of: showModelOptions) { isShowing in
-                        if isShowing, vm.availableModelsAreFallback, !vm.modelListLoading {
+                        if isShowing, vm.displayedModelListIsFallback, !vm.modelListLoading {
                             Task { await vm.refreshModelList() }
                         }
                     }
