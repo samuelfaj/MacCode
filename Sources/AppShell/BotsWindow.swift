@@ -3888,6 +3888,7 @@ public final class BotsViewModel: ObservableObject {
                 return
             }
             persistScreen()
+            if screen != oldValue { reportOpenTitioInbox() }
             router?.windowController?.refreshBotsChromeTitle()
             publishInterestedDeskThreadID()
             syncDeskAgentVM()
@@ -4185,15 +4186,17 @@ public final class BotsViewModel: ObservableObject {
             syncDeskAgentVM()
         }
     }
-    /// Selecting the inbox on the Mac marks it read (hub spec §8 "Read state").
-    /// Installed once the hub resolves the inbox; a desk already showing the
-    /// inbox (restored at launch) is marked read then.
+    /// Selecting the inbox on the Mac reports it; it counts as read when it is
+    /// still on screen a moment later (hub spec §8 "Read state"). Installed once the
+    /// hub resolves the inbox; a desk already showing the inbox is reported then.
     var onTitioInboxSelected: ((BotConversationID) -> Void)? {
-        didSet {
-            guard oldValue == nil, let inbox = titioInboxConversationID,
-                  selectedConversation?.id == inbox else { return }
-            onTitioInboxSelected?(inbox)
-        }
+        didSet { if oldValue == nil { reportOpenTitioInbox() } }
+    }
+    /// The desk keeps its selection while the window or the desk shows something else, so both report the inbox
+    /// again when they come back.
+    func reportOpenTitioInbox() {
+        guard let inbox = titioInboxConversationID, selectedConversation?.id == inbox else { return }
+        onTitioInboxSelected?(inbox)
     }
     @Published public private(set) var attentionItems: [BotAttentionItem] = []
     /// Agent App VM pinned to the selected conversation's linked thread.
