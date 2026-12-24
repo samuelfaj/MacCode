@@ -611,3 +611,7 @@ ts	id	event	commit	hash	note	result
 2026-12-24T12:05:03Z	plan-mode-kept	run	c8a60e2e6	8a60919fdf41efd2	exit 0, 14.1 s	holds
 2026-12-24T12:05:17Z	plan-mode-kept	sync	c8a60e2e6	8a60919fdf41efd2	Only the wording of the rule changed, or main was merged in; its command passed	holds
 2026-12-24T12:45:48Z	files-tab-kind	add	4feed7b7a	4c9ed5972d370be8	A Files tab opens with the kind of its file (image, Markdown, text) whenever the user comes back to it, also after the tabs were rebuilt from their paths by a state event, a restart or Reopen Closed Tab. Not covered by the command: PDF and video files, which take the same way	unchecked
+2026-12-24T12:50:16Z	files-remote-conflict	run	5e8631a75	4c9ed5972d370be8	exit 0, 8 s	holds
+2026-12-24T12:50:24Z	files-remote-conflict	sync	5e8631a75	4c9ed5972d370be8	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T12:51:17Z	files-pane-close-question	run	5e8631a75	e94cfc34eef2245f	exit 0, 6.6 s	holds
+2026-12-24T12:51:24Z	files-pane-close-question	sync	5e8631a75	e94cfc34eef2245f	Read the diff of this branch in the covered files; its command passed	holds
