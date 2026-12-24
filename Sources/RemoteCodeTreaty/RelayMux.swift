@@ -5,6 +5,8 @@ import Foundation
 /// Noise session and carry every TCP connection of the phone.
 public enum RelayMux {
     public static let hostHeader = "X-RC-Relay-Mux"
+    /// `<app instance>:<attempt>`; the relay refuses an attempt older than the newest one it registered.
+    public static let dialHeader = "X-RC-Relay-Dial"
     public static let connectQueryItem = URLQueryItem(name: "mux", value: "1")
     /// Relay close code: the phone asked for inner mux but the Mac does not speak it.
     public static let unsupportedCloseCode = 4409

@@ -1,0 +1,15 @@
+# relay-host-never-stops: planted 'let host = keepingSocket ? nil : hostSocket' -> 'let host = hostSocket' in Sources/SocketServer/RelayHostClient.swift
+# command: scripts/isolated-sandbox.sh test --filter 'RelayHostClientTests'
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+Tests/SocketServerTests/RelayHostClientTests.swift:635: error: -[SocketServerTests.RelayHostClientTests testAPersonsRequestEndsTheWaitAndKeepsADialThatIsRunning] : XCTAssertEqual failed: ("2") is not equal to ("1")
+Tests/SocketServerTests/RelayHostClientTests.swift:638: error: -[SocketServerTests.RelayHostClientTests testAPersonsRequestEndsTheWaitAndKeepsADialThatIsRunning] : XCTAssertTrue failed - the dial that was running got through
+Test Case '-[SocketServerTests.RelayHostClientTests testAPersonsRequestEndsTheWaitAndKeepsADialThatIsRunning]' failed (7.723 seconds).
+	 Executed 37 tests, with 2 failures (0 unexpected) in 39.179 (39.184) seconds
+	 Executed 37 tests, with 2 failures (0 unexpected) in 39.179 (39.184) seconds
+	 Executed 37 tests, with 2 failures (0 unexpected) in 39.179 (39.185) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+FAIL RelayHostClientTests (planted defect above)

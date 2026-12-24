@@ -1,0 +1,15 @@
+# relay-two-servers: planted 'URL(string: "wss://relay2.remotecode.io")!,' -> '' in Sources/RemoteCodeTreaty/RelayChannel.swift
+# command: scripts/isolated-sandbox.sh test --filter 'test_theMacStaysOnBothRelaysUnlessToldOtherwise|testTheBadgeIsGreenWhileOneRelayIsUpAndOtherwiseNamesTheReason|testEachAttemptIsNumberedSoTheRelayCanRefuseAnOldOne'
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+	 Executed 2 tests, with 0 failures (0 unexpected) in 0.959 (0.959) seconds
+	 Executed 2 tests, with 0 failures (0 unexpected) in 0.959 (0.959) seconds
+	 Executed 2 tests, with 0 failures (0 unexpected) in 0.959 (0.960) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+FAIL test_theMacStaysOnBothRelaysUnlessToldOtherwise (planted defect above)

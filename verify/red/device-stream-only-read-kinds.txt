@@ -1,0 +1,15 @@
+# device-stream-only-read-kinds: planted 'ProviderRuntimeEvent.isLiveStatusCarrier(method: method, payloadJSON: payload["payload_json"]?.stringValue ?? "")' -> 'ProviderRuntimeEvent.isLiveStatusCarrier(method: method)' in Sources/SocketServer/EventBus.swift
+# command: scripts/isolated-sandbox.sh test --filter 'EventStreamFilterDiagnosticsTests|ProviderRuntimeLiveParityTests'
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+Tests/SocketServerTests/EventStreamFilterDiagnosticsTests.swift:136: error: -[SocketServerTests.EventStreamFilterDiagnosticsTests test_deviceStreamsDropSessionNotificationsNoStripReads] : XCTAssertFalse failed - response_completed
+Tests/SocketServerTests/EventStreamFilterDiagnosticsTests.swift:136: error: -[SocketServerTests.EventStreamFilterDiagnosticsTests test_deviceStreamsDropSessionNotificationsNoStripReads] : XCTAssertFalse failed - reasoning_completed
+Tests/SocketServerTests/EventStreamFilterDiagnosticsTests.swift:136: error: -[SocketServerTests.EventStreamFilterDiagnosticsTests test_deviceStreamsDropSessionNotificationsNoStripReads] : XCTAssertFalse failed - response_started
+Tests/SocketServerTests/EventStreamFilterDiagnosticsTests.swift:136: error: -[SocketServerTests.EventStreamFilterDiagnosticsTests test_deviceStreamsDropSessionNotificationsNoStripReads] : XCTAssertFalse failed - pending_interaction
+Tests/SocketServerTests/EventStreamFilterDiagnosticsTests.swift:136: error: -[SocketServerTests.EventStreamFilterDiagnosticsTests test_deviceStreamsDropSessionNotificationsNoStripReads] : XCTAssertFalse failed - interaction_resolved
+Tests/SocketServerTests/EventStreamFilterDiagnosticsTests.swift:136: error: -[SocketServerTests.EventStreamFilterDiagnosticsTests test_deviceStreamsDropSessionNotificationsNoStripReads] : XCTAssertFalse failed - turn_completed
+Test Case '-[SocketServerTests.EventStreamFilterDiagnosticsTests test_deviceStreamsDropSessionNotificationsNoStripReads]' failed (0.963 seconds).
+	 Executed 7 tests, with 6 failures (0 unexpected) in 0.965 (0.965) seconds
+	 Executed 7 tests, with 6 failures (0 unexpected) in 0.965 (0.965) seconds
+	 Executed 7 tests, with 6 failures (0 unexpected) in 0.965 (0.966) seconds
+FAIL EventStreamFilterDiagnosticsTests (planted defect above)

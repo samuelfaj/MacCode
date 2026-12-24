@@ -3169,7 +3169,8 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
     }
 
     private static func runtimeEvent(method: String, payload: Any?) -> AssistantEvent {
-        let object = payload as? [String: Any] ?? [:]
+        var object = payload as? [String: Any] ?? [:]
+        ProviderRuntimeEvent.removeReasoningSignature(from: &object)
         let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
         return .providerRuntime(ProviderRuntimeEvent(
             provider: .distill,

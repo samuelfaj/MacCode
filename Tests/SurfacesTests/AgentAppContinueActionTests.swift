@@ -257,13 +257,11 @@ final class AgentAppContinueActionTests: XCTestCase {
         let message = AgentAppViewModel.providerThreadSnapshotFailureMessage(
             lastConfirmedAt: Date(timeIntervalSince1970: 1_700_000_000)
         )
-        XCTAssertTrue(message.contains("Provider snapshot unavailable"))
-        XCTAssertTrue(message.contains("Showing persisted local state"),
+        XCTAssertTrue(message.contains("saved on this Mac, last checked at"),
                       "a readThread failure must not silently present local replay as provider-confirmed current state")
-        XCTAssertFalse(message.contains("not yet confirmed"),
-                       "a known confirmation timestamp must be rendered instead of erased")
-        XCTAssertTrue(AgentAppViewModel.providerThreadSnapshotFailureMessage(lastConfirmedAt: nil)
-            .contains("not yet confirmed this session"))
+        let never = AgentAppViewModel.providerThreadSnapshotFailureMessage(lastConfirmedAt: nil)
+        XCTAssertTrue(never.contains("saved on this Mac"))
+        XCTAssertFalse(never.contains("last checked"), "no time is claimed when there was no check")
     }
 
     func test_readThreadFailureSurfacesStaleStateAndRetryInsteadOfFailingSilently() async throws {
@@ -301,7 +299,7 @@ final class AgentAppContinueActionTests: XCTestCase {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
 
-        XCTAssertTrue(vm.providerThreadSnapshotStatusMessage?.contains("Showing persisted local state") == true,
+        XCTAssertTrue(vm.providerThreadSnapshotStatusMessage?.contains("saved on this Mac") == true,
                       "readThread failure must render explicit stale state with a Retry action")
         XCTAssertNil(vm.providerThreadSnapshotLastConfirmedAt,
                      "a failed provider read must not invent a confirmation timestamp")

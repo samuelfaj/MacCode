@@ -4,8 +4,8 @@ import SocketServer
 import Surfaces
 
 /// Error fields of the failed-run mirror events (host capability
-/// `agent.run_recovery_action_v1`). `message` is display text (machine markers
-/// removed); `recovery_action` is `sign_in` | `retry` | `start_fresh` |
+/// `agent.run_recovery_action_v1`). `message` is `wireText` (fresh-session
+/// marker removed); `recovery_action` is `sign_in` | `retry` | `start_fresh` |
 /// `new_session`, or null when no action is safe. Classification runs on the
 /// raw message.
 ///
@@ -19,7 +19,7 @@ import Surfaces
 enum AgentRunErrorWire {
     static func fields(message: String, recoverable: Bool) -> [String: JSONValue] {
         [
-            "message": .string(AgentErrorRecoveryAction.displayText(message)),
+            "message": .string(AgentErrorRecoveryAction.wireText(message)),
             "recovery_action": recoveryAction(message: message, recoverable: recoverable)
         ]
     }

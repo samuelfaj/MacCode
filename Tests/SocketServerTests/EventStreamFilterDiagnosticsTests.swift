@@ -121,6 +121,26 @@ final class EventStreamFilterDiagnosticsTests: XCTestCase {
                        "in-process prefix subscribers keep their own admission")
     }
 
+    func test_deviceStreamsDropSessionNotificationsNoStripReads() {
+        // WHY: every model response, reasoning block and tool approval of every running agent travels as a session
+        // notification. The phone folds none of them, yet each one was sent to it, for conversations it was not showing.
+        func allowed(_ update: String) -> Bool {
+            EventStreamFilter.cellularSafe(interestThreadIds: []).allows(EventBus.Event(
+                seq: 1, kind: "agent.provider_runtime.event", payload: .object([
+                    "thread_id": .string("t1"), "provider": .string("distill"), "method": .string("_x.ai/session_notification"),
+                    "payload_json": .string(#"{"sessionId":"s","update":\#(update)}"#)
+                ]), ts: 0))
+        }
+        for kind in ["response_completed", "reasoning_completed", "response_started", "pending_interaction",
+                     "interaction_resolved", "turn_completed"] {
+            XCTAssertFalse(allowed(#"{"sessionUpdate":"\#(kind)"}"#), kind)
+        }
+        for kind in ["subagent_spawned", "subagent_progress", "subagent_finished", "auto_compact_started", "model_changed",
+                     "effort_applied", "goal_updated", "scheduled_task_fired", "background_tasks"] {
+            XCTAssertTrue(allowed(#"{"note":"x","sessionUpdate":"\#(kind)","z":1}"#), kind)
+        }
+    }
+
     /// Token usage streams several times a second during a run without a
     /// workspace_id. Every Agent App surface and Bot desk subscribed with this
     /// filter reloaded its thread rail or queue per event (CPU spikes in the

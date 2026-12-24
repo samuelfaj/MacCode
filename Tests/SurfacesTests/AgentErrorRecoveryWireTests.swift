@@ -20,11 +20,54 @@ final class AgentErrorRecoveryWireTests: XCTestCase {
                      "a fatal error must not offer a misleading action on iOS either")
     }
 
-    func test_spentAccountRoute_offersNoSignIn() {
-        // WHY: a used-up quota is not fixed by signing in; old stored runs carry the auth tag.
+    private let spentRoute = "[retryable:rate-limit] No Distill account can serve this model now (quota used up or unavailable). Choose Auto or another model, or wait for the quota reset: Distill ACP RPC error: Authentication required: No available account route for this session"
+
+    func test_spentAccountRoute_offersRetryAndNoSignIn() {
+        // WHY: a used-up quota is not fixed by signing in, but the row had no action at all, also when the
+        // cause was a model list that loaded again seconds later. Old stored runs carry the auth tag.
         let stored = "[auth-required] Distill authentication failed: Distill ACP RPC error: Authentication required: No available account route for this session"
-        XCTAssertNil(AgentAppViewModel.errorRecoveryAction(message: stored, recoverable: false))
+        for message in [stored, spentRoute, spentRoute + ": Empath: signed out"] {
+            XCTAssertEqual(AgentAppViewModel.errorRecoveryAction(message: message, recoverable: false), .retry, message)
+            XCTAssertEqual(AgentErrorRecoveryAction.pairedWireValue(message: message, recoverable: false), "retry", message)
+        }
         XCTAssertEqual(AgentAppViewModel.errorRecoveryAction(message: "[auth-required] Distill authentication failed: token expired", recoverable: false), .signIn)
+    }
+
+    func test_spentAccountRoute_isShownInPlainWords() {
+        // WHY: on 2026-12-23 the row read "[retryable:rate-limit] … Choose Auto … Authentication required" on a
+        // thread that already used Auto.
+        XCTAssertEqual(
+            AgentErrorRecoveryAction.displayText(spentRoute),
+            "None of your AI accounts can answer right now. Try again, or check Accounts & Auto in Settings."
+        )
+        XCTAssertEqual(
+            AgentErrorRecoveryAction.displayText(spentRoute + ": chatgpt (default): quota used up, resets 2026-12-26 14:20; me@mail.com: its sign-in could not be renewed; Work: chatgpt/gpt-6.2-sol is not available right now; Old: signed out"),
+            """
+            None of your AI accounts can answer right now:
+            • chatgpt (default): quota used up, resets 2026-12-26 14:20
+            • me@mail.com: the sign-in could not be renewed
+            • Work: chatgpt/gpt-6.2-sol is not available right now
+            • Old: signed out
+            """
+        )
+        XCTAssertEqual(
+            AgentErrorRecoveryAction.displayText("x: Selected model has no available account: every account that can run this model has used up its quota"),
+            "Every account that can run this model has used up its quota. Choose Auto or another model."
+        )
+    }
+
+    func test_wireText_keepsTheWordingInstalledIPhonesLookFor() {
+        // WHY: released iPhone builds translate this error by its first words.
+        XCTAssertTrue(AgentErrorRecoveryAction.wireText(spentRoute)
+            .hasPrefix("[retryable:rate-limit] No Distill account can serve this model now"))
+        XCTAssertFalse(AgentErrorRecoveryAction.wireText(freshSessionError).contains("[fresh-session:"))
+    }
+
+    func test_displayText_hidesEveryMachineTag() {
+        for tag in ["[retryable:network]", "[retryable:timeout]", "[auth-required]", "[start-fresh:invalid-resume]", "[Retryable:rate-limit]"] {
+            XCTAssertEqual(AgentErrorRecoveryAction.displayText(tag + " Distill request failed: [404] not found"),
+                           "Distill request failed: [404] not found", tag)
+        }
     }
 
     func test_freshSessionFailure_isNewSessionOnTheWireButRetryOnTheMac() {

@@ -177,6 +177,23 @@ private final class AttemptCounter: @unchecked Sendable {
     func increment() { lock.lock(); count += 1; lock.unlock() }
 }
 
+private final class LockedStrings: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+    func get() -> [String] { lock.withLock { items } }
+    func append(_ item: String) { lock.withLock { items.append(item) } }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag: Bool
+    init(_ flag: Bool) { self.flag = flag }
+    var value: Bool {
+        get { lock.withLock { flag } }
+        set { lock.withLock { flag = newValue } }
+    }
+}
+
 @MainActor
 final class RelayHostClientTests: XCTestCase {
     private typealias Key = Curve25519.KeyAgreement.PrivateKey
@@ -359,49 +376,220 @@ final class RelayHostClientTests: XCTestCase {
         XCTAssertEqual(RelayHostClient.reconnectDelay(opened: false, failures: 1, roll: 1), 1.2, accuracy: 1e-9)
     }
 
-    func testReplacedHostDoesNotReclaimItsRegistrationOnWakeOrTokenRefresh() async throws {
-        let server = DirectHTTPServer(
-            port: UInt16.random(in: 44_001...54_000), loopbackOnly: true,
-            dispatcher: JSONRPCDispatcher(router: FakeRouter()), auth: RelayTestAuth(),
-            serverId: serverId, bootEpoch: 1
-        )
-        let firstAttempts = AttemptCounter()
-        let key = Key()
-        let (firstClient, firstRelay) = MemorySocket.pair()
-        let (secondClient, secondRelay) = MemorySocket.pair()
-        func host(_ open: @escaping @Sendable () -> MemorySocket) -> RelayHostClient {
-            RelayHostClient(server: server, relayBase: URL(string: "wss://relay.test")!, serverId: serverId,
-                            hostStatic: key, accessToken: { "account-token" }, trustedDeviceForRelayKey: { _ in nil },
-                            webSocketFactory: { _ in open() })
-        }
-        let first = host {
-            firstAttempts.increment()
-            if firstAttempts.value > 1 { secondRelay.close(code: 4001) }
-            return firstClient
-        }
-        let second = host {
-            firstRelay.close(code: 4001)
-            return secondClient
-        }
-        defer { first.stop(); second.stop() }
+    private func client(accessToken: @escaping @Sendable () -> String? = { "account-token" },
+                        accountId: @escaping @Sendable () -> String? = { nil },
+                        rxTimeout: TimeInterval = 25, probeTimeout: TimeInterval = 3,
+                        _ open: @escaping @Sendable (URLRequest) -> RelayWebSocket) -> RelayHostClient {
+        RelayHostClient(
+            server: DirectHTTPServer(port: 0, loopbackOnly: true, dispatcher: JSONRPCDispatcher(router: FakeRouter()),
+                                     auth: RelayTestAuth(), serverId: serverId, bootEpoch: 1),
+            relayBase: URL(string: "wss://relay.test")!, serverId: serverId, hostStatic: Key(),
+            accessToken: accessToken, accountId: accountId, trustedDeviceForRelayKey: { _ in nil },
+            webSocketFactory: open, rxTimeout: rxTimeout, probeTimeout: probeTimeout)
+    }
 
-        first.start()
-        try await firstRelay.sendText(#"{"type":"hello","mux":1}"#)
-        for _ in 0..<100 where !first.isConnected { try await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertTrue(first.isConnected)
+    private func eventually(_ seconds: Double = 5, _ condition: () -> Bool) async throws -> Bool {
+        for _ in 0..<Int(seconds * 100) where !condition() { try await Task.sleep(nanoseconds: 10_000_000) }
+        return condition()
+    }
 
-        second.start()
-        try await secondRelay.sendText(#"{"type":"hello","mux":1}"#)
-        for _ in 0..<100 where first.isConnected || !second.isConnected {
-            try await Task.sleep(nanoseconds: 10_000_000)
+    func testReplacedHostTakesItsPlaceBackInsteadOfStoppingForGood() async throws {
+        // WHY: on 2026-12-23 at 05:00:14 the relay closed a healthy Mac with 4001 because an old dial of the
+        // same Mac registered late. The loop ended there and the Mac stayed unreachable until a restart.
+        let relaySides = SocketList()
+        let mac = client { _ in
+            let (macSide, relaySide) = MemorySocket.pair()
+            relaySides.append(relaySide)
+            Task { try? await relaySide.sendText(#"{"type":"hello","mux":1}"#) }
+            return macSide
         }
-        XCTAssertFalse(first.isConnected)
-        XCTAssertTrue(second.isConnected)
-        first.reconnectNow()
-        first.accountChanged()
-        try await Task.sleep(nanoseconds: 600_000_000)
-        XCTAssertEqual(firstAttempts.value, 1, "the displaced Mac must not evict the winner by registering again")
-        XCTAssertTrue(second.isConnected)
+        mac.start()
+        defer { mac.stop() }
+        let first = try await eventually { mac.isConnected }
+        XCTAssertTrue(first)
+        relaySides.get()[0].close(code: 4001)
+        let back = try await eventually { relaySides.get().count == 2 && mac.isConnected }
+        XCTAssertTrue(back, "a displaced Mac must register again by itself")
+    }
+
+    func testEveryWayAConnectionCanEndIsFollowedByANewAttempt() async throws {
+        // WHY: "never give up" is a promise about all endings, not only the ones seen so far.
+        for code in [1000, 1001, 1006, 1008, 1011, 1012, 1013, 4001, 4400, 4401, 4408, 4409, 4503] {
+            let relaySides = SocketList()
+            let mac = client { _ in
+                let (macSide, relaySide) = MemorySocket.pair()
+                relaySides.append(relaySide)
+                Task { try? await relaySide.sendText(#"{"type":"hello","mux":1}"#) }
+                return macSide
+            }
+            mac.start()
+            let first = try await eventually { mac.isConnected }
+            XCTAssertTrue(first, "close \(code)")
+            relaySides.get()[0].close(code: code)
+            let again = try await eventually { relaySides.get().count >= 2 }
+            XCTAssertTrue(again, "no new attempt after close \(code)")
+            mac.stop()
+        }
+        for status in [400, 401, 403, 404, 409, 426, 429, 500, 502, 503, 525] {
+            let attempts = AttemptCounter()
+            let mac = client { _ in attempts.increment(); return RejectedUpgradeSocket(status: status) }
+            mac.start()
+            let again = try await eventually { attempts.value >= 2 }
+            XCTAssertTrue(again, "no new attempt after HTTP \(status)")
+            mac.stop()
+        }
+    }
+
+    func testTwoMacsWithOneIdentityDoNotFloodTheRelay() {
+        // WHY: neither may stop for good, so the waits are what keeps a cloned Mac from causing a storm.
+        for roll in [0.0, 0.5, 1.0] {
+            var clock = 0.0, dials = 0, displaced = [0, 0], turn = 0
+            while clock < 3600 {
+                displaced[turn] += 1
+                clock += RelayHostClient.displacedDelay(displacements: displaced[turn], roll: roll)
+                dials += 1
+                turn = 1 - turn
+            }
+            XCTAssertLessThanOrEqual(dials, 25, "dials in one hour at roll \(roll)")
+        }
+        for n in 1...1000 { XCTAssertLessThanOrEqual(RelayHostClient.displacedDelay(displacements: n, roll: 1), 360.001) }
+    }
+
+    func testEachAttemptIsNumberedSoTheRelayCanRefuseAnOldOne() async throws {
+        let headers = LockedStrings()
+        let mac = client { request in
+            headers.append(request.value(forHTTPHeaderField: "X-RC-Relay-Dial") ?? "")
+            return RejectedUpgradeSocket(status: 503)
+        }
+        mac.start()
+        let two = try await eventually { headers.get().count >= 2 }
+        XCTAssertTrue(two)
+        mac.stop()
+        let seen = headers.get()
+        // WHY: turning remote access off and on replaces the client. An attempt of the old one that reaches
+        // the relay late used to look like a different Mac and took the place of the new one.
+        let next = client { request in
+            headers.append(request.value(forHTTPHeaderField: "X-RC-Relay-Dial") ?? "")
+            return RejectedUpgradeSocket(status: 503)
+        }
+        next.start()
+        defer { next.stop() }
+        let replaced = try await eventually { headers.get().count > seen.count }
+        XCTAssertTrue(replaced)
+        let parts = headers.get().map { $0.split(separator: ":").map(String.init) }
+        XCTAssertEqual(Set(parts.map { $0[0] }).count, 1, "one instance for the whole app")
+        let numbers = parts.compactMap { Int($0[1]) }
+        XCTAssertEqual(numbers.count, parts.count)
+        XCTAssertTrue(zip(numbers, numbers.dropFirst()).allSatisfy { $0 < $1 }, "every attempt has a higher number")
+    }
+
+    func testNetworkChangeKeepsASocketThatStillAnswersAndReplacesASilentOne() async throws {
+        // WHY: every VPN or Wi-Fi event used to close the socket and cut the iPhones it carried, even when
+        // it still worked. A dead one must still be replaced long before the receive limit.
+        let relaySides = SocketList()
+        let answering = LockedFlag(true)
+        let mac = client(probeTimeout: 0.3) { _ in
+            let (macSide, relaySide) = MemorySocket.pair()
+            relaySides.append(relaySide)
+            Task {
+                try? await relaySide.sendText(#"{"type":"hello","mux":1}"#)
+                while let message = try? await relaySide.receiveMessage() {
+                    if case .text = message, answering.value { try? await relaySide.sendText(#"{"type":"pong"}"#) }
+                }
+            }
+            return macSide
+        }
+        mac.start()
+        defer { mac.stop() }
+        let first = try await eventually { mac.isConnected }
+        XCTAssertTrue(first)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        mac.networkChanged()
+        try await Task.sleep(nanoseconds: 700_000_000)
+        XCTAssertEqual(relaySides.get().count, 1, "a socket that answers is kept")
+
+        answering.value = false
+        mac.networkChanged()
+        let replaced = try await eventually(2) { relaySides.get().count == 2 }
+        XCTAssertTrue(replaced, "a silent socket is replaced after the probe")
+    }
+
+    func testANewSessionOfTheSameAccountDoesNotCutAHealthySocket() async throws {
+        // WHY: with two relays, one of them refusing the session makes the app renew it. The other
+        // relay's open socket carries iPhones and must not be redialed for that.
+        let token = TokenBox("first"), account = TokenBox("ana")
+        let relaySides = SocketList()
+        let mac = client(accessToken: { token.token }, accountId: { account.token }) { _ in
+            let (macSide, relaySide) = MemorySocket.pair()
+            relaySides.append(relaySide)
+            Task { try? await relaySide.sendText(#"{"type":"hello","mux":1}"#) }
+            return macSide
+        }
+        mac.start()
+        defer { mac.stop() }
+        let first = try await eventually { mac.isConnected }
+        XCTAssertTrue(first)
+        token.refresh("first")
+        XCTAssertNotEqual(token.token, "first")
+        mac.accountChanged()
+        try await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertEqual(relaySides.get().count, 1)
+        account.refresh("ana")
+        mac.accountChanged()
+        let redialed = try await eventually { relaySides.get().count == 2 && mac.isConnected }
+        XCTAssertTrue(redialed, "another account opens a new socket")
+    }
+
+    func testSigningOutTakesTheMacOffTheRelay() async throws {
+        let signedIn = LockedFlag(true)
+        let relaySides = SocketList()
+        let mac = client(accessToken: { signedIn.value ? "token" : nil }, accountId: { "ana" }) { _ in
+            let (macSide, relaySide) = MemorySocket.pair()
+            relaySides.append(relaySide)
+            Task { try? await relaySide.sendText(#"{"type":"hello","mux":1}"#) }
+            return macSide
+        }
+        mac.start()
+        defer { mac.stop() }
+        let first = try await eventually { mac.isConnected }
+        XCTAssertTrue(first)
+        signedIn.value = false
+        mac.accountChanged()
+        let off = try await eventually { !mac.isConnected && RelayHostClient.currentStatus == .offline(.signedOut) }
+        XCTAssertTrue(off)
+    }
+
+    func testAStoppedClientDoesNotLeaveItsStatusBehind() async throws {
+        // WHY: turning remote access off while an attempt starts left "connecting" (or a green dot) in the
+        // combined status until the app was opened again.
+        let asked = LockedFlag(false), answer = DispatchSemaphore(value: 0)
+        let mac = client(accessToken: { asked.value = true; answer.wait(); return "token" }) { _ in
+            RejectedUpgradeSocket(status: 503)
+        }
+        mac.start()
+        let waiting = try await eventually { asked.value }
+        XCTAssertTrue(waiting)
+        mac.stop()
+        answer.signal()
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(RelayHostClient.currentStatus, .offline(nil))
+    }
+
+    func testTheBadgeIsGreenWhileOneRelayIsUpAndOtherwiseNamesTheReason() {
+        // WHY: a red dot without a reason left the owner guessing whether the internet, the Mac or the server failed.
+        XCTAssertEqual(RelayHostStatus.combined([.offline(.unreachable), .connected]), .connected)
+        XCTAssertEqual(RelayHostStatus.combined([.connecting, .connected]), .connected)
+        XCTAssertEqual(RelayHostStatus.combined([.offline(.refused(502)), .connected]), .connected)
+        XCTAssertEqual(RelayHostStatus.combined([.offline(.unreachable), .connecting]), .connecting)
+        XCTAssertEqual(RelayHostStatus.combined([.offline(.refused(502)), .offline(.unreachable)]), .offline(.refused(502)))
+        XCTAssertEqual(RelayHostStatus.combined([.offline(.unreachable), .offline(.sessionRejected)]), .offline(.sessionRejected))
+        XCTAssertEqual(RelayHostStatus.combined([]), .offline(nil))
+        XCTAssertNil(RelayHostClient.problem(replacedAgain: false, failures: 2, upgradeStatus: 503))
+        XCTAssertEqual(RelayHostClient.problem(replacedAgain: false, failures: 3, upgradeStatus: 503), .refused(503))
+        XCTAssertEqual(RelayHostClient.problem(replacedAgain: false, failures: 3, upgradeStatus: 401), .sessionRejected)
+        XCTAssertEqual(RelayHostClient.problem(replacedAgain: false, failures: 3, upgradeStatus: 409), .replaced)
+        XCTAssertEqual(RelayHostClient.problem(replacedAgain: false, failures: 3, upgradeStatus: nil), .unreachable)
+        XCTAssertEqual(RelayHostClient.problem(replacedAgain: true, failures: 0, upgradeStatus: nil), .replaced)
     }
 
     func testReconnectNowSkipsPendingBackoffWait() async throws {
@@ -429,6 +617,38 @@ final class RelayHostClientTests: XCTestCase {
         XCTAssertEqual(attempts.value, 2, "reconnectNow reopens the host socket without waiting out the backoff")
     }
 
+    func testAPersonsRequestEndsTheWaitAndKeepsADialThatIsRunning() async throws {
+        // WHY: on a slow link a dial takes seconds. Each click on the dot closed it and counted a failure, so three
+        // clicks turned the dot red and blamed the internet connection.
+        let relaySides = SocketList()
+        let mac = client { _ in
+            let (macSide, relaySide) = MemorySocket.pair()
+            relaySides.append(relaySide)
+            return macSide
+        }
+        mac.start()
+        defer { mac.stop() }
+        let dialed = try await eventually { relaySides.get().count == 1 }
+        XCTAssertTrue(dialed)
+        for _ in 0..<3 { mac.reconnectNow(keepingSocket: true) }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(relaySides.get().count, 1)
+        try await relaySides.get()[0].sendText(#"{"type":"hello","mux":1}"#)
+        let open = try await eventually { mac.isConnected }
+        XCTAssertTrue(open, "the dial that was running got through")
+
+        let attempts = AttemptCounter()
+        let waiting = client { _ in attempts.increment(); return RejectedUpgradeSocket(status: 503) }
+        waiting.start()
+        defer { waiting.stop() }
+        let failed = try await eventually { attempts.value == 1 }
+        XCTAssertTrue(failed)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        waiting.reconnectNow(keepingSocket: true)
+        let again = try await eventually(0.4) { attempts.value == 2 }
+        XCTAssertTrue(again, "the first wait is 0.8 s or longer")
+    }
+
     func testRelay401RenewsTheAccessTokenBeforeTheNextAttempt() async throws {
         // WHY: the relay answers 401 once the short-lived account token expires. Retrying the
         // same token kept the Mac off the relay for good, so phones could only reach it on LAN.
@@ -454,39 +674,26 @@ final class RelayHostClientTests: XCTestCase {
         XCTAssertEqual(tokens.rejected.count, 1, "a non-auth failure (503) never spends the refresh token")
     }
 
-    func testRelay403ReportsSubscriptionAndWaitsForAnAccountChange() async throws {
-        // WHY: a 403 subscription_required retried every ~15 s forever and only showed a generic
-        // "offline". Report the reason and stop dialling until the account changes.
+    func testRelay403RetriesLikeAnyOtherRefusal() async throws {
+        // WHY: the relay stopped checking subscriptions, so a 403 can only come from the proxy in front of it.
+        // Reading it as "no subscription" kept a paying Mac offline for 8 to 12 minutes per attempt.
         let attempts = AttemptCounter()
         let tokens = TokenBox("subscriber-token")
-        let client = RelayHostClient(
-            server: DirectHTTPServer(port: 0, loopbackOnly: true, dispatcher: JSONRPCDispatcher(router: FakeRouter()),
-                                     auth: RelayTestAuth(), serverId: serverId, bootEpoch: 1),
-            relayBase: URL(string: "wss://relay.test")!, serverId: serverId, hostStatic: Key(),
-            accessToken: { tokens.token },
-            refreshAccessToken: { tokens.refresh($0) },
-            trustedDeviceForRelayKey: { _ in nil },
-            webSocketFactory: { _ in
-                attempts.increment()
-                return RejectedUpgradeSocket(status: 403)
-            })
-        client.start()
-        defer { client.stop() }
-        for _ in 0..<200 where RelayHostClient.currentStatus != .subscriptionRequired {
-            try await Task.sleep(nanoseconds: 10_000_000)
+        let mac = client(accessToken: { tokens.token }) { _ in
+            attempts.increment()
+            return RejectedUpgradeSocket(status: 403)
         }
-        XCTAssertEqual(RelayHostClient.currentStatus, .subscriptionRequired)
-        try await Task.sleep(nanoseconds: 1_500_000_000)
-        XCTAssertEqual(attempts.value, 1, "no reconnect cadence while the subscription is refused")
+        mac.start()
+        defer { mac.stop() }
+        let named = try await eventually { RelayHostClient.currentStatus == .offline(.refused(403)) }
+        XCTAssertTrue(named, "the reason is shown after a few failures")
+        XCTAssertGreaterThanOrEqual(attempts.value, 3)
         XCTAssertTrue(tokens.rejected.isEmpty, "a 403 never spends the refresh token")
-        client.accountChanged()
-        for _ in 0..<200 where attempts.value < 2 { try await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertEqual(attempts.value, 2, "an account change retries at once")
     }
 
-    func testAccountChangeBeforeTheSubscriptionWaitStartsIsNotLost() async throws {
-        // WHY: an account change between releasing the host socket and starting the ~10 min
-        // 403 recheck cancelled nothing, so the new account waited the full recheck.
+    func testAccountChangeBeforeTheWaitStartsIsNotLost() async throws {
+        // WHY: an account change between releasing the host socket and starting the wait
+        // cancelled nothing, so the new account waited the full delay.
         let attempts = AttemptCounter()
         let owner = RelayLockedClient()
         let client = RelayHostClient(
@@ -719,7 +926,7 @@ final class RelayHostClientTests: XCTestCase {
         for _ in 0..<200 where RelayHostClient.currentStatus != .connected { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(RelayHostClient.currentStatus, .connected)
         rig.client.stop()
-        XCTAssertEqual(RelayHostClient.currentStatus, .offline)
+        XCTAssertEqual(RelayHostClient.currentStatus, .offline(nil))
     }
 
     // MARK: - Mux v1

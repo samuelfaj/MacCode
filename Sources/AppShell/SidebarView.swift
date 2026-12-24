@@ -2880,6 +2880,7 @@ public struct SidebarRootView: View {
     var botsVM: BotsViewModel?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsInsomniaOptions = false
+    @State private var showsRelayStatus = false
     @State private var virtualMachineRequest: VirtualMachineRequest?
     /// Toggled to true to programmatically focus the filter field (Cmd+F).
     @State private var filterFocusRequest: Bool = false
@@ -2973,6 +2974,7 @@ public struct SidebarRootView: View {
                     .help(accountSubtitle)
                     .accessibilityLabel(L("Account"))
                     .accessibilityValue(accountSubtitle)
+                    .overlay(alignment: .bottomTrailing) { relayStatusButton }
                 }
             }
             .padding(.horizontal, DS.Space.md)
@@ -3520,28 +3522,45 @@ public struct SidebarRootView: View {
                 .foregroundColor(vm.privateAccountUser == nil ? DS.Palette.textSecondary : DS.Palette.accent)
         }
         .frame(width: size, height: size)
-        .overlay(alignment: .bottomTrailing) {
-            if vm.privateAccountUser != nil {
-                relayStatusBadge(size: max(6, size * 0.34))
-            }
-        }
     }
 
-    private func relayStatusBadge(size: CGFloat) -> some View {
-        Circle()
-            .fill(relayStatusColor)
-            .frame(width: size, height: size)
-            .overlay(Circle().stroke(DS.Palette.surface, lineWidth: max(1, size * 0.2)))
-            .offset(x: size * 0.15, y: size * 0.15)
-            .help(relayStatusText)
-            .accessibilityLabel(relayStatusText)
+    /// Status dot on the corner of the header avatar. A click dials the relay at once and shows what is wrong.
+    private var relayStatusButton: some View {
+        Button {
+            if vm.relayStatus != .connected {
+                NotificationCenter.default.post(name: .rc2RelayRetryRequested, object: nil)
+            }
+            showsRelayStatus = true
+        } label: {
+            Circle()
+                .fill(relayStatusColor)
+                .frame(width: 7, height: 7)
+                .overlay(Circle().stroke(DS.Palette.surface, lineWidth: 1.4))
+                // Wider than the dot, but the avatar next to it still opens the account.
+                .frame(width: 16, height: 18)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showsRelayStatus, arrowEdge: .bottom) {
+            Text(relayStatusText)
+                .font(DS.Font.body)
+                .foregroundColor(DS.Palette.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: 260, alignment: .leading)
+                .padding(DS.Space.md)
+                .accessibilityIdentifier("sidebar.relayStatus.text")
+        }
+        .help(vm.relayStatus == .connected ? relayStatusText : relayStatusText + " " + L("Click to try now."))
+        .accessibilityLabel(relayStatusText)
+        .accessibilityHint(vm.relayStatus == .connected ? "" : L("Click to try now."))
+        .accessibilityIdentifier("sidebar.relayStatus")
     }
 
     private var relayStatusColor: Color {
         switch vm.relayStatus {
         case .connected: return DS.Palette.success
         case .connecting: return DS.Palette.warning
-        case .offline, .subscriptionRequired: return DS.Palette.danger
+        case .offline: return DS.Palette.danger
         }
     }
 
@@ -3549,8 +3568,21 @@ public struct SidebarRootView: View {
         switch vm.relayStatus {
         case .connected: return L("Relay connected: your iPhone can reach this Mac from anywhere")
         case .connecting: return L("Connecting to the relay…")
-        case .offline: return L("Relay offline: your iPhone can only reach this Mac on the same network")
-        case .subscriptionRequired: return L("Relay needs an active subscription: your iPhone can only reach this Mac on the same network")
+        case .offline(nil): return L("Relay offline: your iPhone can only reach this Mac on the same network")
+        case .offline(.signedOut?): return L("Sign in to MacCode so your iPhone can reach this Mac from anywhere.")
+        case .offline(let problem?):
+            return Self.relayProblemText(problem) + " "
+                + L("MacCode keeps trying. Until then your iPhone reaches this Mac only on the same network.")
+        }
+    }
+
+    nonisolated static func relayProblemText(_ problem: RelayHostProblem) -> String {
+        switch problem {
+        case .signedOut: return L("Sign in to MacCode so your iPhone can reach this Mac from anywhere.")
+        case .sessionRejected: return L("The MacCode server did not accept this Mac's session. If this stays, sign in again.")
+        case .unreachable: return L("Can't reach the MacCode server. Check this Mac's internet connection.")
+        case .refused(let status): return L("The MacCode server is unavailable right now (error %1$@).", status)
+        case .replaced: return L("Another Mac is connected with this Mac's MacCode identity.")
         }
     }
 
