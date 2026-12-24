@@ -1,0 +1,7 @@
+# stream-replay-paced - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'UnixSocketServerTests/testAReplayLargerThanTheStreamsLimit'
+# defect: UnixSocketServer.swift of main 7fe1c8375, where the whole replay goes out at once.
+Tests/SocketServerTests/UnixSocketServerTests.swift:828: error: -[SocketServerTests.UnixSocketServerTests testAReplayLargerThanTheStreamsLimitReachesAClientThatReads] : XCTAssertEqual failed: ("[]") is not equal to ("[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 
+Tests/SocketServerTests/UnixSocketServerTests.swift:829: error: -[SocketServerTests.UnixSocketServerTests testAReplayLargerThanTheStreamsLimitReachesAClientThatReads] : XCTAssertEqual failed: ("nil") is not equal to ("Optional("unix.replay.live")") - then the live events follow
+'SocketServerTests.xctest' 	 Executed 1 test, with 2 failures (0 unexpected) in 1.332 (1.332) seconds
+FAIL SocketServerTests.UnixSocketServerTests (the test of the command)

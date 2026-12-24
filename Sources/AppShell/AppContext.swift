@@ -1978,9 +1978,8 @@ public final class AppContext {
     #endif
 
     /// Reads the run-finished notification needs, off the MainActor. The
-    /// nested-worker check scans orchestration receipts (`detail LIKE`, ~15 ms
-    /// on an 8.9k-row log) under the process-wide receipt and file locks; on
-    /// the MainActor that stalled every run completion.
+    /// nested-worker check waits for the process-wide receipt and file locks;
+    /// on the MainActor that stalled every run completion.
     func runFinishedNotificationInputs(
         runId: AgentRunID,
         threadId: AgentThreadID

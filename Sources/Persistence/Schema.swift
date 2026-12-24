@@ -89,7 +89,10 @@ public enum Schema {
     /// linked thread id lowercased and agent rows store it uppercased, so every
     /// lookup compares with COLLATE NOCASE, which the BINARY indexes cannot serve.
     static let threadIDNocaseIndexesSchemaVersion = 106
-    public static let currentVersion: Int = threadIDNocaseIndexesSchemaVersion
+    /// v107 finds the orchestration receipts of a thread, a run or a receipt id in the audit log, which is never pruned:
+    /// every such lookup read all of them. A query must repeat expression and actions word by word to use an index.
+    static let receiptLookupIndexesSchemaVersion = 107
+    public static let currentVersion: Int = receiptLookupIndexesSchemaVersion
 
     /// SQL body for the named checkpoint-list migration (relocatable by version).
     public static let checkpointListMigrationSQL: String = """
@@ -2035,6 +2038,17 @@ public enum Schema {
         CREATE INDEX IF NOT EXISTS idx_agent_messages_thread_nocase ON agent_messages(thread_id COLLATE NOCASE);
         CREATE INDEX IF NOT EXISTS idx_agent_runs_thread_nocase ON agent_runs(thread_id COLLATE NOCASE);
         """),
+        SchemaStep(receiptLookupIndexesSchemaVersion, """
+        CREATE INDEX IF NOT EXISTS idx_audit_log_receipt_thread
+            ON audit_log(upper(CASE WHEN json_valid(detail) THEN json_extract(detail, '$.threadId.value') END))
+            WHERE action IN ('agent.orchestration.admitted', 'agent.orchestration.lifecycle');
+        CREATE INDEX IF NOT EXISTS idx_audit_log_receipt_run
+            ON audit_log(upper(CASE WHEN json_valid(detail) THEN json_extract(detail, '$.runId.value') END))
+            WHERE action IN ('agent.orchestration.admitted', 'agent.orchestration.lifecycle');
+        CREATE INDEX IF NOT EXISTS idx_audit_log_receipt_id
+            ON audit_log(upper(CASE WHEN json_valid(detail) THEN json_extract(detail, '$.id') END))
+            WHERE action IN ('agent.orchestration.admitted', 'agent.orchestration.lifecycle');
+        """),
     ]
 
     /// Additive and idempotent. `key` reuses today's banner identifiers, so a
@@ -2236,7 +2250,7 @@ public enum Schema {
     private static let migrationAppliedAtFormatter = ISO8601DateFormatter()
 
     static func trustedRestoreSchema(version: Int) throws -> SQLiteDB {
-        guard [93, 96, hostRestoreQueueHoldsSchemaVersion, relayKeysSchemaVersion, botSortOrderSchemaVersion, scheduledTaskRunOptionsSchemaVersion, virtualMachinesSchemaVersion, scheduledTaskConcurrencySchemaVersion, currentVersion].contains(version) else {
+        guard [93, 96, hostRestoreQueueHoldsSchemaVersion, relayKeysSchemaVersion, botSortOrderSchemaVersion, scheduledTaskRunOptionsSchemaVersion, virtualMachinesSchemaVersion, scheduledTaskConcurrencySchemaVersion, threadIDNocaseIndexesSchemaVersion, currentVersion].contains(version) else {
             throw SQLiteError.execute("unsupported restore schema version")
         }
         let db = try SQLiteDB(path: ":memory:")
