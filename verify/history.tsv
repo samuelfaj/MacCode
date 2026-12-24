@@ -661,3 +661,4 @@ ts	id	event	commit	hash	note	result
 2026-12-24T13:56:14Z	bot-send-router-list	sync	52b3a1f42	9e2ab81c933f8fee	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T13:57:42Z	undone-deletion-stays-undone	run	52b3a1f42	421241e1852979a8	exit 0, 6.8 s	holds
 2026-12-24T13:57:49Z	undone-deletion-stays-undone	sync	52b3a1f42	421241e1852979a8	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:24:26Z	provider-list-newest-wins	add	dc63f7675	27608fe005437cb0	A provider listing that ends after a newer one has stored its result changes neither the tab nor the router's list, also when it fails	unchecked

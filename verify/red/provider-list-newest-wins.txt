@@ -1,0 +1,9 @@
+# provider-list-newest-wins - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'AgentAppModelPickerFixesTests/test_aSlowProviderLoadDoesNotUndoANewerOne|ProviderSnapshotRuntimeTests/test_aListingThatEndsLateDoesNotReplaceANewerOne'
+# defect: AgentAppSurface.swift and AppCommandRouter.swift of main dc63f7675, where every listing stores its result when it ends.
+Tests/AppShellTests/ProviderSnapshotRuntimeTests.swift:1386: error: -[AppShellTests.ProviderSnapshotRuntimeTests test_aListingThatEndsLateDoesNotReplaceANewerOne] : XCTAssertEqual failed: ("Optional(false)") is not equal to ("Optional(true)")
+Tests/SurfacesTests/AgentAppModelPickerFixesTests.swift:313: error: -[SurfacesTests.AgentAppModelPickerFixesTests test_aSlowProviderLoadDoesNotUndoANewerOne] : XCTAssertEqual failed: ("Optional(false)") is not equal to ("Optional(true)")
+Tests/SurfacesTests/AgentAppModelPickerFixesTests.swift:314: error: -[SurfacesTests.AgentAppModelPickerFixesTests test_aSlowProviderLoadDoesNotUndoANewerOne] : XCTAssertNil failed: "Provider snapshot failed. Retry from the model menu." - the newer load did not fail
+'SurfacesTests.xctest' 	 Executed 1 test, with 2 failures (0 unexpected) in 1.384 (1.385) seconds
+'AppShellTests.xctest' 	 Executed 1 test, with 1 failure (0 unexpected) in 2.746 (2.747) seconds
+FAIL SurfacesTests.AgentAppModelPickerFixesTests, AppShellTests.ProviderSnapshotRuntimeTests (both tests of the command)
