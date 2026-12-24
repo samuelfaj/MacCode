@@ -662,6 +662,9 @@ ts	id	event	commit	hash	note	result
 2026-12-24T13:57:42Z	undone-deletion-stays-undone	run	52b3a1f42	421241e1852979a8	exit 0, 6.8 s	holds
 2026-12-24T13:57:49Z	undone-deletion-stays-undone	sync	52b3a1f42	421241e1852979a8	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T14:49:16Z	failure-news-after-retry	add	dc63f7675	65a25665ea78def0	While MacCode waits to resume a failed run by itself, that failure gives no notice and no failure item of a Bot. If the resumed run does not come, exactly one follows, also when MacCode ended in the meantime. Not covered by the command: a queued message that takes the place of the retry, where the failure is reported at once, and the banners of the time with Titio's notices off	unchecked
+2026-12-24T14:59:34Z	idle-release-keeps-work	add	dc63f7675	285d612b7ee07da2	The release of idle sessions never stops the process of a session that still works in the background (a build, subagents, a workflow), whatever the status of its last run; once that work is over the session is released at the next look. Not covered by the command: how Distill reports such work	unchecked
+2026-12-24T15:00:33Z	idle-release-keeps-work	run	8bb8f3941	285d612b7ee07da2	exit 0, 16 s	holds
+2026-12-24T15:00:49Z	idle-release-keeps-work	sync	8bb8f3941	285d612b7ee07da2	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T15:01:00Z	reaper-race	run	bd524f3dc	338543f291aab56d	exit 0, 14 s	holds
 2026-12-24T15:01:18Z	reaper-race	run	bd524f3dc	338543f291aab56d	exit 0, 6.7 s	holds
 2026-12-24T15:01:25Z	reaper-race	sync	bd524f3dc	338543f291aab56d	Read the diff of this branch in the covered files; its command passed	holds
@@ -680,4 +683,9 @@ ts	id	event	commit	hash	note	result
 2026-12-24T15:13:23Z	bot-failure-once	sync	7713d6e72	6df8cc790807782c	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T15:13:36Z	failure-news-after-retry	run	7713d6e72	65a25665ea78def0	exit 0, 12.6 s	holds
 2026-12-24T15:13:48Z	failure-news-after-retry	sync	7713d6e72	65a25665ea78def0	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:20:20Z	idle-release-keeps-work	run	fe990278e	3e43554d5ff574b9	exit 0, 5.5 s	holds
+2026-12-24T15:20:25Z	idle-release-keeps-work	sync	fe990278e	3e43554d5ff574b9	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:31:18Z	hidden-bot-keeps-home	add	dc63f7675	db33984cb32297df	Hiding a Bot and showing it again leave it in the same home folder, with its memory, its own skills and the files of its work. Not covered by the command: the same from a paired device, which calls the same function	unchecked
+2026-12-24T15:45:28Z	hidden-bot-keeps-home	run	2e6d7da9f	db33984cb32297df	exit 0, 9.6 s	holds
+2026-12-24T15:45:38Z	hidden-bot-keeps-home	sync	2e6d7da9f	db33984cb32297df	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T16:19:21Z	failure-news-after-retry	amend	f6721f0ab	2c7ba6f6d6db5b3e	was {"property":"While MacCode waits to resume a failed run by itself, that failure gives no notice and no failure item of a Bot. If the resumed run does not come, exactly one follows, also when MacCode ended in the meantime. Not covered by the command: a queued message that takes the place of the retry, where the failure is reported at once, and the banners of the time with Titio's notices off","covers":"Sources/AppShell/AppContext.swift,Sources/AppShell/Titio/TitioNoticeWiring.swift,Sources/AppShell/BotsWindow.swift,Sources/AgentRuntime/AgentRunCoordinator.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioNoticeHookTests/test_aFailureIsNewsOnlyWhen|BotsWindowTests/test_aFailedBotRunIsReportedOnlyWhen'","level":"sampled"} evidence: The item of a Bot was lost when MacCode ended while the retry waited, and a start of the user was not waited for	unchecked

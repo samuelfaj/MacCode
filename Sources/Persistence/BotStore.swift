@@ -519,10 +519,11 @@ public final class BotStore: @unchecked Sendable {
     }
 
     public func setHidden(id: BotID, hidden: Bool, now: Date = Date()) throws {
+        // `directory_epoch` stays: the folder with the Bot's memory, skills and files is named after it.
         try db.performSync { database in
             let statement = try database.prepare("""
                 UPDATE bots
-                SET hidden = ?, directory_epoch = directory_epoch + 1, updated_at = ?
+                SET hidden = ?, updated_at = ?
                 WHERE id = ? AND deleted_at IS NULL;
                 """)
             defer { statement.reset() }
