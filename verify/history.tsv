@@ -484,3 +484,9 @@ ts	id	event	commit	hash	note	result
 2026-12-24T07:20:00Z	files-open-file-not-row	sync	1b6c2d076	06b1f4521669ae5b	Read the merge of main (#268) with the conflict code; its command passed on the merged tree	holds
 2026-12-24T08:07:50Z	files-unsaved-list	add	e0edcbbf3	e2267dc923dc44f7	A Files tab lists a file as unsaved only while its unsaved text exists: after a restart or Reopen Closed Tab the list is empty, and closing an edit session with unsaved text takes its file off the list. Not covered: a file deleted while its text is in a background tab, which keeps text and mark	unchecked
 2026-12-24T08:07:50Z	files-unsaved-list	run	e0edcbbf3	e2267dc923dc44f7	exit 0, 24 s	holds
+2026-12-24T08:09:47Z	queue-start-failure-loop	run	96c406640	acc10c65ce2e73ae	exit 0, 9.9 s	holds
+2026-12-24T08:09:57Z	queue-start-failure-loop	sync	96c406640	acc10c65ce2e73ae	Read the diff of AppCommandRouter.swift: restored Files tabs and filesEditClose, outside this rule's code; its command passed	holds
+2026-12-24T08:11:35Z	ssh-transfer-host	run	96c406640	69192f0f9b838435	exit 0, 10.3 s	holds
+2026-12-24T08:11:45Z	ssh-transfer-host	sync	96c406640	69192f0f9b838435	Read the diff of AppCommandRouter.swift: restored Files tabs and filesEditClose, outside this rule's code; its command passed	holds
+2026-12-24T08:13:20Z	bot-files-unsaved-draft	run	96c406640	8f33810edbf09aca	exit 0, 19 s	holds
+2026-12-24T08:13:39Z	bot-files-unsaved-draft	sync	96c406640	8f33810edbf09aca	Read the diff of AppCommandRouter.swift: restored Files tabs and filesEditClose, outside this rule's code; its command passed	holds
