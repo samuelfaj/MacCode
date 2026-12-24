@@ -592,7 +592,8 @@ public final class ScheduledTaskExecutor: ScheduledTaskExecuting {
         }
         guard let reasoningModel, !reasoningModel.isEmpty else { return }
         let reasoningDescriptor = snapshot.models.first(where: { $0.id == reasoningModel })
-        if reasoningDescriptor == nil, !snapshot.models.isEmpty {
+        // The built-in list does not know the models of the connected accounts.
+        if reasoningDescriptor == nil, !snapshot.models.isEmpty, !snapshot.modelListIsFallback {
             throw ScheduledTaskPreflightError.unsupportedModel(reasoningModel)
         }
         if snapshot.effectiveCapabilities.supportsDistillReasoningModelEffort,
