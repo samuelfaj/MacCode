@@ -978,3 +978,4 @@ ts	id	event	commit	hash	note	result
 2026-12-24T20:59:25Z	files-deleted-file-tab	run	a1ce1724d	eb9ea21cf91d0a63	exit 0, 8.5 s	holds
 2026-12-24T20:59:34Z	files-deleted-file-tab	sync	a1ce1724d	eb9ea21cf91d0a63	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:06:06Z	queue-start-failure-loop	run	aec651297	c384be62590201ff	exit 1, 53.1 s	broken
+2026-12-24T21:07:00Z	bot-files-unsaved-draft	run	761726d7e	d40c978835938914	exit null, 125.5 s	broken
