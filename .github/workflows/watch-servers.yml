@@ -34,7 +34,7 @@ jobs:
           check https://relay2.remotecode.io/healthz '^ok$'
           check https://private.remotecode.io/health '"ok":true'
           title="Not answering:$down"
-          open="$(gh issue list --state open --app github-actions --json number,title \
+          open="$(gh api "repos/$GH_REPO/issues?state=open&creator=github-actions%5Bbot%5D" \
             -q 'map(select(.title | startswith("Not answering:")))[0] // empty | "\(.number) \(.title)"')"
           number="${open%% *}"
           if [ -z "$down" ]; then
