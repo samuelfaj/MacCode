@@ -667,3 +667,6 @@ ts	id	event	commit	hash	note	result
 2026-12-24T15:20:20Z	idle-release-keeps-work	run	fe990278e	3e43554d5ff574b9	exit 0, 5.5 s	holds
 2026-12-24T15:20:25Z	idle-release-keeps-work	sync	fe990278e	3e43554d5ff574b9	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T15:42:32Z	built-in-list-is-announced	add	dc63f7675	4ac268c9638d3ab5	While the model menu shows MacCode's built-in rows instead of the provider's own, it says so, offers Refresh and lists again when it is opened, also when a later fetch of the models succeeded	unchecked
+2026-12-24T15:49:00Z	plan-mode-kept	run	594381c9f	fe7ca3950d09f598	exit 0, 22.2 s	holds
+2026-12-24T16:07:20Z	queue-start-failure-loop	run	594381c9f	cd572860caef4983	exit 0, 15 s	holds
+2026-12-24T16:07:36Z	queue-start-failure-loop	sync	594381c9f	cd572860caef4983	Read the diff of this branch in the covered files; its command passed	holds
