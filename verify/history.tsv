@@ -673,3 +673,5 @@ ts	id	event	commit	hash	note	result
 2026-12-24T15:45:28Z	hidden-bot-keeps-home	run	2e6d7da9f	db33984cb32297df	exit 0, 9.6 s	holds
 2026-12-24T15:45:38Z	hidden-bot-keeps-home	sync	2e6d7da9f	db33984cb32297df	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T16:34:44Z	notices-users-language	amend	f7780735d	187d92da79bd47c5	was {"property":"Only the user's own words decide the language of Titio's notices: the prompts that MacCode sends by itself and the question that a card tap quotes do not. Not covered: prompts of a Titio routine","covers":"Sources/AppShell/Titio/TitioNoticeWiring.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioVoiceCenterTests/test_onlyTheUsersOwnWords'","level":"sampled"} evidence: Answers of other Bots are stored as user rows as well	unchecked
+2026-12-24T17:01:38Z	notices-users-language	run	133cdc44f	187d92da79bd47c5	exit 0, 36.7 s	holds
+2026-12-24T17:02:15Z	notices-users-language	sync	133cdc44f	187d92da79bd47c5	Read the diff of this branch in the covered files; its command passed	holds
