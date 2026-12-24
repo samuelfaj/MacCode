@@ -32,14 +32,19 @@ final class BotHomeFilesRouter: FilesSurfaceRouting {
         self.locksBotHomeProjections = locksBotHomeProjections
     }
 
+    /// Set when another home replaces this one on screen: nobody was asked about unsaved text.
+    var keepsUnsavedDrafts = false
+
     func filesEditClose(sessionID: String) throws -> JSONValue {
-        try FileEditSessionStore.shared.close(sessionID: sessionID)
+        try FileEditSessionStore.shared.close(sessionID: sessionID, keepingUnsavedDraft: keepsUnsavedDrafts)
     }
 
     func filesStateGet(surface: SurfaceID) throws -> JSONValue {
         var next = state
         next["surface_id"] = .string(surface.value.uuidString)
         next["workspace_id"] = .string(workspaceID.value.uuidString)
+        let unsaved = FileEditSessionStore.shared.unsavedDrafts(workspaceID: workspaceID, root: root)
+        next["dirty_paths"] = .array(unsaved.values.map { .string($0) })
         return .object(next)
     }
 
