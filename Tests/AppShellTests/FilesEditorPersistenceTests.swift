@@ -28,6 +28,7 @@ final class FilesEditorPersistenceTests: XCTestCase {
 
     /// `FilesViewModel.router` is weak, so the test must keep the router alive.
     private var router: DiskRouter?
+    private var hostRevision = 4_242
 
     private func makeModel() -> FilesViewModel {
         let router = DiskRouter(root: root, service: service)
@@ -439,6 +440,12 @@ final class FilesEditorPersistenceTests: XCTestCase {
         XCTAssertEqual(model.draftText, "second")
     }
 
+    private func waitUntil(_ what: String, _ condition: () -> Bool) async {
+        let deadline = Date().addingTimeInterval(5)
+        while !condition(), Date() < deadline { try? await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertTrue(condition(), "timed out waiting for \(what)")
+    }
+
     private func waitForHeldSave(_ router: DiskRouter) async {
         for _ in 0..<10_000 where router.heldSave == nil { await Task.yield() }
         XCTAssertNotNil(router.heldSave, "the save never reached the router")
@@ -485,6 +492,125 @@ final class FilesEditorPersistenceTests: XCTestCase {
         await model.save()
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "let a = 2",
             "the edit session must stay open so Save persists the draft")
+    }
+
+    /// WHY: rename and move looked only at the file on screen. A file with unsaved text in another tab, or a
+    /// folder around it, was renamed under its editor; the tab then showed the old text from disk.
+    func test_renameAndMoveAreRefusedForUnsavedTextThatIsNotOnScreen() async throws {
+        let model = try makeModelWithFoldersAndFiles()
+        defer { model.close() }
+        let inner = try XCTUnwrap(model.childEntries(for: try row("sub", in: model)).first)
+        model.select(inner)
+        model.editorChanged("typed")
+        model.select(try row("b.swift", in: model))
+
+        await model.rename(inner, to: "new.swift")
+        XCTAssertEqual(model.errorText, L("Save or discard your changes to %1$@ before renaming or moving it.", "inner.swift"))
+        await model.moveEntry(inner, intoDirWithPath: "")
+        await model.rename(try row("sub", in: model), to: "renamed")
+        XCTAssertEqual(model.errorText, L("Save or discard your changes to %1$@ before renaming or moving it.", "sub"))
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("sub/inner.swift"), encoding: .utf8), "inner",
+            "the file must stay where its unsaved text belongs")
+
+        await model.rename(try row("b.swift", in: model), to: "c.swift")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("c.swift").path),
+            "a file without unsaved text can still be renamed")
+
+        model.select(inner)
+        XCTAssertEqual(model.draftText, "typed")
+        await model.save()
+        await model.rename(inner, to: "new.swift")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("sub/new.swift"), encoding: .utf8), "typed")
+    }
+
+    /// WHY: a folder shown from the breadcrumbs, or a file that cannot be opened, takes the selection while the
+    /// file before it keeps its editor session. The next state event read the selected row, found it saved, and
+    /// opening another file then closed the session with the typed text in it. Nothing asked.
+    func test_unsavedTextSurvivesASelectionThatIsNotAnOpenFile() async throws {
+        let model = try makeModelWithFoldersAndFiles()
+        defer { model.close() }
+        let a = try row("a.swift", in: model)
+        let b = try row("b.swift", in: model)
+        let gone = try row("gone.swift", in: model)
+        try FileManager.default.removeItem(at: root.appendingPathComponent("gone.swift"))
+
+        for (typed, selection) in [("typed once", "sub"), ("typed twice", "gone.swift")] {
+            model.select(a)
+            let revision = model.syncDetail
+            model.editorChanged(typed)
+            await waitUntil("the host to have the typed text") { model.syncDetail != revision }
+            selection == "sub" ? model.reveal(relativePath: "sub") : model.select(gone)
+            XCTAssertEqual(model.selectedPath, selection)
+            await receiveHostState(model)
+            XCTAssertTrue(model.isTabDirty(a), "the tab must keep its unsaved mark")
+            XCTAssertFalse(model.isTabDirty(gone), "a file that did not open has nothing to save")
+
+            model.select(b)
+            XCTAssertEqual(model.draftText, "other")
+            model.select(a)
+            XCTAssertEqual(model.draftText, typed, "after \(selection) was selected")
+        }
+    }
+
+    /// WHY: moving or renaming a folder that is selected treated it as the open file. The move emptied the
+    /// editor and closed the session with the typed text; the rename opened the folder as a file, and the
+    /// editor ignored everything typed afterwards.
+    func test_movingOrRenamingASelectedFolderLeavesTheOpenFileAlone() async throws {
+        let model = try makeModelWithFoldersAndFiles()
+        defer { model.close() }
+        let a = try row("a.swift", in: model)
+        model.select(a)
+        model.editorChanged("typed")
+
+        model.reveal(relativePath: "sub")
+        await receiveHostState(model)
+        await model.rename(try row("sub", in: model), to: "renamed")
+        XCTAssertNil(model.errorText)
+        model.editorChanged("typed on")
+        model.reveal(relativePath: "renamed")
+        await receiveHostState(model)
+        await model.moveEntry(try row("renamed", in: model), intoDirWithPath: "target")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("target/renamed/inner.swift").path))
+
+        XCTAssertEqual(model.draftText, "typed on")
+        model.select(try row("b.swift", in: model))
+        model.select(a)
+        XCTAssertEqual(model.draftText, "typed on")
+        await model.save()
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("a.swift"), encoding: .utf8), "typed on")
+    }
+
+    /// a.swift, b.swift ("other"), gone.swift, sub/inner.swift ("inner") and the empty folder target.
+    private func makeModelWithFoldersAndFiles() throws -> FilesViewModel {
+        for folder in ["sub", "target"] {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true)
+        }
+        for (name, text) in [("a.swift", "base"), ("b.swift", "other"), ("gone.swift", "gone"), ("sub/inner.swift", "inner")] {
+            try text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        let model = makeModel()
+        model.loadDirectory("")
+        return model
+    }
+
+    private func row(_ path: String, in model: FilesViewModel) throws -> FileEntry {
+        try XCTUnwrap(model.entries.first { $0.relativePath == path })
+    }
+
+    /// The host sends its state after every change of the explorer or of an edit session.
+    private func receiveHostState(_ model: FilesViewModel) async {
+        hostRevision += 1
+        let revision = hostRevision
+        EventBus.shared.publish(kind: .filesStateUpdated, payload: .object([
+            "surface_id": .string(model.surfaceID.value.uuidString),
+            "updated_by_device": .string("mac-local"),
+            "state": .object([
+                "open_tabs": .array(model.openTabs.map { .string($0.relativePath) }),
+                "dirty_paths": .array([.string("a.swift")]),
+                "revision": .number(Double(revision)),
+            ]),
+        ]))
+        await waitUntil("the host's state") { model.syncDetail == L("Revision %1$@", revision) }
     }
 
     func test_moveOfDirtySelectedFileIsRefusedAndKeepsItsDraft() async throws {
