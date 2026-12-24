@@ -689,3 +689,17 @@ ts	id	event	commit	hash	note	result
 2026-12-24T15:45:28Z	hidden-bot-keeps-home	run	2e6d7da9f	db33984cb32297df	exit 0, 9.6 s	holds
 2026-12-24T15:45:38Z	hidden-bot-keeps-home	sync	2e6d7da9f	db33984cb32297df	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T16:19:21Z	failure-news-after-retry	amend	f6721f0ab	2c7ba6f6d6db5b3e	was {"property":"While MacCode waits to resume a failed run by itself, that failure gives no notice and no failure item of a Bot. If the resumed run does not come, exactly one follows, also when MacCode ended in the meantime. Not covered by the command: a queued message that takes the place of the retry, where the failure is reported at once, and the banners of the time with Titio's notices off","covers":"Sources/AppShell/AppContext.swift,Sources/AppShell/Titio/TitioNoticeWiring.swift,Sources/AppShell/BotsWindow.swift,Sources/AgentRuntime/AgentRunCoordinator.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioNoticeHookTests/test_aFailureIsNewsOnlyWhen|BotsWindowTests/test_aFailedBotRunIsReportedOnlyWhen'","level":"sampled"} evidence: The item of a Bot was lost when MacCode ended while the retry waited, and a start of the user was not waited for	unchecked
+2026-12-24T17:57:07Z	reaper-race	run	1db2e70f9	501cb4ad26270918	exit 0, 68.8 s	holds
+2026-12-24T17:58:16Z	reaper-race	sync	1db2e70f9	501cb4ad26270918	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:59:27Z	recovery-beside-start	run	1db2e70f9	501cb4ad26270918	exit 0, 21 s	holds
+2026-12-24T17:59:48Z	recovery-beside-start	sync	1db2e70f9	501cb4ad26270918	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:00:50Z	queue-start-failure-loop	run	1db2e70f9	d88deeace5acdebe	exit 0, 15.4 s	holds
+2026-12-24T18:01:06Z	queue-start-failure-loop	sync	1db2e70f9	d88deeace5acdebe	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:02:02Z	auto-retry-pending	run	1db2e70f9	3381e4c30321fd4b	exit 0, 14.6 s	holds
+2026-12-24T18:02:17Z	auto-retry-pending	sync	1db2e70f9	3381e4c30321fd4b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:04:55Z	bot-send-router-list	run	1db2e70f9	817289dde0baf6b1	exit 0, 9.8 s	holds
+2026-12-24T18:05:05Z	bot-send-router-list	sync	1db2e70f9	817289dde0baf6b1	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:07:19Z	bot-failure-once	run	1db2e70f9	aa511a9473bc1429	exit 0, 11.6 s	holds
+2026-12-24T18:07:31Z	bot-failure-once	sync	1db2e70f9	aa511a9473bc1429	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:07:58Z	failure-news-after-retry	run	1db2e70f9	2c7ba6f6d6db5b3e	exit 0, 14.4 s	holds
+2026-12-24T18:08:13Z	failure-news-after-retry	sync	1db2e70f9	2c7ba6f6d6db5b3e	Read the diff of this branch in the covered files; its command passed	holds
