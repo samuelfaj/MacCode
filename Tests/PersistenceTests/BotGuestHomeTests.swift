@@ -4,8 +4,8 @@ import CoreModel
 
 final class BotGuestHomeTests: XCTestCase {
     func test_ensureCreatesMode700HomeOutsideBotHome() throws {
-        // WHY: Hide increments BotHome epoch. Guest Chromium profile must
-        // survive hide and stay out of SOUL.md.
+        // WHY: BotHome can move to another folder (its epoch). Guest Chromium
+        // profile must not move with it and stay out of SOUL.md.
         let support = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("rc-guest-home-\(UUID().uuidString)", isDirectory: true)
         let botID = BotID()

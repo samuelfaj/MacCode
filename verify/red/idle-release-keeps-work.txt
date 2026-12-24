@@ -1,0 +1,8 @@
+# idle-release-keeps-work - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'ProviderSessionReaperLivenessTests/test_aCompletedSessionIsKept'
+# defect: ProviderSessionReaper.swift of main dc63f7675, where a completed session is released without asking whether it still works.
+Tests/AgentRuntimeTests/ProviderSessionReaperLivenessTests.swift:251: error: -[AgentRuntimeTests.ProviderSessionReaperLivenessTests test_aCompletedSessionIsKeptWhileItsBackgroundWorkRuns] : XCTAssertEqual failed: ("[71101E0C-A97A-4710-B6E8-5A2DC3A327EC, 3C497FA1-40B7-4FEE-A939-F986D6080AD8]") is not equal to ("[3C497FA
+Tests/AgentRuntimeTests/ProviderSessionReaperLivenessTests.swift:252: error: -[AgentRuntimeTests.ProviderSessionReaperLivenessTests test_aCompletedSessionIsKeptWhileItsBackgroundWorkRuns] : XCTAssertTrue failed - its process runs the work
+Tests/AgentRuntimeTests/ProviderSessionReaperLivenessTests.swift:256: error: -[AgentRuntimeTests.ProviderSessionReaperLivenessTests test_aCompletedSessionIsKeptWhileItsBackgroundWorkRuns] : XCTAssertEqual failed: ("[]") is not equal to ("[71101E0C-A97A-4710-B6E8-5A2DC3A327EC]") - released once the work is over
+'AgentRuntimeTests.xctest' 	 Executed 1 test, with 3 failures (0 unexpected) in 1.067 (1.067) seconds
+FAIL AgentRuntimeTests.ProviderSessionReaperLivenessTests (the test of the command)
