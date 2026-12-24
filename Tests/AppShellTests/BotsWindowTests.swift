@@ -478,6 +478,12 @@ final class BotsWindowTests: XCTestCase {
         let items = try context.botStore.listAttention(includeAcknowledged: true)
         XCTAssertEqual(items.map(\.title), Array(repeating: "Bot run failed", count: 3), "one item for the run that could not start")
         XCTAssertTrue(items.contains { $0.detail.contains("no account can serve this model") }, "with the provider's own words")
+
+        // The run that ends can no longer be read: its item still carries the id that the sender uses.
+        let unreadable = AgentRunID()
+        let thread = try XCTUnwrap(vm.selectedConversation?.linkedAgentThreadID)
+        vm.adoptLinkedRunTerminalForTests(runId: unreadable, threadId: thread)
+        XCTAssertTrue(try context.botStore.listAttention(includeAcknowledged: true).contains { $0.id.value == unreadable.value })
     }
 
     func test_aFailedBotRunIsReportedOnce_whenAnotherBotAskedForIt() async throws {

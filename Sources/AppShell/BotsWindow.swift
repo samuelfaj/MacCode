@@ -14096,7 +14096,8 @@ public final class BotsViewModel: ObservableObject {
     private func applyFollowThrough(
         bot: BotDefinition,
         conversation: BotConversation,
-        run: AgentRun?
+        run: AgentRun?,
+        runID: AgentRunID? = nil
     ) {
         followThroughApplyCountForTesting += 1
         var next = destFollowThroughConversation(for: bot, fallback: conversation)
@@ -14137,7 +14138,7 @@ public final class BotsViewModel: ObservableObject {
             adoptFollowThroughConversation(next)
             if let kind = BotsDeskFollowThrough.attentionKind(for: status, terminalReason: reason) {
                 let item = BotAttentionItem(
-                    id: .failure(of: run?.id),
+                    id: .failure(of: run?.id ?? runID),
                     botID: bot.id,
                     conversationID: next.id,
                     kind: kind,
@@ -14522,7 +14523,7 @@ public final class BotsViewModel: ObservableObject {
             ?? (try? botStore.get(id: conversation.botID))
         let run = try? context.runRepo.get(id: runId)
         if let bot {
-            applyFollowThrough(bot: bot, conversation: conversation, run: run)
+            applyFollowThrough(bot: bot, conversation: conversation, run: run, runID: runId)
             return true
         }
         reloadActiveBotsScreen()
@@ -14607,8 +14608,8 @@ private extension BotStore {
     /// False when the run observer has reported this run already, in the provider's own words.
     @discardableResult
     func reportFailedStart(_ item: BotAttentionItem) throws -> Bool {
-        let known = try listAttention(includeAcknowledged: true, conversationID: item.conversationID)
-        guard !known.contains(where: { $0.id == item.id }) else { return false }
+        let known = try? listAttention(includeAcknowledged: true, conversationID: item.conversationID)
+        guard known?.contains(where: { $0.id == item.id }) != true else { return false }
         try upsertAttention(item)
         return true
     }
