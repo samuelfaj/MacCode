@@ -282,6 +282,74 @@ final class AgentAppModelPickerFixesTests: XCTestCase {
                        "a live snapshot list must not carry the built-in-defaults warning")
     }
 
+    func test_aSlowProviderLoadDoesNotUndoANewerOne() async throws {
+        // WHY: an account connected while an older load still waited for Distill. That load answered
+        // last and put the signed-out row back: sends were refused for minutes, or until a refresh.
+        let vm = try makeVM()
+        vm.provider = .distill
+        let models = [distillModel("claude/claude-fable-5")]
+        func row(signedIn: Bool) -> AgentProviderSnapshot {
+            AgentProviderSnapshotFactory.snapshot(
+                provider: .distill, models: models, binaryPath: "/usr/bin/true", authenticated: signedIn, modelDiscoverySource: .live
+            )
+        }
+        for olderFails in [false, true] {
+            var loads = 0
+            var older: CheckedContinuation<Void, Never>?
+            vm.providerSnapshotLoader = {
+                loads += 1
+                guard loads == 1 else { return [row(signedIn: true)] }
+                await withCheckedContinuation { older = $0 }
+                if olderFails { throw CancellationError() }
+                return [row(signedIn: false)]
+            }
+            let slow = Task { await vm.loadProviderSnapshots() }
+            await waitAsync("the older load waits for Distill") { older != nil }
+            await vm.loadProviderSnapshots()
+            XCTAssertTrue(vm.providerSnapshotsLoading, "the older load is still running")
+            older?.resume()
+            await slow.value
+
+            XCTAssertEqual(vm.selectedProviderSnapshot?.authenticated, true)
+            XCTAssertNil(vm.providerSnapshotStatusMessage, "the newer load did not fail")
+            XCTAssertFalse(vm.providerSnapshotsLoading)
+        }
+
+        // The user signs in from the tab: Retry lists as well, and a load from before it answers later.
+        vm.providerSnapshots = [row(signedIn: false)]
+        vm.providerSignInAction = { _ in }
+        vm.providerAuthenticationRefresher = { _ in [row(signedIn: true)] }
+        var older: CheckedContinuation<Void, Never>?
+        vm.providerSnapshotLoader = {
+            await withCheckedContinuation { older = $0 }
+            return [row(signedIn: false)]
+        }
+        await vm.performProviderRecoveryAction()
+        let slow = Task { await vm.loadProviderSnapshots() }
+        await waitAsync("the older load waits for Distill") { older != nil }
+        await vm.performProviderRecoveryAction()
+        older?.resume()
+        await slow.value
+        XCTAssertEqual(vm.selectedProviderSnapshot?.authenticated, true, "the sign-in counts")
+
+        // A newer load that fails does not hold back the older one.
+        vm.providerSnapshots = []
+        var loads = 0
+        older = nil
+        vm.providerSnapshotLoader = {
+            loads += 1
+            guard loads == 1 else { throw CancellationError() }
+            await withCheckedContinuation { older = $0 }
+            return [row(signedIn: true)]
+        }
+        let good = Task { await vm.loadProviderSnapshots() }
+        await waitAsync("the older load waits for Distill") { older != nil }
+        await vm.loadProviderSnapshots()
+        older?.resume()
+        await good.value
+        XCTAssertEqual(vm.selectedProviderSnapshot?.authenticated, true)
+    }
+
     func test_fallbackNotice_staysWhenOnlyTheSecondFetchIsLive() async throws {
         // WHY: a tab first lists the providers, then fetches the models. When only the listing had
         // fallen back, the picker kept the built-in rows with no notice, no Refresh and no retry.
