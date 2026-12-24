@@ -167,6 +167,38 @@ final class TimerWorkOffMainTests: XCTestCase {
         XCTAssertEqual(runs.first?.status, .completed, "the deferred pass must still finish the run")
     }
 
+    func test_scheduledRunEndsWhenItsConversationIsDeleted() async throws {
+        // WHY: deleting the conversation stops the run and takes its row along. The scheduler
+        // waited for that row without end: the task stayed Running until MacCode was restarted,
+        // later slots were skipped, and the task could be neither run nor deleted.
+        let (ctx, tmp) = try makeContext("scheduler-conversation-deleted")
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+        let store = ScheduledTaskStore(db: ctx.db)
+        let router = AppCommandRouter(context: ctx)
+        let scheduler = ScheduledTaskScheduler(context: ctx, router: router)
+        scheduler.tick()  // spends the reclaim of the launch
+        await scheduler.tickTaskForTesting?.value
+        ctx.coordinator.replaceProvider(.codex, runner: RunsUntilStopped())
+        let thread = AgentThread(title: "scheduled", provider: .codex, model: "gpt-5")
+        try ctx.threadRepo.upsert(thread)
+        let request = AgentRunRequest(threadId: thread.id, provider: .codex, model: "gpt-5", cwd: tmp, prompt: "Run tests")
+        _ = try await ctx.coordinator.startRun(request)
+        let task = makeDailyTask(title: "Nightly", nextRunAt: Date().addingTimeInterval(24 * 60 * 60))
+        try store.save(task)
+        let occurrence = try store.claimManual(taskID: task.id, now: Date(), owner: "this-process").run.id
+        try store.markStarted(runID: occurrence, threadID: thread.id, agentRunID: request.runId)
+        scheduler.tick()
+        await scheduler.tickTaskForTesting?.value
+        XCTAssertEqual(try store.run(id: occurrence)?.status, .running)
+
+        try await router.deleteAgentThread(thread: thread.id)
+        scheduler.tick()
+        await scheduler.tickTaskForTesting?.value
+
+        XCTAssertEqual(try store.run(id: occurrence)?.status, .cancelled, "nothing can end it any more")
+        XCTAssertNoThrow(try store.claimManual(taskID: task.id, now: Date(), owner: "this-process"), "Run Now must work again")
+    }
+
     func test_resumeSkipsStaleSlotWithoutAPausedTick_becauseResumeMustNotReplayPausedWork() async throws {
         // WHY: nothing may run while Schedule Tasks is paused. This slot comes due during
         // the pause with no tick after it (ticks are ~30 s apart), so resuming must still
@@ -483,5 +515,16 @@ private final class StatementSpy: @unchecked Sendable {
             return !released
         }
         if first { gate.signal() }
+    }
+}
+
+private final class RunsUntilStopped: AgentProviderRunner, @unchecked Sendable {
+    let provider: AgentProvider = .codex
+    func listModels() async -> [AgentModelDescriptor] { [] }
+    func startRun(_ request: AgentRunRequest, onEvent: @escaping @Sendable (AgentRunEvent) -> Void) async throws -> AgentRunHandle {
+        onEvent(.status(.running))
+        return AgentRunHandle(runId: request.runId, process: nil) {
+            onEvent(.finished(.cancelled, finalMessage: nil, providerThreadId: nil))
+        }
     }
 }
