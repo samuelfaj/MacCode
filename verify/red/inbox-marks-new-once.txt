@@ -1,0 +1,7 @@
+# inbox-marks-new-once - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'TitioInboxThreadTests/test_openingTheInboxMarksOnlyWhatIsNewInOneWrite'
+# defect: TitioNoticeCenter.swift, TitioNoticeWiring.swift, AppCommandRouter.swift and ActivityService.swift of main, where an opening writes each of the 500 oldest items on its own.
+Tests/AppShellTests/TitioInboxThreadTests.swift:392: error: -[AppShellTests.TitioInboxThreadTests test_openingTheInboxMarksOnlyWhatIsNewInOneWrite] : XCTAssertEqual failed: ("[["run:fb9689b2-63ce-45cd-88f4-ad3e993d39a0"], ["run:f3a43e8d-1909-4dd8-b692-d1b40c6aeccd"], ["run:fb9689b2-63ce-45cd-88f4-ad3e993d39a0"], ["run:
+Tests/AppShellTests/TitioInboxThreadTests.swift:395: error: -[AppShellTests.TitioInboxThreadTests test_openingTheInboxMarksOnlyWhatIsNewInOneWrite] : XCTAssertEqual failed: ("[["run:fb9689b2-63ce-45cd-88f4-ad3e993d39a0"], ["run:f3a43e8d-1909-4dd8-b692-d1b40c6aeccd"]]") is not equal to ("[["run:a4fad1dd-d47d-4e8c-a434-e
+'AppShellTests.xctest' 	 Executed 1 test, with 2 failures (0 unexpected) in 6.942 (6.942) seconds
+FAIL AppShellTests.TitioInboxThreadTests (the test of the command)

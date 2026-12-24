@@ -2869,7 +2869,9 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
         next.updatedAt = Date()
         do {
             try botStore.upsertConversation(next)
-            if let kind = BotsDeskFollowThrough.attentionKind(for: status, terminalReason: reason) {
+            // While MacCode retries the run by itself, the run observer decides whether it is reported.
+            let retries = conversation.linkedAgentThreadID.map(coordinator.isAutoRetryPending(threadId:)) == true
+            if !retries, let kind = BotsDeskFollowThrough.attentionKind(for: status, terminalReason: reason) {
                 try botStore.upsertAttention(
                     BotAttentionItem(
                         id: .failure(of: run?.id),
@@ -14119,6 +14121,9 @@ public final class BotsViewModel: ObservableObject {
         )
         refreshPublishedIdentity(for: bot.id)
         let viewingDesk = isViewing(bot.id)
+        // Reported only if MacCode's own retry does not come. A queued message goes first and takes its place.
+        let retries = status == .failed && queuedFollowUpsByBot[bot.id]?.isEmpty != false
+            && next.linkedAgentThreadID.map(context.coordinator.isAutoRetryPending(threadId:)) == true
         next.attentionState = BotsDeskFollowThrough.conversationState(
             for: status,
             viewingDesk: viewingDesk,
@@ -14147,8 +14152,12 @@ public final class BotsViewModel: ObservableObject {
                     title: BotsDeskFollowThrough.attentionTitle(for: status, terminalReason: reason),
                     detail: run?.errorMessage ?? L("The supervised turn ended without a clean completion.")
                 )
-                try botStore.upsertAttention(item)
-                if !next.isHiddenTask { adoptWrittenAttention(item) }
+                if retries, let run {
+                    reportFailure(item, unlessRetried: run)
+                } else {
+                    try botStore.upsertAttention(item)
+                    if !next.isHiddenTask { adoptWrittenAttention(item) }
+                }
             }
             applyAttentionState(
                 for: bot.id,
@@ -14165,6 +14174,23 @@ public final class BotsViewModel: ObservableObject {
             drainHostQueuedFollowUp(bot: bot, conversation: next)
             if isViewing(bot.id) {
                 drainQueuedFollowUp()
+            }
+        }
+    }
+
+    /// Writes the failure item of a run that MacCode waits to go on with, once that is known not to happen.
+    private func reportFailure(_ item: BotAttentionItem, unlessRetried run: AgentRun) {
+        Task { [weak self, context] in
+            guard await context.failureStays(run: run.id, threadId: run.threadId), let self,
+                  let bot = try? self.botStore.get(id: item.botID), bot.deletedAt == nil,
+                  let conversation = item.conversationID.flatMap({ try? self.botStore.conversation(id: $0) }) else { return }
+            do {
+                guard try self.botStore.reportFailedStart(item) else { return }
+                if !conversation.isHiddenTask { self.adoptWrittenAttention(item) }
+                self.applyAttentionState(for: bot.id, conversations: self.destConversations(botID: bot.id))
+                Self.publishDestAttentionChanged()
+            } catch {
+                self.errorMessage = String(describing: error)
             }
         }
     }
@@ -14483,6 +14509,14 @@ public final class BotsViewModel: ObservableObject {
     /// Finish events and relaunch must settle that row, not just refresh
     /// Active Bots from the stale attention flag.
     public private(set) var followThroughApplyCountForTesting = 0
+
+    /// A failed run whose end this start of MacCode has not seen. The user may have read its item before MacCode
+    /// ended: the stored event of the run stays open while a retry waits.
+    func settleFailedRun(_ runId: AgentRunID, threadId: AgentThreadID) {
+        let items = try? botStore.listAttention(includeAcknowledged: true, conversationID: botStore.conversationLinked(to: threadId)?.id)
+        guard items?.contains(where: { $0.id == .failure(of: runId) }) != true else { return }
+        if adoptLinkedRunTerminal(runId: runId, threadId: threadId) { refreshActiveBotCount() }
+    }
 
     /// `false` only when this terminal already settled — the caller pairs its
     /// Active Bots refresh with the `true` pass so the duplicate callback does
