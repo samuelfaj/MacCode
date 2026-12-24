@@ -1,0 +1,7 @@
+# notices-users-language - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'TitioVoiceCenterTests/test_onlyTheUsersOwnWords'
+# defect: TitioNoticeWiring.swift of main e265b520c, where every user row decides the language.
+Tests/AppShellTests/TitioVoiceCenterTests.swift:393: error: -[AppShellTests.TitioVoiceCenterTests test_onlyTheUsersOwnWordsDecideTheLanguageOfNotices] : XCTAssertEqual failed: ("["> Replying to: “Which environment should I deploy this build to?”\n\nok", "The previous turn was interrupted before it finished. Continue th
+Tests/AppShellTests/TitioVoiceCenterTests.swift:394: error: -[AppShellTests.TitioVoiceCenterTests test_onlyTheUsersOwnWordsDecideTheLanguageOfNotices] : XCTAssertEqual failed: ("en") is not equal to ("pt")
+'AppShellTests.xctest' 	 Executed 1 test, with 2 failures (0 unexpected) in 1.902 (1.903) seconds
+FAIL AppShellTests.TitioVoiceCenterTests (the test of the command)

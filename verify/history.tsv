@@ -624,3 +624,4 @@ ts	id	event	commit	hash	note	result
 2026-12-24T13:13:42Z	files-window-own-echo	sync	156acbe7e	46cf0eef79a1b7f7	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T13:13:42Z	undone-deletion-stays-undone	run	156acbe7e	32cd9ecc4f24231f	exit 0, 4.9 s	holds
 2026-12-24T13:13:47Z	undone-deletion-stays-undone	sync	156acbe7e	32cd9ecc4f24231f	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T13:56:07Z	notices-users-language	add	e265b520c	ccf1dc2f30ce93a5	Only the user's own words decide the language of Titio's notices: the prompts that MacCode sends by itself and the question that a card tap quotes do not. Not covered: prompts of a Titio routine	unchecked
