@@ -1225,3 +1225,17 @@ ts	id	event	commit	hash	note	result
 2026-12-24T23:23:36Z	group-goes-on-after-failed-start	run	cf06123c5	84204d2e8abb02b4	exit 0, 114.7 s	holds
 2026-12-24T23:25:31Z	group-goes-on-after-failed-start	sync	cf06123c5	84204d2e8abb02b4	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T23:39:56Z	desk-read-on-screen	amend	b396bcb85	3ed633e18d8c0e81	was {"property":"An answer of a Bot counts as read on the Mac only while a window shows the desk of that Bot: the main window, or one that a Bot has of its own. An answer behind a workspace, or while the window of the Bot shows Studio, is unread. Opening a desk marks its answers only on screen, so neither a launch behind a workspace nor the next Bot that takes the place of a hidden one there does. They are read half a second after the window shows that desk again. Not covered: a window that is closed or behind another app, which counts as on screen, as before, and a run that ended while MacCode was quitting, which the next start settles before there is a window","covers":"Sources/AppShell/BotsWindow.swift,Sources/AppShell/MainWindowController.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_anAnswerBehindAWorkspace'","level":"sampled"} evidence: When the window came back to Bots the mark went from the database and the sidebar, but the list of conversations on the desk kept it, and a run started from there could write it back (review, round 3)	unchecked
+2026-12-24T23:40:26Z	bot-files-unsaved-draft	run	d4b8b2e03	b018176084597fef	exit 0, 37.6 s	holds
+2026-12-24T23:41:03Z	bot-files-unsaved-draft	sync	d4b8b2e03	b018176084597fef	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:41:14Z	bot-send-router-list	run	d4b8b2e03	b55d72b1a4ec7a36	exit 0, 4.6 s	holds
+2026-12-24T23:41:19Z	bot-send-router-list	sync	d4b8b2e03	b55d72b1a4ec7a36	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:41:52Z	bot-failure-once	run	d4b8b2e03	f6862671bfb21153	exit 0, 8.1 s	holds
+2026-12-24T23:42:00Z	bot-failure-once	sync	d4b8b2e03	f6862671bfb21153	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:42:12Z	bots-switches-of-settings	run	d4b8b2e03	1bc4d007ae7f8e63	exit 0, 5.4 s	holds
+2026-12-24T23:42:18Z	bots-switches-of-settings	sync	d4b8b2e03	1bc4d007ae7f8e63	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:42:33Z	failure-news-after-retry	run	d4b8b2e03	1e83c64f10ff064a	exit 0, 14.4 s	holds
+2026-12-24T23:42:47Z	failure-news-after-retry	sync	d4b8b2e03	1e83c64f10ff064a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:42:55Z	inbox-read-on-screen	run	d4b8b2e03	00bde1ae1f84c3ee	exit 0, 19.8 s	holds
+2026-12-24T23:43:15Z	inbox-read-on-screen	sync	d4b8b2e03	00bde1ae1f84c3ee	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:46:50Z	desk-read-on-screen	run	d4b8b2e03	3ed633e18d8c0e81	exit 0, 15.8 s	holds
+2026-12-24T23:47:06Z	desk-read-on-screen	sync	d4b8b2e03	3ed633e18d8c0e81	Read the diff of this branch in the covered files; its command passed	holds
