@@ -1139,3 +1139,16 @@ ts	id	event	commit	hash	note	result
 2026-12-24T22:13:19Z	cleanup-spares-agents-at-work	sync	6f7c0d5fa	15bf0de5242bebdb	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T22:13:23Z	retry-waits-for-agents	run	6f7c0d5fa	32f1c0b09a45d150	exit 0, 12.1 s	holds
 2026-12-24T22:13:35Z	retry-waits-for-agents	sync	6f7c0d5fa	32f1c0b09a45d150	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:26:37Z	receipt-lookups-by-index	add	e9f371bfa	e312d138138f4e3c	Looking up the receipts of a conversation, of a run or of one receipt id reads the text of no other receipt in the audit log: SQLite finds them by index. The upgrade of the database keeps every row and accepts one that is not JSON, and a backup of the schema before can still be restored. Not covered: the count of all receipts before a lookup, which reads an index, the newest nested workers, which are searched by text from the end of the log until enough are found, and the file storage, which has no index. Not covered by the command: the upgrade and the backup, which test_v106ToV107 of SchemaMigrationMatrixTests and testABackupFromBefore of HostRestoreLegacySchemaTests look at	unchecked
+2026-12-24T22:27:02Z	receipt-lookups-by-index	run	e9af978f2	e312d138138f4e3c	exit 0, 56.7 s	holds
+2026-12-24T22:27:59Z	receipt-lookups-by-index	sync	e9af978f2	e312d138138f4e3c	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:43:17Z	receipt-writer-queue	run	6f48a7dda	ccb5ab68aa885869	exit 0, 91.9 s	holds
+2026-12-24T22:44:49Z	receipt-writer-queue	sync	6f48a7dda	ccb5ab68aa885869	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:46:14Z	queue-start-failure-loop	run	6f48a7dda	239dd294c70383e4	exit 0, 10.7 s	holds
+2026-12-24T22:46:25Z	queue-start-failure-loop	sync	6f48a7dda	239dd294c70383e4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:46:33Z	failure-news-after-retry	run	6f48a7dda	85ff0d405b422d65	exit 0, 14.7 s	holds
+2026-12-24T22:46:47Z	failure-news-after-retry	sync	6f48a7dda	85ff0d405b422d65	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:47:41Z	cleanup-spares-agents-at-work	run	6f48a7dda	b7fdb2a2946aaa2e	exit 0, 5.9 s	holds
+2026-12-24T22:47:47Z	cleanup-spares-agents-at-work	sync	6f48a7dda	b7fdb2a2946aaa2e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:47:51Z	accounts-distill-path	run	6f48a7dda	ad92ce6bd0b24d0a	exit 0, 4.3 s	holds
+2026-12-24T22:47:55Z	accounts-distill-path	sync	6f48a7dda	ad92ce6bd0b24d0a	Read the diff of this branch in the covered files; its command passed	holds
