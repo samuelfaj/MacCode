@@ -4302,7 +4302,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     private func retryRequest(_ request: AgentRunRequest, token: Int, status: AgentRunStatus = .failed) async -> AgentRunRequest? {
         let threadId = request.threadId
         while networkRetryStillValid(threadId: threadId, token: token, status: status),
-              backgroundWorkReporter(for: request.provider)?.threadsWithAgentsAtWork().contains(threadId) == true {
+              backgroundWorkReporter(for: request.provider)?.threadsWithAgentsAtWork(now: Date()).contains(threadId) == true {
             try? await Task.sleep(nanoseconds: UInt64((max(0.01, backgroundWorkRecheckInterval) * 1_000_000_000).rounded()))
         }
         guard networkRetryStillValid(threadId: threadId, token: token, status: status) else { return nil }
@@ -5216,9 +5216,9 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     }
 
     /// Threads without a run in which agents that the last run left behind still work.
-    public func idleThreadsWithAgentsAtWork() -> Set<AgentThreadID> {
+    public func idleThreadsWithAgentsAtWork(now: Date) -> Set<AgentThreadID> {
         let reporters = backgroundWorkReportersLock.withLock { Array(backgroundWorkReporters.values) }
-        return reporters.reduce(into: Set()) { $0.formUnion($1.threadsWithAgentsAtWork()) }.subtracting(activeThreadIdsSnapshot())
+        return reporters.reduce(into: Set()) { $0.formUnion($1.threadsWithAgentsAtWork(now: now)) }.subtracting(activeThreadIdsSnapshot())
     }
 
     /// Active threads excluding delegated child runs (bot peers consulted by a

@@ -512,7 +512,7 @@ public protocol ProviderBackgroundWorkReporting: AnyObject {
     /// True while the thread's live session still runs work it will wake the agent for.
     func hasLiveBackgroundWork(threadId: AgentThreadID) -> Bool
     /// Threads in whose live session subagents, a workflow or a turn that the provider began by itself work.
-    func threadsWithAgentsAtWork() -> Set<AgentThreadID>
+    func threadsWithAgentsAtWork(now: Date) -> Set<AgentThreadID>
     func reportedBackgroundTasks(threadId: AgentThreadID) -> [AgentBackgroundTask]
 }
 
