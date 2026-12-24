@@ -1,0 +1,7 @@
+# schedule-conversation-deleted - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'TimerWorkOffMainTests/test_scheduledRunEndsWhenItsConversationIsDeleted'
+# defect: ScheduledTaskRuntime.swift of main 5fdacd579, where a run whose row is gone counts as not finished yet.
+Tests/AppShellTests/TimerWorkOffMainTests.swift:198: error: -[AppShellTests.TimerWorkOffMainTests test_scheduledRunEndsWhenItsConversationIsDeleted] : XCTAssertEqual failed: ("Optional(CoreModel.ScheduledTaskRunStatus.running)") is not equal to ("Optional(CoreModel.ScheduledTaskRunStatus.cancelled)") - nothing can end it any mor
+Tests/AppShellTests/TimerWorkOffMainTests.swift:199: error: -[AppShellTests.TimerWorkOffMainTests test_scheduledRunEndsWhenItsConversationIsDeleted] : XCTAssertNoThrow failed: threw error "Invalid scheduled task row: This scheduled task already has 1 active run(s) (limit 1)." - Run Now must work again
+'AppShellTests.xctest' 	 Executed 1 test, with 2 failures (0 unexpected) in 2.214 (2.215) seconds
+FAIL AppShellTests.TimerWorkOffMainTests (the test of the command)
