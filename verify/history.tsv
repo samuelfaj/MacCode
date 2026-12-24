@@ -672,3 +672,11 @@ ts	id	event	commit	hash	note	result
 2026-12-24T15:05:05Z	queue-start-failure-loop	run	bd524f3dc	df2bed86994efbe1	exit 0, 16.3 s	holds
 2026-12-24T15:05:21Z	queue-start-failure-loop	sync	bd524f3dc	df2bed86994efbe1	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T15:06:50Z	bot-files-unsaved-draft	run	bd524f3dc	280508fb0ffe4a25	exit 1, 12.5 s	broken
+2026-12-24T15:11:31Z	auto-retry-pending	run	7713d6e72	277dbe0a2f37bdb1	exit 0, 8.1 s	holds
+2026-12-24T15:11:39Z	auto-retry-pending	sync	7713d6e72	277dbe0a2f37bdb1	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:12:40Z	bot-send-router-list	run	7713d6e72	055f54282e20b974	exit 0, 8.4 s	holds
+2026-12-24T15:12:48Z	bot-send-router-list	sync	7713d6e72	055f54282e20b974	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:13:15Z	bot-failure-once	run	7713d6e72	6df8cc790807782c	exit 0, 7.9 s	holds
+2026-12-24T15:13:23Z	bot-failure-once	sync	7713d6e72	6df8cc790807782c	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:13:36Z	failure-news-after-retry	run	7713d6e72	65a25665ea78def0	exit 0, 12.6 s	holds
+2026-12-24T15:13:48Z	failure-news-after-retry	sync	7713d6e72	65a25665ea78def0	Read the diff of this branch in the covered files; its command passed	holds
