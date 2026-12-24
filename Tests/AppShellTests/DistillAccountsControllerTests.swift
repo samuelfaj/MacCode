@@ -404,6 +404,41 @@ final class DistillAccountsControllerTests: XCTestCase {
         XCTAssertEqual(options.map { $0.objectValue?["worker_fallback_model"] }, [.string("other"), .null])
     }
 
+    // WHY: the path was read once, at launch. After it was corrected in Settings, sign-in, Auto routing
+    // and usage kept calling the old program until MacCode was started again, while runs used the new one.
+    func test_accountsUseTheDistillPathOfSettings_becauseTheControllerOutlivesAChange() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let context = try AppContext(channel: .debug, appSupportOverride: root.appendingPathComponent("support").path)
+        func program(_ name: String, _ body: String) throws -> String {
+            let file = root.appendingPathComponent(name)
+            try ("#!/bin/sh\n" + body).write(to: file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+            return file.path
+        }
+        try context.settingsRepo.set("cli.distill.path", program("wrong", "echo '{}'\n"))
+        let controller = context.distillAccountsController
+        await controller.refreshAndWait()
+        XCTAssertFalse(controller.hasLoadedState, "precondition: the first program is not Distill")
+
+        let right = try program("right", """
+        case "$*" in
+          "accounts list") echo '[{"id":"work","provider":"grok","connected":true,"label":"Work","legacy":false}]';;
+          *) echo '{"enabled":false,"strategy":"ordered_first","options":[]}';;
+        esac
+        """)
+        SettingsViewModel(context: context).setDistillPath(right)
+        await controller.refreshAndWait()
+
+        XCTAssertEqual(controller.statuses.map(\.id), ["work"])
+        XCTAssertNil(controller.lastError)
+        // A Bot in a VM renews its Mac sign-in with this program when its run names none (Auto).
+        let run = AgentRunRequest(threadId: AgentThreadID(), provider: .distill, model: "auto", cwd: root.path, prompt: "x")
+        let resolver = try XCTUnwrap(context.botGuestRunResolver)
+        let guest = try XCTUnwrap(Mirror(reflecting: resolver).descendant("deps") as? BotGuestRunResolver.Dependencies)
+        XCTAssertEqual(guest.hostBinary(run), right)
+    }
+
     // The Auto profile is shared; tapping Auto must turn it on without a guide round trip.
     func test_enableAutoSavesEnabledProfileWithSavedOptions() async {
         let accounts = Accounts()

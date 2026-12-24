@@ -1809,7 +1809,7 @@ public actor TitioNoticeCenter {
             }
             await publishInbox(target: target, fallback: snapshot(target: target, inbox: inbox, openDecisions: openDecisions))
             // Read in the inbox is read in Activity: the cards' source items leave Unread.
-            let open = (try? repo.rows(inStates: [.posted, .acting, .awaitingReply])) ?? []
+            let open = (try? repo.rows(inStates: [.posted, .acting, .awaitingReply], limit: .max)) ?? []
             let items = Self.activityItemIDs(open)
             if !items.isEmpty { await actionsBox.value?.markActivityViewed(items) }
         } catch {
