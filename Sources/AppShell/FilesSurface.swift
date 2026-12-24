@@ -2061,8 +2061,7 @@ final class FilesViewModel: ObservableObject {
     /// it, waits until the user saves or discards. Returns true when the operation must not run.
     private func refuseIfUnsavedEdits(_ entry: FileEntry) -> Bool {
         let folder = entry.relativePath + "/"
-        guard isTabDirty(entry) || dirtyPaths.contains(where: { $0.hasPrefix(folder) })
-            || openTabs.contains(where: { $0.relativePath.hasPrefix(folder) && isTabDirty($0) }) else { return false }
+        guard isTabDirty(entry) || openTabs.contains(where: { $0.relativePath.hasPrefix(folder) && isTabDirty($0) }) else { return false }
         errorText = L("Save or discard your changes to %1$@ before renaming or moving it.", entry.name)
         return true
     }

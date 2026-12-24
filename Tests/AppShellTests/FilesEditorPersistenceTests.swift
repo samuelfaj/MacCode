@@ -570,6 +570,11 @@ final class FilesEditorPersistenceTests: XCTestCase {
         await model.moveEntry(try row("renamed", in: model), intoDirWithPath: "target")
         XCTAssertNil(model.selectedPath, "New File must not target the folder's old place")
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("target/renamed/inner.swift").path))
+        model.reveal(relativePath: "target")
+        let target = try row("target", in: model)
+        try FileManager.default.removeItem(at: root.appendingPathComponent("target"))  // leaves nothing for the user's Trash
+        model.delete([target])
+        XCTAssertNil(model.selectedPath, "New File must not target a deleted folder")
 
         XCTAssertEqual(model.draftText, "typed on")
         model.select(try row("b.swift", in: model))
@@ -579,8 +584,8 @@ final class FilesEditorPersistenceTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("a.swift"), encoding: .utf8), "typed on")
     }
 
-    /// WHY: a breadcrumb leaves the folder selected while its file stays open. Renaming or moving that file
-    /// has to follow it, or the next Save writes a file under the old name.
+    /// WHY: a breadcrumb leaves the folder selected while its file stays open. The editor has to follow a
+    /// rename or move of that file, or Save fails and the typing stays behind on a name that is gone.
     func test_renamingOrMovingTheOpenFileFollowsItWhileAFolderIsSelected() async throws {
         let model = try makeModelWithFoldersAndFiles()
         defer { model.close() }
@@ -618,14 +623,14 @@ final class FilesEditorPersistenceTests: XCTestCase {
         try XCTUnwrap(model.entries.first { $0.relativePath == path })
     }
 
-    /// The host sends its state after every change of the explorer or of an edit session.
     /// Types and waits until the host has the text.
     private func type(_ text: String, in model: FilesViewModel) async {
-        let revision = model.syncDetail
         model.editorChanged(text)
+        let revision = model.syncDetail
         await waitUntil("the host to have the typed text") { model.syncDetail != revision }
     }
 
+    /// The host sends its state after every change of the explorer or of an edit session.
     private func receiveHostState(_ model: FilesViewModel) async {
         hostRevision += 1
         let revision = hostRevision

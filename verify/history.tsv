@@ -452,3 +452,7 @@ ts	id	event	commit	hash	note	result
 2026-12-24T06:34:49Z	files-open-file-not-row	run	dafc84a31	5ef82aa7a19afb01	exit 0, 118 s	holds
 2026-12-24T06:38:48Z	files-pane-close-question	run	dafc84a31	8aabb4e1bd5b0191	exit 0, 16.5 s	holds
 2026-12-24T06:39:05Z	files-pane-close-question	sync	dafc84a31	8aabb4e1bd5b0191	Read the diff of FilesSurface.swift: isTabDirty asks for the open file instead of the selected row, which is what hasUnsavedTab needs; its command passed on this tree	holds
+2026-12-24T06:54:59Z	files-open-file-not-row	run	345e6a42b	d9e748985d7519f8	exit 0, 15.6 s	holds
+2026-12-24T06:55:15Z	files-pane-close-question	run	345e6a42b	033b01394896e4bd	exit 0, 16.1 s	holds
+2026-12-24T06:55:48Z	files-open-file-not-row	sync	345e6a42b	d9e748985d7519f8	Read the diff of FilesSurface.swift: the folder check looks at the open tabs only; its command passed on this tree	holds
+2026-12-24T06:55:48Z	files-pane-close-question	sync	345e6a42b	033b01394896e4bd	Read the diff of FilesSurface.swift: the folder check looks at the open tabs only; its command passed on this tree	holds
