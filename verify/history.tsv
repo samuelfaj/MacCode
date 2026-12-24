@@ -526,3 +526,13 @@ ts	id	event	commit	hash	note	result
 2026-12-24T09:40:02Z	auto-retry-pending	run	93f2e0d8d	389cebf256910303	exit 0, 6.8 s	holds
 2026-12-24T09:40:09Z	auto-retry-pending	sync	93f2e0d8d	389cebf256910303	Read the diff of ScheduledTaskRuntime.swift: a missing run row ends the occurrence; its command passed	holds
 2026-12-24T10:04:21Z	plan-mode-kept	add	fd7a3ffde	0eaa4a35a975a1a8	A conversation in Plan mode stays in Plan while a row stands in for Distill, at startup and after a discovery that failed; only a real answer of Distill without Plan turns it off	unchecked
+2026-12-24T10:04:25Z	distill-discovery-shared	run	3790bfcaa	ffaaebe1e8015b48	exit 0, 113.2 s	holds
+2026-12-24T10:06:18Z	distill-discovery-shared	sync	3790bfcaa	ffaaebe1e8015b48	Read the diff: only the interaction modes of the rows that stand in for Distill changed; its command passed	holds
+2026-12-24T10:06:18Z	distill-path-same-adapter	run	3790bfcaa	dffa5d1c70ee7ad4	exit 0, 7.9 s	holds
+2026-12-24T10:06:26Z	distill-path-same-adapter	sync	3790bfcaa	dffa5d1c70ee7ad4	Read the diff: only the interaction modes of the rows that stand in for Distill changed; its command passed	holds
+2026-12-24T10:06:26Z	queue-start-failure-loop	run	3790bfcaa	b64d034188a516d1	exit 0, 12 s	holds
+2026-12-24T10:06:38Z	queue-start-failure-loop	sync	3790bfcaa	b64d034188a516d1	Read the diff: only the interaction modes of the rows that stand in for Distill changed; its command passed	holds
+2026-12-24T10:06:38Z	device-stream-only-read-kinds	run	3790bfcaa	ef067be50434a042	exit 0, 6.8 s	holds
+2026-12-24T10:06:45Z	device-stream-only-read-kinds	sync	3790bfcaa	ef067be50434a042	Read the diff: only the interaction modes of the rows that stand in for Distill changed; its command passed	holds
+2026-12-24T10:06:45Z	plan-mode-kept	run	3790bfcaa	0eaa4a35a975a1a8	exit 0, 5.4 s	holds
+2026-12-24T10:06:51Z	plan-mode-kept	sync	3790bfcaa	0eaa4a35a975a1a8	Read the diff: only the interaction modes of the rows that stand in for Distill changed; its command passed	holds
