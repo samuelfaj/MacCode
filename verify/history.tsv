@@ -1196,3 +1196,22 @@ ts	id	event	commit	hash	note	result
 2026-12-25T00:04:00Z	group-late-reply-read	add	0fb0d3628	123dc3c2899ea583	A Bot's next prompt in a group holds the replies that were completed after its own last completed turn, also one that Retry wrote into an earlier row, in the order in which they were said and as far as they fit; the turn after that does not get it again. Not covered by the command: Retry itself	unchecked
 2026-12-25T00:04:38Z	group-late-reply-read	run	483cea854	123dc3c2899ea583	exit 0, 43.9 s	holds
 2026-12-25T00:05:22Z	group-late-reply-read	sync	483cea854	123dc3c2899ea583	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:10:50Z	group-room-every-row	add	c3bb6c315	63cf0aae2133cf90	An open group room on the Mac shows every change of its rows as it happens: lines sent from a paired device, notes about stopped or superseded turns, and the removal of a silent turn's row	unchecked
+2026-12-25T00:10:53Z	queue-start-failure-loop	run	6d8700d82	c9f31fa653b5c71e	exit 0, 12.7 s	holds
+2026-12-25T00:11:06Z	queue-start-failure-loop	sync	6d8700d82	c9f31fa653b5c71e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:11:06Z	plan-mode-kept	run	6d8700d82	25102050c683379b	exit 0, 8.3 s	holds
+2026-12-25T00:11:15Z	plan-mode-kept	sync	6d8700d82	25102050c683379b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:11:15Z	provider-list-newest-wins	run	6d8700d82	374961a5b9df0cb1	exit 0, 5.4 s	holds
+2026-12-25T00:11:20Z	provider-list-newest-wins	sync	6d8700d82	374961a5b9df0cb1	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:11:20Z	failure-news-after-retry	run	6d8700d82	6ca05ab84abcd1ad	exit 0, 15.5 s	holds
+2026-12-25T00:11:36Z	failure-news-after-retry	sync	6d8700d82	6ca05ab84abcd1ad	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:11:36Z	inbox-read-on-screen	run	6d8700d82	07ae381d43e96a0b	exit 0, 21.9 s	holds
+2026-12-25T00:11:58Z	inbox-read-on-screen	sync	6d8700d82	07ae381d43e96a0b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:11:58Z	notices-users-language	run	6d8700d82	4142ea39aad3880f	exit 0, 4.3 s	holds
+2026-12-25T00:12:02Z	notices-users-language	sync	6d8700d82	4142ea39aad3880f	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:12:02Z	built-in-list-is-announced	run	6d8700d82	2d7823765416c377	exit 0, 4.6 s	holds
+2026-12-25T00:12:07Z	built-in-list-is-announced	sync	6d8700d82	2d7823765416c377	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:12:07Z	inbox-marks-new-once	run	6d8700d82	2256a4677fdd6385	exit 0, 7.1 s	holds
+2026-12-25T00:12:14Z	inbox-marks-new-once	sync	6d8700d82	2256a4677fdd6385	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:12:14Z	group-room-every-row	run	6d8700d82	63cf0aae2133cf90	exit 0, 5 s	holds
+2026-12-25T00:12:19Z	group-room-every-row	sync	6d8700d82	63cf0aae2133cf90	Read the diff of this branch in the covered files; its command passed	holds
