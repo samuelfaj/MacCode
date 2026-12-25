@@ -1,0 +1,8 @@
+# pick-shown-after-agent-run - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_aPickOnTheiPhoneIsShown|BotsWindowTests/test_messagesOfTheiPhoneToTitio'
+# defect: BotsWindow.swift of main 62b6d583b, which tells the open composers only when the thread had something else.
+Tests/AppShellTests/BotsWindowTests.swift:20939: error: -[AppShellTests.BotsWindowTests test_aPickOnTheiPhoneIsShownAfterARunOfAnAgentThreadAndStaysWholeForAnotherAccount] : XCTAssertEqual failed: ("fullAccess") is not equal to ("supervised")
+Tests/AppShellTests/BotsWindowTests.swift:20943: error: -[AppShellTests.BotsWindowTests test_aPickOnTheiPhoneIsShownAfterARunOfAnAgentThreadAndStaysWholeForAnotherAccount] : XCTAssertEqual failed: ("fullAccess") is not equal to ("supervised")
+Tests/AppShellTests/BotsWindowTests.swift:20951: error: -[AppShellTests.BotsWindowTests test_aPickOnTheiPhoneIsShownAfterARunOfAnAgentThreadAndStaysWholeForAnotherAccount] : XCTAssertEqual failed: ("main-b") is not equal to ("main-a")
+'AppShellTests.xctest' 	 Executed 2 tests, with 3 failures (0 unexpected) in 3.781 (3.781) seconds
+FAIL AppShellTests.BotsWindowTests (the test of the command)

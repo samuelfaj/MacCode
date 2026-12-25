@@ -20922,6 +20922,123 @@ final class BotsWindowTests: XCTestCase {
         try await theiPhoneIsTold("main-b", "supervised")
     }
 
+    private struct PickDesk {
+        let context: AppContext
+        let router: AppCommandRouter
+        let runner: ControlledBotHandoffRunner
+        let vm: BotsViewModel
+        let conversation: BotConversation
+        let composer: AgentAppViewModel
+
+        @MainActor func pickOnTheiPhone(_ permission: String, instance: String = "distill-acp") async throws {
+            _ = try await router.dispatchPairedBotRemote(method: "bot.routing.set", params: [
+                "client_request_id": .string(UUID().uuidString), "bot_id": .string(conversation.botID.value.uuidString.lowercased()),
+                "conversation_id": .string(conversation.id.value.uuidString.lowercased()),
+                "provider": .string("distill"), "provider_instance_id": .string(instance), "model": .string("main-a"),
+                "routing_mode": .string("manual"), "permission_mode": .string(permission),
+                "reasoning_effort": .string("medium"), "service_tier": .string("auto"),
+            ])
+        }
+
+        /// A message for the conversation from outside of the desk, and its run.
+        @MainActor func run(_ text: String, model: String, _ permission: AgentPermissionMode, picked: Bool) throws {
+            _ = try vm.enqueueHostMessage(
+                botID: conversation.botID, text: text, conversationID: conversation.id,
+                routing: BotDeskRouting(provider: .distill, providerInstanceID: "distill-acp", model: model, permissionMode: permission),
+                adoptAsDeskRoute: picked
+            )
+        }
+    }
+
+    /// A conversation with one finished run, open on the Mac. Two accounts can be picked.
+    private func makePickDesk(_ makeBot: (AppContext, BotsViewModel) throws -> BotDefinition) async throws -> PickDesk {
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .distill)
+        context.coordinator.replaceProvider(.distill, runner: runner)
+        let snapshots = [unlinkedDeskDistillSnapshot(), unlinkedDeskDistillSnapshot(id: "distill-second")]
+        router.providerSnapshotsOverrideForTesting = snapshots
+        router.rememberProviderSnapshotsForSend(snapshots)
+        router.preflightListedProviderSnapshotsForTesting = false
+        let vm = BotsViewModel(context: context, router: router)
+        router.botsViewModel = vm
+        vm.lastModelStore = isolatedLastModelStore(distill: nil)
+        vm.replaceProvidersForTests(snapshots)
+        vm.openDesk(try makeBot(context, vm))
+        XCTAssertTrue(vm.createDeskThread())
+        vm.setDeskModel("main-a")
+        XCTAssertTrue(vm.send("first"))
+        _ = try await finishRun(1, runner, vm, context)
+        return PickDesk(
+            context: context, router: router, runner: runner, vm: vm,
+            conversation: try XCTUnwrap(vm.selectedConversation), composer: try XCTUnwrap(vm.deskAgentVM)
+        )
+    }
+
+    private func finishRun(
+        _ count: Int, _ runner: ControlledBotHandoffRunner, _ vm: BotsViewModel, _ context: AppContext, line: UInt = #line
+    ) async throws -> AgentRunRequest {
+        let started = await waitUntil(timeout: 5) { runner.requests.count == count && !vm.deskSendInFlight }
+        XCTAssertTrue(started, line: line)
+        let request = try XCTUnwrap(runner.requests.last)
+        _ = runner.finish(runID: request.runId, status: .completed, reply: "ok")
+        let ended = await waitUntil(timeout: 5) { !vm.deskRunIsLive && context.coordinator.activeThreadIdsSnapshot().isEmpty }
+        XCTAssertTrue(ended, line: line)
+        return request
+    }
+
+    func test_aPickOnTheiPhoneIsShownAfterARunOfAnAgentThreadAndStaysWholeForAnotherAccount() async throws {
+        // WHY: a run that an Agent thread asks for leaves its permission on the thread, and the open composer goes on
+        // showing the user's. When the user then picked just this permission on the iPhone, there was nothing to write, the
+        // composer was not told, and the next message from the Mac went out with Full access. And a pick on the Mac was
+        // mixed into the iPhone's choice for another account.
+        AgentProvider.selectableForTesting = nil
+        defer { AgentProvider.selectableForTesting = AgentProvider.allCases }
+        let desk = try await makePickDesk { _, vm in try vm.create(name: "Piper", title: "Scout") }
+        let composer = desk.composer
+        try await desk.pickOnTheiPhone("full_access")
+        XCTAssertEqual(composer.permissionMode, .fullAccess)
+
+        try desk.run("for an Agent thread", model: "main-b", .supervised, picked: false)
+        _ = try await finishRun(2, desk.runner, desk.vm, desk.context)
+        XCTAssertEqual(composer.permissionMode, .fullAccess, "the run's own permission is not the user's")
+        try await desk.pickOnTheiPhone("supervised")
+        XCTAssertEqual(composer.permissionMode, .supervised)
+        composer.prompt = "from the Mac"
+        await composer.send()
+        let sent = try await finishRun(3, desk.runner, desk.vm, desk.context)
+        XCTAssertEqual(sent.permissionMode, .supervised)
+        XCTAssertEqual(sent.model, "main-a")
+
+        // The iPhone's choice for another account waits for its next message.
+        try await desk.pickOnTheiPhone("supervised", instance: "distill-second")
+        composer.setModel("main-b")
+        let waiting = try XCTUnwrap(desk.vm.effectiveDeskRouting(for: desk.conversation))
+        XCTAssertEqual(waiting.providerInstanceID, "distill-second")
+        XCTAssertEqual(waiting.model, "main-a")
+        XCTAssertEqual(composer.model, "main-b")
+    }
+
+    func test_messagesOfTheiPhoneToTitioLeaveThePermissionPickedOnTheMacAlone() async throws {
+        // WHY: the runs that a paired device asks Titio for have Full access, whatever is picked, and leave it on the
+        // thread. That is nobody's pick: an open composer with Supervised must not go on with Full access because of it.
+        AgentProvider.selectableForTesting = nil
+        defer { AgentProvider.selectableForTesting = AgentProvider.allCases }
+        let desk = try await makePickDesk { context, vm in
+            let titio = try TitioBot.ensure(store: context.botStore, appSupportDirectory: context.appSupportDirectory)
+            vm.reload()
+            return titio
+        }
+        desk.composer.setPermissionMode(.supervised)
+        for count in [2, 3] {
+            try desk.run("from the iPhone \(count)", model: "main-a", .fullAccess, picked: true)
+            let request = try await finishRun(count, desk.runner, desk.vm, desk.context)
+            XCTAssertEqual(request.permissionMode, .fullAccess)
+            XCTAssertEqual(desk.composer.permissionMode, .supervised, "after message \(count)")
+        }
+    }
+
     func test_aChoiceInATabOfTheAgentAppIsTheOneOfTheBotsConversation() throws {
         // WHY: a Bot's conversation in a workspace is also a thread of the Agent App. A choice in its tab was unknown to the
         // iPhone's chat with the Bot, as one on the desk was.
