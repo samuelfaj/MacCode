@@ -5,8 +5,8 @@ import CoreModel
 import Persistence
 
 /// WHY: some minutes after a turn MacCode stops the processes that its conversation left behind. It asked only for
-/// runs. Agents that went on working after the turn (subagents, or Distill in a turn of its own after a background
-/// command) lost their builds and tests each time such a pass ran, also when it ran for another conversation.
+/// runs. Agents that went on working after the turn lost their builds and tests each time such a pass ran, also when
+/// it ran for another conversation. A turn of Distill's own is a run now, so it keeps its commands as any other run.
 @MainActor
 final class AgentResourceReapTests: XCTestCase {
     func test_commandsStayWhileAgentsWorkAfterATurn_andForTwoHoursAfterThat() async throws {
@@ -40,7 +40,9 @@ final class AgentResourceReapTests: XCTestCase {
                     env: [AgentResourceReaper.threadMarkerKey: id, AgentResourceReaper.ownerScopeKey: root.path]
                 )
                 return !AgentResourceReaper.select(
-                    rows: [command], ownerScope: root.path, threadsInUse: [], endedThreads: ended.endedAt,
+                    rows: [command], ownerScope: root.path,
+                    threadsInUse: Set(ctx.coordinator.activeThreadIdsSnapshot().map { $0.value.uuidString.lowercased() }),
+                    endedThreads: ended.endedAt,
                     isKnownThread: { $0 == id }, now: Date().addingTimeInterval(seconds), graceFor: { ended.grace[$0] ?? 0 }, kept: [], protectedPIDs: []
                 ).isEmpty
             }
@@ -51,7 +53,7 @@ final class AgentResourceReapTests: XCTestCase {
             let run = try XCTUnwrap(sent.runId)
             await waitUntil("the turn ends and work goes on") {
                 (try? ctx.runRepo.status(of: run)) == .completed && ctx.distillAdapter.hasLiveBackgroundWork(threadId: thread.id)
-                    && ctx.resourceReaperState.endedThreadCount == 1
+                    && (work == "own turn" ? ctx.coordinator.activeRunId(threadId: thread.id) != nil : ctx.resourceReaperState.endedThreadCount == 1)
             }
             ctx.resourceReaperState.consumeReaped([id]) // a pass was here some minutes after the turn
 
@@ -101,7 +103,7 @@ final class AgentResourceReapTests: XCTestCase {
         def leave_server(): notify({"sessionUpdate": "task_backgrounded", "task_id": "server", "command": "npm run dev"})
         say("Started", "user"); send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
         text = json.dumps(p); own = "task-completed-toolu_1"; child = {"subagent_id": "c", "child_session_id": "c"}
-        if "leave: own turn" in text: say("The build", own)
+        if "leave: own turn" in text: say("[[RC_AWAITING]] The build", own)
         elif "leave: subagent" in text: notify({"sessionUpdate": "subagent_spawned", "subagent_type": "general-purpose", "description": "review", **child})
         else: leave_server(); continue
         while not (here / "end").exists() and os.getppid() != 1: time.sleep(0.02)
