@@ -1213,3 +1213,7 @@ ts	id	event	commit	hash	note	result
 2026-12-25T00:12:14Z	group-room-every-row	run	6d8700d82	63cf0aae2133cf90	exit 0, 5 s	holds
 2026-12-25T00:12:19Z	group-room-every-row	sync	6d8700d82	63cf0aae2133cf90	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T00:38:30Z	notices-off-period	add	c3bb6c315	d1b9ee40c948b58d	Runs, requests, pushes, scripts, transfers and connections of the time in which Titio's notices were off are not announced when they are switched on again; rows that an older build left open are closed at a start with the switch still off; an event that could not be handled because MacCode ended with the switch on still gives its notice at the next start. Not covered by the command: questions and blocks of Bots, which are announced while they are open	unchecked
+2026-12-25T00:38:38Z	inbox-marks-new-once	run	8291172d3	80c41fbea5e3d215	exit 0, 43.2 s	holds
+2026-12-25T00:39:21Z	inbox-marks-new-once	sync	8291172d3	80c41fbea5e3d215	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:41:32Z	notices-off-period	run	8291172d3	d1b9ee40c948b58d	exit 0, 4.5 s	holds
+2026-12-25T00:41:37Z	notices-off-period	sync	8291172d3	d1b9ee40c948b58d	Read the diff of this branch in the covered files; its command passed	holds
