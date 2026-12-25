@@ -1444,3 +1444,21 @@ ts	id	event	commit	hash	note	result
 2026-12-25T07:07:14Z	cleared-conversation-stays-deleted	run	00d785222	4e75c4442c52f05c	exit 0, 7.1 s	holds
 2026-12-25T07:07:21Z	cleared-conversation-stays-deleted	sync	00d785222	4e75c4442c52f05c	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T07:49:38Z	cleared-conversation-stays-deleted	amend	496cdf271	d9b163020fc861cb	was {"property":"Clear all, on the Mac or from a paired device, stops every run in the Bot's conversations, also one that is still starting; the conversations stay deleted when those runs end, and the messages that waited for them are not sent. Deleting one conversation takes its waiting messages with it, so later ones are sent. Not covered by the command: runs in groups, the runs that Bots ask of each other, and a second window of the Bot","covers":"Sources/Persistence/BotStore.swift,Sources/AppShell/BotsWindow.swift,Sources/Persistence/BotRemoteControlAuthority.swift,Sources/AppShell/AppCommandRouter.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_clearAllWhileTheBotWorks|BotsWindowTests/test_deletingAConversationTakes'","level":"sampled"} evidence: Reworked after the second review: messages typed on the Mac go with their conversation	unchecked
+2026-12-25T07:49:38Z	bot-files-unsaved-draft	run	0b54a0bf3	2a99193071275a22	exit 0, 55.4 s	holds
+2026-12-25T07:50:34Z	bot-files-unsaved-draft	sync	0b54a0bf3	2a99193071275a22	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T07:51:09Z	bot-send-router-list	run	0b54a0bf3	dc2095f3d939b0e8	exit 0, 4.5 s	holds
+2026-12-25T07:51:14Z	bot-send-router-list	sync	0b54a0bf3	dc2095f3d939b0e8	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T07:51:14Z	bot-failure-once	run	0b54a0bf3	0edabd890b4c55a1	exit 0, 7.2 s	holds
+2026-12-25T07:51:21Z	bot-failure-once	sync	0b54a0bf3	0edabd890b4c55a1	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T07:51:21Z	bots-switches-of-settings	run	0b54a0bf3	405670860abc5dff	exit 0, 4.8 s	holds
+2026-12-25T07:51:26Z	bots-switches-of-settings	sync	0b54a0bf3	405670860abc5dff	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T07:51:26Z	failure-news-after-retry	run	0b54a0bf3	0f43fa20ce132db3	exit 0, 13.2 s	holds
+2026-12-25T07:51:39Z	failure-news-after-retry	sync	0b54a0bf3	0f43fa20ce132db3	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T07:51:39Z	inbox-read-on-screen	run	0b54a0bf3	c4348aebb606f1eb	exit 0, 21.1 s	holds
+2026-12-25T07:52:00Z	inbox-read-on-screen	sync	0b54a0bf3	c4348aebb606f1eb	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T07:52:01Z	studio-files-page-of-location	run	0b54a0bf3	0edabd890b4c55a1	exit 0, 11.4 s	holds
+2026-12-25T07:52:12Z	studio-files-page-of-location	sync	0b54a0bf3	0edabd890b4c55a1	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T07:52:12Z	desk-route-of-thread	run	0b54a0bf3	0edabd890b4c55a1	exit 0, 4 s	holds
+2026-12-25T07:52:16Z	desk-route-of-thread	sync	0b54a0bf3	0edabd890b4c55a1	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T07:52:16Z	cleared-conversation-stays-deleted	run	0b54a0bf3	d9b163020fc861cb	exit 0, 9.7 s	holds
+2026-12-25T07:52:26Z	cleared-conversation-stays-deleted	sync	0b54a0bf3	d9b163020fc861cb	Read the diff of this branch in the covered files; its command passed	holds
