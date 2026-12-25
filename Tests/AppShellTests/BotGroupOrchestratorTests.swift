@@ -533,7 +533,7 @@ final class BotGroupOrchestratorTests: XCTestCase {
         let f = try makeFixture()
         f.ctx.coordinator.networkRetryDelays = [0.3]
         let group = try await makeGroup(f, bots: [f.ana, f.bob])
-        func failAna(_ text: String) async throws -> BotGroupTurn {
+        func failAna(_ text: String, retryFailsWith startFailure: Error? = nil) async throws -> BotGroupTurn {
             let before = f.runner.requests.count
             let turn = try f.orchestrator.send(groupID: group.id, text: text).turns[0]
             // MacCode retries a run only when its start is complete.
@@ -541,6 +541,7 @@ final class BotGroupOrchestratorTests: XCTestCase {
                 f.runner.requests.count == before + 1 && f.ctx.coordinator.activeRunId(threadId: f.runner.requests[before].threadId) != nil
             }
             XCTAssertTrue(started)
+            f.runner.startFailure = startFailure
             XCTAssertTrue(f.runner.finish(runID: f.runner.requests[before].runId, status: .failed, reply: nil))
             return turn
         }
@@ -583,13 +584,35 @@ final class BotGroupOrchestratorTests: XCTestCase {
         let settled = await waitUntil { (try? self.turns(f, group).allSatisfy(\.state.isTerminal)) == true }
         XCTAssertTrue(settled)
 
-        // The retry comes, but its start fails: the turn does not wait for ever.
+        // The retry comes, but its start fails: the turn does not wait for ever, and Bob answers. The second time the
+        // database refuses the failure for a while, so nothing of it is stored when the turn has to end.
         f.ctx.coordinator.autoContinuationClaimsBotVM = nil
-        let unstartable = try await failAna("Fourth")
-        f.runner.startFailure = AgentRunError.spawnFailed("no account can serve this model")
-        let ended = await waitUntil { state(unstartable) == .failed }
-        XCTAssertTrue(ended)
-        XCTAssertEqual(try f.ctx.botStore.groupTurn(id: unstartable.id)?.error?.contains("no account can serve this model"), true)
+        for refused in [false, true] {
+            let refusals = NSMutableArray()
+            f.runner.onStartFailure = {
+                f.runner.startFailure = nil
+                guard refused else { return }
+                f.ctx.db.beforeStatementStepForTesting = { sql in
+                    guard sql.contains("UPDATE agent_runs"), sql.contains("finished_at") else { return }
+                    refusals.add(sql)
+                    f.ctx.db.injectedResultCodesForTesting.append(10) // SQLITE_IOERR
+                }
+            }
+            let before = f.runner.requests.count
+            let unstartable = try await failAna("Start fails", retryFailsWith: AgentRunError.spawnFailed("no account can serve this model"))
+            let ended = await waitUntil { state(unstartable) == .failed }
+            f.ctx.db.beforeStatementStepForTesting = nil
+            XCTAssertTrue(ended, "refused: \(refused)")
+            XCTAssertEqual(refusals.count > 0, refused)
+            XCTAssertEqual(
+                try f.ctx.botStore.groupTurn(id: unstartable.id)?.error?.contains("no account can serve this model"), !refused
+            )
+            let bobAnswers = await waitUntil { f.runner.requests.count == before + 2 }
+            XCTAssertTrue(bobAnswers)
+            XCTAssertTrue(f.runner.finish(runID: try XCTUnwrap(f.runner.requests.last).runId, status: .completed, reply: "done"))
+            let over = await waitUntil { (try? self.turns(f, group).allSatisfy(\.state.isTerminal)) == true }
+            XCTAssertTrue(over)
+        }
     }
 
     func test_aRetriedTurnReadsTheMessagesItsFailedRunNeverAnswered() async throws {

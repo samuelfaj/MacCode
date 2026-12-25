@@ -696,14 +696,23 @@ final class BotGroupOrchestrator: AgentRunObserver {
         seenThroughOnCompletion[retry] = seenThrough
         let error = (try? runRepo.errorMessage(of: runID)) ?? nil
         Task { @MainActor [weak self, coordinator] in
-            while coordinator.automaticRetryRun(threadId: threadID) == retry || coordinator.hasPendingProviderStart(threadId: threadID) {
+            // Two looks in a row: between a failed start and the plan of one more retry nothing is listed for a moment.
+            var looks = 0
+            while looks < 2 {
+                let isComing = coordinator.automaticRetryRun(threadId: threadID) == retry
+                    || coordinator.hasPendingProviderStart(threadId: threadID)
+                if !isComing, coordinator.activeRunId(threadId: threadID) == retry { return }
+                looks = isComing ? 0 : looks + 1
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
-            // No observer hears of a retry that never came, for example because the bot's VM was taken, or whose
-            // start failed: then that is the turn's failure, unless MacCode tries once more.
-            guard let self, (try? self.runRepo.status(of: retry)) == nil
-                || coordinator.isStartFailure(threadId: threadID, runId: retry) else { return }
-            self.settle(runID: retry, threadID: threadID, status: .failed, finalMessage: nil, error: error)
+            // The observers hear of the end of a run that came to work. They do not hear of one that never came, for
+            // example because the bot's VM was taken, or whose start failed or was stopped: that ends the turn here,
+            // unless MacCode tries once more.
+            guard let self else { return }
+            let stored = ((try? self.runRepo.status(of: retry)) ?? nil) ?? .failed
+            guard stored != .completed else { return }
+            let status = stored == .cancelled || stored == .interrupted ? stored : .failed
+            self.settle(runID: retry, threadID: threadID, status: status, finalMessage: nil, error: error)
         }
         return true
     }
