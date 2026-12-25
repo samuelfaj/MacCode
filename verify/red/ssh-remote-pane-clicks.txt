@@ -1,0 +1,12 @@
+# ssh-remote-pane-clicks - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'SSHTransferSystemOutputTests/test(RemoteRowsTakeClicks|ADoubleClickAsks|TheQuestionBeforeARemoteDeletion)'
+# defect: main's behaviour put back into this change: the view for dropped files answers for clicks, nothing looks for a local file of the same name, and nothing withdraws the question.
+Tests/AppShellTests/SSHTransferSystemOutputTests.swift:361: error: -[AppShellTests.SSHTransferSystemOutputTests testRemoteRowsTakeClicksAndThePaneStillTakesFiles] : XCTAssertTrue failed - timed out
+Tests/AppShellTests/SSHTransferSystemOutputTests.swift:365: error: -[AppShellTests.SSHTransferSystemOutputTests testRemoteRowsTakeClicksAndThePaneStillTakesFiles] : XCTAssertTrue failed - timed out
+Tests/AppShellTests/SSHTransferSystemOutputTests.swift:388: error: -[AppShellTests.SSHTransferSystemOutputTests testADoubleClickAsksBeforeItReplacesALocalFile] : XCTAssertTrue failed - timed out
+Tests/AppShellTests/SSHTransferSystemOutputTests.swift:393: error: -[AppShellTests.SSHTransferSystemOutputTests testADoubleClickAsksBeforeItReplacesALocalFile] : XCTUnwrap failed: expected non-nil value of type "String"
+Tests/AppShellTests/SSHTransferSystemOutputTests.swift:411: error: -[AppShellTests.SSHTransferSystemOutputTests testTheQuestionBeforeARemoteDeletionGoesWithItsRow] : XCTAssertNil failed: "Delete file-03?" - another server
+Tests/AppShellTests/SSHTransferSystemOutputTests.swift:418: error: -[AppShellTests.SSHTransferSystemOutputTests testTheQuestionBeforeARemoteDeletionGoesWithItsRow] : XCTAssertNil failed: "Delete file-03?" - another folder
+Tests/AppShellTests/SSHTransferSystemOutputTests.swift:425: error: -[AppShellTests.SSHTransferSystemOutputTests testTheQuestionBeforeARemoteDeletionGoesWithTheConnection] : XCTAssertNil failed: "Delete file-03?"
+'AppShellTests.xctest' 	 Executed 4 tests, with 7 failures (0 unexpected) in 39.477 (39.477) seconds
+FAIL AppShellTests.SSHTransferSystemOutputTests (the tests of the command)

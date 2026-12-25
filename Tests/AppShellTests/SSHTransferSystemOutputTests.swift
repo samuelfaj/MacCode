@@ -348,6 +348,122 @@ final class SSHTransferSystemOutputTests: XCTestCase {
         XCTAssertEqual(ssh.cancelledCountForTesting, 1)
     }
 
+    // MARK: - The remote pane
+
+    // WHY: the view that takes dropped files lies over the whole remote pane, and it took the clicks as well. No file
+    // on the server could be selected, opened or downloaded with the mouse, and neither Up nor Refresh worked.
+    func testRemoteRowsTakeClicksAndThePaneStillTakesFiles() async throws {
+        let ssh = try await makeConnectedTab(HeldScp())
+        let window = show(ssh)
+        defer { window.close() }
+        let row = remoteRow(of: ssh)
+        try click(window, at: row)
+        await waitUntil { ssh.selectedRemoteIDsForTesting.count == 1 }
+        let first = ssh.selectedRemoteIDsForTesting
+        // Every second row has no background, so one of these two takes a click only by its shape.
+        try click(window, at: NSPoint(x: row.x, y: row.y - 26))
+        await waitUntil { ssh.selectedRemoteIDsForTesting.count == 1 && ssh.selectedRemoteIDsForTesting != first }
+        XCTAssertEqual(ssh.selectedLocalIDsForTesting, [])
+
+        func dropTargets(in view: NSView) -> [NSView] {
+            let takesFiles = view.registeredDraggedTypes.contains(.fileURL) && view.convert(view.bounds, to: nil).contains(row)
+            return (takesFiles ? [view] : []) + view.subviews.flatMap(dropTargets)
+        }
+        XCTAssertEqual(dropTargets(in: ssh.view).count, 1, "files can still be dropped on the pane")
+    }
+
+    // WHY: scp replaces a local file of the same name without a word. With the mouse in the remote pane one double
+    // click is enough to start it, and an edit that exists only in the local folder would be gone.
+    func testADoubleClickAsksBeforeItReplacesALocalFile() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ssh-replace-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let scp = HeldScp()
+        let ssh = try await makeConnectedTab(scp)
+        ssh.openLocalDirectoryForTesting(path: folder.path)
+        let window = show(ssh)
+        defer { window.close() }
+
+        try click(window, at: remoteRow(of: ssh), times: 2)
+        await waitUntil { scp.runs.count == 1 }
+        XCTAssertNil(ssh.remoteQuestionForTesting, "a file that is new here needs no question")
+        scp.release()
+        await waitUntil { ssh.queuedCountForTesting == 0 }
+
+        let name = try XCTUnwrap(ssh.selectedRemoteIDsForTesting.first).dropFirst()
+        try "an edit of mine".write(to: folder.appendingPathComponent(String(name)), atomically: true, encoding: .utf8)
+        try click(window, at: remoteRow(of: ssh), times: 2)
+        await waitUntil { ssh.remoteQuestionForTesting?.contains(name) == true && window.attachedSheet != nil }
+        XCTAssertEqual(scp.runs.count, 1, "nothing is copied before the answer")
+        ssh.confirmRemoteQuestionForTesting()
+        await waitUntil { scp.runs.count == 2 }
+        scp.release()
+        await waitUntil { ssh.queuedCountForTesting == 0 && window.attachedSheet == nil }
+    }
+
+    // WHY: Delete removes a file or a whole folder from the server for good, so it asks first. The question must not
+    // outlive its row: another server can have the same path, and the tab can connect to the same server again.
+    func testTheQuestionBeforeARemoteDeletionGoesWithItsRow() async throws {
+        let ssh = try await makeConnectedTab(HeldScp())
+        ssh.askToDeleteRemoteForTesting(path: "/file-03")
+        XCTAssertEqual(ssh.remoteQuestionForTesting?.contains("file-03"), true)
+        await ssh.connectImmediatelyForTesting(Self.hostB)
+        XCTAssertNil(ssh.remoteQuestionForTesting, "another server")
+
+        await waitUntil { ssh.remoteEntryNamesForTesting.count == 40 }
+        ssh.askToDeleteRemoteForTesting(path: "/file-03")
+        ssh.remoteListingForTesting = { _ in .object(["path": .string("/empty"), "entries": .array([])]) }
+        ssh.openRemoteDirectoryForTesting(path: "/empty")
+        await waitUntil { ssh.remoteEntryNamesForTesting.isEmpty }
+        XCTAssertNil(ssh.remoteQuestionForTesting, "another folder")
+    }
+
+    func testTheQuestionBeforeARemoteDeletionGoesWithTheConnection() async throws {
+        let ssh = try await makeConnectedTab(HeldScp())
+        ssh.askToDeleteRemoteForTesting(path: "/file-03")
+        ssh.disconnectForTesting()
+        XCTAssertNil(ssh.remoteQuestionForTesting)
+    }
+
+    /// Connected to host A, whose folder has forty files. Each server lists the same ones.
+    private func makeConnectedTab(_ scp: HeldScp) async throws -> SSHSurface {
+        let ssh = try makeSSHTab(scp)
+        ssh.remoteListingForTesting = { _ in
+            .object(["path": .string("/"), "entries": .array((0..<40).map {
+                let name = String(format: "file-%02d", $0)
+                return .object(["name": .string(name), "path": .string("/" + name), "kind": .string("file")])
+            })])
+        }
+        await ssh.connectImmediatelyForTesting(Self.hostA)
+        await waitUntil { ssh.remoteEntryNamesForTesting.count == 40 }
+        return ssh
+    }
+
+    private func show(_ ssh: SSHSurface) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1500, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = ssh.view
+        window.orderFrontRegardless()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        return window
+    }
+
+    /// The blank part of a row of the remote list, right of its columns' text.
+    private func remoteRow(of ssh: SSHSurface) -> NSPoint {
+        NSPoint(x: ssh.view.bounds.maxX - ssh.transferSidebarWidthForTesting * 0.2, y: 500)
+    }
+
+    private func click(_ window: NSWindow, at point: NSPoint, times: Int = 1) throws {
+        for count in 1...times {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1
+                )))
+            }
+        }
+    }
+
     /// SSH tab of a real workspace. Its connections start a local shell instead of ssh.
     private func makeSSHTab(_ scp: HeldScp) throws -> SSHSurface {
         let (router, _) = try makeFixture(counter: RunCounter(), commandRunner: { _, arguments, password in
