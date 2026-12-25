@@ -831,6 +831,39 @@ final class UnixSocketServerTests: XCTestCase {
     }
 
     @MainActor
+    func testAStreamSaysWhenEventsAfterItsCursorAreGone() throws {
+        // WHY: after a new start MacCode holds few of the events of the time before. A script that went on with
+        // `rc2 events stream --after-seq N` got the next live event as if nothing were missing.
+        let socketURL = URL(fileURLWithPath: "/tmp/rc2-u-gap-\(UUID().uuidString.prefix(8)).sock")
+        let server = UnixSocketServer(socketPath: socketURL.path, dispatcher: JSONRPCDispatcher(router: FakeRouter()))
+        try server.start()
+        defer {
+            server.stop()
+            try? FileManager.default.removeItem(at: socketURL)
+        }
+        Thread.sleep(forTimeInterval: 0.05)
+        func saysGap(after cursor: Int64) throws -> Bool {
+            let fd = try connectUnix(path: socketURL.path)
+            defer { Darwin.close(fd) }
+            try writeAll(fd: fd, data: Data(#"{"jsonrpc":"2.0","id":"gap","method":"events.stream","params":{"after_seq":\#(cursor)}}"#.utf8) + [0x0A])
+            let ack = try readLine(fd: fd)
+            XCTAssertTrue(ack.contains(#""subscribed":true"#), ack)
+            return ack.contains(#""requires_baseline":true"#)
+        }
+        EventBus.shared.publishRawForTesting(kind: "unix.gap.before", payload: .string("marker"))
+        let cursor = EventBus.shared.currentSeq
+        EventBus.shared.publishRawForTesting(kind: "unix.gap.kept", payload: .string("marker"))
+        XCTAssertFalse(try saysGap(after: cursor), "the event after it is kept")
+
+        // As at a new start: the log knows five more events, the bus holds none of them.
+        EventBus.shared.reloadFromPersistence(lastSeq: EventBus.shared.currentSeq + 5, recent: [])
+        XCTAssertTrue(try saysGap(after: cursor))
+        XCTAssertFalse(try saysGap(after: EventBus.shared.currentSeq), "a client that is up to date misses nothing")
+        XCTAssertTrue(try saysGap(after: EventBus.shared.currentSeq + 1_000), "the numbers began again below its own")
+        XCTAssertFalse(try saysGap(after: 0), "nor does one that names no event")
+    }
+
+    @MainActor
     func testReplayOverflowReleasesSubscriptionAfterSynchronousSubscribeReturns() throws {
         // WHY: EventBus installs a subscriber and replays synchronously before
         // subscribe returns its UUID. If replay closes the outbound queue first,
