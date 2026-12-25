@@ -1522,3 +1522,26 @@ ts	id	event	commit	hash	note	result
 2026-12-25T09:13:06Z	cleared-conversation-stays-deleted	sync	8fb1c1d3f	bd7cae15cfd8c77a	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T09:13:06Z	bot-conversation-one-model	run	8fb1c1d3f	ec4d97679ae286a1	exit 0, 5.8 s	holds
 2026-12-25T09:13:12Z	bot-conversation-one-model	sync	8fb1c1d3f	ec4d97679ae286a1	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:31:10Z	fork-keeps-route	add	f74293e58	9c29d889311e4417	A Bot's conversation that a paired device forks goes on with the model and the permission that the user picked for the conversation it comes from: the paired device is told them for the fork, and its next message runs with them in the thread of the fork, while another conversation of the Bot is open on the Mac, and while another Bot is open after a run that an Agent thread asked for with a route of its own. Not covered by the command: effort and Worker, which are part of the same route, and the fork buttons on the Mac, which call the same function	unchecked
+2026-12-25T09:31:13Z	bot-files-unsaved-draft	run	849c116b9	7a4e87e1202c80a3	exit 0, 14.7 s	holds
+2026-12-25T09:31:28Z	bot-files-unsaved-draft	sync	849c116b9	7a4e87e1202c80a3	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:31:28Z	bot-send-router-list	run	849c116b9	15b74a8de4d8218b	exit 0, 6.8 s	holds
+2026-12-25T09:31:34Z	bot-send-router-list	sync	849c116b9	15b74a8de4d8218b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:31:35Z	bot-failure-once	run	849c116b9	9c29d889311e4417	exit 0, 18.8 s	holds
+2026-12-25T09:31:53Z	bot-failure-once	sync	849c116b9	9c29d889311e4417	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:31:54Z	bots-switches-of-settings	run	849c116b9	394353bea21f8b80	exit 0, 5.7 s	holds
+2026-12-25T09:31:59Z	bots-switches-of-settings	sync	849c116b9	394353bea21f8b80	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:31:59Z	failure-news-after-retry	run	849c116b9	334625c40221bb0d	exit 0, 13.9 s	holds
+2026-12-25T09:32:13Z	failure-news-after-retry	sync	849c116b9	334625c40221bb0d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:32:13Z	inbox-read-on-screen	run	849c116b9	9deea9f2be4458ba	exit 0, 22.9 s	holds
+2026-12-25T09:32:36Z	inbox-read-on-screen	sync	849c116b9	9deea9f2be4458ba	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:34:50Z	studio-files-page-of-location	run	849c116b9	9c29d889311e4417	exit 0, 17 s	holds
+2026-12-25T09:35:07Z	studio-files-page-of-location	sync	849c116b9	9c29d889311e4417	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:36:04Z	desk-route-of-thread	run	849c116b9	9c29d889311e4417	exit 0, 4.1 s	holds
+2026-12-25T09:36:08Z	desk-route-of-thread	sync	849c116b9	9c29d889311e4417	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:36:08Z	cleared-conversation-stays-deleted	run	849c116b9	55177abb6632872a	exit 0, 9.4 s	holds
+2026-12-25T09:36:17Z	cleared-conversation-stays-deleted	sync	849c116b9	55177abb6632872a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:36:17Z	bot-conversation-one-model	run	849c116b9	c7934fd24d68ea28	exit 0, 9.7 s	holds
+2026-12-25T09:36:27Z	bot-conversation-one-model	sync	849c116b9	c7934fd24d68ea28	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:37:16Z	fork-keeps-route	run	849c116b9	9c29d889311e4417	exit 0, 4.9 s	holds
+2026-12-25T09:37:21Z	fork-keeps-route	sync	849c116b9	9c29d889311e4417	Read the diff of this branch in the covered files; its command passed	holds
