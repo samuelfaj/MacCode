@@ -1,0 +1,8 @@
+# group-room-every-row - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotsTeamsGroupsUITests/test_theOpenRoomFollowsEveryRow'
+# defect: AgentAppSurface.swift and TitioNoticeWiring.swift of main c3bb6c315, where only replies are painted.
+Tests/AppShellTests/BotsTeamsGroupsUITests.swift:331: error: -[AppShellTests.BotsTeamsGroupsUITests test_theOpenRoomFollowsEveryRowOfItsGroup] : XCTAssertEqual failed: ("[]") is not equal to ("["From the iPhone"]")
+Tests/AppShellTests/BotsTeamsGroupsUITests.swift:341: error: -[AppShellTests.BotsTeamsGroupsUITests test_theOpenRoomFollowsEveryRowOfItsGroup] : XCTAssertEqual failed: ("2") is not equal to ("1") - Ana had nothing to add, so her row is gone
+Tests/AppShellTests/BotsTeamsGroupsUITests.swift:344: error: -[AppShellTests.BotsTeamsGroupsUITests test_theOpenRoomFollowsEveryRowOfItsGroup] : XCTAssertEqual failed: ("2") is not equal to ("0") - a stopped bot does not answer any more
+'AppShellTests.xctest' 	 Executed 1 test, with 3 failures (0 unexpected) in 2.250 (2.251) seconds
+FAIL AppShellTests.BotsTeamsGroupsUITests (the test of the command)
