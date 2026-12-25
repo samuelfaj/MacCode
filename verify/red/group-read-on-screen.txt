@@ -1,0 +1,9 @@
+# group-read-on-screen - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotsTeamsGroupsUITests/test_aRoomBehindAWorkspaceIsNotRead'
+# defect: BotTeamGroupService.swift, BotsTeamsGroups.swift and MainWindowController.swift of main, where the open room counts as viewed behind a workspace.
+Tests/AppShellTests/BotsTeamsGroupsUITests.swift:372: error: -[AppShellTests.BotsTeamsGroupsUITests test_aRoomBehindAWorkspaceIsNotRead] : XCTAssertTrue failed
+Tests/AppShellTests/BotsTeamsGroupsUITests.swift:377: error: -[AppShellTests.BotsTeamsGroupsUITests test_aRoomBehindAWorkspaceIsNotRead] : XCTAssertTrue failed
+Tests/AppShellTests/BotsTeamsGroupsUITests.swift:392: error: -[AppShellTests.BotsTeamsGroupsUITests test_aRoomBehindAWorkspaceIsNotRead] : XCTAssertTrue failed - the reply came while a workspace was on screen
+Tests/AppShellTests/BotsTeamsGroupsUITests.swift:408: error: -[AppShellTests.BotsTeamsGroupsUITests test_aRoomBehindAWorkspaceIsNotRead] : XCTAssertTrue failed
+'AppShellTests.xctest' 	 Executed 1 test, with 4 failures (0 unexpected) in 16.767 (16.767) seconds
+FAIL AppShellTests.BotsTeamsGroupsUITests (the test of the command)
