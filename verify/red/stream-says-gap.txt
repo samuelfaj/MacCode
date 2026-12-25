@@ -1,0 +1,9 @@
+# stream-says-gap - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'UnixSocketServerTests/testAStreamSaysWhenEventsAfterItsCursorAreGone'
+# defect: UnixSocketServer.swift of main, where the first answer says only that the stream has begun.
+Tests/SocketServerTests/UnixSocketServerTests.swift:852: error: -[SocketServerTests.UnixSocketServerTests testAStreamSaysWhenEventsAfterItsCursorAreGone] : XCTAssertTrue failed - {"jsonrpc":"2.0","id":"gap","result":{"subscribed":true}}
+Tests/SocketServerTests/UnixSocketServerTests.swift:852: error: -[SocketServerTests.UnixSocketServerTests testAStreamSaysWhenEventsAfterItsCursorAreGone] : XCTAssertTrue failed - {"result":{"subscribed":true},"jsonrpc":"2.0","id":"gap"}
+Tests/SocketServerTests/UnixSocketServerTests.swift:862: error: -[SocketServerTests.UnixSocketServerTests testAStreamSaysWhenEventsAfterItsCursorAreGone] : XCTAssertTrue failed
+Tests/SocketServerTests/UnixSocketServerTests.swift:864: error: -[SocketServerTests.UnixSocketServerTests testAStreamSaysWhenEventsAfterItsCursorAreGone] : XCTAssertTrue failed - the numbers began again below its own
+'SocketServerTests.xctest' 	 Executed 1 test, with 7 failures (0 unexpected) in 1.321 (1.322) seconds
+FAIL SocketServerTests.UnixSocketServerTests (the test of the command)
