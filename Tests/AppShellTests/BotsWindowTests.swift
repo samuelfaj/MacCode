@@ -7222,6 +7222,51 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertTrue(model.isDirty)
     }
 
+    func test_theStudioFilesPageBelongsToTheChosenLocation() throws {
+        // WHY: the page stayed and got another model. Its list went on showing the files of the location before, so
+        // "Bot files" listed Docker home, where Delete then hit the wrong file; and text typed in the editor went to
+        // the file that had been open there and was lost.
+        defer { FileEditSessionStore.shared.resetForTests() }
+        let (_, vm, bot, _) = try makeDockerStudio()
+        for (location, text) in [(BotStudioFilesLocation.botFiles, "of the Bot"), (.dockerHome, "in the VM")] {
+            vm.setStudioFilesLocation(location, for: bot)
+            try text.write(toFile: XCTUnwrap(vm.homeFilesModel?.root) + "/notes.txt", atomically: true, encoding: .utf8)
+        }
+        _ = try openStudioFile("notes.txt", in: vm)
+        vm.studioTab = .files
+        let hosting = NSHostingView(rootView: BotsRootView(vm: vm).frame(width: 1_100, height: 760))
+        hosting.frame = NSRect(x: 0, y: 0, width: 1_100, height: 760)
+        let window = NSWindow(contentRect: hosting.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        defer { window.close() }
+        func find<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
+            view as? T ?? view.subviews.lazy.compactMap { find(type, in: $0) }.first
+        }
+        func pump() { RunLoop.main.run(until: Date().addingTimeInterval(0.3)) }
+        func listed() -> Set<String> {
+            guard let outline = find(ExplorerOutlineView.self, in: hosting) else { return [] }
+            return Set((0..<outline.numberOfRows).compactMap { (outline.item(atRow: $0) as? ExplorerNode)?.entry.path })
+        }
+        func files() throws -> Set<String> { try Set(XCTUnwrap(vm.homeFilesModel).entries.map(\.path)) }
+        pump()
+        XCTAssertEqual(listed(), try files())
+        XCTAssertEqual(find(CodeEditorTextView.self, in: hosting)?.string, "in the VM")
+
+        vm.setStudioFilesLocation(.botFiles, for: bot)
+        let model = try openStudioFile("notes.txt", in: vm)
+        pump()
+        XCTAssertEqual(listed(), try files(), "the list shows the chosen location")
+        let editor = try XCTUnwrap(find(CodeEditorTextView.self, in: hosting))
+        XCTAssertEqual(editor.string, "of the Bot")
+        window.makeFirstResponder(editor)
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        editor.insertText("Notes ", replacementRange: NSRange(location: NSNotFound, length: 0))
+        pump()
+        XCTAssertEqual(model.draftText, "Notes of the Bot", "typed text belongs to the file on screen")
+        XCTAssertTrue(model.isDirty)
+    }
+
     func test_clearDockerDataAlsoDropsUnsavedEditsKeptFromAnEarlierVisit() async throws {
         // WHY: the owner confirmed that every file goes. Text kept from an earlier visit
         // must not come back over a new file that has the same name.
