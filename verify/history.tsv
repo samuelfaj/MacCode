@@ -1321,3 +1321,7 @@ ts	id	event	commit	hash	note	result
 2026-12-25T01:00:51Z	group-turn-follows-retry	run	f60e5d690	1525c38192c257fe	exit 0, 13.1 s	holds
 2026-12-25T01:01:04Z	group-turn-follows-retry	sync	f60e5d690	1525c38192c257fe	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T01:07:13Z	stream-says-gap	add	573032e04	632eaa0db54c6dd2	The first answer of events.stream on the Mac's socket says requires_baseline as events.recent does for the same number: true when the numbers kept after it are not complete, and also when the number is above the newest one. A client that names none, or 0, gets false. Not covered by the command: events that are pushed out between that answer and the subscription, a number of an earlier run that the new one has passed already, and the events themselves, which the stream does not send	unchecked
+2026-12-25T01:07:37Z	stream-replay-paced	run	446432e8b	632eaa0db54c6dd2	exit 0, 88.6 s	holds
+2026-12-25T01:09:06Z	stream-replay-paced	sync	446432e8b	632eaa0db54c6dd2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T01:09:26Z	stream-says-gap	run	446432e8b	632eaa0db54c6dd2	exit 0, 6.4 s	holds
+2026-12-25T01:09:33Z	stream-says-gap	sync	446432e8b	632eaa0db54c6dd2	Read the diff of this branch in the covered files; its command passed	holds
