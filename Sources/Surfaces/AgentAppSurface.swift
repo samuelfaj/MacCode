@@ -903,6 +903,8 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     /// Fired when local Agent App controls persist thread run config so
     /// remote mirrors can receive the same thread metadata.
     public var onThreadConfigPersisted: ((AgentThread) -> Void)?
+    /// Fired when the user has picked something in this composer, with the thread as it was shown before and is now.
+    public var onConfigurationPicked: ((AgentThread, AgentThread) -> Void)?
     /// Fired after macOS-UI thread lifecycle mutations are persisted (post
     /// repo write + reloadThreads) so the host can mirror them to remote
     /// clients. Wired by AppCommandRouter like onThreadConfigPersisted.
@@ -7558,6 +7560,40 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         }
     }
 
+    /// The open thread with what this composer shows. The stored one can differ: a run that another Bot or an Agent
+    /// thread asked for leaves its own model, permission and Worker there.
+    private var shownThread: AgentThread? {
+        guard var thread = threads.first(where: { $0.id == selectedThreadId }) else { return nil }
+        thread.model = model
+        thread.permissionMode = permissionMode
+        thread.reasoningEffort = reasoningEffort
+        thread.reasoningModel = reasoningModel
+        thread.serviceTier = serviceTier
+        thread.modelSelection = currentModelSelection
+        return thread
+    }
+
+    private func persistPick(from before: AgentThread?) {
+        guard persistThreadConfig(), let before, let after = shownThread else { return }
+        onConfigurationPicked?(before, after)
+    }
+
+    /// The host wrote another configuration into the open thread: the composer shows it and sends with it.
+    public func reloadThreadConfiguration() {
+        guard let index = threads.firstIndex(where: { $0.id == selectedThreadId }),
+              let stored = try? threadRepo.get(id: threads[index].id) else { return }
+        threads[index] = stored
+        let manual = stored.effectiveRoutingConfiguration.manualSelection
+        model = manual.effectiveModel
+        permissionMode = stored.permissionMode
+        reasoningEffort = manual.reasoningEffort
+        reasoningModel = stored.reasoningModel
+        serviceTier = manual.serviceTier
+        distillMainEffortSelection = Self.mainEffortSelection(manual)
+        distillReasoningEffortSelection = manual.distillReasoningEffortSelection ?? .automatic
+        distillExecutionMode = manual.distillExecutionMode
+    }
+
     /// Actor chip lock: first real message or a persisted actor lock.
     public var runActorLocked: Bool {
         let lockedAt = selectedThreadId.flatMap { id in threads.first(where: { $0.id == id })?.actorLockedAt }
@@ -7626,8 +7662,9 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             statusMessage = permissionModeUnavailableReason(mode) ?? L("Permission mode is unavailable for this session.")
             return
         }
+        let before = shownThread
         permissionMode = mode
-        persistThreadConfig()
+        persistPick(from: before)
         if mode == .fullAccess {
             scheduleFullAccessPlanAutoImplementIfNeeded()
         }
@@ -7655,12 +7692,13 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     }
 
     public func setReasoningEffort(_ effort: AgentReasoningEffort) {
+        let before = shownThread
         let efforts = supportedReasoningEffortsForSelectedModel
         reasoningEffort = efforts.isEmpty ? .medium : (efforts.contains(effort) ? effort : (efforts.first ?? .medium))
         if provider == .distill {
             distillMainEffortSelection = .fixed(reasoningEffort)
         }
-        persistThreadConfig()
+        persistPick(from: before)
     }
 
     public func setDistillMainEffortSelection(_ selection: AgentEffortSelection) {
@@ -7670,19 +7708,21 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             statusMessage = L("Update the Distill ACP session to enable Auto Main effort.")
             return
         }
+        let before = shownThread
         if let effort = selection.effort {
             let supported = supportedReasoningEffortsForSelectedModel
             guard supported.isEmpty || supported.contains(effort) else { return }
             reasoningEffort = effort
         }
         distillMainEffortSelection = selection
-        persistThreadConfig()
+        persistPick(from: before)
     }
 
     public func setDistillExecutionMode(_ mode: DistillExecutionMode) {
         guard provider == .distill else { return }
+        let before = shownThread
         distillExecutionMode = mode
-        persistThreadConfig()
+        persistPick(from: before)
     }
 
     public func setDistillReasoningEffortSelection(_ selection: AgentEffortSelection) {
@@ -7692,13 +7732,15 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         if let effort = selection.effort,
            !distillReasoningEfforts.isEmpty,
            !distillReasoningEfforts.contains(effort) { return }
+        let before = shownThread
         distillReasoningEffortSelection = selection
-        persistThreadConfig()
+        persistPick(from: before)
     }
 
     public func setServiceTier(_ tier: AgentServiceTier) {
+        let before = shownThread
         serviceTier = supportsServiceTierForSelectedModel ? tier : .auto
-        persistThreadConfig()
+        persistPick(from: before)
     }
 
     /// IMP-MAC_AGENT-006: cycle reasoning effort across the model's supported
@@ -7768,20 +7810,22 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     public func setModel(_ model: String) {
         // A user-picked model pins the Source too, so a background snapshot reload keeps both.
         sourceSelectionUserPinned = true
+        let before = shownThread
         self.model = model
         rememberCurrentModel()
         normalizeSelectedModelOptions()
-        persistThreadConfig()
+        persistPick(from: before)
     }
 
     public func setReasoningModel(_ model: String?) {
         let trimmed = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let nextModel = trimmed.isEmpty ? nil : trimmed
+        let before = shownThread
         if nextModel == nil {
             distillReasoningEffortSelection = .automatic
         }
         reasoningModel = nextModel
-        persistThreadConfig()
+        persistPick(from: before)
     }
 
     public func setCustomModel(_ raw: String) {
@@ -7795,12 +7839,13 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 customModelsByProvider[provider] = values
             }
         }
+        let before = shownThread
         model = trimmed.isEmpty
             ? preferredModelForCurrentProvider(availableModels: modelOptionsForSelectedProvider)
             : trimmed
         rememberCurrentModel()
         normalizeSelectedModelOptions()
-        persistThreadConfig()
+        persistPick(from: before)
     }
 
     public func createThread(title: String) {
@@ -8895,9 +8940,10 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 systemNote(planInteractionUnavailableReason ?? L("Plan mode is unavailable for this session."))
                 return true
             }
+            let before = shownThread
             interactionMode = .plan
             permissionMode = .supervised
-            persistThreadConfig()
+            persistPick(from: before)
             systemNote(L("Plan mode on · permission: supervised"))
         case "default":
             interactionMode = .default
