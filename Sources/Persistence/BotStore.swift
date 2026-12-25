@@ -72,9 +72,10 @@ public final class BotStore: @unchecked Sendable {
     var onBeforePublishCommitForTesting: (() throws -> Void)?
 #endif
     /// Called after a bot delete commits, with the ids of the group turns the
-    /// delete cancelled. Every delete path (Bots window, paired remote) goes
-    /// through `delete(id:)`, so the group orchestrator hears of each one.
-    public var onBotDeleted: ((BotID, [BotGroupTurnID]) -> Void)?
+    /// delete cancelled and the threads of its own conversations. Every delete
+    /// path (Bots window, paired remote) goes through `delete(id:)`, so the
+    /// group orchestrator hears of each one.
+    public var onBotDeleted: ((BotID, [BotGroupTurnID], [AgentThreadID]) -> Void)?
     private let dates = LockedISO8601Formatter({
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
@@ -683,7 +684,7 @@ public final class BotStore: @unchecked Sendable {
     }
 
     public func delete(id: BotID, now: Date = Date()) throws {
-        let cancelledTurnIDs: [BotGroupTurnID]? = try db.transaction {
+        let ended: (turns: [BotGroupTurnID], threads: [AgentThreadID])? = try db.transaction {
             guard let bot = try loadBot(id: id, database: db) else { throw BotStoreError.notFound }
             if bot.deletedAt != nil { return nil }
             let update = try db.prepare("""
@@ -722,16 +723,32 @@ public final class BotStore: @unchecked Sendable {
             try acknowledgeAttention.bind(2, id.value.uuidString.lowercased())
             _ = try acknowledgeAttention.step()
 
+            let threads = try linkedThreads(botID: id, database: db)
             try executeBound("DELETE FROM bot_conversations WHERE bot_id = ?;", id: id)
             try executeBound("DELETE FROM bot_skill_bindings WHERE bot_id = ?;", id: id)
             try executeBound("DELETE FROM bot_routine_activations WHERE bot_id = ?;", id: id)
             try executeBound("DELETE FROM bot_routine_definitions WHERE bot_id = ?;", id: id)
             try executeBound("DELETE FROM bot_queued_follow_ups WHERE bot_id = ?;", id: id)
-            return try removeFromTeamsAndGroupsLocked(botID: id, now: now)
+            return (try removeFromTeamsAndGroupsLocked(botID: id, now: now), threads)
         }
         forgetLinkedThreads(botID: id)
         bumpBotsListRevision()
-        if let cancelledTurnIDs { onBotDeleted?(id, cancelledTurnIDs) }
+        if let ended { onBotDeleted?(id, ended.turns, ended.threads) }
+    }
+
+    /// Not those of its conversations in groups: the group's side ends that work.
+    private func linkedThreads(botID: BotID, database: SQLiteDB) throws -> [AgentThreadID] {
+        let rows = try database.prepare("""
+            SELECT linked_agent_thread_id FROM bot_conversations
+            WHERE bot_id = ? AND group_id IS NULL AND linked_agent_thread_id IS NOT NULL;
+            """)
+        defer { rows.reset() }
+        try rows.bind(1, botID.value.uuidString.lowercased())
+        var threads: [AgentThreadID] = []
+        while try rows.step() {
+            if let id = rows.columnText(0).flatMap(UUID.init(uuidString:)) { threads.append(AgentThreadID(id)) }
+        }
+        return threads
     }
 
     static let hiddenTaskThreadsSQL = """
