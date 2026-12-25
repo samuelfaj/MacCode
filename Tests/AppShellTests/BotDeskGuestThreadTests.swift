@@ -50,7 +50,7 @@ final class BotDeskGuestThreadTests: XCTestCase {
         let snapshots = [
             AgentProviderSnapshotFactory.snapshot(
                 provider: .distill,
-                models: [AgentModelDescriptor(id: "main-a", label: "Main A", provider: .distill)],
+                models: ["main-a", "main-b"].map { AgentModelDescriptor(id: $0, label: $0, provider: .distill) },
                 binaryPath: "/usr/bin/true",
                 authenticated: true,
                 id: "distill",
@@ -504,6 +504,70 @@ final class BotDeskGuestThreadTests: XCTestCase {
         XCTAssertTrue(closed, "the late side thread must be closed")
         XCTAssertNil(f.vm.deskSideAgentVM, "a closed Desk must not show a side pane")
         await finishAll(f)
+    }
+
+    func test_aForkFromTheiPhoneGoesOnWithTheModelAndPermissionOfItsConversation() async throws {
+        // WHY: the desk opens a fork that was made on the iPhone, but went on with the route of the conversation that was
+        // open before. The iPhone was told that one for the fork, and the fork of a Supervised conversation ran with the
+        // model and the Full access of the other one.
+        let f = try makeFixture()
+        let bot = try makeBot(f, docker: false)
+        let botID = JSONValue.string(bot.id.value.uuidString.lowercased())
+        _ = try await firstSend(f, bot: bot, provider: .distill)
+        await finishAll(f)
+        let source = try XCTUnwrap(f.vm.selectedConversation)
+
+        func ask(_ method: String, of conversation: BotConversation, _ extra: [String: JSONValue] = [:]) async throws -> JSONValue {
+            try await f.router.dispatchPairedBotRemote(method: method, params: [
+                "client_request_id": .string(UUID().uuidString), "host_id": .string("paired-host"), "bot_id": botID,
+                "conversation_id": .string(conversation.id.value.uuidString.lowercased()),
+            ].merging(extra) { $1 })
+        }
+        func theForkGoesOnWithTheUsersChoice(_ open: String) async throws {
+            XCTAssertNotEqual(f.vm.selectedConversation?.id, source.id, open)
+            f.ctx.coordinator.replaceProviderAdapter(
+                .distill, adapter: ForkingDeskAdapter(inner: OneShotProviderAdapter(runner: f.distill))
+            )
+            let receipt = try await ask("bot.conversation.fork", of: source)
+            let id = try XCTUnwrap(receipt.objectValue?["readback"]?.objectValue?["conversation_id"]?.stringValue.flatMap(UUID.init))
+            let fork = try XCTUnwrap(try f.ctx.botStore.conversation(id: BotConversationID(id)))
+            let list = try await f.router.dispatchPairedBotRemote(method: "bot.conversation.list", params: ["bot_id": botID])
+            let rows = list.objectValue?.values.compactMap(\.arrayValue).first { !$0.isEmpty }
+            let told = rows?.compactMap(\.objectValue).first { $0["id"] == .string(id.uuidString.lowercased()) }
+            XCTAssertEqual(told?["desk_routing"]?.objectValue?["model"], .string("main-b"), open)
+            XCTAssertEqual(told?["desk_routing"]?.objectValue?["permission_mode"], .string("supervised"), open)
+
+            _ = try await ask("bot.send", of: fork, ["text": .string("to the fork, \(open)")])
+            func toTheFork() -> AgentRunRequest? { f.distill.requests.first { $0.prompt.contains("to the fork, \(open)") } }
+            _ = await waitUntil { toTheFork() != nil }
+            let request = try XCTUnwrap(toTheFork(), open)
+            XCTAssertEqual(request.threadId, fork.linkedAgentThreadID, open)
+            XCTAssertEqual(request.model, "main-b", open)
+            XCTAssertEqual(request.permissionMode, .supervised, open)
+            await finishAll(f)
+        }
+
+        _ = try await ask("bot.routing.set", of: source, [
+            "provider": .string("distill"), "provider_instance_id": .string("distill"), "model": .string("main-b"),
+            "routing_mode": .string("manual"), "permission_mode": .string("supervised"),
+            "reasoning_effort": .string("medium"), "service_tier": .string("auto"),
+        ])
+        _ = try await firstSend(f, bot: bot, provider: .distill, text: "other words")
+        await finishAll(f)
+        f.vm.setDeskModel("main-a")
+        f.vm.setDeskPermissionMode(.fullAccess)
+        try await theForkGoesOnWithTheUsersChoice("another conversation of the Bot is open")
+
+        // What a run that an Agent thread asked for leaves on the thread is not the user's choice, in the fork neither.
+        _ = try f.vm.enqueueHostMessage(
+            botID: bot.id, text: "for an Agent thread", conversationID: source.id,
+            routing: BotDeskRouting(provider: .distill, providerInstanceID: "distill", model: "main-a", permissionMode: .fullAccess)
+        )
+        let started = await waitUntil { f.distill.requests.contains { $0.prompt.contains("for an Agent thread") } }
+        XCTAssertTrue(started)
+        await finishAll(f)
+        f.vm.openDesk(try f.vm.create(name: "Quinn", title: "Reviewer"))
+        try await theForkGoesOnWithTheUsersChoice("another Bot is open")
     }
 
     func test_deskGateAsksDockerInsteadOfTrustingACachedRunningDesktop() async throws {

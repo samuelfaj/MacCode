@@ -12016,6 +12016,8 @@ public final class BotsViewModel: ObservableObject {
         guard source.id != titioInboxConversationID else {
             throw BotStoreError.invalidRow(L("Titio's Notifications can't be forked"))
         }
+        // The fork goes on with it. A paired device and Activity can fork a conversation that is not the open one.
+        let route = frozenDeskRouting(for: source)
         let child = try await router.forkAgentThread(sourceThreadId: sourceThread, messageID: messageID)
         var conversation = BotConversation(
             botID: source.botID,
@@ -12030,6 +12032,7 @@ public final class BotsViewModel: ObservableObject {
         } else {
             patchStudioSupportConversation(conversation, botID: source.botID)
         }
+        setDeskRoute(route, of: conversation)
         EventBus.shared.publish(kind: .botConversationUpdated, payload: .object([
             "bot_id": .string(source.botID.value.uuidString.lowercased()),
             "conversation_id": .string(conversation.id.value.uuidString.lowercased()),
