@@ -561,8 +561,12 @@ public final class UnixSocketServer: @unchecked Sendable {
                 // long-lived event feed instead of a single request/response.
                 if req.method == "events.stream" {
                     let since: Int64 = req.params?["after_seq"]?.intValue.map(Int64.init) ?? 0
+                    // As in `events.recent`: events after this cursor are no longer kept, so the client misses them.
+                    // So it does when the numbers began again below its cursor, as after a crash.
+                    let kept = EventBus.shared.recentEvents(since: since, maxBytes: nil)
+                    let missesEvents = since > 0 && (kept.requiresBaseline || since > kept.lastSeq)
                     let ack = JSONRPCResponse(id: req.id, result: .object([
-                        "subscribed": .bool(true)
+                        "subscribed": .bool(true), "requires_baseline": .bool(missesEvents)
                     ]))
                     guard let ackData = encoder.encode(ack),
                           let slot = pipeline.reserveSlot() else { return }

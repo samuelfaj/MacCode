@@ -1425,7 +1425,7 @@ public actor TitioNoticeCenter {
         // re-announced nor posted below.
         await reconcileAfterRestart(at: current)
         await enrichOpenCardSources()
-        if hubEnabled() { await replayObservations() }
+        await replayObservations()
         do { try observations.pruneProcessed(before: current.addingTimeInterval(-TitioNoticeTiming.retention)) }
         catch { titioNoticeLog.error("titio.notice.observation_prune_failed") }
         await repostMissingBanners(now: current)
@@ -1862,7 +1862,9 @@ public actor TitioNoticeCenter {
             await handleSourceResolved(key: key, reason: .elsewhere)
             return true
         }
-        guard hubEnabled() else { return false }
+        // Off: the usual banners announce runs and requests, so it is done. Left pending, everything
+        // of the off period came back as new notices at the next launch with the switch on.
+        guard hubEnabled() else { return true }
         return await hooks.observeAgentEvent(event)
     }
 
@@ -1886,7 +1888,7 @@ public actor TitioNoticeCenter {
         // action/completion toggles and workspace mutes. Resolutions above
         // still run, so a muted or disabled hub never leaves a stale row.
         let settings = settingsReader.current()
-        guard settings.titioNotificationsEnabled else { return false }
+        guard settings.titioNotificationsEnabled else { return true }
         let key: String
         switch terminal.kind {
         case .sshUnexpectedDisconnect:
