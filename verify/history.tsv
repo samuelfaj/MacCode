@@ -1628,3 +1628,29 @@ ts	id	event	commit	hash	note	result
 2026-12-25T10:49:45Z	fork-keeps-route	sync	e0b5598be	6911f96e25ebe66e	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T10:49:45Z	deleted-conversation-threads	run	e0b5598be	25019e4c4ec81def	exit 0, 7.1 s	holds
 2026-12-25T10:49:52Z	deleted-conversation-threads	sync	e0b5598be	25019e4c4ec81def	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:50:18Z	bot-files-unsaved-draft	run	f04c12015	cd3b9a842ab26073	exit 0, 74.8 s	holds
+2026-12-25T10:51:33Z	bot-files-unsaved-draft	sync	f04c12015	cd3b9a842ab26073	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:52:09Z	bot-send-router-list	run	f04c12015	f0db2e6c1923f197	exit 0, 6 s	holds
+2026-12-25T10:52:15Z	bot-send-router-list	sync	f04c12015	f0db2e6c1923f197	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:52:46Z	bot-failure-once	run	f04c12015	e2d6052f926a2083	exit 0, 8.1 s	holds
+2026-12-25T10:52:54Z	bot-failure-once	sync	f04c12015	e2d6052f926a2083	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:52:54Z	bots-switches-of-settings	run	f04c12015	0aa06350dda777fd	exit 0, 6.9 s	holds
+2026-12-25T10:53:01Z	bots-switches-of-settings	sync	f04c12015	0aa06350dda777fd	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:53:01Z	failure-news-after-retry	run	f04c12015	8291b463a37d3e00	exit 0, 14.1 s	holds
+2026-12-25T10:53:15Z	failure-news-after-retry	sync	f04c12015	8291b463a37d3e00	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:53:34Z	inbox-read-on-screen	run	f04c12015	5f934ab686b998e2	exit 0, 20.9 s	holds
+2026-12-25T10:53:55Z	inbox-read-on-screen	sync	f04c12015	5f934ab686b998e2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:53:55Z	studio-files-page-of-location	run	f04c12015	e2d6052f926a2083	exit 0, 8.2 s	holds
+2026-12-25T10:54:04Z	studio-files-page-of-location	sync	f04c12015	e2d6052f926a2083	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:54:04Z	desk-route-of-thread	run	f04c12015	e2d6052f926a2083	exit 0, 4.4 s	holds
+2026-12-25T10:54:08Z	desk-route-of-thread	sync	f04c12015	e2d6052f926a2083	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:54:47Z	cleared-conversation-stays-deleted	run	f04c12015	61b4eeb1a64e1b56	exit 0, 15.8 s	holds
+2026-12-25T10:55:03Z	cleared-conversation-stays-deleted	sync	f04c12015	61b4eeb1a64e1b56	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:55:33Z	bot-conversation-one-model	run	f04c12015	5ce1dda798161911	exit 0, 7.6 s	holds
+2026-12-25T10:55:41Z	bot-conversation-one-model	sync	f04c12015	5ce1dda798161911	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:55:41Z	fork-keeps-route	run	f04c12015	e2d6052f926a2083	exit 0, 7.2 s	holds
+2026-12-25T10:55:48Z	fork-keeps-route	sync	f04c12015	e2d6052f926a2083	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:56:38Z	deleted-conversation-threads	run	f04c12015	cc171bc5bc4d2018	exit 0, 13.8 s	holds
+2026-12-25T10:56:52Z	deleted-conversation-threads	sync	f04c12015	cc171bc5bc4d2018	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:57:27Z	pick-shown-after-agent-run	run	f04c12015	e2d6052f926a2083	exit 0, 6 s	holds
+2026-12-25T10:57:33Z	pick-shown-after-agent-run	sync	f04c12015	e2d6052f926a2083	Read the diff of this branch in the covered files; its command passed	holds
