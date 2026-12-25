@@ -69,6 +69,7 @@ final class BotAvatarAppearanceTests: XCTestCase {
     /// another view for the pointer and back, for ever: the main thread never came back, and a test with that window
     /// hung until somebody moved the mouse.
     func test_studioOpensUnderARestingPointer() throws {
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "the avatar does not breathe with Reduce Motion")
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("avatar-pointer-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let context = try AppContext(channel: .debug, appSupportOverride: root.path)
