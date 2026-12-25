@@ -1414,3 +1414,11 @@ ts	id	event	commit	hash	note	result
 2026-12-25T01:48:46Z	group-turn-follows-retry	sync	e3e3e17ea	8cda424a90cf0a79	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T01:48:47Z	group-stop-stops-one-start	run	e3e3e17ea	8cda424a90cf0a79	exit 0, 5.3 s	holds
 2026-12-25T01:48:52Z	group-stop-stops-one-start	sync	e3e3e17ea	8cda424a90cf0a79	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:05:10Z	failure-news-after-retry	run	d798ece81	087e1fa0dcf5fb2e	exit 0, 121 s	holds
+2026-12-25T02:07:11Z	failure-news-after-retry	sync	d798ece81	087e1fa0dcf5fb2e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:07:55Z	inbox-read-on-screen	run	d798ece81	3fbbe3da74e5e951	exit 0, 24.7 s	holds
+2026-12-25T02:08:20Z	inbox-read-on-screen	sync	d798ece81	3fbbe3da74e5e951	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:08:29Z	desk-read-on-screen	run	d798ece81	a66062782b38a53b	exit 0, 19 s	holds
+2026-12-25T02:08:48Z	desk-read-on-screen	sync	d798ece81	a66062782b38a53b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:10:46Z	group-read-on-screen	run	d798ece81	9edf1dcf2159c35b	exit 0, 11.6 s	holds
+2026-12-25T02:10:58Z	group-read-on-screen	sync	d798ece81	9edf1dcf2159c35b	Read the diff of this branch in the covered files; its command passed	holds
