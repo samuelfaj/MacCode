@@ -1361,3 +1361,13 @@ ts	id	event	commit	hash	note	result
 2026-12-25T01:48:47Z	group-stop-stops-one-start	run	e3e3e17ea	8cda424a90cf0a79	exit 0, 5.3 s	holds
 2026-12-25T01:48:52Z	group-stop-stops-one-start	sync	e3e3e17ea	8cda424a90cf0a79	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T04:36:45Z	ssh-remote-pane-clicks	add	8e8c1932d	7cd89a264ca13ab2	A click anywhere in a row of the remote pane of an SSH tab reaches that row, and the pane still has its view for dropped files. A double click asks before it replaces a local file of the same name. The question goes away when its row is no longer listed and after Disconnect. Not covered by the command: that Delete in the menu asks, a right click, a real drop, an upload over a file on the server, and a deletion from a paired device, which goes another way	unchecked
+2026-12-25T04:36:48Z	ssh-stale-listing	run	b4841754b	7cd89a264ca13ab2	exit 0, 30.9 s	holds
+2026-12-25T04:37:19Z	ssh-stale-listing	sync	b4841754b	7cd89a264ca13ab2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T04:37:19Z	ssh-transfer-host	run	b4841754b	161f1719c147a277	exit 0, 6.6 s	holds
+2026-12-25T04:37:26Z	ssh-transfer-host	sync	b4841754b	161f1719c147a277	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T04:37:26Z	ssh-parent-row-delete	run	b4841754b	7cd89a264ca13ab2	exit 0, 5 s	holds
+2026-12-25T04:37:31Z	ssh-parent-row-delete	sync	b4841754b	7cd89a264ca13ab2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T04:37:31Z	ssh-pane-side	run	b4841754b	7cd89a264ca13ab2	exit 0, 5.6 s	holds
+2026-12-25T04:37:37Z	ssh-pane-side	sync	b4841754b	7cd89a264ca13ab2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T04:37:37Z	ssh-remote-pane-clicks	run	b4841754b	7cd89a264ca13ab2	exit 0, 8.2 s	holds
+2026-12-25T04:37:45Z	ssh-remote-pane-clicks	sync	b4841754b	7cd89a264ca13ab2	Read the diff of this branch in the covered files; its command passed	holds
