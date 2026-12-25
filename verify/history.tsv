@@ -1186,3 +1186,23 @@ ts	id	event	commit	hash	note	result
 2026-12-24T23:23:36Z	group-goes-on-after-failed-start	run	cf06123c5	84204d2e8abb02b4	exit 0, 114.7 s	holds
 2026-12-24T23:25:31Z	group-goes-on-after-failed-start	sync	cf06123c5	84204d2e8abb02b4	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T23:57:35Z	group-turn-follows-retry	add	0fb0d3628	dfcc6e46ccff2c0e	When MacCode resumes a failed run of a Bot in a group by itself, the turn goes on with that run: its answer reaches the group, the next Bot waits for it, and Stop prevents it from starting. If it does not come, or its start fails for good, the turn fails. Not covered by the command: a start that fails and is tried again, which MacCode does for Distill only, a Bot that is removed while the run waits, and a Stop in the moment in which the run claims the VM of its Bot	unchecked
+2026-12-24T23:57:52Z	reaper-race	run	3e528ad27	27dfa1f48f8d1f43	exit 0, 27.3 s	holds
+2026-12-24T23:58:20Z	reaper-race	sync	3e528ad27	27dfa1f48f8d1f43	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:58:30Z	recovery-beside-start	run	3e528ad27	27dfa1f48f8d1f43	exit 0, 7.4 s	holds
+2026-12-24T23:58:38Z	recovery-beside-start	sync	3e528ad27	27dfa1f48f8d1f43	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:58:45Z	queue-start-failure-loop	run	3e528ad27	c27fa36567e264ab	exit 0, 14.7 s	holds
+2026-12-24T23:59:00Z	queue-start-failure-loop	sync	3e528ad27	c27fa36567e264ab	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:00:46Z	auto-retry-pending	run	3e528ad27	debe9e495cc7b606	exit 0, 10.3 s	holds
+2026-12-25T00:00:57Z	auto-retry-pending	sync	3e528ad27	debe9e495cc7b606	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:01:11Z	failure-news-after-retry	run	3e528ad27	bb0375b9a70da6a4	exit 0, 19.1 s	holds
+2026-12-25T00:01:30Z	failure-news-after-retry	sync	3e528ad27	bb0375b9a70da6a4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:03:01Z	cleanup-spares-agents-at-work	run	3e528ad27	01d6fe74a0b74baa	exit 0, 6.8 s	holds
+2026-12-25T00:03:08Z	cleanup-spares-agents-at-work	sync	3e528ad27	01d6fe74a0b74baa	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:03:16Z	group-goes-on-after-failed-start	run	3e528ad27	90dc9a6ae1192c45	exit 0, 5.7 s	holds
+2026-12-25T00:03:22Z	group-goes-on-after-failed-start	sync	3e528ad27	90dc9a6ae1192c45	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:03:30Z	retry-waits-for-agents	run	3e528ad27	b0b6e24652197dca	exit 0, 12.6 s	holds
+2026-12-25T00:03:43Z	retry-waits-for-agents	sync	3e528ad27	b0b6e24652197dca	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:03:59Z	planned-start-follows-user	run	3e528ad27	27dfa1f48f8d1f43	exit 0, 9.5 s	holds
+2026-12-25T00:04:09Z	planned-start-follows-user	sync	3e528ad27	27dfa1f48f8d1f43	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:04:09Z	group-turn-follows-retry	run	3e528ad27	0131bd21a290d314	exit 0, 6.7 s	holds
+2026-12-25T00:04:16Z	group-turn-follows-retry	sync	3e528ad27	0131bd21a290d314	Read the diff of this branch in the covered files; its command passed	holds
