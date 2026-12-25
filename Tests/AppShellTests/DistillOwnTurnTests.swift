@@ -10,8 +10,10 @@ import XCTest
 @MainActor
 final class DistillOwnTurnTests: XCTestCase {
     func test_theAnswerAfterBackgroundWorkIsPartOfTheConversation() async throws {
-        // `short`: the turn is over before MacCode has made a run of it.
-        for (failed, short) in [(false, false), (false, true), (true, false), (true, true)] {
+        // `short`: the turn is over before MacCode has made a run of it. `waits`: it says that it waits for another command.
+        for (failed, short, waits) in [
+            (false, false, false), (false, true, false), (true, false, false), (true, true, false), (true, false, true), (true, true, true),
+        ] {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("own-turn-" + UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
             ProviderProcessOwnership.shared.configure(fileURL: root.appendingPathComponent("provider-processes.json"))
@@ -39,6 +41,7 @@ final class DistillOwnTurnTests: XCTestCase {
 
             let go = root.appendingPathComponent("go")
             if short { try Data().write(to: go) }
+            if waits { try Data().write(to: root.appendingPathComponent("waits")) }
             let text = failed ? "Start the build, NETWORK DOWN" : "Start the build"
             let sent = try await router.sendAgentMessage(
                 thread: thread.id, text: text, provider: nil, model: nil, permissionMode: nil, reasoningEffort: nil,
@@ -53,7 +56,7 @@ final class DistillOwnTurnTests: XCTestCase {
                 XCTAssertEqual(ctx.coordinator.isAutoRetryPending(threadId: thread.id), failed, "a scheduled task waits for it")
                 try Data().write(to: go)
             }
-            await waitUntil("its answer is stored") { rows(.assistant).contains("The build passed") }
+            await waitUntil("its answer is stored") { rows(.assistant).contains { $0.hasSuffix("The build passed") } }
             XCTAssertTrue(IncompleteTurnContinuation.isSyntheticPrompt(rows(.user).dropFirst().first ?? ""), "shown as a system line")
             // That turn was about the build. The task that the network interrupted still has to go on.
             if failed { await waitUntil("then the failed task goes on") { rows(.assistant).last == "Went on" } }
@@ -99,6 +102,7 @@ final class DistillOwnTurnTests: XCTestCase {
         say("Build started")
         time.sleep(0.3)
         own = "task-completed-toolu_1"
+        if (here / "waits").exists(): say("[[RC_AWAITING]]\n\nThe tests still run. ", own)
         def end():
             say("passed", own)
             send({"jsonrpc": "2.0", "method": "_x.ai/session_notification", "params": {"sessionId": sid, "update": {"sessionUpdate": "turn_completed", "prompt_id": own, "stop_reason": "end_turn"}}})

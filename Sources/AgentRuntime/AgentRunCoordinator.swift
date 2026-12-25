@@ -684,6 +684,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     private var networkRetryCounts: [AgentThreadID: Int] = [:]
     /// Token of the automatic retry each thread is waiting to start. A newer start or a stop ends the wait.
     private var pendingAutoRetryThreads: [AgentThreadID: Int] = [:]
+    /// Runs that follow a turn which the provider started by itself.
+    private var providerTurnRuns: Set<AgentRunID> = []
     // PERF-MAC_AGENT-006: last assistant text persisted per thread, to dedup the
     // turnCompleted/finished pair without reloading the whole thread history.
     private var lastPersistedAssistantContent: [AgentThreadID: String] = [:]
@@ -1797,6 +1799,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             }
             // Set before the start: a turn that the provider began by itself can be over before `sendTurn` returns.
             lock.lock()
+            if attachPromptId != nil { providerTurnRuns.insert(runId) }
             activeRunMetadata[runId] = (effectiveRequest.provider, effectiveRequest.providerInstanceId, effectiveRequest.model, effectiveRequest.cwd, effectiveRequest.serviceTier, effectiveRequest.permissionMode, effectiveRequest.interactionMode, adapterKey, binaryIdentity, effectiveRequest.reasoningEffort, effectiveRequest.distillMainEffortSelection, effectiveRequest.distillReasoningEffortSelection, effectiveRequest.distillExecutionMode)
             lock.unlock()
             handle = try await runner.sendTurn(effectiveRequest) { ev in
@@ -4363,7 +4366,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             try? await Task.sleep(nanoseconds: 200_000_000)
         }
         let now = try? threadRepo.status(of: threadId)
-        return now == status || now == .completed
+        return now == status || now == .completed || now == .failed
     }
 
     /// True iff the scheduled continuation is still the latest one for the thread
@@ -4449,6 +4452,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
 
         lock.lock()
         activeRunMetadata.removeValue(forKey: runId)
+        providerTurnRuns.remove(runId)
         rememberRunThreadOwnershipLocked(runId: runId, threadId: request.threadId)
         let eventSequence = allocateStreamSequenceLocked(runId: runId, threadId: request.threadId)
         pendingStartFailures[runId] = PendingStartFailure(
@@ -7033,6 +7037,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             // finished threads do not retain their final-answer text indefinitely.
             lastPersistedAssistantContent.removeValue(forKey: threadId)
             discardRunThreadOwnershipIfReleasedLocked(runId)
+            let isProviderTurn = providerTurnRuns.remove(runId) != nil
             let activeProjection = activeRunProjectionLocked()
             lock.unlock()
             stopProgressSummary(runId: runId)
@@ -7047,20 +7052,24 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             // finishing run is removed from activeThreads. Zero-delay workflow
             // continuations would otherwise fail the idle validity check and
             // never start (silent green "completed").
-            maybeScheduleBackgroundAwaitContinuation(
-                threadId: threadId,
-                status: status,
-                finalMessage: finalMessage,
-                runMetadata: runMetadata,
-                resumeCursor: resumeCursor
-            )
-            maybeScheduleNetworkRetry(
-                threadId: threadId,
-                status: status,
-                errorMessage: pendingTerminal.errorMessage,
-                runMetadata: runMetadata,
-                resumeCursor: resumeCursor
-            )
+            // While the retry of a failed run waits for a turn that the provider started by itself, that turn plans
+            // nothing: the retry goes on with the task after it, and a second plan would take its place.
+            if !isProviderTurn || !isAutoRetryPending(threadId: threadId) {
+                maybeScheduleBackgroundAwaitContinuation(
+                    threadId: threadId,
+                    status: status,
+                    finalMessage: finalMessage,
+                    runMetadata: runMetadata,
+                    resumeCursor: resumeCursor
+                )
+                maybeScheduleNetworkRetry(
+                    threadId: threadId,
+                    status: status,
+                    errorMessage: pendingTerminal.errorMessage,
+                    runMetadata: runMetadata,
+                    resumeCursor: resumeCursor
+                )
+            }
             onActiveRunProjectionChanged?(activeProjection, .finished(status))
             if pendingPrune {
                 do {
@@ -7504,6 +7513,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     /// The user message is already stored, so the retry does not add another.
     private func maybeScheduleStartFailureRetry(_ pending: PendingStartFailure) {
         let original = pending.request
+        // A turn that the provider started by itself has no prompt that could be sent again.
+        guard original.attachToProviderPromptId == nil else { return }
         let threadId = original.threadId
         lock.lock()
         let attempt = (networkRetryCounts[threadId] ?? 0) + 1
