@@ -1361,3 +1361,7 @@ ts	id	event	commit	hash	note	result
 2026-12-25T01:48:47Z	group-stop-stops-one-start	run	e3e3e17ea	8cda424a90cf0a79	exit 0, 5.3 s	holds
 2026-12-25T01:48:52Z	group-stop-stops-one-start	sync	e3e3e17ea	8cda424a90cf0a79	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T04:26:24Z	avatar-under-pointer	add	8e8c1932d	b3fe82bf32d75765	When Studio of a Bot appears in the main window with the pointer resting on its avatar, the main thread comes back, and the avatar breathes there and is still beside the pointer. Not covered by the command: that the clock is paused while it rests, which costs time and not looks	unchecked
+2026-12-25T04:27:48Z	working-avatar-cpu	run	10e2e558d	f71f487ac52cb214	exit 0, 26.2 s	holds
+2026-12-25T04:28:15Z	working-avatar-cpu	sync	10e2e558d	f71f487ac52cb214	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T04:28:15Z	avatar-under-pointer	run	10e2e558d	b3fe82bf32d75765	exit 0, 9.8 s	holds
+2026-12-25T04:28:24Z	avatar-under-pointer	sync	10e2e558d	b3fe82bf32d75765	Read the diff of this branch in the covered files; its command passed	holds
