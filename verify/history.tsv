@@ -1546,3 +1546,27 @@ ts	id	event	commit	hash	note	result
 2026-12-25T09:37:16Z	fork-keeps-route	run	849c116b9	9c29d889311e4417	exit 0, 4.9 s	holds
 2026-12-25T09:37:21Z	fork-keeps-route	sync	849c116b9	9c29d889311e4417	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T10:13:26Z	pick-shown-after-agent-run	add	62b6d583b	9ff646a66615e805	A permission that the user picks on a paired device for a Bot that is neither Titio nor in a VM is shown by the open composer and used by the Mac's next message, also when a run that an Agent thread asked for has already left it on the thread; a choice of the paired device for another account stays whole when a model is picked on the Mac; messages of a paired device to Titio that bring no other model or Worker leave the permission that his open composer shows alone. Not covered by the command: another macOS user and the Worker, which take the same way, and Titio's composer when the paired device brings another model, which then shows the permission of his thread	unchecked
+2026-12-25T10:14:40Z	bot-files-unsaved-draft	run	62ad2dd26	7db53fa6dac11d1d	exit 0, 13 s	holds
+2026-12-25T10:14:53Z	bot-files-unsaved-draft	sync	62ad2dd26	7db53fa6dac11d1d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:16:03Z	bot-send-router-list	run	62ad2dd26	dfa8dba4accbb138	exit 0, 5.2 s	holds
+2026-12-25T10:16:09Z	bot-send-router-list	sync	62ad2dd26	dfa8dba4accbb138	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:16:09Z	bot-failure-once	run	62ad2dd26	9ff646a66615e805	exit 0, 7.5 s	holds
+2026-12-25T10:16:16Z	bot-failure-once	sync	62ad2dd26	9ff646a66615e805	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:16:16Z	bots-switches-of-settings	run	62ad2dd26	e09e77fedbe06fbd	exit 0, 4.9 s	holds
+2026-12-25T10:16:21Z	bots-switches-of-settings	sync	62ad2dd26	e09e77fedbe06fbd	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:16:21Z	failure-news-after-retry	run	62ad2dd26	ecc6f987cc211425	exit 0, 14 s	holds
+2026-12-25T10:16:35Z	failure-news-after-retry	sync	62ad2dd26	ecc6f987cc211425	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:16:35Z	inbox-read-on-screen	run	62ad2dd26	dda02d887b06f9aa	exit 0, 22.6 s	holds
+2026-12-25T10:16:58Z	inbox-read-on-screen	sync	62ad2dd26	dda02d887b06f9aa	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:16:58Z	studio-files-page-of-location	run	62ad2dd26	9ff646a66615e805	exit 0, 7 s	holds
+2026-12-25T10:17:05Z	studio-files-page-of-location	sync	62ad2dd26	9ff646a66615e805	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:17:05Z	desk-route-of-thread	run	62ad2dd26	9ff646a66615e805	exit 0, 4 s	holds
+2026-12-25T10:17:09Z	desk-route-of-thread	sync	62ad2dd26	9ff646a66615e805	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:17:09Z	cleared-conversation-stays-deleted	run	62ad2dd26	555fad04dedfae6e	exit 0, 9.8 s	holds
+2026-12-25T10:17:19Z	cleared-conversation-stays-deleted	sync	62ad2dd26	555fad04dedfae6e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:17:19Z	bot-conversation-one-model	run	62ad2dd26	c45d42bb1c56d69a	exit 0, 6.1 s	holds
+2026-12-25T10:17:26Z	bot-conversation-one-model	sync	62ad2dd26	c45d42bb1c56d69a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:17:26Z	fork-keeps-route	run	62ad2dd26	9ff646a66615e805	exit 0, 5.9 s	holds
+2026-12-25T10:17:32Z	fork-keeps-route	sync	62ad2dd26	9ff646a66615e805	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:17:32Z	pick-shown-after-agent-run	run	62ad2dd26	9ff646a66615e805	exit 0, 5.7 s	holds
+2026-12-25T10:17:37Z	pick-shown-after-agent-run	sync	62ad2dd26	9ff646a66615e805	Read the diff of this branch in the covered files; its command passed	holds
