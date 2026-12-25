@@ -1654,3 +1654,6 @@ ts	id	event	commit	hash	note	result
 2026-12-25T10:56:52Z	deleted-conversation-threads	sync	f04c12015	cc171bc5bc4d2018	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T10:57:27Z	pick-shown-after-agent-run	run	f04c12015	e2d6052f926a2083	exit 0, 6 s	holds
 2026-12-25T10:57:33Z	pick-shown-after-agent-run	sync	f04c12015	e2d6052f926a2083	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T11:03:58Z	focused-pane-exists	add	ebae5e492	688a34b9d641097f	When the only tab of the focused pane is moved into another pane, by a drag or with surface.move, the pane it moves to is the focused one, and a new tab without a pane of its own opens there; a focused pane that still has a tab keeps the focus. Not covered by the command: a workspace that was saved with a focused pane that is gone	unchecked
+2026-12-25T11:04:02Z	focused-pane-exists	run	5997482f1	688a34b9d641097f	exit 0, 117.1 s	holds
+2026-12-25T11:05:59Z	focused-pane-exists	sync	5997482f1	688a34b9d641097f	Read the diff of this branch in the covered files; its command passed	holds
