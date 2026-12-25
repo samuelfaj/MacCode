@@ -848,7 +848,9 @@ final class UnixSocketServerTests: XCTestCase {
             try writeAll(fd: fd, data: Data(#"{"jsonrpc":"2.0","id":"gap","method":"events.stream","params":{"after_seq":\#(cursor)}}"#.utf8) + [0x0A])
             let ack = try readLine(fd: fd)
             XCTAssertTrue(ack.contains(#""subscribed":true"#), ack)
-            return ack.contains(#""requires_baseline":true"#)
+            let gap = ack.contains(#""requires_baseline":true"#)
+            XCTAssertTrue(gap || ack.contains(#""requires_baseline":false"#), ack)
+            return gap
         }
         EventBus.shared.publishRawForTesting(kind: "unix.gap.before", payload: .string("marker"))
         let cursor = EventBus.shared.currentSeq

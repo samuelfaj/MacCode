@@ -106,7 +106,7 @@ let subcommandHelp: [String: String] = [
     "pane":           "Usage: \(prog) pane <subcommand> [args...]\n\n  Subcommands: list swap resize",
     "window":         "Usage: \(prog) window <subcommand> [args...]\n\n  Subcommands: list current create focus close",
     "workspace":      "Usage: \(prog) workspace move-to-window --workspace WID --window WIDX",
-    "events":         "Usage: \(prog) events <subcommand> [args...]\n\n  Subcommands:\n    recent           Print recent events\n    stream [--after-seq N]  Stream events in real-time (NDJSON)",
+    "events":         "Usage: \(prog) events <subcommand> [args...]\n\n  Subcommands:\n    recent           Print recent events\n    stream [--after-seq N]  Stream events in real-time (NDJSON). The first line has requires_baseline: true when events after N are gone",
     "notification":   "Usage: \(prog) notification <subcommand> [args...]\n\n  Subcommands: create list mark-read dismiss",
     "browser":        "Usage: \(prog) browser <subcommand> [args...]\n\n  Subcommands: navigate back forward reload url snapshot click focus hover check uncheck fill type select wait screenshot eval",
     "agent":          "Usage: \(prog) agent <subcommand> [args...]\n\n  Subcommands:\n    open --workspace WID\n    thread list [--workspace WID]\n    thread create [--workspace WID] [--title T] [--provider distill] [--model M]\n    send --thread TID --text TEXT [--provider P] [--model M]\n    stop --thread TID\n    models [--provider distill]",
