@@ -1290,6 +1290,19 @@ final class SSHSurface: NSObject, SSHTransferSurface, TerminalRuntimeRoutingSurf
         runRemoteDelete(path: path, isDirectory: isDirectory)
     }
 
+    /// Testing accessors: the question that Delete and Download of a remote row ask.
+    var remoteQuestionForTesting: String? { viewModel.remoteQuestion?.title }
+
+    func askToDeleteRemoteForTesting(path: String) {
+        viewModel.remoteEntries.first { $0.path == path }.map(viewModel.askToDeleteRemote)
+    }
+
+    func confirmRemoteQuestionForTesting() {
+        let question = viewModel.remoteQuestion
+        viewModel.remoteQuestion = nil
+        question?.confirm()
+    }
+
     private func refreshLocalFiles() {
         // Taken before the Task runs, so a listing that finishes in between is
         // already stale.
@@ -2416,6 +2429,15 @@ func sshRangeIndices(anchor: Int, clicked: Int, count: Int) -> ClosedRange<Int>?
     return lo...hi
 }
 
+/// What the remote pane asks before something is lost for good. The question goes away with the rows it is about.
+private struct SSHRemoteQuestion {
+    let rows: Set<String>
+    let place: String
+    let button: String
+    let title: String
+    let confirm: () -> Void
+}
+
 @MainActor
 fileprivate final class SSHSurfaceViewModel: ObservableObject {
     @Published var hosts: [SSHHostProfile] = []
@@ -2431,14 +2453,19 @@ fileprivate final class SSHSurfaceViewModel: ObservableObject {
     @Published var error: String?
     @Published var draft = SSHHostDraft()
     @Published var editingHostID: SSHHostID?
-    @Published var transferSidebarVisible = false
+    @Published var transferSidebarVisible = false {
+        didSet { if !transferSidebarVisible { remoteQuestion = nil } }
+    }
     @Published var transferSidebarCollapsed = false {
         didSet { onTransferSidebarCollapsedChange?(transferSidebarCollapsed) }
     }
     @Published var localSitePath = ""
     @Published var remoteSitePath = "/"
     @Published var localEntries: [SSHFileEntry] = []
-    @Published var remoteEntries: [SSHFileEntry] = []
+    @Published var remoteEntries: [SSHFileEntry] = [] {
+        didSet { if let remoteQuestion, !remoteQuestion.rows.isSubset(of: remoteEntries.map(\.id)) { self.remoteQuestion = nil } }
+    }
+    @Published var remoteQuestion: SSHRemoteQuestion?
     // Per-pane listing error so the empty state can distinguish "empty
     // directory" from "listing failed / permission denied" (UX-MAC_SSH-011).
     @Published var localListError: String?
@@ -2740,10 +2767,24 @@ fileprivate final class SSHSurfaceViewModel: ObservableObject {
                 : L("No files selected")
             return
         }
-        for entry in entries {
-            let localPath = (localSitePath as NSString).appendingPathComponent(entry.name)
-            onTransfer?(selectedHost, false, localPath, entry.path)
-        }
+        let host = selectedHost
+        let files = entries.map { (name: $0.name, local: (localSitePath as NSString).appendingPathComponent($0.name), remote: $0.path) }
+        let download = { [weak self] in files.forEach { self?.onTransfer?(host, false, $0.local, $0.remote) } }
+        // scp replaces a local file of the same name, and a double click gets here.
+        let replaced = files.filter { FileManager.default.fileExists(atPath: $0.local) }.map(\.name)
+        guard !replaced.isEmpty else { return download() }
+        remoteQuestion = SSHRemoteQuestion(
+            rows: Set(entries.map(\.id)), place: localSitePath, button: L("Replace"),
+            title: L("Replace %1$@?", replaced.prefix(3).joined(separator: ", ") + (replaced.count > 3 ? "…" : "")),
+            confirm: download
+        )
+    }
+
+    func askToDeleteRemote(_ entry: SSHFileEntry) {
+        let server = selectedHost.map { host in host.port.map { "\(host.destination):\($0)" } ?? host.destination } ?? ""
+        remoteQuestion = SSHRemoteQuestion(
+            rows: [entry.id], place: "\(server) \(entry.path)", button: L("Delete"), title: L("Delete %1$@?", entry.name)
+        ) { [weak self] in self?.onRemoteDelete?(entry.path, entry.isDirectory) }
     }
 
     // The path field writes localSitePath on every keystroke; Enter refreshes later.
@@ -3282,6 +3323,17 @@ private struct SSHTransferSidebarView: View {
                 // Transparent NSDraggingDestination overlay so Finder and local-pane
                 // drags land on the remote pane and queue uploads (P3 DnD).
                 .overlay(SSHRemoteDropOverlay { urls in vm.onDropOnRemotePane?(urls) })
+                .confirmationDialog(
+                    vm.remoteQuestion?.title ?? "",
+                    isPresented: Binding(get: { vm.remoteQuestion != nil }, set: { if !$0 { vm.remoteQuestion = nil } }),
+                    titleVisibility: .visible,
+                    presenting: vm.remoteQuestion
+                ) { question in
+                    Button(question.button, role: .destructive, action: question.confirm)
+                    Button(L("Cancel"), role: .cancel) {}
+                } message: { question in
+                    Text(verbatim: question.place + "\n" + L("This cannot be undone."))
+                }
                 .accessibilityIdentifier("ssh.transfer.remote.drop.target")
             }
         }
@@ -3381,6 +3433,7 @@ private struct SSHTransferSidebarView: View {
                         .font(DS.Font.caption)
                         .padding(.horizontal, DS.Space.sm)
                         .frame(height: 22)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -3454,6 +3507,7 @@ private struct SSHTransferSidebarView: View {
                                     .padding(.horizontal, DS.Space.xs)
                                     .frame(width: fileColumns.total, height: 26, alignment: .leading)
                                     .background(rowBackground(index: index, isSelected: selectedIDs.contains(entry.id)))
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 // Mac users expect double-click to open a folder
@@ -3514,10 +3568,8 @@ private struct SSHTransferSidebarView: View {
                                         }
                                         .accessibilityIdentifier("ssh.remote.mkdir")
                                         if entry.name != ".." {
-                                            Button(L("Delete"), role: .destructive) {
-                                                vm.onRemoteDelete?(entry.path, entry.isDirectory)
-                                            }
-                                            .accessibilityIdentifier("ssh.remote.delete")
+                                            Button(L("Delete"), role: .destructive) { vm.askToDeleteRemote(entry) }
+                                                .accessibilityIdentifier("ssh.remote.delete")
                                         }
                                     }
                                 }
@@ -3733,8 +3785,8 @@ private struct SSHTransferSidebarView: View {
 // NSView subclass that acts as an NSDraggingDestination for the remote pane.
 // Accepts file-URL drags from Finder and from the local pane (NSFilenamesPboardType
 // / fileURL UTI). On a valid drop it calls onDrop([URL]) which the surface maps
-// to upload requests. The view is transparent and overlays the remote pane so the
-// existing SwiftUI hit-testing is not disrupted when no drag is in progress.
+// to upload requests. The view overlays the remote pane and leaves every click to
+// the SwiftUI rows below it.
 private final class SSHRemotePaneDropNSView: NSView {
     var onDrop: (([URL]) -> Void)?
 
@@ -3744,6 +3796,9 @@ private final class SSHRemotePaneDropNSView: NSView {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    /// AppKit finds the target of a drag by its registered types, not by this.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         hasFileURLs(sender) ? .copy : []
