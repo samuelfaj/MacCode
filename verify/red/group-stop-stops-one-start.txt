@@ -1,0 +1,8 @@
+# group-stop-stops-one-start - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotGroupOrchestratorTests/test_stopDuringAStartCancelsThatStartOnly'
+# defect: BotGroupOrchestrator.swift of main b14565250, where Stop during a VM start waits for the next start on that conversation.
+Tests/AppShellTests/BotGroupOrchestratorTests.swift:500: error: -[AppShellTests.BotGroupOrchestratorTests test_stopDuringAStartCancelsThatStartOnly] : XCTAssertTrue failed - the stop was for the first message
+Tests/AppShellTests/BotGroupOrchestratorTests.swift:501: error: -[AppShellTests.BotGroupOrchestratorTests test_stopDuringAStartCancelsThatStartOnly] : XCTAssertEqual failed: ("nil") is not equal to ("Optional(true)")
+Tests/AppShellTests/BotGroupOrchestratorTests.swift:502: error: -[AppShellTests.BotGroupOrchestratorTests test_stopDuringAStartCancelsThatStartOnly] : XCTUnwrap failed: expected non-nil value of type "AgentRunRequest"
+'AppShellTests.xctest' 	 Executed 1 test, with 3 failures (0 unexpected) in 8.363 (8.363) seconds
+FAIL AppShellTests.BotGroupOrchestratorTests (the test of the command)

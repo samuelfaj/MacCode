@@ -482,6 +482,48 @@ final class BotGroupOrchestratorTests: XCTestCase {
 
     // MARK: - Stale finish
 
+    /// WHY: Stop during a bot's first VM start left a stop waiting on its thread. The next start took it:
+    /// the bot did not answer the next message, and the user had to send it again.
+    func test_stopDuringAStartCancelsThatStartOnly() async throws {
+        let f = try makeFixture(anaDesktop: .dockerDesktop)
+        let gate = PreflightGate()
+        f.orchestrator.vmPreflight = { _ in await gate.wait() }
+        let group = try await makeGroup(f, bots: [f.ana])
+        try f.orchestrator.send(groupID: group.id, text: "First")
+        let preparing = await waitUntil { gate.entered }
+        XCTAssertTrue(preparing)
+        XCTAssertEqual(f.orchestrator.stop(groupID: group.id).map(\.state), [.cancelled])
+        gate.release()
+
+        try f.orchestrator.send(groupID: group.id, text: "Second")
+        let started = await waitUntil { f.runner.requests.count == 1 }
+        XCTAssertTrue(started, "the stop was for the first message")
+        XCTAssertEqual(f.runner.requests.first?.prompt.contains("Second"), true)
+        let request = try XCTUnwrap(f.runner.requests.first)
+        f.runner.finish(runID: request.runId, status: .completed, reply: "Here")
+        let answered = await waitUntil { (try? self.turns(f, group).last?.state) == .completed }
+        XCTAssertTrue(answered)
+
+        // Stop once the VM is up and the run is being started: the provider gets nothing of that message.
+        var stopped = false
+        f.router.sendAgentMessageAfterPreflightProbeForTesting = {
+            guard !stopped else { return }
+            stopped = true
+            await MainActor.run { _ = f.orchestrator.stop(groupID: group.id) }
+        }
+        defer { f.router.sendAgentMessageAfterPreflightProbeForTesting = nil }
+        try f.orchestrator.send(groupID: group.id, text: "Third")
+        let cancelled = await waitUntil { stopped && (try? self.turns(f, group).last?.state) == .cancelled }
+        XCTAssertTrue(cancelled)
+        try f.orchestrator.send(groupID: group.id, text: "Fourth")
+        let next = await waitUntil { f.runner.requests.count == 2 }
+        XCTAssertTrue(next)
+        XCTAssertEqual(f.runner.requests.last?.prompt.contains("Fourth"), true)
+        f.runner.finish(runID: try XCTUnwrap(f.runner.requests.last).runId, status: .completed, reply: "Here")
+        let last = await waitUntil { (try? self.turns(f, group).last?.state) == .completed }
+        XCTAssertTrue(last)
+    }
+
     func test_aFinishOfAnotherRunOnTheMemberThreadChangesNothing() async throws {
         let f = try makeFixture()
         let group = try await makeGroup(f, bots: [f.ana])

@@ -305,11 +305,8 @@ final class BotGroupOrchestrator: AgentRunObserver {
             stopped.append(moved)
             ownedRunIDs.remove(runID)
             seenThroughOnCompletion.removeValue(forKey: runID)
+            // Also cancels a start still being prepared: `start` reserves its run.
             coordinator.stopRun(runID)
-            if let memberThread = memberThreadID(groupID: groupID, botID: turn.botID) {
-                // A start still being prepared has no run to stop yet.
-                coordinator.stopRun(threadId: memberThread)
-            }
         }
         return stopped
     }
@@ -480,6 +477,9 @@ final class BotGroupOrchestrator: AgentRunObserver {
             roomThreadID: roomThreadID
         ) != nil else { return false }
         ownedRunIDs.insert(runID)
+        // A stop before the provider start is registered cancels this run, not the bot's next one.
+        coordinator.reserveProviderStart(threadId: threadID, runId: runID)
+        defer { coordinator.discardProviderStartReservation(threadId: threadID, runId: runID) }
 
         if onVM {
             let failure: String?
