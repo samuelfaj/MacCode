@@ -69,6 +69,7 @@ final class BotsTeamsGroupsUITests: XCTestCase {
             )
         ])
         ctx.botGroupOrchestrator.vmPreflight = { _ in nil }
+        ctx.coordinator.networkRetryDelays = []  // a failed run is final here
         return (ctx, router, runner)
     }
 

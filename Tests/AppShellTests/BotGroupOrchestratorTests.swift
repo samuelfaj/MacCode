@@ -72,6 +72,7 @@ final class BotGroupOrchestratorTests: XCTestCase {
             )
         ])
         ctx.botGroupOrchestrator.vmPreflight = { _ in nil }
+        ctx.coordinator.networkRetryDelays = []  // a failed run is final, except in the test of MacCode's own retry
         return (ctx, router, runner)
     }
 
@@ -523,6 +524,95 @@ final class BotGroupOrchestratorTests: XCTestCase {
             .needsAttention
         )
         f.runner.finish(runID: try XCTUnwrap(f.runner.requests.last).runId, status: .completed, reply: "done")
+    }
+
+    func test_aTurnGoesOnWithTheRunThatMacCodeRetriesByItself() async throws {
+        // WHY: after a network drop MacCode resumes the bot's run by itself, as a new run. The turn had already
+        // ended as failed: the answer stayed in the bot's hidden conversation, the next bot ran at the same
+        // time, and Stop did not reach the resumed run.
+        let f = try makeFixture()
+        f.ctx.coordinator.networkRetryDelays = [0.3]
+        let group = try await makeGroup(f, bots: [f.ana, f.bob])
+        func failAna(_ text: String, retryFailsWith startFailure: Error? = nil) async throws -> BotGroupTurn {
+            let before = f.runner.requests.count
+            let turn = try f.orchestrator.send(groupID: group.id, text: text).turns[0]
+            // MacCode retries a run only when its start is complete.
+            let started = await waitUntil {
+                f.runner.requests.count == before + 1 && f.ctx.coordinator.activeRunId(threadId: f.runner.requests[before].threadId) != nil
+            }
+            XCTAssertTrue(started)
+            f.runner.startFailure = startFailure
+            XCTAssertTrue(f.runner.finish(runID: f.runner.requests[before].runId, status: .failed, reply: nil))
+            return turn
+        }
+        func state(_ turn: BotGroupTurn) -> BotGroupTurn.State? { (try? f.ctx.botStore.groupTurn(id: turn.id))??.state }
+
+        // The retry comes: its reply is the answer of the turn, and Bob waits for it.
+        let resumed = try await failAna("First")
+        let retried = await waitUntil { f.runner.requests.count == 2 }
+        XCTAssertTrue(retried)
+        XCTAssertEqual(f.runner.requests[1].threadId, f.runner.requests[0].threadId, "Ana goes on before Bob starts")
+        XCTAssertEqual(state(resumed), .running)
+        XCTAssertTrue(f.runner.finish(runID: f.runner.requests[1].runId, status: .completed, reply: "Recovered"))
+        let answered = await waitUntil { state(resumed) == .completed }
+        XCTAssertTrue(answered)
+        XCTAssertTrue(try room(f, group).contains { BotPeerTranscript.parse($0.content)?.body == "Recovered" })
+        let bob = await waitUntil { f.runner.requests.count == 3 }
+        XCTAssertTrue(bob)
+        XCTAssertTrue(f.runner.finish(runID: f.runner.requests[2].runId, status: .completed, reply: "Agreed"))
+        let quiet = await waitUntil { (try? self.turns(f, group).allSatisfy(\.state.isTerminal)) == true }
+        XCTAssertTrue(quiet)
+
+        // Stop while the retry waits: nothing starts any more.
+        let stopped = try await failAna("Second")
+        try await Task.sleep(nanoseconds: 100_000_000)
+        f.orchestrator.stop(groupID: group.id)
+        XCTAssertEqual(state(stopped), .cancelled)
+        let count = f.runner.requests.count
+        try await Task.sleep(nanoseconds: 800_000_000)
+        XCTAssertEqual(f.runner.requests.count, count, "the stopped bot does not go on")
+
+        // The retry does not come: the turn failed, and Bob answers.
+        f.ctx.coordinator.autoContinuationClaimsBotVM = { _, _ in false }
+        let dropped = try await failAna("Third")
+        let failed = await waitUntil { state(dropped) == .failed }
+        XCTAssertTrue(failed)
+        XCTAssertEqual(try f.ctx.botStore.groupTurn(id: dropped.id)?.error, "controlled failure")
+        let next = await waitUntil { f.runner.requests.count == count + 2 }
+        XCTAssertTrue(next)
+        XCTAssertTrue(f.runner.finish(runID: try XCTUnwrap(f.runner.requests.last).runId, status: .completed, reply: "done"))
+        let settled = await waitUntil { (try? self.turns(f, group).allSatisfy(\.state.isTerminal)) == true }
+        XCTAssertTrue(settled)
+
+        // The retry comes, but its start fails: the turn does not wait for ever, and Bob answers. The second time the
+        // database refuses the failure for a while, so nothing of it is stored when the turn has to end.
+        f.ctx.coordinator.autoContinuationClaimsBotVM = nil
+        for refused in [false, true] {
+            let refusals = NSMutableArray()
+            f.runner.onStartFailure = {
+                f.runner.startFailure = nil
+                guard refused else { return }
+                f.ctx.db.beforeStatementStepForTesting = { sql in
+                    guard sql.contains("UPDATE agent_runs"), sql.contains("finished_at") else { return }
+                    refusals.add(sql)
+                    f.ctx.db.injectedResultCodesForTesting.append(10) // SQLITE_IOERR
+                }
+            }
+            let before = f.runner.requests.count
+            let unstartable = try await failAna("Start fails", retryFailsWith: AgentRunError.spawnFailed("no account can serve this model"))
+            let ended = await waitUntil { state(unstartable) == .failed }
+            f.ctx.db.beforeStatementStepForTesting = nil
+            XCTAssertTrue(ended, "refused: \(refused)")
+            XCTAssertEqual(refusals.count > 0, refused)
+            XCTAssertEqual(
+                try f.ctx.botStore.groupTurn(id: unstartable.id)?.error?.contains("no account can serve this model"), !refused
+            )
+            let bobAnswers = await waitUntil { f.runner.requests.count == before + 2 }
+            XCTAssertTrue(bobAnswers)
+            XCTAssertTrue(f.runner.finish(runID: try XCTUnwrap(f.runner.requests.last).runId, status: .completed, reply: "done"))
+            let over = await waitUntil { (try? self.turns(f, group).allSatisfy(\.state.isTerminal)) == true }
+            XCTAssertTrue(over)
+        }
     }
 
     func test_aRetriedTurnReadsTheMessagesItsFailedRunNeverAnswered() async throws {
