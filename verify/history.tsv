@@ -1662,3 +1662,4 @@ ts	id	event	commit	hash	note	result
 2026-12-25T11:20:02Z	palette-tab-in-front	sync	3a91db586	0a6e73f5dfc5c815	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T11:20:02Z	palette-model-kept	run	3a91db586	0a6e73f5dfc5c815	exit 0, 5.9 s	holds
 2026-12-25T11:20:08Z	palette-model-kept	sync	3a91db586	0a6e73f5dfc5c815	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T11:45:48Z	remote-names-stay-in-folder	add	d2eae938f	fb550b1b95bf4286	The remote list of an SSH tab has no entry whose name leads out of its folder: no empty name, no ".", no name with the byte "/" or a zero byte, and ".." only as a folder, whatever the server answers. Not covered by the command: a symbolic link with the name of the remote file in the local folder, through which scp writes	unchecked

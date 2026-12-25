@@ -13310,7 +13310,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         ])
     }
 
-    private func makeRemoteSSHFileListing(output: String, requestedPath: String) -> JSONValue {
+    func makeRemoteSSHFileListing(output: String, requestedPath: String) -> JSONValue {
         var lines = output
             .replacingOccurrences(of: "\r", with: "")
             .split(separator: "\n", omittingEmptySubsequences: false)
@@ -13324,6 +13324,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             guard parts.count >= 4 else { return nil }
             let name = parts[0]
             let kind = parts[1]
+            // The server names the files, and a download joins the name to a local folder: none may lead out of it.
+            // Bytes, because a "/" with a combining mark is another character, and still a "/" for the file system.
+            guard !name.isEmpty, name != ".", name != ".." || kind == "directory",
+                  !name.utf8.contains(where: { $0 == UInt8(ascii: "/") || $0 == 0 }) else { return nil }
             let child = name == ".." ? ((path as NSString).deletingLastPathComponent.isEmpty ? "/" : (path as NSString).deletingLastPathComponent)
                 : (path as NSString).appendingPathComponent(name)
             return .object([

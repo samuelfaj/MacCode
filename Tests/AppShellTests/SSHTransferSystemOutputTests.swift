@@ -372,6 +372,29 @@ final class SSHTransferSystemOutputTests: XCTestCase {
         XCTAssertEqual(dropTargets(in: ssh.view).count, 1, "files can still be dropped on the pane")
     }
 
+    // WHY: the list comes from the server, and a download joins a name of it to the local folder. A server that calls a
+    // file "../../.zshrc" had it written outside of the folder that the user has chosen.
+    func testANameFromTheServerCannotLeadOutOfTheLocalFolder() throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent("ssh-names-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let router = AppCommandRouter(context: try AppContext(channel: .debug, appSupportOverride: support.path))
+        let listing = router.makeRemoteSSHFileListing(output: """
+        /srv
+        ..\tdirectory\t\t
+        ..\tfile\t9\t
+        .\tfile\t9\t
+        ../../.zshrc\tfile\t9\t
+        /etc/hosts\tfile\t9\t
+        \tfile\t9\t
+        ../\u{301}x\tfile\t9\t
+        ..\0x\tfile\t9\t
+        notes.txt\tfile\t9\t
+
+        """, requestedPath: ".")
+        let names = listing.objectValue?["entries"]?.arrayValue?.compactMap { $0.objectValue?["name"]?.stringValue }
+        XCTAssertEqual(names, ["..", "notes.txt"])
+    }
+
     // WHY: scp replaces a local file of the same name without a word. With the mouse in the remote pane one double
     // click is enough to start it, and an edit that exists only in the local folder would be gone.
     func testADoubleClickAsksBeforeItReplacesALocalFile() async throws {
