@@ -1361,3 +1361,13 @@ ts	id	event	commit	hash	note	result
 2026-12-25T01:48:47Z	group-stop-stops-one-start	run	e3e3e17ea	8cda424a90cf0a79	exit 0, 5.3 s	holds
 2026-12-25T01:48:52Z	group-stop-stops-one-start	sync	e3e3e17ea	8cda424a90cf0a79	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T03:28:11Z	studio-files-page-of-location	add	8e8c1932d	2107728c402c4595	When another location is chosen in Studio > Files, the page belongs to it: its list has the files of that folder, and text typed into an open file belongs to that file. Not covered by the command: another Bot and a Docker home that a paired device has cleared, which come with a new model in the same place, a question that is open during the change, and a Docker home that cannot be prepared	unchecked
+2026-12-25T03:28:14Z	bot-files-unsaved-draft	run	1871f182f	6573402b6ea0068d	exit 0, 48.3 s	holds
+2026-12-25T03:29:02Z	bot-files-unsaved-draft	sync	1871f182f	6573402b6ea0068d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T03:29:02Z	bot-send-router-list	run	1871f182f	7761dfae013e49ee	exit 0, 4.7 s	holds
+2026-12-25T03:29:07Z	bot-send-router-list	sync	1871f182f	7761dfae013e49ee	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T03:29:07Z	bot-failure-once	run	1871f182f	2107728c402c4595	exit 0, 7.3 s	holds
+2026-12-25T03:29:15Z	bot-failure-once	sync	1871f182f	2107728c402c4595	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T03:29:15Z	bots-switches-of-settings	run	1871f182f	c938586028ca38fa	exit 0, 5 s	holds
+2026-12-25T03:29:20Z	bots-switches-of-settings	sync	1871f182f	c938586028ca38fa	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T03:29:20Z	failure-news-after-retry	run	1871f182f	2e031ef23484915a	exit 0, 14 s	holds
+2026-12-25T03:29:34Z	failure-news-after-retry	sync	1871f182f	2e031ef23484915a	Read the diff of this branch in the covered files; its command passed	holds
