@@ -1230,9 +1230,12 @@ ts	id	event	commit	hash	note	result
 2026-12-25T00:03:30Z	retry-waits-for-agents	run	3e528ad27	b0b6e24652197dca	exit 0, 12.6 s	holds
 2026-12-25T00:03:43Z	retry-waits-for-agents	sync	3e528ad27	b0b6e24652197dca	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T00:03:59Z	planned-start-follows-user	run	3e528ad27	27dfa1f48f8d1f43	exit 0, 9.5 s	holds
+2026-12-25T00:04:00Z	group-late-reply-read	add	0fb0d3628	123dc3c2899ea583	A Bot's next prompt in a group holds the replies that were completed after its own last completed turn, also one that Retry wrote into an earlier row, in the order in which they were said and as far as they fit; the turn after that does not get it again. Not covered by the command: Retry itself	unchecked
 2026-12-25T00:04:09Z	planned-start-follows-user	sync	3e528ad27	27dfa1f48f8d1f43	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T00:04:09Z	group-turn-follows-retry	run	3e528ad27	0131bd21a290d314	exit 0, 6.7 s	holds
 2026-12-25T00:04:16Z	group-turn-follows-retry	sync	3e528ad27	0131bd21a290d314	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:04:38Z	group-late-reply-read	run	483cea854	123dc3c2899ea583	exit 0, 43.9 s	holds
+2026-12-25T00:05:22Z	group-late-reply-read	sync	483cea854	123dc3c2899ea583	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T00:10:50Z	group-room-every-row	add	c3bb6c315	63cf0aae2133cf90	An open group room on the Mac shows every change of its rows as it happens: lines sent from a paired device, notes about stopped or superseded turns, and the removal of a silent turn's row	unchecked
 2026-12-25T00:10:53Z	queue-start-failure-loop	run	6d8700d82	c9f31fa653b5c71e	exit 0, 12.7 s	holds
 2026-12-25T00:11:06Z	queue-start-failure-loop	sync	6d8700d82	c9f31fa653b5c71e	Read the diff of this branch in the covered files; its command passed	holds
@@ -1258,10 +1261,13 @@ ts	id	event	commit	hash	note	result
 2026-12-25T00:33:52Z	reaper-race	sync	5f00e7ec0	7b4dfd6aafaddee8	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T00:33:52Z	queue-start-failure-loop	run	65261b4fb	ba0c4ca881d2fb33	exit 0, 50.6 s	holds
 2026-12-25T00:34:43Z	queue-start-failure-loop	sync	65261b4fb	ba0c4ca881d2fb33	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:35:07Z	group-late-reply-read	amend	139c88d38	2ee504994dccb57b	was {"property":"A Bot's next prompt in a group holds the replies that were completed after its own last completed turn, also one that Retry wrote into an earlier row, in the order in which they were said and as far as they fit; the turn after that does not get it again. Not covered by the command: Retry itself","covers":"Sources/CoreModel/BotGroupPromptComposer.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotGroupPromptComposerTests/test_theReplyOfARetriedTurnIsReadOnce'","level":"sampled"} evidence: A row keeps the time at which its turn was planned, so a late reply could be put after the reply that it had asked for, and that one was cut although it started the turn (review, round 2)	unchecked
 2026-12-25T00:35:07Z	recovery-beside-start	run	5f00e7ec0	7b4dfd6aafaddee8	exit 0, 8.3 s	holds
 2026-12-25T00:35:15Z	recovery-beside-start	sync	5f00e7ec0	7b4dfd6aafaddee8	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T00:35:15Z	failure-news-after-retry	run	65261b4fb	1227851e23b7f324	exit 0, 16.5 s	holds
+2026-12-25T00:35:32Z	group-late-reply-read	run	0718130be	2ee504994dccb57b	exit 0, 8.6 s	holds
 2026-12-25T00:35:32Z	failure-news-after-retry	sync	65261b4fb	1227851e23b7f324	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:35:41Z	group-late-reply-read	sync	0718130be	2ee504994dccb57b	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T00:35:41Z	queue-start-failure-loop	run	5f00e7ec0	8e353d3491a55019	exit 0, 12.5 s	holds
 2026-12-25T00:35:53Z	queue-start-failure-loop	sync	5f00e7ec0	8e353d3491a55019	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T00:35:53Z	group-goes-on-after-failed-start	run	65261b4fb	e71dd6213e58f0a1	exit 0, 6.9 s	holds
@@ -1288,6 +1294,9 @@ ts	id	event	commit	hash	note	result
 2026-12-25T00:41:37Z	notices-off-period	sync	8291172d3	d1b9ee40c948b58d	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T00:41:37Z	waiting-agent-is-checked	run	f598b79ff	7b4dfd6aafaddee8	exit 0, 8.2 s	holds
 2026-12-25T00:41:45Z	waiting-agent-is-checked	sync	f598b79ff	7b4dfd6aafaddee8	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:45:20Z	group-late-reply-read	amend	2f9a5914d	2ee504994dccb57b	was {"property":"A Bot's next prompt in a group holds the replies that were completed after its own last completed turn, also one that Retry wrote into an earlier row, in the order in which they were completed and as far as they fit; the reply that starts the turn is kept whole, and the turn after that does not get it again. Not covered by the command: Retry itself, and a clock that is set back","covers":"Sources/CoreModel/BotGroupPromptComposer.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotGroupPromptComposerTests/test_theReplyOfARetriedTurnIsReadOnce'","level":"sampled"} evidence: Unread rows keep the order of the room, so the late reply is not always in the order of time, and only the last entry is kept whole (review, round 3)	unchecked
+2026-12-25T00:47:07Z	group-late-reply-read	run	9137200fe	2ee504994dccb57b	exit 0, 86.3 s	holds
+2026-12-25T00:48:33Z	group-late-reply-read	sync	9137200fe	2ee504994dccb57b	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T00:48:53Z	notices-off-period	amend	85957111f	d1b9ee40c948b58d	was {"property":"Runs, requests, pushes, scripts, transfers and connections of the time in which Titio's notices were off are not announced when they are switched on again; rows that an older build left open are closed at a start with the switch still off; an event that could not be handled because MacCode ended with the switch on still gives its notice at the next start. Not covered by the command: questions and blocks of Bots, which are announced while they are open","covers":"Sources/AppShell/Titio/TitioNoticeCenter.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioNoticeRecoveryTests/test_switchingTitioOnAgain'","level":"sampled"} evidence: With the switch off an event counts as handled before MacCode's own retry of a failed run is over; if MacCode ends in that time, nothing announces the failure (review, round 2)	unchecked
 2026-12-25T00:52:11Z	reaper-race	run	f60e5d690	7168117f79a20dd8	exit 0, 102.8 s	holds
 2026-12-25T00:53:54Z	reaper-race	sync	f60e5d690	7168117f79a20dd8	Read the diff of this branch in the covered files; its command passed	holds
