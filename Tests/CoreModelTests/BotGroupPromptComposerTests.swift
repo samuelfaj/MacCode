@@ -196,7 +196,7 @@ final class BotGroupPromptComposerTests: XCTestCase {
         XCTAssertNil(pending.lastSeenMessageID, "a completed turn whose reply is not written yet still resolves")
     }
 
-    func test_theReplyOfARetriedTurnIsReadOnce_alsoBeforeTheWatermark() {
+    func test_theReplyOfARetriedTurnIsReadOnce_alsoBeforeTheWatermark() throws {
         // WHY: Retry writes the reply into the row of the failed turn. A bot that had answered in the meantime
         // never read it, and when the reply @mentioned that bot, it was told that there was nothing new.
         let question = message(.user, "plan?", at: 0)
@@ -214,6 +214,24 @@ final class BotGroupPromptComposerTests: XCTestCase {
         XCTAssertFalse(prompt(alphaAnsweredAt: 10).contains("plan?"), "what it has read already stays out")
         XCTAssertFalse(prompt(alphaAnsweredAt: 30).contains("please check"), "its next turn does not read it again")
         XCTAssertTrue(prompt(alphaAnsweredAt: 10, then: [long], max: 100).contains("please check"), "said last, so it is not cut first")
+
+        // Beta's late reply asked Gamma, whose own row is as old, and Gamma's reply starts this turn: it stays the last one.
+        let gamma = BotDefinition(handle: "gamma", name: "Gamma", title: "Review", description: "")
+        let gammaRow = message(.assistant, BotPeerTranscript.encode(peer: gamma, text: "@alpha GAMMA-R1"), at: 3)
+        var late = turn(beta, row: betaRow, state: .completed), own = turn(alpha, row: alphaRow, state: .completed)
+        var trigger = turn(gamma, row: gammaRow, state: .completed)
+        own.updatedAt = base.addingTimeInterval(10)
+        late.updatedAt = base.addingTimeInterval(20)
+        trigger.updatedAt = base.addingTimeInterval(30)
+        let whole = compose(me: alpha, [question, betaRow, alphaRow, gammaRow], seenID: alphaRow.id, seenAt: alphaRow.createdAt,
+                            turns: [late, own, trigger]).prompt
+        XCTAssertLessThan(
+            try XCTUnwrap(whole.range(of: "please check")).lowerBound, try XCTUnwrap(whole.range(of: "GAMMA-R1")).lowerBound,
+            "in the order in which they were said"
+        )
+        let cut = compose(me: alpha, [question, betaRow, alphaRow, gammaRow], seenID: alphaRow.id, seenAt: alphaRow.createdAt,
+                          turns: [late, own, trigger], max: 30).prompt
+        XCTAssertTrue(cut.contains("GAMMA-R1"), "the reply that started this turn is never cut")
     }
 
     func test_ownRows_areMatchedByBotIDNotHandle() {

@@ -52,8 +52,9 @@ public enum BotGroupPromptComposer {
         for row in roomMessages.dropLast(unseen.count) {
             guard let answeredAt, let turn = turnsByRow[row.id], turn.botID != me.id,
                   turn.state == .completed, turn.updatedAt > answeredAt else { continue }
-            // Where it was said, not where it is shown: it can be the message that triggered this turn.
-            rows.insert(row, at: rows.firstIndex { $0.createdAt > turn.updatedAt } ?? rows.endIndex)
+            // Where it was said, not where it is shown: it can be the message that triggered this turn. A row keeps the
+            // time at which its turn was planned, so the others are compared by the end of their turn as well.
+            rows.insert(row, at: rows.firstIndex { (turnsByRow[$0.id]?.updatedAt ?? $0.createdAt) > turn.updatedAt } ?? rows.endIndex)
         }
         let entries = rows.compactMap { entry(for: $0, me: me, turnsByRow: turnsByRow) }
 
