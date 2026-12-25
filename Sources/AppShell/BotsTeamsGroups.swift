@@ -85,7 +85,9 @@ public final class BotTeamsGroupsController: ObservableObject {
         didSet { UserDefaults.standard.set(isInspectorVisible, forKey: Self.inspectorDefaultsKey) }
     }
     /// Presented by the Bots shell root: the Teams manager and the group editors.
-    @Published var sheet: Sheet?
+    @Published var sheet: Sheet? {
+        didSet { if sheet == nil, oldValue != nil { readOpenGroup() } }
+    }
     /// Presented by the group room itself (the inspector's Edit…), which is
     /// on screen whenever the inspector is, sidebar collapsed or not.
     @Published var roomSheet: Sheet?
@@ -308,9 +310,22 @@ public final class BotTeamsGroupsController: ObservableObject {
         guard let id else { return }
         // After the open commits (the screen flips to the group on this turn).
         Task { @MainActor [weak self] in
-            guard let self, self.selectedGroupID == id, self.isRoomVisible else { return }
+            guard let self, self.selectedGroupID == id, self.isRoomOnScreen else { return }
             _ = try? self.service.select(groupID: id)
         }
+    }
+
+    /// Bots keeps its room behind a workspace, and Teams or an editor opened from there covers it: nobody reads it then.
+    /// The room's own Edit sheet and a participant's private thread count as the room.
+    private var isRoomOnScreen: Bool {
+        isRoomVisible && sheet == nil && routerProvider()?.windowController?.isShowingBotsContent != false
+    }
+
+    /// The room is back on screen, with the window or from behind a sheet: what came meanwhile is read.
+    func readOpenGroup() {
+        guard isRoomOnScreen, let id = selectedGroupID, let group = (try? botStore.group(id: id)) ?? nil,
+              group.unread || ![.none, .working].contains(group.attentionState) else { return }
+        _ = try? service.select(groupID: id)
     }
 
     /// The open group's participants are part of its identity (header,
@@ -336,7 +351,7 @@ public final class BotTeamsGroupsController: ObservableObject {
             return
         }
         // A reply in the room on screen is read as it lands (no dot).
-        service.setViewing(group.id, by: self)
+        service.setViewing(group.id, by: self) { [weak self] in self?.isRoomOnScreen == true }
         if roomThreadID == group.roomThreadID, roomVM != nil { return }
         tearDownRoom()
         let groupID = group.id

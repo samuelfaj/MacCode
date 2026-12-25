@@ -1409,6 +1409,10 @@ public final class MainWindowController: NSObject, NSWindowDelegate, PaneKeyboar
         persistBotsShellDestination()
         installBotsContent()
         botsViewModel?.reportOpenTitioInbox()
+        // A Bot may be opened in the same click: only a room that is still there a moment later was seen.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.botsViewModel?.teamsGroups.readOpenGroup()
+        }
         updateCollapsedWorkspaceHeader()
         shellLog.debug("shellContentMode=bots")
     }
