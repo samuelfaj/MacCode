@@ -1436,3 +1436,26 @@ ts	id	event	commit	hash	note	result
 2026-12-25T01:48:46Z	group-turn-follows-retry	sync	e3e3e17ea	8cda424a90cf0a79	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T01:48:47Z	group-stop-stops-one-start	run	e3e3e17ea	8cda424a90cf0a79	exit 0, 5.3 s	holds
 2026-12-25T01:48:52Z	group-stop-stops-one-start	sync	e3e3e17ea	8cda424a90cf0a79	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:03:15Z	reaper-race	run	27284fe77	ef9119776e1038e4	exit 0, 96.2 s	holds
+2026-12-25T02:04:52Z	reaper-race	sync	27284fe77	ef9119776e1038e4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:04:52Z	recovery-beside-start	run	27284fe77	ef9119776e1038e4	exit 0, 6.4 s	holds
+2026-12-25T02:04:58Z	recovery-beside-start	sync	27284fe77	ef9119776e1038e4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:04:58Z	queue-start-failure-loop	run	27284fe77	cd15555b85fd2be1	exit 0, 11.6 s	holds
+2026-12-25T02:05:10Z	queue-start-failure-loop	sync	27284fe77	cd15555b85fd2be1	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:08:20Z	auto-retry-pending	run	27284fe77	ae6ab8375774f2ea	exit 0, 8.7 s	holds
+2026-12-25T02:08:29Z	auto-retry-pending	sync	27284fe77	ae6ab8375774f2ea	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:10:58Z	distill-own-turns	run	27284fe77	2fb3ddca8ee8fd1e	exit 0, 37.6 s	holds
+2026-12-25T02:11:35Z	distill-own-turns	sync	27284fe77	2fb3ddca8ee8fd1e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:12:01Z	failure-news-after-retry	run	27284fe77	e7e87555bb94db2a	exit 0, 13.7 s	holds
+2026-12-25T02:12:15Z	failure-news-after-retry	sync	27284fe77	e7e87555bb94db2a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:12:43Z	cleanup-spares-agents-at-work	run	27284fe77	4b5d177d2cb0b22c	exit 1, 19.8 s	broken
+2026-12-25T02:13:07Z	retry-waits-for-agents	run	27284fe77	3d0559a1d1191c2a	exit 0, 17.5 s	holds
+2026-12-25T02:13:25Z	retry-waits-for-agents	sync	27284fe77	3d0559a1d1191c2a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:13:32Z	planned-start-follows-user	run	27284fe77	ef9119776e1038e4	exit 0, 13.8 s	holds
+2026-12-25T02:13:46Z	planned-start-follows-user	sync	27284fe77	ef9119776e1038e4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:13:46Z	waiting-agent-is-checked	run	27284fe77	ef9119776e1038e4	exit 0, 9.9 s	holds
+2026-12-25T02:13:56Z	waiting-agent-is-checked	sync	27284fe77	ef9119776e1038e4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:14:46Z	group-turn-follows-retry	run	27284fe77	d219ae42b24db5df	exit 0, 13.1 s	holds
+2026-12-25T02:14:59Z	group-turn-follows-retry	sync	27284fe77	d219ae42b24db5df	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:15:41Z	group-stop-stops-one-start	run	27284fe77	d219ae42b24db5df	exit 0, 10.9 s	holds
+2026-12-25T02:15:52Z	group-stop-stops-one-start	sync	27284fe77	d219ae42b24db5df	Read the diff of this branch in the covered files; its command passed	holds
