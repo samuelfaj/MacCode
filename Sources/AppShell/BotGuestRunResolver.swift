@@ -1183,7 +1183,7 @@ extension AppContext {
             recipeContext: AppShellResourceBundle.computerGuestRecipeURL()
         )
         let binaries = distillGuestBinaries
-        let distillOverride = (try? settingsRepo.get("cli.distill.path")) ?? nil
+        let settings = settingsRepo
         let barrier = botGuestLaunchBarrier
         if hostsGuestRuns {
             // A guest run reads the Mac's `codex` version through the
@@ -1306,7 +1306,9 @@ extension AppContext {
                 return architecture
             },
             hostBinary: { request in
-                DistillProvisioner.resolveInstalledBinary(override: request.providerBinary ?? distillOverride)
+                DistillProvisioner.resolveInstalledBinary(
+                    override: request.providerBinary ?? (try? settings.get("cli.distill.path"))
+                )
             },
             latestGuestVersion: { await binaries.latestVersion() },
             codexClientVersion: { hostEnvironment in

@@ -189,6 +189,32 @@ final class BotSelfConfigTests: XCTestCase {
         XCTAssertEqual(try store.get(id: other.id)?.name, "Beta")
     }
 
+    func test_memoryOffInSettingsRefusesOnlyMemory_andTheCallingConversationIsStillChecked() throws {
+        // WHY: the tools of a Bot read and wrote its memory while Memory was off in Settings. Some of them ask about
+        // memory only to have the calling conversation checked, so that check must not depend on the switch.
+        let bot = try store.create(name: "Piper", title: "", description: "", provider: .claude)
+        let other = try store.create(name: "Quinn", title: "", description: "", provider: .claude)
+        let service = BotSelfConfigService(callerBotID: bot.id, store: store)
+        func write(_ path: String, _ contents: String, as caller: BotSelfConfigService) throws -> BotSelfConfigSnapshot {
+            try caller.call(name: BotSelfConfigCatalog.writeHomeFile, arguments: ["path": path, "contents": contents])
+        }
+        XCTAssertFalse(try write("MEMORY.md", "- Prefers dark mode\n", as: service).memory.isEmpty)
+
+        SettingsStore(db: db).update { $0.botsMemoryEnabled = false }
+        XCTAssertEqual(try service.call(name: BotSelfConfigCatalog.getSettings).memory.map(\.id), [])
+        XCTAssertThrowsError(try write("MEMORY.md", "- New\n", as: service))
+        XCTAssertThrowsError(try service.recall(query: "dark", scope: "memory"))
+        XCTAssertEqual(try write("SOUL.md", "Speak plainly.", as: service).soul, "Speak plainly.")
+
+        let thread = AgentThread(title: "Quinn's", provider: .claude, model: "m")
+        try AgentThreadRepository(db: db).upsert(thread)
+        try store.upsertConversation(BotConversation(botID: other.id, title: "Quinn's", linkedAgentThreadID: thread.id))
+        let foreign = BotSelfConfigService(callerBotID: bot.id, callerThreadID: thread.id, store: store)
+        XCTAssertThrowsError(try write("SOUL.md", "From elsewhere.", as: foreign))
+        XCTAssertThrowsError(try foreign.recall(query: "dark", scope: "conversations"))
+        XCTAssertEqual(try service.call(name: BotSelfConfigCatalog.getSettings).soul, "Speak plainly.")
+    }
+
     func test_makeRequiresCallerEnvironment() throws {
         let bot = try store.create(name: "Piper", title: "", description: "", provider: .claude)
         XCTAssertThrowsError(try BotSelfConfigService.make(environment: [:], store: store)) { error in

@@ -148,6 +148,8 @@ struct FileEntry: Identifiable, Equatable {
     // drag payload on every redraw (PERF-MAC_FILES-010). `dragPayload` is filled in by the VM,
     // which holds the workspace/surface IDs the payload needs.
     let icon: String
+    /// A tab rebuilt from its path. The rest is a guess until `loadFile` reads the file.
+    var isKnownByPathOnly = false
     var dragPayload: String?
     // Sidebar move drag payload (both files and directories can be dragged into a folder).
     var moveDragPayload: String?
@@ -190,8 +192,8 @@ struct FileEntry: Identifiable, Equatable {
             "path": .string(path),
             "relative_path": .string(relativePath),
             "type": .string(isDirectory ? "directory" : "file"),
-            "size": .number(Double(size)),
-            "modified_at": modifiedAt.map(JSONValue.number) ?? .null,
+            "size": identity["size"] ?? .number(Double(size)),
+            "modified_at": identity["modified_at"] ?? modifiedAt.map(JSONValue.number) ?? .null,
             "is_hidden": .bool(isHidden),
             "identity": .object(identity),
         ]))
@@ -201,12 +203,12 @@ struct FileEntry: Identifiable, Equatable {
     }
 
     /// Minimal entry for restoring a persisted open tab before its identity
-    /// is refreshed by `filesEditOpen` / `fsWorkspaceRead`.
+    /// is read by `loadFile`.
     static func placeholder(relativePath: String, root: String) -> FileEntry? {
         let name = (relativePath as NSString).lastPathComponent
         guard !name.isEmpty else { return nil }
         let path = (root as NSString).appendingPathComponent(relativePath)
-        return FileEntry(value: .object([
+        var entry = FileEntry(value: .object([
             "name": .string(name),
             "path": .string(path),
             "relative_path": .string(relativePath),
@@ -220,6 +222,8 @@ struct FileEntry: Identifiable, Equatable {
                 "editability_reason": .string("editable"),
             ]),
         ]))
+        entry?.isKnownByPathOnly = true
+        return entry
     }
 
     static func icon(isDirectory: Bool, kind: String) -> String {
@@ -1552,6 +1556,18 @@ final class FilesViewModel: ObservableObject {
                 "selected_path": .string(entry.relativePath),
                 "reader_mode": .string(readerMode)
             ], baseRevision: nil, deviceID: "mac-local")
+            var entry = entry
+            if entry.isKnownByPathOnly,
+               let read = try? router?.fsWorkspaceRead(workspace: workspaceID, path: entry.relativePath, maxBytes: 0).objectValue,
+               let identity = read["identity"]?.objectValue, let identified = entry.replacingIdentity(identity),
+               // A type that the host knows as text, but that cannot be decoded, is opened as it is below: that
+               // gives the error it gives from the list. Other types count as binary and show their details.
+               identity["is_text_readable"]?.boolValue == true || !["markdown", "html", "code", "text"].contains(identified.kind),
+               // Unsaved text stays in the editor, whatever became of its file.
+               identified.isEditable || sessionCache[entry.relativePath]?.isDirty != true {
+                entry = identified
+                selectedEntry = identified
+            }
             previewURL = URL(fileURLWithPath: entry.path)
             // The snapshot holds the previous file from here on, also when this one does not open.
             sessionID = nil
@@ -1678,6 +1694,17 @@ final class FilesViewModel: ObservableObject {
     func saveThenClose(_ entry: FileEntry) async {
         await save()
         if !isTabDirty(entry) { closeTab(entry) }
+    }
+
+    /// "Don't Save": closes the tab also when there is no saved text to go back to, because its file was deleted
+    /// or cannot be read any more.
+    func closeWithoutSaving(_ entry: FileEntry) {
+        discard()
+        if isDirty {
+            errorText = nil
+            applyEditPayload(["path": .string(entry.relativePath), "dirty": .bool(false)], remote: false)
+        }
+        closeTab(entry)
     }
 
     func dismissSaveError() { saveError = nil }
@@ -2395,8 +2422,7 @@ struct FilesSurfaceRoot: View {
                 }
             }
             Button(L("Don't Save"), role: .destructive) {
-                model.discard()
-                if !model.isDirty, let closingFile { model.closeTab(closingFile) }
+                if let closingFile { model.closeWithoutSaving(closingFile) }
             }
             Button(L("Cancel"), role: .cancel) { closingFile = nil }
         } message: {

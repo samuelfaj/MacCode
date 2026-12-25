@@ -189,16 +189,17 @@ public final class AppContext {
     public lazy var distillAccountsController: DistillAccountsController = {
         let environment = ProcessInfo.processInfo.environment
         let home = DistillProvisioner.homeURL(environment: environment)
-        let configured = try? settingsRepo.get("cli.distill.path")
-        let binary = DistillProvisioner.resolveInstalledBinary(override: configured ?? nil, environmentPath: environment["PATH"])
-            ?? configured ?? "distill"
+        // Read at every use: this controller lives on when Settings commits another path.
+        let settings = settingsRepo
+        let configured: @Sendable () -> String? = { (try? settings.get("cli.distill.path")) ?? nil }
         let accounts = DistillAccounts(
             home: home,
-            binaryPath: binary,
+            binaryPath: DistillProvisioner.resolveInstalledBinary(override: configured(), environmentPath: environment["PATH"])
+                ?? configured() ?? "distill",
             environment: environment,
             openURL: { url in NSWorkspace.shared.open(url) }
         )
-        return DistillAccountsController(accounts: accounts, configuredDistillPathOverride: configured ?? nil) { [weak self] _, succeeded in
+        return DistillAccountsController(accounts: accounts, configuredDistillPathOverride: configured()) { [weak self] _, succeeded in
             guard let self else { return }
             if succeeded { await self.router?.refreshDistillProviderCatalog() }
         }
@@ -1363,6 +1364,9 @@ public final class AppContext {
                     || (try? self.queuedMessageRepo.get(id: AgentQueuedMessageID(rid.value))) != nil
             }
             let drainsQueue = !failedPromptStillWaits
+            // A failure that MacCode tries again by itself is no news yet, unless a queued message goes first.
+            let retriesByItself = status == .failed && self?.coordinator.isAutoRetryPending(threadId: tid) == true
+                && (failedPromptStillWaits || (try? self?.queuedMessageRepo.list(threadId: tid))?.isEmpty != false)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 // The hand-off starts the next thread (VM preflight, guest
@@ -1429,6 +1433,7 @@ public final class AppContext {
                 // The host stopped a bot that asked the user to step in: the phone already
                 // has "Waiting for you", so the same pause sends no "Thread cancelled".
                 let pausedForUser = status == .cancelled && self.router?.botThreadAwaitsUser(tid) == true
+                if retriesByItself, await !self.failureStays(run: rid, threadId: tid) { return }
                 // Main agent only: nested/subagent workers must not fire
                 // system or private push banners (parent owns user-facing UX).
                 // The notification is the last effect of this hop; its reads
@@ -1973,9 +1978,8 @@ public final class AppContext {
     #endif
 
     /// Reads the run-finished notification needs, off the MainActor. The
-    /// nested-worker check scans orchestration receipts (`detail LIKE`, ~15 ms
-    /// on an 8.9k-row log) under the process-wide receipt and file locks; on
-    /// the MainActor that stalled every run completion.
+    /// nested-worker check waits for the process-wide receipt and file locks;
+    /// on the MainActor that stalled every run completion.
     func runFinishedNotificationInputs(
         runId: AgentRunID,
         threadId: AgentThreadID
@@ -3509,7 +3513,10 @@ public final class AppContext {
     }
 
     public func dueAgentResourceEntries(now: Date) -> [(threadId: AgentThreadID, generation: Int)] {
-        resourceReaperState.dueEntries(now: now, onBattery: AgentResourceReaper.isOnBattery())
+        for threadId in coordinator.idleThreadsWithAgentsAtWork() {
+            resourceReaperState.noteAgentsAtWork(threadId: threadId, at: now)
+        }
+        return resourceReaperState.dueEntries(now: now, onBattery: AgentResourceReaper.isOnBattery())
     }
 
     public func agentResourceSweepInputs() -> (endedAt: [String: Date], grace: [String: TimeInterval]) {

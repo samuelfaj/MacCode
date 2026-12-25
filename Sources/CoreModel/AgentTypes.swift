@@ -807,7 +807,7 @@ public struct AgentRunRequest: Codable, Sendable, Equatable {
     public let userMessageContent: String?
     public let attachments: [AgentAttachment]
     public let providerThreadId: String?
-    public let permissionMode: AgentPermissionMode
+    public var permissionMode: AgentPermissionMode
     public let reasoningEffort: AgentReasoningEffort?
     /// Resolved per-conversation selection. Nil explicitly disables Reasoning.
     public let reasoningModel: String?

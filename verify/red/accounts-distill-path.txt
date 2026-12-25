@@ -1,0 +1,8 @@
+# accounts-distill-path - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'DistillAccountsControllerTests/test_accountsUseTheDistillPathOfSettings'
+# defect: AppContext.swift, BotGuestRunResolver.swift, DistillAccountsController.swift and DistillAccounts.swift of main 2c45c6feb, where the path is read once at launch.
+Tests/AppShellTests/DistillAccountsControllerTests.swift:433: error: -[AppShellTests.DistillAccountsControllerTests test_accountsUseTheDistillPathOfSettings_becauseTheControllerOutlivesAChange] : XCTAssertEqual failed: ("["legacy-grok", "legacy-chatgpt", "legacy-claude", "legacy-openrouter"]") is not equal to ("["work"
+Tests/AppShellTests/DistillAccountsControllerTests.swift:434: error: -[AppShellTests.DistillAccountsControllerTests test_accountsUseTheDistillPathOfSettings_becauseTheControllerOutlivesAChange] : XCTAssertNil failed: "/var/folders/wp/st3y6js14rs708k9pgyxr7jr0000gn/T/6CF64A96-DCA1-4B09-B8C8-8194EB4F599E/wrong returned a
+Tests/AppShellTests/DistillAccountsControllerTests.swift:439: error: -[AppShellTests.DistillAccountsControllerTests test_accountsUseTheDistillPathOfSettings_becauseTheControllerOutlivesAChange] : XCTAssertEqual failed: ("Optional("/Users/samuelfajreldines/.local/share/distill/bin/distill")") is not equal to ("Optional(
+'AppShellTests.xctest' 	 Executed 1 test, with 3 failures (0 unexpected) in 3.521 (3.521) seconds
+FAIL AppShellTests.DistillAccountsControllerTests (the test of the command)

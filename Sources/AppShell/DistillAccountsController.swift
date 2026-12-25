@@ -65,17 +65,17 @@ public final class DistillAccountsController: ObservableObject {
 
     init(
         accounts: any DistillAccountManaging,
-        configuredDistillPathOverride: String? = nil,
+        configuredDistillPathOverride: @autoclosure @escaping @Sendable () -> String? = nil,
         installer: (() throws -> String)? = nil,
         resolveBinary: (() -> String?)? = nil,
         didChange: @escaping (DistillAccountProvider?, Bool) async -> Void = { _, _ in }
     ) {
         self.accounts = accounts
         self.installer = installer ?? {
-            try DistillProvisioner.ensureInstalled(override: configuredDistillPathOverride).binaryPath
+            try DistillProvisioner.ensureInstalled(override: configuredDistillPathOverride()).binaryPath
         }
         self.resolveBinary = resolveBinary ?? {
-            DistillProvisioner.resolveInstalledBinary(override: configuredDistillPathOverride)
+            DistillProvisioner.resolveInstalledBinary(override: configuredDistillPathOverride())
         }
         self.didChange = didChange
         self.statuses = accounts.statuses()

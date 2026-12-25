@@ -76,7 +76,15 @@ final class TitioLanguageInputSource: @unchecked Sendable {
             guard let recent = try? messageRepo.listRecent(threadId: thread, limit: 30) else { continue }
             users += recent.filter { $0.role == .user }
         }
-        return users.sorted { $0.createdAt > $1.createdAt }.prefix(Self.recentLimit).map(\.content)
+        // Prompts that MacCode sends by itself, the answers of other Bots, and the question that a card tap
+        // quotes are not the user's words.
+        return users
+            .filter {
+                !IncompleteTurnContinuation.isSyntheticPrompt($0.content) && $0.content != TransientNetworkRetry.prompt
+                    && !BotPeerTranscript.isHostHopUserText($0.content)
+            }
+            .sorted { $0.createdAt > $1.createdAt }.prefix(Self.recentLimit)
+            .map { AgentReplyQuote.strippingQuote($0.content) }
     }
 }
 
@@ -293,8 +301,7 @@ extension AppContext {
             },
             markActivityViewed: { items in
                 guard let router = try? await router() else { return }
-                // One id per call: a finished-run or dismissed-notification check rejects a whole batch.
-                for item in items { _ = try? await router.activitySetViewed(params: ["item_ids": .array([.string(item)]), "viewed": .bool(true)]) }
+                await router.activityMarkViewed(items)
             }
         )
     }
@@ -581,6 +588,18 @@ struct TitioRequestFacts: Sendable, Equatable {
 }
 
 extension AppContext {
+    /// Waits for MacCode's own retry of a failed run. True when no run followed: the retry did not come, and
+    /// the failure is news after all.
+    func failureStays(run: AgentRunID, threadId: AgentThreadID) async -> Bool {
+        await coordinator.automaticRetrySettled(threadId: threadId)
+        return isNewestRun(run, of: threadId)
+    }
+
+    /// False when another run followed, or when the conversation was deleted.
+    private func isNewestRun(_ run: AgentRunID, of threadId: AgentThreadID) -> Bool {
+        do { return try runRepo.newestRunID(of: threadId) == run } catch { return true }
+    }
+
     /// Replays the source event through the same classification as live intake.
     /// A checkpoint advances only after the canonical ledger row exists.
     func observeTitioAgentEvent(_ event: EventBus.Event) async -> Bool {
@@ -594,6 +613,11 @@ extension AppContext {
             guard let status = payload["status"]?.stringValue.flatMap(AgentRunStatus.init(rawValue:)),
                   [.completed, .failed, .interrupted].contains(status),
                   (try? threadRepo.isEphemeral(of: thread)) != true else { return true }
+            if status == .failed {
+                // MacCode's own retry decides whether this failure is news: asked again later, also after a restart.
+                if coordinator.isNextRunComing(threadId: thread) { return false }
+                if !isNewestRun(run, of: thread) { return true }
+            }
             let inputs = await runFinishedNotificationInputs(runId: run, threadId: thread)
             // Titio's own replies have their existing direct banner path.
             if inputs.titio.bot?.handle.lowercased() == TitioBot.handle { return true }
@@ -607,7 +631,12 @@ extension AppContext {
             _ = ingestTitioRunOutcome(threadId: thread, runId: run, status: status,
                 workspaceId: inputs.chrome?.workspaceId, threadTitle: inputs.chrome?.title,
                 finalMessageId: inputs.finalMessageId, facts: inputs.titio, legacy: content)
-            if inputs.titio.bot != nil && status != .completed { return true }
+            if inputs.titio.bot != nil && status != .completed {
+                // The desk writes the failure item of a Bot. It did not see the end of a run that an earlier
+                // MacCode was about to retry.
+                if status == .failed { router?.botsViewModel?.settleFailedRun(run, threadId: thread) }
+                return true
+            }
             let key: String
             if inputs.titio.bot != nil { key = TitioNoticeIDs.botReply(runId: runUUID.uuidString) }
             else if status == .failed, inputs.titio.scheduled != nil {
@@ -722,10 +751,16 @@ extension AppCommandRouter {
                 language: language
             )
             let linked = try vm.ensureTitioInboxThread(bot: bot, conversation: ensured.conversation)
-            vm.onTitioInboxSelected = { [weak ctx] _ in
-                ctx?.titioNoticeCenter.markInboxRead()
-                // The user is now reading the inbox: the pet stops talking over it.
-                (NSApp?.delegate as? AppDelegate)?.petController?.reevaluateSpeech()
+            vm.onTitioInboxSelected = { [weak self, weak vm, weak ctx] inbox in
+                // At launch the desk selects its newest conversation behind the workspace on screen, and one click
+                // selects step by step: only an inbox that is still on screen a moment later was seen.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    guard self?.windowController?.isShowingBotsContent == true,
+                          vm?.isDeskShowing(conversationID: inbox) == true else { return }
+                    ctx?.titioNoticeCenter.markInboxRead()
+                    // The user is now reading the inbox: the pet stops talking over it.
+                    (NSApp?.delegate as? AppDelegate)?.petController?.reevaluateSpeech()
+                }
             }
             if ensured.created {
                 EventBus.shared.publish(kind: .botConversationUpdated, payload: .object([

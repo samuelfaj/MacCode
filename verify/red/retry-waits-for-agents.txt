@@ -1,0 +1,9 @@
+# retry-waits-for-agents - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'DistillBackgroundSubagentLifecycleTests/(test_automaticRetry|test_stopCallsOff)'
+# defect: AgentRunCoordinator.swift of main, where the retry starts a new process without asking what the old one still runs, and Stop does not reach a retry that waits.
+Tests/AgentRuntimeTests/DistillBackgroundSubagentLifecycleTests.swift:106: error: -[AgentRuntimeTests.DistillBackgroundSubagentLifecycleTests test_automaticRetryWaitsForBackgroundSubagentsInsteadOfRestartingDistill] : XCTAssertEqual failed: ("2") is not equal to ("1") - the retry must not restart Distill while its suba
+Tests/AgentRuntimeTests/DistillBackgroundSubagentLifecycleTests.swift:107: error: -[AgentRuntimeTests.DistillBackgroundSubagentLifecycleTests test_automaticRetryWaitsForBackgroundSubagentsInsteadOfRestartingDistill] : XCTAssertTrue failed - it still comes
+Tests/AgentRuntimeTests/DistillBackgroundSubagentLifecycleTests.swift:130: error: -[AgentRuntimeTests.DistillBackgroundSubagentLifecycleTests test_stopCallsOffAnAutomaticRetryThatWaits] : XCTAssertFalse failed
+Tests/AgentRuntimeTests/DistillBackgroundSubagentLifecycleTests.swift:132: error: -[AgentRuntimeTests.DistillBackgroundSubagentLifecycleTests test_stopCallsOffAnAutomaticRetryThatWaits] : XCTAssertEqual failed: ("2") is not equal to ("1") - nothing starts after Stop
+'AgentRuntimeTests.xctest' 	 Executed 2 tests, with 4 failures (0 unexpected) in 10.232 (10.233) seconds
+FAIL AgentRuntimeTests.DistillBackgroundSubagentLifecycleTests (both tests of the command)

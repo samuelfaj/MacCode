@@ -1,0 +1,12 @@
+# files-tab-kind - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'PaneActionTests/test_aFileTabKnowsItsFileWhenTheUserComesBackToIt'
+# defect: FilesSurface.swift of main, where a tab built from a path is always an editable code file.
+Tests/AppShellTests/PaneActionTests.swift:2075: error: -[AppShellTests.PaneActionTests test_aFileTabKnowsItsFileWhenTheUserComesBackToIt] : XCTAssertNil failed: "JSONRPCError(code: -32602, message: "image preview is read-only", data: Optional(SocketServer.JSONValue.object(["mime": SocketServer.JSONValue.string("image/p
+Tests/AppShellTests/PaneActionTests.swift:2075: error: -[AppShellTests.PaneActionTests test_aFileTabKnowsItsFileWhenTheUserComesBackToIt] : XCTAssertNil failed: "JSONRPCError(code: -32602, message: "image preview is read-only", data: Optional(SocketServer.JSONValue.object(["size": SocketServer.JSONValue.number(8.0), "r
+Tests/AppShellTests/PaneActionTests.swift:2076: error: -[AppShellTests.PaneActionTests test_aFileTabKnowsItsFileWhenTheUserComesBackToIt] : XCTAssertEqual failed: ("Optional("code")") is not equal to ("Optional("image")") - one.png
+Tests/AppShellTests/PaneActionTests.swift:2076: error: -[AppShellTests.PaneActionTests test_aFileTabKnowsItsFileWhenTheUserComesBackToIt] : XCTAssertEqual failed: ("Optional("code")") is not equal to ("Optional("image")") - two.png
+Tests/AppShellTests/PaneActionTests.swift:2076: error: -[AppShellTests.PaneActionTests test_aFileTabKnowsItsFileWhenTheUserComesBackToIt] : XCTAssertEqual failed: ("Optional("code")") is not equal to ("Optional("markdown")") - one.md
+Tests/AppShellTests/PaneActionTests.swift:2076: error: -[AppShellTests.PaneActionTests test_aFileTabKnowsItsFileWhenTheUserComesBackToIt] : XCTAssertEqual failed: ("Optional("code")") is not equal to ("Optional("markdown")") - two.md
+Tests/AppShellTests/PaneActionTests.swift:2078: error: -[AppShellTests.PaneActionTests test_aFileTabKnowsItsFileWhenTheUserComesBackToIt] : XCTAssertEqual failed: ("Optional(0)") is not equal to ("Optional(8)") - a large picture asks before it loads
+'AppShellTests.xctest' 	 Executed 1 test, with 11 failures (0 unexpected) in 5.502 (5.502) seconds
+FAIL AppShellTests.PaneActionTests (the test of the command)

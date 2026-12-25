@@ -333,6 +333,29 @@ final class ActivityService: @unchecked Sendable {
         }
     }
 
+    /// The items of `ids` that `setViewed` accepts and that are not viewed yet.
+    func notViewed(_ ids: [String]) throws -> [String] {
+        try db.performSync { database in
+            let queries = try ["run": database.prepare("""
+                SELECT 1 FROM agent_runs r LEFT JOIN agent_run_results s ON s.run_id = r.id
+                WHERE r.id = ? AND r.status IN ('completed', 'failed', 'interrupted', 'cancelled') AND s.viewed_at IS NULL;
+                """), "scheduled-occurrence": database.prepare("""
+                SELECT 1 FROM scheduled_task_runs r LEFT JOIN activity_notification_state s ON s.item_id = 'activity:scheduled-occurrence:' || r.id
+                WHERE r.id = ? AND r.agent_run_id IS NULL AND r.status IN ('completed', 'failed', 'cancelled') AND s.viewed_at IS NULL;
+                """), "notification": database.prepare("""
+                SELECT 1 FROM notifications n LEFT JOIN activity_notification_state s ON s.item_id = n.id
+                WHERE n.id = ? AND n.dismissed_at IS NULL AND s.viewed_at IS NULL;
+                """)]
+            return try ids.filter { id in
+                let kind = id.prefix { $0 != ":" }, value = String(id.dropFirst(kind.count + 1))
+                guard let query = queries[String(kind)] else { return false }
+                defer { query.reset() }
+                try query.bind(1, kind == "run" ? value.uppercased() : value)
+                return try query.step()
+            }
+        }
+    }
+
     func setViewed(_ params: [String: JSONValue]) throws -> JSONValue {
         guard let rawIDs = params["item_ids"]?.arrayValue, rawIDs.count <= 200,
               rawIDs.allSatisfy({ $0.stringValue != nil }), let viewed = params["viewed"]?.boolValue else {

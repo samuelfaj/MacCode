@@ -1,0 +1,7 @@
+# planned-start-follows-user - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'DistillBackgroundSubagentLifecycleTests/test_theCheckOnAWaitingAgent'
+# defect: AgentRunCoordinator.swift of main 88b41c834, where Stop does not reach the check on a waiting agent and the check takes the permission of the run before.
+Tests/AgentRuntimeTests/DistillBackgroundSubagentLifecycleTests.swift:157: error: -[AgentRuntimeTests.DistillBackgroundSubagentLifecycleTests test_theCheckOnAWaitingAgentFollowsWhatTheUserDidMeanwhile] : XCTAssertEqual failed: ("2") is not equal to ("1") - nothing starts after Stop
+Tests/AgentRuntimeTests/DistillBackgroundSubagentLifecycleTests.swift:160: error: -[AgentRuntimeTests.DistillBackgroundSubagentLifecycleTests test_theCheckOnAWaitingAgentFollowsWhatTheUserDidMeanwhile] : XCTAssertEqual failed: ("Optional(["full_access"])") is not equal to ("Optional(["supervised"])")
+'AgentRuntimeTests.xctest' 	 Executed 1 test, with 2 failures (0 unexpected) in 4.182 (4.182) seconds
+FAIL AgentRuntimeTests.DistillBackgroundSubagentLifecycleTests (the test of the command)
