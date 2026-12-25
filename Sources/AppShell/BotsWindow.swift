@@ -6269,15 +6269,9 @@ public final class BotsViewModel: ObservableObject {
     /// Stops what works or is still starting in cleared conversations and takes them off the desk.
     private func endCleared(_ cleared: [(id: BotConversationID, threadID: AgentThreadID?)], bot: BotDefinition) {
         let threads = cleared.compactMap(\.threadID)
-        // A message typed on the Mac waits in the queue of its thread, which would send it once the run has stopped.
-        for threadID in (try? context.queuedMessageRepo.threadIdsWithQueuedMessages()) ?? [] where threads.contains(threadID) {
-            for message in (try? context.queuedMessageRepo.list(threadId: threadID)) ?? [] {
-                _ = try? resolvedRouter()?.cancelAgentQueuedMessage(id: message.id)
-            }
-        }
         for work in deskSendTasks[bot.id] ?? [] where work.threadID.map(threads.contains) == true { work.task.cancel() }
+        resolvedRouter()?.endThreads(ofDeletedConversations: threads)
         for threadID in threads {
-            context.coordinator.stopRun(threadId: threadID)
             clearDeskObservedEvents(threadID: threadID)
             settledTerminalRunIDByThread[threadID] = nil
         }

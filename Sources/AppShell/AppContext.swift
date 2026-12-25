@@ -289,12 +289,13 @@ public final class AppContext {
             if hostsBotGroupConversations {
                 botGroupOrchestrator.router = router
                 _ = botTeamGroupService // installs the group attention hook
-                botStore.onBotDeleted = { [weak self] botID, cancelledTurnIDs in
+                botStore.onBotDeleted = { [weak self] botID, cancelledTurnIDs, threads in
                     // A bot.delete RPC may be capturing events for its receipt;
                     // these settle later and must publish on their own.
                     EventBus.outsideMutationCapture {
                         Task { @MainActor [weak self] in
                             self?.botTeamGroupService.botWasDeleted(botID, cancelledTurnIDs: cancelledTurnIDs)
+                            self?.router?.endThreads(ofDeletedConversations: threads)
                         }
                     }
                 }
