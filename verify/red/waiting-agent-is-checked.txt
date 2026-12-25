@@ -1,7 +1,7 @@
 # waiting-agent-is-checked - seeded defect, typed by hand from a real run
 # command: scripts/isolated-sandbox.sh test --filter 'DistillBackgroundSubagentLifecycleTests/test_aCommandThatNeverEnds'
-# defect: main's behaviour put back into this change (AgentRunCoordinator.swift): any background work holds the check, without a limit.
-Tests/AgentRuntimeTests/DistillBackgroundSubagentLifecycleTests.swift:189: error: -[AgentRuntimeTests.DistillBackgroundSubagentLifecycleTests test_aCommandThatNeverEndsHoldsTheCheckOnAWaitingAgentForALimitedTime] : XCTAssertEqual failed: ("1") is not equal to ("2") - the check comes although the loop still runs
-Tests/AgentRuntimeTests/DistillBackgroundSubagentLifecycleTests.swift:320: error: -[AgentRuntimeTests.DistillBackgroundSubagentLifecycleTests test_aCommandThatNeverEndsHoldsTheCheckOnAWaitingAgentForALimitedTime] : failed - timed out
-'AgentRuntimeTests.xctest' 	 Executed 1 test, with 2 failures (0 unexpected) in 8.818 (8.818) seconds
+# defect: AgentRunCoordinator.swift of this branch with main's behaviour put back: background work holds the check without a limit.
+Tests/AgentRuntimeTests/DistillBackgroundSubagentLifecycleTests.swift:192: error: -[AgentRuntimeTests.DistillBackgroundSubagentLifecycleTests test_aCommandThatNeverEndsHoldsTheCheckOnAWaitingAgentForALimitedTime] : XCTAssertEqual failed: ("1") is not equal to ("2") - the check comes although the loop still runs
+Tests/AgentRuntimeTests/DistillBackgroundSubagentLifecycleTests.swift:323: error: -[AgentRuntimeTests.DistillBackgroundSubagentLifecycleTests test_aCommandThatNeverEndsHoldsTheCheckOnAWaitingAgentForALimitedTime] : failed - timed out
+'AgentRuntimeTests.xctest' 	 Executed 1 test, with 2 failures (0 unexpected) in 18.488 (18.489) seconds
 FAIL AgentRuntimeTests.DistillBackgroundSubagentLifecycleTests (the test of the command)

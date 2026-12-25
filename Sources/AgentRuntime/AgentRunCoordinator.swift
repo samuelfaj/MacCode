@@ -784,8 +784,10 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     /// commands of a run that waits. That clean-up does not end a shell loop, only what the loop starts.
     var backgroundCommandWaitLimit: TimeInterval = 7200
     /// True while a process runs that the user asked to keep for this thread: the check would end it with the provider.
+    /// Also when nobody can say for which thread, as for one that Distill's own tool keeps, or when the list is unreadable.
     var keepsAProcess: @Sendable (AgentThreadID) -> Bool = { threadId in
-        AgentResourceReaper.KeptResourcesStore().list().contains { item in
+        if case .unknown = AgentResourceReaper.KeptResources.loadResult() { return true }
+        return AgentResourceReaper.KeptResourcesStore().list().contains { item in
             guard item.kind == "process", let pid = item.pid, let start = item.startTimeSec,
                   AgentResourceReaper.startTimeSec(pid) == start else { return false }
             return item.ownerThreadId.map { $0.caseInsensitiveCompare(threadId.value.uuidString) == .orderedSame } ?? true

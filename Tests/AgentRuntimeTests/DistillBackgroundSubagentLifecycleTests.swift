@@ -170,22 +170,25 @@ final class DistillBackgroundSubagentLifecycleTests: ProviderProcessTestCase {
         harness.coordinator.backgroundAwaitContinuationDelay = 0.05
         harness.coordinator.backgroundWorkRecheckInterval = 0.05
         harness.coordinator.backgroundCommandWaitLimit = 0.5
-        let kept = NSMutableArray(object: "a server that the user asked to keep")
+        let kept = NSMutableArray(), checks = NSMutableArray()
         harness.coordinator.keepsAProcess = { _ in kept.count > 0 }
+        harness.coordinator.onRunPrepared = { request, _ in checks.add(request.runId.description) }
         let child = UUID()
         try plan(harness, spawn: [child], text: "[[RC_AWAITING]]\n\nWaiting for the build log.", command: "until grep done log; do sleep 5; done")
         let first = request(harness, prompt: "build", permission: .fullAccess)
         _ = try await harness.coordinator.startRun(first)
         try await waitUntil { (try? harness.runRepo.status(of: first.runId)) == .completed }
+        checks.removeAllObjects()
 
         try await Task.sleep(nanoseconds: 1_000_000_000)
-        XCTAssertEqual(count(harness, "session/prompt"), 1, "a subagent holds it as long as it works")
+        XCTAssertEqual(checks.count, 0, "a subagent holds it as long as it works")
+        kept.add("a server that the user asked to keep")
         try finish(harness, child, status: "completed")
         _ = try await waitForReceipt(harness, child) { $0.finalRunStatus == .completed }
         try await Task.sleep(nanoseconds: 1_000_000_000)
-        XCTAssertEqual(count(harness, "session/prompt"), 1, "and so does a process that the user asked to keep")
+        XCTAssertEqual(checks.count, 0, "and so does a process that the user asked to keep")
         kept.removeAllObjects()
-        try await waitUntil(timeout: 5) { self.count(harness, "session/prompt") == 2 }
+        try await waitUntil { self.count(harness, "session/prompt") == 2 }
         XCTAssertEqual(count(harness, "initialize"), 2, "the check comes although the loop still runs")
     }
 
