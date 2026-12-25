@@ -7789,6 +7789,7 @@ public final class BotsViewModel: ObservableObject {
     func adoptComposerChoice(from before: AgentThread, to after: AgentThread) {
         guard let conversation = (try? botStore.conversationLinked(to: after.id)) ?? nil, conversation.groupID == nil else { return }
         var route = deskRoutingByConversation[conversation.id] ?? BotDeskRouting(thread: before)
+        guard runsAsThread(after, route) else { return }
         let permission = route.permissionMode
         route.takeChanges(from: BotDeskRouting(thread: before), to: BotDeskRouting(thread: after))
         if isTitio(conversation.botID) { route.permissionMode = permission }
@@ -7798,20 +7799,31 @@ public final class BotsViewModel: ObservableObject {
     /// The runs that a paired device asks Titio for have Full access, whatever is picked (`prepareSupervisedRun`).
     private func isTitio(_ id: BotID) -> Bool { (try? botStore.get(id: id))??.handle == TitioBot.handle }
 
-    /// The composer of a started conversation reads and writes its thread. A route for another account or macOS user
-    /// gets a thread of its own with the next message.
+    /// False for a route of another account or macOS user. The next message gets a thread of its own for it; until then
+    /// the thread and its composers stay as they are, and the route stays whole.
+    private func runsAsThread(_ thread: AgentThread, _ route: BotDeskRouting) -> Bool {
+        let user = thread.runAsUser ?? AgentRunAsUser.current()
+        return thread.provider == route.provider
+            && isSameProviderInstance(thread.providerInstanceId, route.providerInstanceID, provider: route.provider)
+            && user.uid == route.runAsUser.uid && user.shortName == route.runAsUser.shortName
+    }
+
+    /// The composer of a started conversation reads and writes its thread.
     private func writeDeskRoute(_ route: BotDeskRouting, toThreadOf conversation: BotConversation) throws {
         guard let threadID = conversation.linkedAgentThreadID, let thread = try context.threadRepo.get(id: threadID),
-              thread.provider == route.provider,
-              isSameProviderInstance(thread.providerInstanceId, route.providerInstanceID, provider: route.provider) else { return }
-        let user = thread.runAsUser ?? AgentRunAsUser.current()
-        guard user.uid == route.runAsUser.uid, user.shortName == route.runAsUser.shortName else { return }
+              runsAsThread(thread, route) else { return }
+        let titio = isTitio(conversation.botID)
         var route = route
         route.model = route.resolvedModel(defaultModel: runDefaultModel(for:))
-        if thread.executionTarget == .vm || isTitio(conversation.botID) { route.permissionMode = thread.permissionMode }
+        if thread.executionTarget == .vm || titio { route.permissionMode = thread.permissionMode }
         let stored = thread.effectiveRoutingConfiguration
         guard stored.manualSelection != route.modelSelection || thread.permissionMode != route.permissionMode
-                || thread.reasoningModel != route.reasoningModel else { return }
+                || thread.reasoningModel != route.reasoningModel else {
+            // A run with a route of its own can have left just this on the thread, while an open composer still shows the
+            // user's earlier pick. Titio's runs leave Full access there, which nobody picked.
+            if !titio { resolvedRouter()?.showStoredConfiguration(of: threadID) }
+            return
+        }
         // First the write that can be refused, when a composer changed the thread at the same moment.
         try context.threadRepo.setRoutingConfiguration(
             stored.replacing(
