@@ -1408,3 +1408,4 @@ ts	id	event	commit	hash	note	result
 2026-12-25T06:32:33Z	studio-files-page-of-location	sync	aee703f26	bfe0435e53734a70	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T06:32:33Z	desk-route-of-thread	run	aee703f26	bfe0435e53734a70	exit 0, 5.9 s	holds
 2026-12-25T06:32:39Z	desk-route-of-thread	sync	aee703f26	bfe0435e53734a70	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T08:40:01Z	no-alert-without-run	add	184b7cf01	3d2358badeb7c36a	Deleting a conversation that never ran sends the phone no alert, and a run that was stopped is still told to the phone as cancelled, also when its conversation is deleted right after. Not covered by the command: a Stop before the run has a row, which sends no alert either	unchecked
