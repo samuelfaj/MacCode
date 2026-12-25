@@ -1662,4 +1662,31 @@ ts	id	event	commit	hash	note	result
 2026-12-25T11:20:02Z	palette-tab-in-front	sync	3a91db586	0a6e73f5dfc5c815	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T11:20:02Z	palette-model-kept	run	3a91db586	0a6e73f5dfc5c815	exit 0, 5.9 s	holds
 2026-12-25T11:20:08Z	palette-model-kept	sync	3a91db586	0a6e73f5dfc5c815	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T11:45:48Z	remote-names-stay-in-folder	add	d2eae938f	fb550b1b95bf4286	The remote list of an SSH tab has no entry whose name leads out of its folder: no empty name, no ".", no name with the byte "/" or a zero byte, and ".." only as a folder, whatever the server answers. Not covered by the command: a symbolic link with the name of the remote file in the local folder, through which scp writes	unchecked
+2026-12-25T11:45:52Z	queue-start-failure-loop	run	91cf2c65a	aa3ef848735779f6	exit 0, 36.5 s	holds
+2026-12-25T11:46:29Z	queue-start-failure-loop	sync	91cf2c65a	aa3ef848735779f6	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T11:46:29Z	ssh-transfer-host	run	91cf2c65a	0239f9d0dfee9ee6	exit 0, 15.9 s	holds
+2026-12-25T11:46:45Z	ssh-transfer-host	sync	91cf2c65a	0239f9d0dfee9ee6	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T11:46:45Z	bot-files-unsaved-draft	run	91cf2c65a	da30db4927677f11	exit 0, 37.9 s	holds
+2026-12-25T11:47:23Z	bot-files-unsaved-draft	sync	91cf2c65a	da30db4927677f11	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T11:49:43Z	files-unsaved-list	run	91cf2c65a	b6e5d72a021cff14	exit 0, 15.5 s	holds
+2026-12-25T11:49:58Z	files-unsaved-list	sync	91cf2c65a	b6e5d72a021cff14	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T11:51:23Z	files-window-own-echo	run	91cf2c65a	dcfb2eb41c2d3b54	exit 0, 17.6 s	holds
+2026-12-25T11:51:41Z	files-window-own-echo	sync	91cf2c65a	dcfb2eb41c2d3b54	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T11:52:40Z	bot-send-router-list	run	91cf2c65a	cf7bfe88103917f3	exit 0, 9.2 s	holds
+2026-12-25T11:52:49Z	bot-send-router-list	sync	91cf2c65a	cf7bfe88103917f3	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T11:53:37Z	undone-deletion-stays-undone	run	91cf2c65a	fb550b1b95bf4286	exit 0, 10.5 s	holds
+2026-12-25T11:53:48Z	undone-deletion-stays-undone	sync	91cf2c65a	fb550b1b95bf4286	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T11:54:34Z	provider-list-newest-wins	run	91cf2c65a	bf7aa68be8e7f787	exit 0, 10.6 s	holds
+2026-12-25T11:54:45Z	provider-list-newest-wins	sync	91cf2c65a	bf7aa68be8e7f787	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T11:55:23Z	inbox-marks-new-once	run	91cf2c65a	3e6e6a3177a1bf18	exit 0, 12.3 s	holds
+2026-12-25T11:55:35Z	inbox-marks-new-once	sync	91cf2c65a	3e6e6a3177a1bf18	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T11:56:18Z	cleared-conversation-stays-deleted	run	91cf2c65a	ad002060e27ad617	exit 0, 14.1 s	holds
+2026-12-25T11:56:32Z	cleared-conversation-stays-deleted	sync	91cf2c65a	ad002060e27ad617	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T11:57:04Z	bot-conversation-one-model	run	91cf2c65a	bbbc8d0a9363c725	exit 0, 15 s	holds
+2026-12-25T11:57:19Z	bot-conversation-one-model	sync	91cf2c65a	bbbc8d0a9363c725	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T11:57:20Z	deleted-conversation-threads	run	91cf2c65a	b5928cebc7a48a1b	exit 0, 13.7 s	holds
+2026-12-25T11:57:33Z	deleted-conversation-threads	sync	91cf2c65a	b5928cebc7a48a1b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T11:57:34Z	remote-names-stay-in-folder	run	91cf2c65a	fb550b1b95bf4286	exit 0, 10.8 s	holds
+2026-12-25T11:57:44Z	remote-names-stay-in-folder	sync	91cf2c65a	fb550b1b95bf4286	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T12:05:07Z	pane-focus-follows-click	add	d2eae938f	294ef29e4539e68d	A left click into the content of a pane in the window in front, and a right click in any window, make this pane the focused one, also when the content keeps the click; a left click that only brings the window to the front, and a press at the edge that resizes it, do not. Close Tab then closes the tab in front of the clicked pane. When the focused pane shows no Agent App, the sidebar and the command palette act on an Agent App tab in front of another pane before a hidden one. Not covered by the command: that the content gets the click in the window in front, and that a real press at the edge, which resizes the window, leaves the focus alone (both tried in the packaged app), a workspace in a window of its own, which uses the same window class, and keyboard focus that moves without a click	unchecked
