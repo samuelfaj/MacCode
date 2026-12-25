@@ -1,0 +1,6 @@
+# no-alert-without-run - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'SideThreadSilentWakeTests/testDeletingAConversationThatNeverRan'
+# defect: AppContext.swift of main 184b7cf01, where the made-up run of such a stop is told to the phone.
+Tests/AppShellTests/SideThreadSilentWakeTests.swift:109: error: -[AppShellTests.SideThreadSilentWakeTests testDeletingAConversationThatNeverRanSendsThePhoneNoThreadCancelledAlert] : XCTAssertFalse failed - no run was cancelled
+'AppShellTests.xctest' 	 Executed 1 test, with 1 failure (0 unexpected) in 1.695 (1.696) seconds
+FAIL AppShellTests.SideThreadSilentWakeTests (the test of the command)
