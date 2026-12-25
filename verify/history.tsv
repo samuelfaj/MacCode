@@ -1478,3 +1478,6 @@ ts	id	event	commit	hash	note	result
 2026-12-25T08:42:03Z	cleanup-spares-agents-at-work	sync	768057ac6	1ef91378be367ee7	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T08:42:03Z	no-alert-without-run	run	768057ac6	3d2358badeb7c36a	exit 0, 15.7 s	holds
 2026-12-25T08:42:19Z	no-alert-without-run	sync	768057ac6	3d2358badeb7c36a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T08:43:45Z	no-alert-without-run	amend	3cf670b7b	3d2358badeb7c36a	was {"property":"Deleting a conversation that never ran sends the phone no alert, and a run that was stopped is still told to the phone as cancelled, also when its conversation is deleted right after. Not covered by the command: a Stop before the run has a row, which sends no alert either","covers":"Sources/AppShell/AppContext.swift","command":"scripts/isolated-sandbox.sh test --filter 'SideThreadSilentWakeTests/testDeletingAConversationThatNeverRan'","level":"sampled"} evidence: The review found that the property promised more than the command proves	unchecked
+2026-12-25T08:43:45Z	no-alert-without-run	run	3cf670b7b	3d2358badeb7c36a	exit 0, 14.6 s	holds
+2026-12-25T08:44:00Z	no-alert-without-run	sync	3cf670b7b	3d2358badeb7c36a	Read the diff of this branch in the covered files; its command passed	holds
