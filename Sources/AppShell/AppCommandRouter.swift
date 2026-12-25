@@ -3992,18 +3992,11 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             .filter { $0.viewModel.workspaceID == workspaceID }
         guard !candidates.isEmpty else { return nil }
 
-        if let focusedPaneID = workspace.focusedPaneID,
-           let selectedID = workspace.layout.find(paneID: focusedPaneID)?.selectedSurfaceID,
-           let focused = candidates.first(where: { $0.descriptor.id == selectedID }) {
-            return focused
-        }
-
-        for paneID in workspace.layout.paneIDs() {
-            for descriptor in workspace.layout.find(paneID: paneID)?.surfaces ?? [] {
-                if let candidate = candidates.first(where: { $0.descriptor.id == descriptor.id }) {
-                    return candidate
-                }
-            }
+        // The tab in front of the focused pane, then one in front of another pane, then any.
+        let panes = workspace.layout.paneIDs().compactMap { workspace.layout.find(paneID: $0) }
+        let inFront = (panes.filter { $0.id == workspace.focusedPaneID } + panes).compactMap(\.selectedSurfaceID)
+        for id in inFront + panes.flatMap({ $0.surfaces.map(\.id) }) {
+            if let candidate = candidates.first(where: { $0.descriptor.id == id }) { return candidate }
         }
         return nil
     }

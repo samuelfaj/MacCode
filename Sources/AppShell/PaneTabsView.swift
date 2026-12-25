@@ -2100,8 +2100,8 @@ class NoDragView: NSView {
 final class PaneRootView: NoDragView {
     static let splitDropOverlayLayerName = "split-drop-preview"
     var paneID: PaneID?
-    /// Called before super.mouseDown so content-area clicks route pane focus
-    /// before AppKit dispatches the event into the surface subview hierarchy.
+    /// Makes the pane the focused one. A click that the content keeps does not
+    /// reach `mouseDown` here: the window calls this before it sends it on.
     var onContentAreaMouseDown: (() -> Void)?
     private let splitDropOverlay = CALayer()
     private var splitDropDirection: SplitDirection?

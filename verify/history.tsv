@@ -1689,3 +1689,38 @@ ts	id	event	commit	hash	note	result
 2026-12-25T11:57:33Z	deleted-conversation-threads	sync	91cf2c65a	b5928cebc7a48a1b	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T11:57:34Z	remote-names-stay-in-folder	run	91cf2c65a	fb550b1b95bf4286	exit 0, 10.8 s	holds
 2026-12-25T11:57:44Z	remote-names-stay-in-folder	sync	91cf2c65a	fb550b1b95bf4286	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T12:05:07Z	pane-focus-follows-click	add	d2eae938f	294ef29e4539e68d	A left click into the content of a pane in the window in front, and a right click in any window, make this pane the focused one, also when the content keeps the click; a left click that only brings the window to the front, and a press at the edge that resizes it, do not. Close Tab then closes the tab in front of the clicked pane. When the focused pane shows no Agent App, the sidebar and the command palette act on an Agent App tab in front of another pane before a hidden one. Not covered by the command: that the content gets the click in the window in front, and that a real press at the edge, which resizes the window, leaves the focus alone (both tried in the packaged app), a workspace in a window of its own, which uses the same window class, and keyboard focus that moves without a click	unchecked
+2026-12-25T12:05:11Z	queue-start-failure-loop	run	dc0779b6c	38052e5eca9f8e04	exit 0, 117.3 s	holds
+2026-12-25T12:07:09Z	queue-start-failure-loop	sync	dc0779b6c	38052e5eca9f8e04	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T12:07:09Z	ssh-transfer-host	run	dc0779b6c	8b97751e6f026bb3	exit 0, 10.1 s	holds
+2026-12-25T12:07:19Z	ssh-transfer-host	sync	dc0779b6c	8b97751e6f026bb3	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T12:07:19Z	bot-files-unsaved-draft	run	dc0779b6c	73f09a61dddf9cb6	exit 0, 15.6 s	holds
+2026-12-25T12:07:35Z	bot-files-unsaved-draft	sync	dc0779b6c	73f09a61dddf9cb6	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T12:07:35Z	files-pane-close-question	run	dc0779b6c	f805764b6b41dba2	exit 0, 12.6 s	holds
+2026-12-25T12:07:48Z	files-pane-close-question	sync	dc0779b6c	f805764b6b41dba2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T12:07:48Z	files-unsaved-list	run	dc0779b6c	95990aee7279f672	exit 0, 19.4 s	holds
+2026-12-25T12:08:07Z	files-unsaved-list	sync	dc0779b6c	95990aee7279f672	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T12:08:08Z	files-window-own-echo	run	dc0779b6c	75cc8bd78f5d30ce	exit 0, 11.6 s	holds
+2026-12-25T12:08:19Z	files-window-own-echo	sync	dc0779b6c	75cc8bd78f5d30ce	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T12:08:19Z	bot-send-router-list	run	dc0779b6c	b67b69c9585d17b4	exit 0, 7.3 s	holds
+2026-12-25T12:08:27Z	bot-send-router-list	sync	dc0779b6c	b67b69c9585d17b4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T12:08:27Z	undone-deletion-stays-undone	run	dc0779b6c	f364b1e7ae267dba	exit 0, 7.4 s	holds
+2026-12-25T12:08:34Z	undone-deletion-stays-undone	sync	dc0779b6c	f364b1e7ae267dba	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T12:08:34Z	provider-list-newest-wins	run	dc0779b6c	e8aa873ca8cf9863	exit 0, 7.4 s	holds
+2026-12-25T12:08:42Z	provider-list-newest-wins	sync	dc0779b6c	e8aa873ca8cf9863	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T12:08:42Z	inbox-read-on-screen	run	dc0779b6c	1232689fcd2fbf79	exit 0, 23.9 s	holds
+2026-12-25T12:09:06Z	inbox-read-on-screen	sync	dc0779b6c	1232689fcd2fbf79	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T12:09:06Z	inbox-marks-new-once	run	dc0779b6c	57f3272e6824142d	exit 0, 9.7 s	holds
+2026-12-25T12:09:16Z	inbox-marks-new-once	sync	dc0779b6c	57f3272e6824142d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T12:09:16Z	group-read-on-screen	run	dc0779b6c	b2cf299a6d5c8a80	exit 0, 9.5 s	holds
+2026-12-25T12:09:26Z	group-read-on-screen	sync	dc0779b6c	b2cf299a6d5c8a80	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T12:09:26Z	cleared-conversation-stays-deleted	run	dc0779b6c	71e428dacaf68695	exit 0, 23.8 s	holds
+2026-12-25T12:09:50Z	cleared-conversation-stays-deleted	sync	dc0779b6c	71e428dacaf68695	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T12:09:50Z	bot-conversation-one-model	run	dc0779b6c	818d187cd53db46d	exit 0, 13.1 s	holds
+2026-12-25T12:10:03Z	bot-conversation-one-model	sync	dc0779b6c	818d187cd53db46d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T12:10:03Z	deleted-conversation-threads	run	dc0779b6c	a25e3f7e790538a7	exit 0, 16.7 s	holds
+2026-12-25T12:10:20Z	deleted-conversation-threads	sync	dc0779b6c	a25e3f7e790538a7	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T12:10:20Z	pane-focus-follows-click	run	dc0779b6c	379a7120922e8697	exit 0, 14.7 s	holds
+2026-12-25T12:10:35Z	pane-focus-follows-click	sync	dc0779b6c	379a7120922e8697	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T12:10:35Z	remote-names-stay-in-folder	run	dc0779b6c	f364b1e7ae267dba	exit 0, 7.9 s	holds
+2026-12-25T12:10:43Z	remote-names-stay-in-folder	sync	dc0779b6c	f364b1e7ae267dba	Read the diff of this branch in the covered files; its command passed	holds
