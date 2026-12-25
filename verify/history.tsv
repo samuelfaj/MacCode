@@ -1061,6 +1061,7 @@ ts	id	event	commit	hash	note	result
 2026-12-24T21:14:39Z	files-unsaved-list	sync	7d5c11b59	811afa1646e056e9	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:14:48Z	auto-retry-pending	sync	7d94ed36b	14ce68d28d19ac41	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:14:48Z	files-window-own-echo	run	7d5c11b59	df38386feb7a539e	exit 0, 12.2 s	holds
+2026-12-24T21:14:59Z	desk-read-on-screen	add	7fe1c8375	5ad1e437dc5aa4ea	An answer of a Bot counts as read on the Mac only while the window shows Bots with the desk of that Bot, or the Bot has a window of its own: an answer behind a workspace is unread, a launch behind a workspace does not mark it, and it is read half a second after the window shows that desk again. Not covered: a window that is closed or behind another app, which counts as on screen, as before, and a run that ended while MacCode was quitting, which the next start settles before there is a window	unchecked
 2026-12-24T21:15:00Z	bot-send-router-list	run	7d94ed36b	7c5907cbe52edd90	exit 0, 10.6 s	holds
 2026-12-24T21:15:00Z	files-window-own-echo	sync	7d5c11b59	df38386feb7a539e	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:15:11Z	bot-send-router-list	sync	7d94ed36b	7c5907cbe52edd90	Read the diff of this branch in the covered files; its command passed	holds
@@ -1071,24 +1072,45 @@ ts	id	event	commit	hash	note	result
 2026-12-24T21:15:35Z	failure-news-after-retry	run	7d5c11b59	4a2152d173f5a37d	exit 0, 21.1 s	holds
 2026-12-24T21:15:56Z	notices-users-language	run	7d94ed36b	e72e1735cce8fda6	exit 0, 14.2 s	holds
 2026-12-24T21:15:56Z	failure-news-after-retry	sync	7d5c11b59	4a2152d173f5a37d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:16:10Z	queue-start-failure-loop	run	43d649db1	c384be62590201ff	exit 0, 53.9 s	holds
 2026-12-24T21:16:10Z	notices-users-language	sync	7d94ed36b	e72e1735cce8fda6	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:17:04Z	queue-start-failure-loop	sync	43d649db1	c384be62590201ff	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:17:04Z	inbox-read-on-screen	run	7d5c11b59	0bbcae2f5efd3de5	exit 0, 25.1 s	holds
 2026-12-24T21:17:29Z	inbox-read-on-screen	run	7d94ed36b	0bbcae2f5efd3de5	exit 0, 24.2 s	holds
 2026-12-24T21:17:29Z	inbox-read-on-screen	sync	7d5c11b59	0bbcae2f5efd3de5	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:17:54Z	bot-files-unsaved-draft	run	43d649db1	f6806e70737b7816	exit 0, 23.7 s	holds
 2026-12-24T21:17:54Z	inbox-read-on-screen	sync	7d94ed36b	0bbcae2f5efd3de5	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:18:18Z	bot-files-unsaved-draft	sync	43d649db1	f6806e70737b7816	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:18:18Z	notices-users-language	run	7d5c11b59	e72e1735cce8fda6	exit 0, 8.4 s	holds
 2026-12-24T21:18:26Z	cleanup-spares-agents-at-work	run	7d94ed36b	071280017fcb892d	exit 0, 10.1 s	holds
 2026-12-24T21:18:26Z	notices-users-language	sync	7d5c11b59	e72e1735cce8fda6	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:18:36Z	bot-send-router-list	run	43d649db1	f23085b1045b4a6a	exit 0, 5.1 s	holds
 2026-12-24T21:18:36Z	cleanup-spares-agents-at-work	sync	7d94ed36b	071280017fcb892d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:18:41Z	bot-send-router-list	sync	43d649db1	f23085b1045b4a6a	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:18:41Z	inbox-marks-new-once	run	7d5c11b59	9d14fedc76988a91	exit 0, 7 s	holds
 2026-12-24T21:18:48Z	retry-waits-for-agents	run	7d94ed36b	2ca62ad9ff1157e0	exit 0, 9.8 s	holds
 2026-12-24T21:18:48Z	inbox-marks-new-once	sync	7d5c11b59	9d14fedc76988a91	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:18:58Z	bot-failure-once	run	43d649db1	448e41e81de55761	exit 0, 8.7 s	holds
 2026-12-24T21:18:58Z	retry-waits-for-agents	sync	7d94ed36b	2ca62ad9ff1157e0	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:19:07Z	bot-failure-once	sync	43d649db1	448e41e81de55761	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:19:07Z	failure-news-after-retry	run	7d94ed36b	4181090051134ea0	exit 0, 19.8 s	holds
+2026-12-24T21:19:27Z	bots-switches-of-settings	run	43d649db1	29829f48c4cf7e22	exit 0, 11 s	holds
 2026-12-24T21:19:27Z	failure-news-after-retry	sync	7d94ed36b	4181090051134ea0	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:19:38Z	bots-switches-of-settings	sync	43d649db1	29829f48c4cf7e22	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:19:38Z	inbox-marks-new-once	run	7d94ed36b	9d14fedc76988a91	exit 0, 7.7 s	holds
+2026-12-24T21:19:46Z	failure-news-after-retry	run	43d649db1	62b49f5dbdb1eb70	exit 0, 14.3 s	holds
 2026-12-24T21:19:46Z	inbox-marks-new-once	sync	7d94ed36b	9d14fedc76988a91	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:20:00Z	failure-news-after-retry	sync	43d649db1	62b49f5dbdb1eb70	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:20:30Z	inbox-read-on-screen	run	7e8999101	e4bc7b53bc3793b4	exit 0, 20.7 s	holds
+2026-12-24T21:20:34Z	inbox-read-on-screen	run	7e8999101	e4bc7b53bc3793b4	exit 0, 35.6 s	holds
+2026-12-24T21:21:09Z	inbox-read-on-screen	sync	7e8999101	e4bc7b53bc3793b4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:21:48Z	notices-users-language	run	7e8999101	e72e1735cce8fda6	exit 0, 8.9 s	holds
+2026-12-24T21:21:57Z	notices-users-language	sync	7e8999101	e72e1735cce8fda6	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:24:52Z	inbox-marks-new-once	run	7e8999101	9d14fedc76988a91	exit 0, 13.5 s	holds
+2026-12-24T21:25:06Z	inbox-marks-new-once	sync	7e8999101	9d14fedc76988a91	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T21:25:54Z	desk-read-on-screen	run	7e8999101	5ad1e437dc5aa4ea	exit 0, 16.8 s	holds
 2026-12-24T21:25:55Z	accounts-distill-path	add	2c45c6feb	67f90adf97fc21e0	Accounts, Auto routing, usage and the sign-in renewal of Bots in a VM call the Distill program whose path Settings holds at that moment, also when the path changed after launch	unchecked
+2026-12-24T21:26:11Z	desk-read-on-screen	sync	7e8999101	5ad1e437dc5aa4ea	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:26:11Z	receipt-writer-queue	run	36aa8ef8a	6650ad03867d6e87	exit 0, 121.5 s	holds
 2026-12-24T21:28:13Z	receipt-writer-queue	sync	36aa8ef8a	6650ad03867d6e87	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:28:27Z	queue-start-failure-loop	run	36aa8ef8a	cbc306f92be02062	exit 0, 12.5 s	holds
@@ -1102,6 +1124,7 @@ ts	id	event	commit	hash	note	result
 2026-12-24T21:40:43Z	accounts-distill-path	amend	72f1f9b1b	2228570da7cdedf6	was {"property":"Accounts, Auto routing, usage and the sign-in renewal of Bots in a VM call the Distill program whose path Settings holds at that moment, also when the path changed after launch","covers":"Sources/AppShell/AppContext.swift,Sources/AppShell/BotGuestRunResolver.swift,Sources/AppShell/DistillAccountsController.swift,Sources/AgentRuntime/DistillAccounts.swift","command":"scripts/isolated-sandbox.sh test --filter 'DistillAccountsControllerTests/test_accountsUseTheDistillPathOfSettings'","level":"sampled"} evidence: The resolver asks once per preparation of a run and keeps the program for renewals while that run works (BotGuestRunResolver.swift, renewAccount), which the old wording denied	unchecked
 2026-12-24T21:42:32Z	accounts-distill-path	run	a338af6cf	2228570da7cdedf6	exit 0, 155.9 s	holds
 2026-12-24T21:44:47Z	accounts-distill-path	run	a338af6cf	2228570da7cdedf6	exit 0, 26.6 s	holds
+2026-12-24T21:45:11Z	inbox-read-on-screen	amend	53be8d147	e4bc7b53bc3793b4	was {"property":"Titio's notices count as read on the Mac only when his inbox is still on screen half a second after it was selected or came back: not at launch behind a workspace, not when the user goes to another Bot or to another conversation of Titio, and also when he comes back to an inbox that was selected all the time. Not covered: the mark of the inbox in the list of conversations, which opening Titio's desk clears for all his conversations, also at launch behind a workspace. Not covered by the command: a launch with Bots on screen, a Bot in a window of its own, and the paired iPhone, which marks it itself","covers":"Sources/AppShell/BotsWindow.swift,Sources/AppShell/MainWindowController.swift,Sources/AppShell/Titio/TitioNoticeWiring.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioInboxThreadTests/test_theInboxStaysUnread'","level":"sampled"} evidence: A launch behind a workspace no longer clears the marks of the last desk (BotsWindow.swift, restoreScreenIfNeeded), which the old wording said	unchecked
 2026-12-24T21:45:14Z	accounts-distill-path	sync	a338af6cf	2228570da7cdedf6	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T21:56:49Z	files-tab-kind	amend	8469cc74a	268bcecddd7ddb49	was {"property":"A tab of Files that is known by its path only takes the kind, size and date of its file when it is opened: images, Markdown and text show as from the list, also after another tab, a restart or a reopened tab. A text file that cannot be decoded gives an error, not an empty editor. Unsaved text stays in the editor when its file is deleted or can no longer be written. Not covered by the command: PDF and video, which take the way of an image, and the picture on screen","covers":"Sources/AppShell/FilesSurface.swift","command":"scripts/isolated-sandbox.sh test --filter 'PaneActionTests/test_aFileTabKnowsItsFileWhenTheUserComesBackToIt'","level":"sampled"} evidence: A file of a type that MacCode does not know as text and that is not UTF-8, such as a .csv in Latin-1, shows its details and no error; the old wording denied it	unchecked
 2026-12-24T22:00:05Z	files-remote-conflict	run	51165988e	0fcbe4e03470e499	exit 0, 95.1 s	holds
@@ -1161,6 +1184,7 @@ ts	id	event	commit	hash	note	result
 2026-12-24T22:49:25Z	stream-replay-paced	add	7fe1c8375	c05d1da4450a7980	A client of events.stream on the Mac's socket that reads gets every kept event of up to 512 KiB after its cursor once and in order, also when they exceed the limit of the connection, and then the new ones. A client that does not read is still cut off. Not covered by the command: a second events.stream on the same connection during the replay	unchecked
 2026-12-24T22:49:35Z	stream-replay-paced	run	43ececbb9	c05d1da4450a7980	exit 0, 94.3 s	holds
 2026-12-24T22:49:35Z	queue-start-failure-loop	sync	e1388c06d	7bb1b3e38936436f	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T22:49:46Z	desk-read-on-screen	amend	9977ebcf0	baf5d81ff02d270e	was {"property":"An answer of a Bot counts as read on the Mac only while the window shows Bots with the desk of that Bot, or the Bot has a window of its own: an answer behind a workspace is unread, a launch behind a workspace does not mark it, and it is read half a second after the window shows that desk again. Not covered: a window that is closed or behind another app, which counts as on screen, as before, and a run that ended while MacCode was quitting, which the next start settles before there is a window","covers":"Sources/AppShell/BotsWindow.swift,Sources/AppShell/MainWindowController.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_anAnswerBehindAWorkspace'","level":"sampled"} evidence: A window that a Bot has of its own counted as its desk on every page, also while it shows Studio; and hiding or deleting the open Bot behind a workspace marked the answers of the next one as read	unchecked
 2026-12-24T22:51:09Z	stream-replay-paced	sync	43ececbb9	c05d1da4450a7980	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T22:51:09Z	auto-retry-pending	run	e1388c06d	02fa5c6c8e071fe6	exit 0, 4.8 s	holds
 2026-12-24T22:51:14Z	auto-retry-pending	sync	e1388c06d	02fa5c6c8e071fe6	Read the diff of this branch in the covered files; its command passed	holds
@@ -1182,6 +1206,21 @@ ts	id	event	commit	hash	note	result
 2026-12-24T23:03:28Z	stream-replay-paced	amend	5cc2e32ea	c05d1da4450a7980	was {"property":"A client of events.stream on the Mac's socket that reads gets every kept event of up to 512 KiB after its cursor once and in order, also when they exceed the limit of the connection, and then the new ones. A client that does not read is still cut off. Not covered by the command: a second events.stream on the same connection during the replay","covers":"Sources/SocketServer/UnixSocketServer.swift","command":"scripts/isolated-sandbox.sh test --filter 'UnixSocketServerTests/testAReplayLargerThanTheStreamsLimit'","level":"sampled"} evidence: Slow writes lower the limit of the queue, so a client that pauses for more than a second can lose the rest (review, round 2)	unchecked
 2026-12-24T23:03:48Z	stream-replay-paced	run	1c5ae2d72	c05d1da4450a7980	exit 0, 54.8 s	holds
 2026-12-24T23:04:43Z	stream-replay-paced	sync	1c5ae2d72	c05d1da4450a7980	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:10:46Z	desk-read-on-screen	amend	f8fcc90fa	664d3cdbbe6d5cc2	was {"property":"An answer of a Bot counts as read on the Mac only while a window shows the desk of that Bot: the main window, or one that a Bot has of its own. An answer behind a workspace, or while the window of the Bot shows Studio, is unread. Opening a desk marks its answers only on screen, so neither a launch behind a workspace nor the next Bot that takes the place of a hidden one there does. They are read half a second after the window shows that desk again. Not covered: a window that is closed or behind another app, which counts as on screen, as before, and a run that ended while MacCode was quitting, which the next start settles before there is a window","covers":"Sources/AppShell/BotsWindow.swift,Sources/AppShell/MainWindowController.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_anAnswerBehindAWorkspace'","level":"sampled"} evidence: Hiding the open Bot behind a workspace still marked the answers of the next one as read: the window opens a desk in two steps, and the second one did not ask whether it is on screen. The test looked too early to see it	unchecked
+2026-12-24T23:13:07Z	bot-files-unsaved-draft	run	b3a8c915f	adaf86101f335bab	exit 0, 98 s	holds
+2026-12-24T23:14:45Z	bot-files-unsaved-draft	sync	b3a8c915f	adaf86101f335bab	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:15:22Z	bot-send-router-list	run	b3a8c915f	8df2d47f12fbd27a	exit 0, 5.5 s	holds
+2026-12-24T23:15:27Z	bot-send-router-list	sync	b3a8c915f	8df2d47f12fbd27a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:15:49Z	bot-failure-once	run	b3a8c915f	b1ca63fa553c54f0	exit 0, 8 s	holds
+2026-12-24T23:15:57Z	bot-failure-once	sync	b3a8c915f	b1ca63fa553c54f0	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:17:34Z	bots-switches-of-settings	run	b3a8c915f	bedae37ddeeedf4e	exit 0, 9.4 s	holds
+2026-12-24T23:17:43Z	bots-switches-of-settings	sync	b3a8c915f	bedae37ddeeedf4e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:19:15Z	failure-news-after-retry	run	b3a8c915f	9b5345a05f5ace03	exit 0, 14.6 s	holds
+2026-12-24T23:19:29Z	failure-news-after-retry	sync	b3a8c915f	9b5345a05f5ace03	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:21:09Z	inbox-read-on-screen	run	b3a8c915f	ceaf91676bae0577	exit 0, 20.3 s	holds
+2026-12-24T23:21:30Z	inbox-read-on-screen	sync	b3a8c915f	ceaf91676bae0577	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:22:24Z	desk-read-on-screen	run	b3a8c915f	664d3cdbbe6d5cc2	exit 0, 15.7 s	holds
+2026-12-24T23:22:39Z	desk-read-on-screen	sync	b3a8c915f	664d3cdbbe6d5cc2	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T23:23:09Z	group-goes-on-after-failed-start	add	e9f371bfa	84204d2e8abb02b4	When the start of a Bot in a group fails after its turn was stopped or its Bot was removed, the next planned turn of the group starts	unchecked
 2026-12-24T23:23:36Z	group-goes-on-after-failed-start	run	cf06123c5	84204d2e8abb02b4	exit 0, 114.7 s	holds
 2026-12-24T23:25:31Z	group-goes-on-after-failed-start	sync	cf06123c5	84204d2e8abb02b4	Read the diff of this branch in the covered files; its command passed	holds
@@ -1190,6 +1229,21 @@ ts	id	event	commit	hash	note	result
 2026-12-24T23:33:54Z	inbox-read-on-screen	sync	df4dfb5b7	8ff1310b4ef35cd7	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T23:34:06Z	group-read-on-screen	run	df4dfb5b7	34d31f8c24743e32	exit 0, 7.8 s	holds
 2026-12-24T23:34:14Z	group-read-on-screen	sync	df4dfb5b7	34d31f8c24743e32	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:39:56Z	desk-read-on-screen	amend	b396bcb85	3ed633e18d8c0e81	was {"property":"An answer of a Bot counts as read on the Mac only while a window shows the desk of that Bot: the main window, or one that a Bot has of its own. An answer behind a workspace, or while the window of the Bot shows Studio, is unread. Opening a desk marks its answers only on screen, so neither a launch behind a workspace nor the next Bot that takes the place of a hidden one there does. They are read half a second after the window shows that desk again. Not covered: a window that is closed or behind another app, which counts as on screen, as before, and a run that ended while MacCode was quitting, which the next start settles before there is a window","covers":"Sources/AppShell/BotsWindow.swift,Sources/AppShell/MainWindowController.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_anAnswerBehindAWorkspace'","level":"sampled"} evidence: When the window came back to Bots the mark went from the database and the sidebar, but the list of conversations on the desk kept it, and a run started from there could write it back (review, round 3)	unchecked
+2026-12-24T23:40:26Z	bot-files-unsaved-draft	run	d4b8b2e03	b018176084597fef	exit 0, 37.6 s	holds
+2026-12-24T23:41:03Z	bot-files-unsaved-draft	sync	d4b8b2e03	b018176084597fef	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:41:14Z	bot-send-router-list	run	d4b8b2e03	b55d72b1a4ec7a36	exit 0, 4.6 s	holds
+2026-12-24T23:41:19Z	bot-send-router-list	sync	d4b8b2e03	b55d72b1a4ec7a36	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:41:52Z	bot-failure-once	run	d4b8b2e03	f6862671bfb21153	exit 0, 8.1 s	holds
+2026-12-24T23:42:00Z	bot-failure-once	sync	d4b8b2e03	f6862671bfb21153	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:42:12Z	bots-switches-of-settings	run	d4b8b2e03	1bc4d007ae7f8e63	exit 0, 5.4 s	holds
+2026-12-24T23:42:18Z	bots-switches-of-settings	sync	d4b8b2e03	1bc4d007ae7f8e63	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:42:33Z	failure-news-after-retry	run	d4b8b2e03	1e83c64f10ff064a	exit 0, 14.4 s	holds
+2026-12-24T23:42:47Z	failure-news-after-retry	sync	d4b8b2e03	1e83c64f10ff064a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:42:55Z	inbox-read-on-screen	run	d4b8b2e03	00bde1ae1f84c3ee	exit 0, 19.8 s	holds
+2026-12-24T23:43:15Z	inbox-read-on-screen	sync	d4b8b2e03	00bde1ae1f84c3ee	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T23:46:50Z	desk-read-on-screen	run	d4b8b2e03	3ed633e18d8c0e81	exit 0, 15.8 s	holds
+2026-12-24T23:47:06Z	desk-read-on-screen	sync	d4b8b2e03	3ed633e18d8c0e81	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T23:52:00Z	waiting-agent-is-checked	add	0fb0d3628	11617709c81f7553	MacCode's check on an agent that said that it waits comes when the same commands have run alone for two hours, also when one of them never ends. Subagents, a workflow and a turn that Distill began by itself hold it back as long as they work, and the two hours begin again after them and with every new command, except after a turn of Distill's own that begins and ends between two looks. A process that the user asked to keep for that conversation holds it back for as long as it runs. The check exists only with full access. Not covered by the command: the two hours themselves, which the test shortens, the list of kept processes, which it replaces, a new command, and workflows and turns of Distill's own, which are asked for in the same place	unchecked
 2026-12-24T23:52:55Z	reaper-race	run	7ed5cdbcf	11617709c81f7553	exit 0, 29.1 s	holds
 2026-12-24T23:53:25Z	reaper-race	sync	7ed5cdbcf	11617709c81f7553	Read the diff of this branch in the covered files; its command passed	holds
@@ -1360,3 +1414,11 @@ ts	id	event	commit	hash	note	result
 2026-12-25T01:48:46Z	group-turn-follows-retry	sync	e3e3e17ea	8cda424a90cf0a79	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T01:48:47Z	group-stop-stops-one-start	run	e3e3e17ea	8cda424a90cf0a79	exit 0, 5.3 s	holds
 2026-12-25T01:48:52Z	group-stop-stops-one-start	sync	e3e3e17ea	8cda424a90cf0a79	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:05:10Z	failure-news-after-retry	run	d798ece81	087e1fa0dcf5fb2e	exit 0, 121 s	holds
+2026-12-25T02:07:11Z	failure-news-after-retry	sync	d798ece81	087e1fa0dcf5fb2e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:07:55Z	inbox-read-on-screen	run	d798ece81	3fbbe3da74e5e951	exit 0, 24.7 s	holds
+2026-12-25T02:08:20Z	inbox-read-on-screen	sync	d798ece81	3fbbe3da74e5e951	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:08:29Z	desk-read-on-screen	run	d798ece81	a66062782b38a53b	exit 0, 19 s	holds
+2026-12-25T02:08:48Z	desk-read-on-screen	sync	d798ece81	a66062782b38a53b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:10:46Z	group-read-on-screen	run	d798ece81	9edf1dcf2159c35b	exit 0, 11.6 s	holds
+2026-12-25T02:10:58Z	group-read-on-screen	sync	d798ece81	9edf1dcf2159c35b	Read the diff of this branch in the covered files; its command passed	holds

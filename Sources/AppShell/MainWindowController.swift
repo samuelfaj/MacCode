@@ -381,6 +381,12 @@ public final class MainWindowController: NSObject, NSWindowDelegate, PaneKeyboar
     }
     /// The main content shows the Bots destination (Titio inbox "viewing", hub spec §8).
     var isShowingBotsContent: Bool { shellContentMode == .bots }
+
+    /// The user can see the desk of this Bot: on the Bots page of this window, or in a window that a Bot has of its own.
+    func isShowingDesk(of botID: BotID) -> Bool {
+        (isShowingBotsContent && sidebar.botsViewModel.isViewing(botID))
+            || botWindows.values.contains { $0.viewModel.isViewing(botID) }
+    }
     /// The main content shows the workspace layout (focused-success suppression, §2).
     var isShowingWorkspaceContent: Bool { shellContentMode == .workspace }
     private var scheduledTasksViewModel: ScheduledTasksViewModel?
@@ -1409,8 +1415,9 @@ public final class MainWindowController: NSObject, NSWindowDelegate, PaneKeyboar
         persistBotsShellDestination()
         installBotsContent()
         botsViewModel?.reportOpenTitioInbox()
-        // A Bot may be opened in the same click: only a room that is still there a moment later was seen.
+        // The same click may open another Bot: only a desk or a room that is still there a moment later was seen.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.botsViewModel?.readOpenDesk()
             self?.botsViewModel?.teamsGroups.readOpenGroup()
         }
         updateCollapsedWorkspaceHeader()
