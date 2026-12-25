@@ -1194,3 +1194,5 @@ ts	id	event	commit	hash	note	result
 2026-12-24T23:54:45Z	group-read-on-screen	run	f3ffef464	b8becf89be658424	exit 0, 7.4 s	holds
 2026-12-24T23:54:53Z	group-read-on-screen	sync	f3ffef464	b8becf89be658424	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T00:04:00Z	group-late-reply-read	add	0fb0d3628	123dc3c2899ea583	A Bot's next prompt in a group holds the replies that were completed after its own last completed turn, also one that Retry wrote into an earlier row, in the order in which they were said and as far as they fit; the turn after that does not get it again. Not covered by the command: Retry itself	unchecked
+2026-12-25T00:04:38Z	group-late-reply-read	run	483cea854	123dc3c2899ea583	exit 0, 43.9 s	holds
+2026-12-25T00:05:22Z	group-late-reply-read	sync	483cea854	123dc3c2899ea583	Read the diff of this branch in the covered files; its command passed	holds
