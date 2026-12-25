@@ -365,9 +365,13 @@ public final class CommandPalette: NSObject, NSWindowDelegate, NSTableViewDataSo
                 }
                 // UX-006: add the full catalog; cap only the default view.
                 let modelCap = 12
+                let running = vm.selectedThreadRunIsStartingOrRunning
                 for (i, m) in vm.availableModels.enumerated() {
-                    cmds.append(PaletteCommand(id: "agent.model.\(m.id)", title: L("Agent: Model → %1$@", m.label), subtitle: Self.currentSubtitle(m.provider.rawValue, isCurrent: m.id == currentModel), keywords: ["model", "switch", m.id, m.label.lowercased()], defaultHidden: i >= modelCap, category: .agent, iconName: "cube") {
-                        vm.model = m.id
+                    cmds.append(PaletteCommand(id: "agent.model.\(m.id)", title: L("Agent: Model → %1$@", m.label), subtitle: Self.currentSubtitle(running ? L("Read-only while running") : m.provider.rawValue, isCurrent: m.id == currentModel), keywords: ["model", "switch", m.id, m.label.lowercased()], defaultHidden: i >= modelCap, category: .agent, iconName: "cube") {
+                        // Only when the composer takes one too, which can have changed since the palette was opened.
+                        guard !vm.selectedThreadRunIsStartingOrRunning, vm.selectedProviderCanRun,
+                              !vm.isLegacyProviderThread, !vm.selectedThreadBotUnavailable else { return NSSound.beep() }
+                        vm.setModel(m.id)
                     })
                 }
                 appendOverflowRow(&cmds, hiddenCount: vm.availableModels.count - modelCap, id: "agent.model.more", noun: L("models"), category: .agent)

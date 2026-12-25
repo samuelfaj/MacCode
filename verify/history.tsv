@@ -1657,3 +1657,8 @@ ts	id	event	commit	hash	note	result
 2026-12-25T11:03:58Z	focused-pane-exists	add	ebae5e492	688a34b9d641097f	When the only tab of the focused pane is moved into another pane, by a drag or with surface.move, the pane it moves to is the focused one, and a new tab without a pane of its own opens there; a focused pane that still has a tab keeps the focus. Not covered by the command: a workspace that was saved with a focused pane that is gone	unchecked
 2026-12-25T11:04:02Z	focused-pane-exists	run	5997482f1	688a34b9d641097f	exit 0, 117.1 s	holds
 2026-12-25T11:05:59Z	focused-pane-exists	sync	5997482f1	688a34b9d641097f	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T11:18:49Z	palette-model-kept	add	0467ad1e0	0a6e73f5dfc5c815	A model picked in the command palette is stored on the thread, is the one that new threads start with, and is still there after another thread was opened; the palette takes no model during a run, also one that starts while it is open, while the provider cannot run, and in a conversation of an older provider; when it is opened during a run, its model rows say so. Not covered by the command: a conversation whose Bot was deleted, and a model that is typed with /model in the composer	unchecked
+2026-12-25T11:19:56Z	palette-tab-in-front	run	3a91db586	0a6e73f5dfc5c815	exit 0, 5.7 s	holds
+2026-12-25T11:20:02Z	palette-tab-in-front	sync	3a91db586	0a6e73f5dfc5c815	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T11:20:02Z	palette-model-kept	run	3a91db586	0a6e73f5dfc5c815	exit 0, 5.9 s	holds
+2026-12-25T11:20:08Z	palette-model-kept	sync	3a91db586	0a6e73f5dfc5c815	Read the diff of this branch in the covered files; its command passed	holds
