@@ -1575,8 +1575,83 @@ ts	id	event	commit	hash	note	result
 2026-12-25T10:22:05Z	palette-tab-in-front	sync	5064b911c	3b42b689d38d5e15	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T10:28:02Z	pick-shown-after-agent-run	amend	658c1149a	9ff646a66615e805	was {"property":"A permission that the user picks on a paired device for a Bot that is neither Titio nor in a VM is shown by the open composer and used by the Mac's next message, also when a run that an Agent thread asked for has already left it on the thread; a choice of the paired device for another account stays whole when a model is picked on the Mac; messages of a paired device to Titio that bring no other model or Worker leave the permission that his open composer shows alone. Not covered by the command: another macOS user and the Worker, which take the same way, and Titio's composer when the paired device brings another model, which then shows the permission of his thread","covers":"Sources/AppShell/BotsWindow.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_aPickOnTheiPhoneIsShown|BotsWindowTests/test_messagesOfTheiPhoneToTitio'","level":"sampled"} evidence: writeDeskRoute compares the whole model selection (effort, service tier, Worker, mode), and the iPhone's pick reaches the conversation with its next message (BotOptionsSheet.swift names no conversation)	unchecked
 2026-12-25T10:28:02Z	bot-conversation-one-model	amend	658c1149a	c45d42bb1c56d69a	was {"property":"A model and a permission that the user picks in a composer of a started Bot conversation on the Mac are what a paired device is told and what its next message runs with; what a paired device picks for that conversation is shown in the open composers of the desk, of Activity, of a window of the Bot and of a tab of the Agent App, is there when the conversation is opened again, and is what the Mac's next message runs with. A message from the Mac, and a run that an Agent thread asks for with a route of its own, do not change what the paired device is told. Not covered by the command: effort, Worker and mode picked by the user, which take the same way, Titio, a choice of another account or macOS user, a model picked in the command palette, and a pick of the paired device that such a run of an Agent thread has already left on the thread, which an open composer does not show","covers":"Sources/AppShell/BotsWindow.swift,Sources/Surfaces/AgentAppSurface.swift,Sources/AppShell/AppCommandRouter.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_aConversationHasOneModel|BotsWindowTests/test_aChoiceInATabOfTheAgentApp'","level":"sampled"} evidence: The composer now shows a pick that a run of an Agent thread had already left on the thread, so this is no exception any more	unchecked
+2026-12-25T10:37:40Z	deleted-conversation-threads	add	62b6d583b	25019e4c4ec81def	Clear All of a Bot and deleting a Bot, on the Mac or from a paired device, end the runs in the Bot's own conversations, take back the messages that wait in the queues of their threads, delete the threads of these conversations with their messages, and tell paired devices which ones; a thread that belongs to a workspace stays, and its run and waiting messages end; a thread that a conversation of another Bot uses stays. Not covered by the command: an active /loop, which is ended for all of them, a paused one, which can go on in a thread that stays, work in the background, which the deletion of a thread ends, conversations in groups, whose threads stay, and a run that cannot be ended in time	unchecked
 2026-12-25T10:37:40Z	bot-conversation-one-model	run	729033bc0	c45d42bb1c56d69a	exit 0, 74.2 s	holds
+2026-12-25T10:38:54Z	receipt-writer-queue	run	e0b5598be	6a060417d58ca11c	exit 0, 19.1 s	holds
 2026-12-25T10:38:54Z	bot-conversation-one-model	sync	729033bc0	c45d42bb1c56d69a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:39:13Z	receipt-writer-queue	sync	e0b5598be	6a060417d58ca11c	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T10:39:13Z	pick-shown-after-agent-run	run	729033bc0	9ff646a66615e805	exit 0, 6 s	holds
+2026-12-25T10:39:19Z	queue-start-failure-loop	run	e0b5598be	445e56bd64967ac9	exit 0, 10.7 s	holds
 2026-12-25T10:39:19Z	pick-shown-after-agent-run	sync	729033bc0	9ff646a66615e805	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:39:30Z	queue-start-failure-loop	sync	e0b5598be	445e56bd64967ac9	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:39:30Z	ssh-transfer-host	run	e0b5598be	849310ae6ec5392b	exit 0, 6.3 s	holds
+2026-12-25T10:39:37Z	ssh-transfer-host	sync	e0b5598be	849310ae6ec5392b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:39:37Z	bot-files-unsaved-draft	run	e0b5598be	dcab5131988cf5e4	exit 0, 41.1 s	holds
+2026-12-25T10:40:18Z	bot-files-unsaved-draft	sync	e0b5598be	dcab5131988cf5e4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:41:51Z	files-unsaved-list	run	e0b5598be	45178d8adcfe7053	exit 0, 7.9 s	holds
+2026-12-25T10:41:59Z	files-unsaved-list	sync	e0b5598be	45178d8adcfe7053	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:43:19Z	files-window-own-echo	run	e0b5598be	dba26feabf781589	exit 0, 8.3 s	holds
+2026-12-25T10:43:27Z	files-window-own-echo	sync	e0b5598be	dba26feabf781589	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:43:27Z	bot-send-router-list	run	e0b5598be	45c16db603e19747	exit 0, 4.5 s	holds
+2026-12-25T10:43:32Z	bot-send-router-list	sync	e0b5598be	45c16db603e19747	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:43:32Z	bot-failure-once	run	e0b5598be	6911f96e25ebe66e	exit 0, 7.3 s	holds
+2026-12-25T10:43:39Z	bot-failure-once	sync	e0b5598be	6911f96e25ebe66e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:43:39Z	undone-deletion-stays-undone	run	e0b5598be	a4e022f6832c651c	exit 0, 4.9 s	holds
+2026-12-25T10:43:44Z	undone-deletion-stays-undone	sync	e0b5598be	a4e022f6832c651c	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:43:44Z	provider-list-newest-wins	run	e0b5598be	de631b66ad0f09bd	exit 0, 5.2 s	holds
+2026-12-25T10:43:49Z	provider-list-newest-wins	sync	e0b5598be	de631b66ad0f09bd	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:43:50Z	bots-switches-of-settings	run	e0b5598be	ebc5e9552c7ddc20	exit 0, 5.7 s	holds
+2026-12-25T10:43:55Z	bots-switches-of-settings	sync	e0b5598be	ebc5e9552c7ddc20	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:43:55Z	failure-news-after-retry	run	e0b5598be	9d6f827faf993d7d	exit 0, 13.7 s	holds
+2026-12-25T10:44:09Z	failure-news-after-retry	sync	e0b5598be	9d6f827faf993d7d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:44:09Z	inbox-read-on-screen	run	e0b5598be	18a7c6ef02530f90	exit 0, 21.4 s	holds
+2026-12-25T10:44:31Z	inbox-read-on-screen	sync	e0b5598be	18a7c6ef02530f90	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:45:36Z	hidden-bot-keeps-home	run	e0b5598be	57c95c23710c5185	exit 0, 4.9 s	holds
+2026-12-25T10:45:41Z	hidden-bot-keeps-home	sync	e0b5598be	57c95c23710c5185	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:46:02Z	accounts-distill-path	run	e0b5598be	9db77075b7803828	exit 0, 5.5 s	holds
+2026-12-25T10:46:07Z	accounts-distill-path	sync	e0b5598be	9db77075b7803828	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:46:07Z	cleanup-spares-agents-at-work	run	e0b5598be	89199fe6e7d6ef73	exit 0, 5.3 s	holds
+2026-12-25T10:46:12Z	cleanup-spares-agents-at-work	sync	e0b5598be	89199fe6e7d6ef73	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:46:13Z	inbox-marks-new-once	run	e0b5598be	c5f7121778012af2	exit 0, 6.7 s	holds
+2026-12-25T10:46:19Z	inbox-marks-new-once	sync	e0b5598be	c5f7121778012af2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:46:19Z	studio-files-page-of-location	run	e0b5598be	6911f96e25ebe66e	exit 0, 6.7 s	holds
+2026-12-25T10:46:26Z	studio-files-page-of-location	sync	e0b5598be	6911f96e25ebe66e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:47:01Z	desk-route-of-thread	run	e0b5598be	6911f96e25ebe66e	exit 0, 5 s	holds
+2026-12-25T10:47:06Z	desk-route-of-thread	sync	e0b5598be	6911f96e25ebe66e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:47:07Z	no-alert-without-run	run	e0b5598be	6a060417d58ca11c	exit 0, 14.1 s	holds
+2026-12-25T10:47:21Z	no-alert-without-run	sync	e0b5598be	6a060417d58ca11c	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:48:16Z	cleared-conversation-stays-deleted	run	e0b5598be	84cb14f66ea0ddf8	exit 0, 10.4 s	holds
+2026-12-25T10:48:26Z	cleared-conversation-stays-deleted	sync	e0b5598be	84cb14f66ea0ddf8	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:49:33Z	bot-conversation-one-model	run	e0b5598be	65c7cfcca0a23702	exit 0, 6.2 s	holds
+2026-12-25T10:49:40Z	bot-conversation-one-model	sync	e0b5598be	65c7cfcca0a23702	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:49:40Z	fork-keeps-route	run	e0b5598be	6911f96e25ebe66e	exit 0, 5.3 s	holds
+2026-12-25T10:49:45Z	fork-keeps-route	sync	e0b5598be	6911f96e25ebe66e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:49:45Z	deleted-conversation-threads	run	e0b5598be	25019e4c4ec81def	exit 0, 7.1 s	holds
+2026-12-25T10:49:52Z	deleted-conversation-threads	sync	e0b5598be	25019e4c4ec81def	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:50:18Z	bot-files-unsaved-draft	run	f04c12015	cd3b9a842ab26073	exit 0, 74.8 s	holds
+2026-12-25T10:51:33Z	bot-files-unsaved-draft	sync	f04c12015	cd3b9a842ab26073	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:52:09Z	bot-send-router-list	run	f04c12015	f0db2e6c1923f197	exit 0, 6 s	holds
+2026-12-25T10:52:15Z	bot-send-router-list	sync	f04c12015	f0db2e6c1923f197	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:52:46Z	bot-failure-once	run	f04c12015	e2d6052f926a2083	exit 0, 8.1 s	holds
+2026-12-25T10:52:54Z	bot-failure-once	sync	f04c12015	e2d6052f926a2083	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:52:54Z	bots-switches-of-settings	run	f04c12015	0aa06350dda777fd	exit 0, 6.9 s	holds
+2026-12-25T10:53:01Z	bots-switches-of-settings	sync	f04c12015	0aa06350dda777fd	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:53:01Z	failure-news-after-retry	run	f04c12015	8291b463a37d3e00	exit 0, 14.1 s	holds
+2026-12-25T10:53:15Z	failure-news-after-retry	sync	f04c12015	8291b463a37d3e00	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:53:34Z	inbox-read-on-screen	run	f04c12015	5f934ab686b998e2	exit 0, 20.9 s	holds
+2026-12-25T10:53:55Z	inbox-read-on-screen	sync	f04c12015	5f934ab686b998e2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:53:55Z	studio-files-page-of-location	run	f04c12015	e2d6052f926a2083	exit 0, 8.2 s	holds
+2026-12-25T10:54:04Z	studio-files-page-of-location	sync	f04c12015	e2d6052f926a2083	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:54:04Z	desk-route-of-thread	run	f04c12015	e2d6052f926a2083	exit 0, 4.4 s	holds
+2026-12-25T10:54:08Z	desk-route-of-thread	sync	f04c12015	e2d6052f926a2083	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:54:47Z	cleared-conversation-stays-deleted	run	f04c12015	61b4eeb1a64e1b56	exit 0, 15.8 s	holds
+2026-12-25T10:55:03Z	cleared-conversation-stays-deleted	sync	f04c12015	61b4eeb1a64e1b56	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:55:33Z	bot-conversation-one-model	run	f04c12015	5ce1dda798161911	exit 0, 7.6 s	holds
+2026-12-25T10:55:41Z	bot-conversation-one-model	sync	f04c12015	5ce1dda798161911	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:55:41Z	fork-keeps-route	run	f04c12015	e2d6052f926a2083	exit 0, 7.2 s	holds
+2026-12-25T10:55:48Z	fork-keeps-route	sync	f04c12015	e2d6052f926a2083	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:56:38Z	deleted-conversation-threads	run	f04c12015	cc171bc5bc4d2018	exit 0, 13.8 s	holds
+2026-12-25T10:56:52Z	deleted-conversation-threads	sync	f04c12015	cc171bc5bc4d2018	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:57:27Z	pick-shown-after-agent-run	run	f04c12015	e2d6052f926a2083	exit 0, 6 s	holds
+2026-12-25T10:57:33Z	pick-shown-after-agent-run	sync	f04c12015	e2d6052f926a2083	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T11:03:58Z	focused-pane-exists	add	ebae5e492	688a34b9d641097f	When the only tab of the focused pane is moved into another pane, by a drag or with surface.move, the pane it moves to is the focused one, and a new tab without a pane of its own opens there; a focused pane that still has a tab keeps the focus. Not covered by the command: a workspace that was saved with a focused pane that is gone	unchecked

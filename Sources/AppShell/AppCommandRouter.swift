@@ -9207,6 +9207,35 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         publishAgentThreadDeletions([thread] + sideThreadIds)
     }
 
+    /// Clear all, or deleting a Bot, deleted the conversations of these threads. Their work ends, and the threads go too,
+    /// as when one conversation is deleted: no conversation shows them any more. A thread of a workspace is still shown
+    /// there and stays; one of another conversation is left alone.
+    func endThreads(ofDeletedConversations threads: [AgentThreadID]) {
+        guard let ctx = context, !threads.isEmpty else { return }
+        let used = try? ctx.botStore.listLinkedAgentThreadIDs()
+        let ended = threads.filter { used?.contains($0) != true }
+        // A message typed on the Mac waits in the queue of its thread, which would send it once the run has stopped.
+        for threadID in (try? ctx.queuedMessageRepo.threadIdsWithQueuedMessages()) ?? [] where ended.contains(threadID) {
+            for message in (try? ctx.queuedMessageRepo.list(threadId: threadID)) ?? [] {
+                _ = try? cancelAgentQueuedMessage(id: message.id)
+            }
+        }
+        ended.forEach { ctx.coordinator.stopRun(threadId: $0) }
+        guard used != nil else { return }
+        // The command of a paired device is answered before this ends, and its answer takes no more events.
+        EventBus.outsideMutationCapture {
+            Task {
+                await stopDistillLoops(threads: ended, ctx: ctx)
+                do {
+                    let rows = try await listAgentThreadsOffMain(workspace: nil, ids: Set(ended))
+                    try await deleteAgentThreads(rows.filter { $0.workspaceId == nil }.map(\.id))
+                } catch {
+                    NSLog("RemoteCode: threads of deleted conversations could not be deleted: \(error)")
+                }
+            }
+        }
+    }
+
     public func deleteAgentThreads(_ threads: [AgentThreadID]) async throws {
         guard let ctx = context else { throw LayoutError.workspaceNotFound }
         // A bulk delete removes the rest and keeps Titio's Notifications thread.

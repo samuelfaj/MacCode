@@ -1,4 +1,5 @@
 import Darwin
+import os
 import XCTest
 import SwiftUI
 import CoreModel
@@ -11221,6 +11222,73 @@ final class BotsWindowTests: XCTestCase {
             XCTAssertEqual(vm.queuedFollowUps.map(\.text), [], way)
             XCTAssertEqual(runner.requests.count, starting ? 0 : 2, "\(way): a message was sent after Clear all")
             XCTAssertNil(vm.errorMessage, way)
+        }
+    }
+
+    func test_clearAllAndDeletingABotDeleteTheThreadsToo() async throws {
+        // WHY: only the conversations were deleted. Their threads stayed with all messages, although "Deletes every thread
+        // for this teammate" is what the dialog says, and a /loop in them went on. A Bot that was deleted while it worked
+        // worked on, with nothing left in Bots that shows it.
+        for way in ["Clear all", "Clear all on the iPhone", "Delete the Bot", "Delete the Bot on the iPhone"] {
+            let desk = try makeWorkingDesk(way)
+            let (threads, store, typed) = (desk.context.threadRepo, desk.context.botStore, desk.context.queuedMessageRepo)
+            let folder = directory + "/\(way) workspace"
+            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+            let workspace = try desk.router.createWorkspace(name: way, cwd: folder)
+            let shown = AgentThread(workspaceId: workspace.id, title: "In a workspace", provider: .claude, model: "opus")
+            try threads.upsert(shown)
+            let inAWorkspace = BotConversation(botID: desk.bot.id, title: "In a workspace", linkedAgentThreadID: shown.id)
+            try store.upsertConversation(inAWorkspace)
+            let shared = AgentThread(title: "Another Bot uses it", provider: .claude, model: "opus")
+            try threads.upsert(shared)
+            for id in [desk.bot.id, try desk.vm.create(name: "Quinn", title: "Reviewer", provider: .claude).id] {
+                try store.upsertConversation(BotConversation(botID: id, title: shared.title, linkedAgentThreadID: shared.id))
+            }
+            desk.vm.openDesk(desk.bot)
+            try desk.send("work", to: desk.open)
+            try desk.send("work", to: inAWorkspace)
+            let working = await waitUntil(timeout: 5) { desk.runner.requests.count == 2 && !desk.vm.deskSendInFlight }
+            XCTAssertTrue(working, way)
+            _ = try typed.enqueue(threadId: shown.id, text: "typed", attachments: [], interactionMode: .default)
+
+            let news = OSAllocatedUnfairLock(initialState: Set<String>())
+            let subscription = EventBus.shared.subscribeFromCurrent(filter: .agentThreadAndQueue) { event in
+                guard event.kind == "agent.thread.deleted_many" else { return }
+                let ids = event.payload.objectValue?["thread_ids"]?.arrayValue?.compactMap(\.stringValue) ?? []
+                news.withLock { $0.formUnion(ids) }
+            }
+            defer { EventBus.shared.unsubscribe(subscription.id) }
+            func fromTheiPhone(_ method: String, _ confirm: String) async throws {
+                let sink = EventBus.MutationEventSink()
+                _ = try await EventBus.$activeMutationEventSink.withValue(sink) {
+                    try await desk.router.dispatchPairedBotRemote(method: method, params: [
+                        "client_request_id": .string(way), "confirm": .string(confirm),
+                        "bot_id": .string(desk.bot.id.value.uuidString.lowercased()),
+                    ])
+                }
+            }
+            switch way {
+            case "Clear all": desk.vm.clearAllDeskThreads()
+            case "Delete the Bot": desk.vm.delete(id: desk.bot.id)
+            case "Clear all on the iPhone": try await fromTheiPhone("bot.conversation.clear_all", "clear")
+            default: try await fromTheiPhone("bot.delete", "delete")
+            }
+            let gone = try [desk.open, desk.other].map { try XCTUnwrap($0.linkedAgentThreadID) }
+            let told = Set(gone.map(\.value.uuidString))
+            _ = await waitUntil(timeout: 5) {
+                desk.context.coordinator.activeThreadIdsSnapshot().isEmpty && news.withLock { $0 } == told
+            }
+            try await Task.sleep(nanoseconds: 300_000_000)
+            XCTAssertEqual(desk.context.coordinator.activeThreadIdsSnapshot(), [], "\(way): the Bot works on")
+            XCTAssertEqual(desk.runner.requests.count, 2, "\(way): a message was sent afterwards")
+            XCTAssertEqual(try typed.list(threadId: shown.id).map(\.text), [], way)
+            for id in gone {
+                XCTAssertNil(try threads.get(id: id), way)
+                XCTAssertEqual(try desk.context.messageRepo.list(threadId: id).count, 0, way)
+            }
+            XCTAssertNotNil(try threads.get(id: shown.id), "\(way): the workspace still shows its thread")
+            XCTAssertNotNil(try threads.get(id: shared.id), "\(way): another Bot still uses its thread")
+            XCTAssertEqual(news.withLock { $0 }, told, "\(way): what paired devices are told")
         }
     }
 
