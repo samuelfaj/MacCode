@@ -1337,3 +1337,34 @@ ts	id	event	commit	hash	note	result
 2026-12-25T00:47:07Z	group-late-reply-read	run	9137200fe	2ee504994dccb57b	exit 0, 86.3 s	holds
 2026-12-25T00:48:33Z	group-late-reply-read	sync	9137200fe	2ee504994dccb57b	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T00:52:11Z	distill-own-turns	amend	d89195886	097174c86d717801	was {"property":"A turn that Distill starts by itself after a background command, a workflow, a subagent or several of them becomes a run of its conversation: the conversation counts as running while it lasts, its answer is stored, and it keeps the mode of the run before it. MacCode's own retry of a failed run counts as pending while such a turn runs, and then goes on once, in the mode of the failed run. A turn that reports nothing but its end makes no run, and a mode that the agent switched to in such a turn is set back for the user's next message. Not covered by the command: a turn that MacCode cannot adopt, the text of a failure in such a turn, and the scheduler itself","covers":"Sources/AgentRuntime/DistillACPAdapter.swift,Sources/AgentRuntime/DistillBackgroundWork.swift,Sources/AgentRuntime/AgentRunCoordinator.swift","command":"scripts/isolated-sandbox.sh test --filter 'DistillOwnTurnTests/test_theAnswerAfterBackgroundWork|DistillLoopAdapterTests/test_everyTurnThatDistillStarts'","level":"sampled"} evidence: A turn of Distill's own that said that it still waits for another command planned MacCode's check on background work, which took the place of the waiting retry: nobody went on with the interrupted task	unchecked
+2026-12-25T00:55:49Z	reaper-race	run	fecce4907	f107a78e6a397bbe	exit 0, 113.2 s	holds
+2026-12-25T00:57:42Z	reaper-race	sync	fecce4907	f107a78e6a397bbe	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:57:57Z	recovery-beside-start	run	fecce4907	f107a78e6a397bbe	exit 0, 9.8 s	holds
+2026-12-25T00:58:07Z	recovery-beside-start	sync	fecce4907	f107a78e6a397bbe	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:58:23Z	distill-discovery-shared	run	fecce4907	d33ce44ba46d78a9	exit 0, 14.9 s	holds
+2026-12-25T00:58:38Z	distill-discovery-shared	sync	fecce4907	d33ce44ba46d78a9	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:58:56Z	distill-path-same-adapter	run	fecce4907	5d7515401fe978d4	exit 0, 9.8 s	holds
+2026-12-25T00:59:06Z	distill-path-same-adapter	sync	fecce4907	5d7515401fe978d4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:59:17Z	queue-start-failure-loop	run	fecce4907	3c54311e6c1c77ff	exit 0, 10.7 s	holds
+2026-12-25T00:59:28Z	queue-start-failure-loop	sync	fecce4907	3c54311e6c1c77ff	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:59:47Z	device-stream-only-read-kinds	run	fecce4907	a281f464f777c6e4	exit 0, 14.8 s	holds
+2026-12-25T01:00:02Z	device-stream-only-read-kinds	sync	fecce4907	a281f464f777c6e4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T01:00:13Z	thread-list-once	run	fecce4907	06ea6a015bfff5eb	exit 0, 4.4 s	holds
+2026-12-25T01:00:17Z	thread-list-once	sync	fecce4907	06ea6a015bfff5eb	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T01:00:22Z	auto-retry-pending	run	fecce4907	ea5af440b1345160	exit 0, 6.3 s	holds
+2026-12-25T01:00:28Z	auto-retry-pending	sync	fecce4907	ea5af440b1345160	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T01:00:40Z	plan-mode-kept	run	fecce4907	9d13bf57c2cf7e43	exit 0, 11.1 s	holds
+2026-12-25T01:00:51Z	plan-mode-kept	sync	fecce4907	9d13bf57c2cf7e43	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T01:03:14Z	distill-own-turns	run	fecce4907	b568d5cee3a04887	exit 0, 34.3 s	holds
+2026-12-25T01:03:48Z	distill-own-turns	sync	fecce4907	b568d5cee3a04887	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T01:04:08Z	failure-news-after-retry	run	fecce4907	fa7df18daff56e1b	exit 0, 14.1 s	holds
+2026-12-25T01:04:22Z	failure-news-after-retry	sync	fecce4907	fa7df18daff56e1b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T01:05:52Z	cleanup-spares-agents-at-work	run	fecce4907	32362a9782c2690a	exit 1, 21.6 s	broken
+2026-12-25T01:07:17Z	retry-waits-for-agents	run	fecce4907	34906306ea3d5ed4	exit 0, 20.2 s	holds
+2026-12-25T01:07:37Z	retry-waits-for-agents	sync	fecce4907	34906306ea3d5ed4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T01:09:06Z	planned-start-follows-user	run	fecce4907	f107a78e6a397bbe	exit 0, 20.6 s	holds
+2026-12-25T01:09:26Z	planned-start-follows-user	sync	fecce4907	f107a78e6a397bbe	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T01:09:33Z	waiting-agent-is-checked	run	fecce4907	f107a78e6a397bbe	exit 0, 20.4 s	holds
+2026-12-25T01:09:53Z	waiting-agent-is-checked	sync	fecce4907	f107a78e6a397bbe	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T01:09:53Z	group-turn-follows-retry	run	fecce4907	e7a841a27411ff5d	exit 0, 12 s	holds
+2026-12-25T01:10:05Z	group-turn-follows-retry	sync	fecce4907	e7a841a27411ff5d	Read the diff of this branch in the covered files; its command passed	holds
