@@ -16890,7 +16890,8 @@ public struct BotsRootView: View {
             }
             Group {
                 if let model = vm.homeFilesModel {
-                    FilesSurfaceRoot(model: model)
+                    // Another location or Bot comes with another model: its list, editor and questions start anew.
+                    FilesSurfaceRoot(model: model).id(ObjectIdentifier(model))
                 } else {
                     studioEmptyState(
                         icon: "folder",
