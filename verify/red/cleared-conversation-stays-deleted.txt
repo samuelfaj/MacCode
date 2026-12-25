@@ -27,3 +27,9 @@ Tests/AppShellTests/BotsWindowTests.swift:11232: error: -[AppShellTests.BotsWind
 Tests/AppShellTests/BotsWindowTests.swift:11241: error: -[AppShellTests.BotsWindowTests test_deletingAConversationTakesItsWaitingMessageWithIt] : XCTAssertTrue failed - a later message waits behind one that nothing sends
 'AppShellTests.xctest' 	 Executed 2 tests, with 24 failures (0 unexpected) in 32.125 (32.125) seconds
 FAIL AppShellTests.BotsWindowTests (both tests of the command)
+# second red run, on 496cdf271, without the part for messages typed on the Mac:
+Tests/AppShellTests/BotsWindowTests.swift:11223: error: -[AppShellTests.BotsWindowTests test_clearAllWhileTheBotWorksOrStartsKeepsItsConversationsDeleted] : XCTAssertEqual failed: ("3") is not equal to ("2") - iPhone, another Bot open: a message was sent after Clear all
+Tests/AppShellTests/BotsWindowTests.swift:11223: error: -[AppShellTests.BotsWindowTests test_clearAllWhileTheBotWorksOrStartsKeepsItsConversationsDeleted] : XCTAssertEqual failed: ("3") is not equal to ("2") - iPhone: a message was sent after Clear all
+Tests/AppShellTests/BotsWindowTests.swift:11223: error: -[AppShellTests.BotsWindowTests test_clearAllWhileTheBotWorksOrStartsKeepsItsConversationsDeleted] : XCTAssertEqual failed: ("3") is not equal to ("2") - Mac: a message was sent after Clear all
+'AppShellTests.xctest' 	 Executed 2 tests, with 3 failures (0 unexpected) in 8.493 (8.493) seconds
+FAIL AppShellTests.BotsWindowTests (test_clearAllWhileTheBotWorksOrStartsKeepsItsConversationsDeleted)

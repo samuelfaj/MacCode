@@ -8817,9 +8817,8 @@ final class BotsWindowTests: XCTestCase {
         vm.selectDeskThread(conversationA.id)
         vm.composerText = "first"
         XCTAssertTrue(vm.send())
-        let running = await waitUntil(timeout: 5) { runner.requests.count == 1 }
-        XCTAssertTrue(running)
-        XCTAssertTrue(vm.deskRunIsLive, "the first run must be live so the next send queues")
+        let running = await waitUntil(timeout: 5) { runner.requests.count == 1 && vm.deskRunIsLive }
+        XCTAssertTrue(running, "the first run must be live so the next send queues")
         vm.composerText = "second"
         XCTAssertTrue(vm.send(), "a send while the run is live is accepted into the queue")
         XCTAssertEqual(vm.queuedFollowUps.map(\.text), ["second"])
@@ -11123,6 +11122,11 @@ final class BotsWindowTests: XCTestCase {
         let open: BotConversation
         let other: BotConversation
 
+        /// What waits in the queue of the open conversation's thread.
+        @MainActor func typedMessages() throws -> [String] {
+            try open.linkedAgentThreadID.map { try context.queuedMessageRepo.list(threadId: $0).map(\.text) } ?? []
+        }
+
         /// A message from a paired device.
         @MainActor func send(_ text: String, to conversation: BotConversation) throws {
             _ = try vm.enqueueHostMessage(
@@ -11165,7 +11169,8 @@ final class BotsWindowTests: XCTestCase {
     func test_clearAllWhileTheBotWorksOrStartsKeepsItsConversationsDeleted() async throws {
         // WHY: a run holds its conversation, and writing its end, or the failure of its start, inserted the row again: the
         // conversation that Clear all had deleted was back a moment later, and a message that waited for it was sent.
-        // "A live run will be stopped first" held for the open conversation only, and not at all from the iPhone.
+        // "A live run will be stopped first" held for the open conversation only, and not at all from the iPhone. A message
+        // typed on the Mac waits in the queue of the thread, which sent it once the run was stopped.
         for way in ["Mac", "Mac while starting", "iPhone", "iPhone, another Bot open"] {
             let desk = try makeWorkingDesk(way)
             let (vm, runner, store) = (desk.vm, desk.runner, desk.context.botStore)
@@ -11184,6 +11189,10 @@ final class BotsWindowTests: XCTestCase {
                 XCTAssertTrue(working, way)
                 try desk.send("waits", to: desk.open)
                 XCTAssertEqual(vm.queuedFollowUps.map(\.text), ["waits"], way)
+                let composer = try XCTUnwrap(vm.deskAgentVM)
+                composer.prompt = "typed on the Mac"
+                await composer.send()
+                XCTAssertEqual(try desk.typedMessages(), ["typed on the Mac"], way)
                 if way == "Mac" {
                     vm.clearAllDeskThreads()
                 } else {
@@ -11202,7 +11211,8 @@ final class BotsWindowTests: XCTestCase {
                 cleared && desk.context.coordinator.activeThreadIdsSnapshot().isEmpty && !vm.deskSendInFlight
             }
             XCTAssertTrue(stopped, "\(way): the Bot still works")
-            try await Task.sleep(nanoseconds: 300_000_000)
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            XCTAssertEqual(try desk.typedMessages(), [], way)
             XCTAssertEqual(vm.attentionState(for: desk.bot), .none, way)
             if vm.selectedBotID != desk.bot.id { vm.openDesk(desk.bot) }
             XCTAssertEqual(try store.listConversations(botID: desk.bot.id).map(\.title), [], way)
