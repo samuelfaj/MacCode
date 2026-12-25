@@ -1,0 +1,8 @@
+# notices-off-period - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'TitioNoticeRecoveryTests/test_switchingTitioOnAgain'
+# defect: TitioNoticeCenter.swift of main c3bb6c315, where events of the off period stay open.
+Tests/AppShellTests/TitioNoticeRecoveryTests.swift:239: error: -[AppShellTests.TitioNoticeRecoveryTests test_switchingTitioOnAgainDoesNotAnnounceTheOffPeriod] : XCTAssertEqual failed: ("[41, 42]") is not equal to ("[]")
+Tests/AppShellTests/TitioNoticeRecoveryTests.swift:250: error: -[AppShellTests.TitioNoticeRecoveryTests test_switchingTitioOnAgainDoesNotAnnounceTheOffPeriod] : XCTAssertEqual failed: ("["git push failed.", "git push failed.", "git push failed.", "git push failed."]") is not equal to ("[]")
+Tests/AppShellTests/TitioNoticeRecoveryTests.swift:251: error: -[AppShellTests.TitioNoticeRecoveryTests test_switchingTitioOnAgainDoesNotAnnounceTheOffPeriod] : XCTAssertEqual failed: ("2") is not equal to ("0")
+'AppShellTests.xctest' 	 Executed 1 test, with 3 failures (0 unexpected) in 2.567 (2.567) seconds
+FAIL AppShellTests.TitioNoticeRecoveryTests (the test of the command)
