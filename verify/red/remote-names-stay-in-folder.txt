@@ -1,0 +1,6 @@
+# remote-names-stay-in-folder - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'SSHTransferSystemOutputTests/testANameFromTheServer'
+# defect: AppCommandRouter.swift of main d2eae938f, which takes every name that the server gives.
+Tests/AppShellTests/SSHTransferSystemOutputTests.swift:395: error: -[AppShellTests.SSHTransferSystemOutputTests testANameFromTheServerCannotLeadOutOfTheLocalFolder] : XCTAssertEqual failed: ("Optional(["..", "..", "", ".", "../../.zshrc", "../́x", "..\0x", "/etc/hosts", "notes.txt"])") is not equal to ("Optional(["..",
+'AppShellTests.xctest' 	 Executed 1 test, with 1 failure (0 unexpected) in 7.063 (7.063) seconds
+FAIL AppShellTests.SSHTransferSystemOutputTests (the test of the command)
