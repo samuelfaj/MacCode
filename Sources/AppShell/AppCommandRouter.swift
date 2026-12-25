@@ -1106,6 +1106,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     /// H3: throttles terminal OSC title commits (persist + surface.renamed) per surface.
     let terminalTitleCoalescer = TerminalTitleCoalescer()
     public weak var botsViewModel: BotsViewModel?
+    /// The composers that can hold a Bot's conversation: tabs, the desk, Activity and windows of a Bot.
+    private let composers = NSHashTable<AgentAppViewModel>.weakObjects()
     private let botComputerReconciliationQueue = DispatchQueue(
         label: "io.remotecode.bot-computer-reconciliation",
         qos: .utility
@@ -4343,8 +4345,14 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
 
     /// The bot VM hooks every Agent App that runs bot threads shares (Agent
     /// App tabs and the embedded Bots Desk): target default, the queue behind
-    /// a VM rebuild or stop, Mac-execution approvals, and the VM gate behind the D11 banner.
+    /// a VM rebuild or stop, Mac-execution approvals, the VM gate behind the D11 banner, and
+    /// the model that a conversation shares with paired devices.
     func configureBotVMHooks(on viewModel: AgentAppViewModel) {
+        composers.add(viewModel)
+        viewModel.onConfigurationPicked = { [weak self, weak viewModel] before, after in
+            self?.botsViewModel?.adoptComposerChoice(from: before, to: after)
+            self?.showStoredConfiguration(of: after.id, except: viewModel)
+        }
         viewModel.importFilesToBotComputer = { [weak self] botID, threadID, urls in
             guard let context = self?.context else { throw BotWorkspaceRunUnavailable() }
             let resource = try context.botStore.guestResourceID(botID: botID, threadID: threadID)
@@ -4378,8 +4386,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         viewModel.botReleaseVM = { [weak self] runID in self?.releaseBotVMRun(runID) }
         // iOS parity: the composer's bot lock and "Run this thread on the Mac"
         // reach paired devices from the Desk too, as from Agent App tabs.
-        viewModel.onThreadConfigPersisted = { [weak self] thread in
+        viewModel.onThreadConfigPersisted = { [weak self, weak viewModel] thread in
             self?.publishAgentThreadUpdated(thread)
+            self?.showStoredConfiguration(of: thread.id, except: viewModel)
         }
         viewModel.botMacExecutionResolver = { [weak self] threadID, approve in
             // A store failure keeps the request open and puts the banner back.
@@ -4390,6 +4399,13 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         }
         viewModel.botVMProvision = { [weak self] botID in await self?.provisionBotVM(botID) }
         viewModel.pendingMacExecutionByThread = pendingMacExecution
+    }
+
+    /// The configuration of a Bot's conversation was changed: the other open composers of its thread show it.
+    func showStoredConfiguration(of threadID: AgentThreadID, except composer: AgentAppViewModel? = nil) {
+        let others = composers.allObjects.filter { $0 !== composer && $0.selectedThreadId == threadID }
+        guard !others.isEmpty, (try? context?.botStore.conversationLinked(to: threadID)) ?? nil != nil else { return }
+        others.forEach { $0.reloadThreadConfiguration() }
     }
 
     private struct BotWorkspaceRunUnavailable: LocalizedError {

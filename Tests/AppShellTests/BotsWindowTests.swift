@@ -20707,6 +20707,178 @@ final class BotsWindowTests: XCTestCase {
         runner.finish(runID: request.runId, status: .completed, reply: "ok")
     }
 
+    func test_aConversationHasOneModelOnTheMacAndTheiPhone() async throws {
+        // WHY: the composer of a started conversation wrote its model into the thread only, and the iPhone's choice went into
+        // the conversation's route only. A model picked on the Mac was not shown on the iPhone, whose next message ran with
+        // the old one, and the Mac went on with the old one after a choice on the iPhone.
+        AgentProvider.selectableForTesting = nil
+        defer { AgentProvider.selectableForTesting = AgentProvider.allCases }
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .distill)
+        context.coordinator.replaceProvider(.distill, runner: runner)
+        let snapshot = unlinkedDeskDistillSnapshot()
+        router.providerSnapshotsOverrideForTesting = [snapshot]
+        router.rememberProviderSnapshotsForSend([snapshot])
+        router.preflightListedProviderSnapshotsForTesting = false
+        let vm = BotsViewModel(context: context, router: router)
+        router.botsViewModel = vm
+        vm.lastModelStore = isolatedLastModelStore(distill: nil)
+        vm.replaceProvidersForTests([snapshot])
+        let bot = try vm.create(name: "Piper", title: "Scout")
+        let botID = JSONValue.string(bot.id.value.uuidString.lowercased())
+        vm.openDesk(bot)
+
+        func finishRun(_ count: Int, _ model: String, line: UInt = #line) async throws {
+            let started = await waitUntil(timeout: 5) { runner.requests.count == count && !vm.deskSendInFlight }
+            XCTAssertTrue(started, line: line)
+            let request = try XCTUnwrap(runner.requests.last)
+            XCTAssertEqual(request.model, model, line: line)
+            _ = runner.finish(runID: request.runId, status: .completed, reply: "ok")
+            let ended = await waitUntil(timeout: 5) { !vm.deskRunIsLive && context.coordinator.activeThreadIdsSnapshot().isEmpty }
+            XCTAssertTrue(ended, line: line)
+        }
+        XCTAssertTrue(vm.createDeskThread())
+        vm.setDeskModel("main-a")
+        XCTAssertTrue(vm.send("first"))
+        try await finishRun(1, "main-a")
+        let conversation = try XCTUnwrap(vm.selectedConversation)
+        let conversationID = JSONValue.string(conversation.id.value.uuidString.lowercased())
+        let thread = try XCTUnwrap(try context.threadRepo.get(id: XCTUnwrap(conversation.linkedAgentThreadID)))
+        let desk = try XCTUnwrap(vm.deskAgentVM)
+        let activity = try XCTUnwrap(vm.makeActivityDeskAgent(conversation: conversation, thread: thread))
+        defer { activity.close() }
+        let window = BotsViewModel(context: context, router: router)
+        window.openDesk(bot)
+        window.selectDeskThread(conversation.id)
+        let inItsWindow = try XCTUnwrap(window.deskAgentVM)
+
+        func theiPhoneIsTold(_ model: String, _ permission: String, line: UInt = #line) async throws {
+            let list = try await router.dispatchPairedBotRemote(method: "bot.conversation.list", params: ["bot_id": botID])
+            let rows = list.objectValue?.values.compactMap(\.arrayValue).first { !$0.isEmpty }
+            let row = try XCTUnwrap(rows?.first { $0.objectValue?["id"] == conversationID }?.objectValue, line: line)
+            XCTAssertEqual(row["desk_routing"]?.objectValue?["model"], .string(model), line: line)
+            XCTAssertEqual(row["desk_routing"]?.objectValue?["permission_mode"], .string(permission), line: line)
+        }
+        func sendFromTheiPhone(_ text: String) async throws {
+            _ = try await router.dispatchPairedBotRemote(method: "bot.send", params: [
+                "client_request_id": .string(text), "host_id": .string("paired-host"),
+                "bot_id": botID, "conversation_id": conversationID, "text": .string(text),
+            ])
+        }
+
+        // Picked on the Mac.
+        desk.setModel("main-b")
+        desk.setPermissionMode(.supervised)
+        try await theiPhoneIsTold("main-b", "supervised")
+        XCTAssertEqual(activity.viewModel.model, "main-b")
+        XCTAssertEqual(inItsWindow.model, "main-b")
+        try await sendFromTheiPhone("from the iPhone")
+        try await finishRun(2, "main-b")
+        XCTAssertEqual(desk.model, "main-b")
+
+        // Picked on the iPhone.
+        _ = try await router.dispatchPairedBotRemote(method: "bot.routing.set", params: [
+            "client_request_id": .string("pick"), "bot_id": botID, "conversation_id": conversationID,
+            "provider": .string("distill"), "provider_instance_id": .string("distill-acp"), "model": .string("main-a"),
+            "routing_mode": .string("manual"), "permission_mode": .string("full_access"),
+            "reasoning_effort": .string("medium"), "service_tier": .string("auto"),
+        ])
+        for composer in [desk, activity.viewModel, inItsWindow] {
+            XCTAssertEqual(composer.model, "main-a")
+            XCTAssertEqual(composer.permissionMode, .fullAccess)
+        }
+        func openAgain() throws -> AgentAppViewModel {
+            XCTAssertTrue(vm.createDeskThread())
+            vm.selectDeskThread(conversation.id)
+            return try XCTUnwrap(vm.deskAgentVM)
+        }
+        var composer = try openAgain()
+        XCTAssertEqual(composer.model, "main-a")
+        XCTAssertEqual(composer.permissionMode, .fullAccess)
+        func sendFromTheMac(_ text: String) async { composer.prompt = text; await composer.send() }
+        await sendFromTheMac("from the Mac")
+        try await finishRun(3, "main-a")
+        try await theiPhoneIsTold("main-a", "full_access")
+
+        // Picked in a window of the Bot, and back.
+        inItsWindow.setModel("main-b")
+        try await theiPhoneIsTold("main-b", "full_access")
+        composer.setModel("main-a")
+        try await theiPhoneIsTold("main-a", "full_access")
+        XCTAssertEqual(inItsWindow.model, "main-a")
+
+        // A run that an Agent thread asks for with a route of its own is no choice of the user, also not when the
+        // conversation is opened again afterwards and the Mac sends a message.
+        func runForAnAgentThread(_ count: Int) async throws {
+            _ = try vm.enqueueHostMessage(
+                botID: bot.id, text: "for an Agent thread", conversationID: conversation.id,
+                routing: BotDeskRouting(
+                    provider: .distill, providerInstanceID: "distill-acp", model: "main-b",
+                    permissionMode: .supervised, reasoningModel: "main-b"
+                )
+            )
+            try await finishRun(count, "main-b")
+        }
+        try await runForAnAgentThread(4)
+        composer = try openAgain()
+        XCTAssertEqual(composer.model, "main-a")
+        await sendFromTheMac("from the Mac again")
+        try await finishRun(5, "main-a")
+        try await theiPhoneIsTold("main-a", "full_access")
+        XCTAssertNil(vm.effectiveDeskRouting(for: conversation)?.reasoningModel)
+
+        // What the user picks counts, also when it is what such a run left on the thread.
+        composer.setPermissionMode(.fullAccess)
+        try await runForAnAgentThread(6)
+        composer.setModel("main-b")
+        composer.setPermissionMode(.supervised)
+        try await theiPhoneIsTold("main-b", "supervised")
+        XCTAssertNil(vm.effectiveDeskRouting(for: conversation)?.reasoningModel)
+
+        // A conversation that has two models from before: a message from the Mac does not change what the iPhone has.
+        let routing = try XCTUnwrap(try context.threadRepo.get(id: thread.id)).effectiveRoutingConfiguration
+        try context.threadRepo.setRoutingConfiguration(
+            routing.replacing(
+                expectedRevision: routing.revision, mode: .manual,
+                manualSelection: AgentModelSelection(provider: .distill, modelId: "main-a"),
+                manualProviderInstanceId: routing.manualProviderInstanceId,
+                eligibleProviders: routing.eligibleProviders, policyDigest: routing.policyDigest
+            ),
+            threadId: thread.id, expectedRevision: routing.revision
+        )
+        composer = try openAgain()
+        await sendFromTheMac("with the Mac's model")
+        try await finishRun(7, "main-a")
+        try await theiPhoneIsTold("main-b", "supervised")
+    }
+
+    func test_aChoiceInATabOfTheAgentAppIsTheOneOfTheBotsConversation() throws {
+        // WHY: a Bot's conversation in a workspace is also a thread of the Agent App. A choice in its tab was unknown to the
+        // iPhone's chat with the Bot, as one on the desk was.
+        let desk = try makeWorkspaceLinkedDesk()
+        desk.router.botsViewModel = desk.vm
+        let conversation = try XCTUnwrap(try desk.context.botStore.conversationLinked(to: desk.thread.id))
+        desk.vm.openDesk(desk.bot)
+        desk.vm.selectDeskThread(conversation.id)
+        XCTAssertEqual(desk.vm.effectiveDeskRouting(for: conversation)?.permissionMode, .supervised)
+        let tab = AgentAppSurface(
+            workspaceID: try XCTUnwrap(desk.thread.workspaceId), cwd: desk.workspaceDir,
+            coordinator: desk.context.coordinator, threadRepo: desk.context.threadRepo,
+            messageRepo: desk.context.messageRepo, initialThreadId: desk.thread.id
+        )
+        defer { tab.close() }
+        desk.router.configureAgentAppBotMentions(tab)
+        XCTAssertEqual(tab.viewModel.selectedThreadId, desk.thread.id)
+
+        tab.viewModel.setPermissionMode(.fullAccess)
+        XCTAssertEqual(desk.vm.effectiveDeskRouting(for: conversation)?.permissionMode, .fullAccess)
+        XCTAssertEqual(desk.vm.deskAgentVM?.permissionMode, .fullAccess)
+        desk.vm.deskAgentVM?.setPermissionMode(.supervised)
+        XCTAssertEqual(tab.viewModel.permissionMode, .supervised)
+    }
+
     func test_newDeskConversationNeverRunsOnAnInvisibleEmptyOrStaleModel() throws {
         // WHY: a new conversation copies the previous route (sticky model). A
         // valid copied model must stay; an empty or unlisted one must resolve

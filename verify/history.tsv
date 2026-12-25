@@ -1481,3 +1481,44 @@ ts	id	event	commit	hash	note	result
 2026-12-25T08:43:45Z	no-alert-without-run	amend	3cf670b7b	3d2358badeb7c36a	was {"property":"Deleting a conversation that never ran sends the phone no alert, and a run that was stopped is still told to the phone as cancelled, also when its conversation is deleted right after. Not covered by the command: a Stop before the run has a row, which sends no alert either","covers":"Sources/AppShell/AppContext.swift","command":"scripts/isolated-sandbox.sh test --filter 'SideThreadSilentWakeTests/testDeletingAConversationThatNeverRan'","level":"sampled"} evidence: The review found that the property promised more than the command proves	unchecked
 2026-12-25T08:43:45Z	no-alert-without-run	run	3cf670b7b	3d2358badeb7c36a	exit 0, 14.6 s	holds
 2026-12-25T08:44:00Z	no-alert-without-run	sync	3cf670b7b	3d2358badeb7c36a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:03:21Z	bot-conversation-one-model	add	44ab6f31c	ec4d97679ae286a1	A model and a permission that the user picks in a composer of a started Bot conversation on the Mac are what a paired device is told and what its next message runs with; what a paired device picks for that conversation is shown in the open composers of the desk, of Activity, of a window of the Bot and of a tab of the Agent App, is there when the conversation is opened again, and is what the Mac's next message runs with. A message from the Mac, and a run that an Agent thread asks for with a route of its own, do not change what the paired device is told. Not covered by the command: effort, Worker and mode picked by the user, which take the same way, Titio, a choice of another account or macOS user, a model picked in the command palette, and a pick of the paired device that such a run of an Agent thread has already left on the thread, which an open composer does not show	unchecked
+2026-12-25T09:04:45Z	queue-start-failure-loop	run	8fb1c1d3f	f234b9d3570e8d62	exit 0, 58 s	holds
+2026-12-25T09:05:43Z	queue-start-failure-loop	sync	8fb1c1d3f	f234b9d3570e8d62	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:06:22Z	ssh-transfer-host	run	8fb1c1d3f	086e065a4c328551	exit 0, 12.7 s	holds
+2026-12-25T09:06:35Z	ssh-transfer-host	sync	8fb1c1d3f	086e065a4c328551	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:07:06Z	bot-files-unsaved-draft	run	8fb1c1d3f	047e50277a7ab83c	exit 0, 13.6 s	holds
+2026-12-25T09:07:19Z	bot-files-unsaved-draft	sync	8fb1c1d3f	047e50277a7ab83c	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:07:20Z	files-unsaved-list	run	8fb1c1d3f	081e141df789434f	exit 0, 6.4 s	holds
+2026-12-25T09:07:26Z	files-unsaved-list	sync	8fb1c1d3f	081e141df789434f	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:07:26Z	files-window-own-echo	run	8fb1c1d3f	b03545933b0d3f9a	exit 0, 7.5 s	holds
+2026-12-25T09:07:34Z	files-window-own-echo	sync	8fb1c1d3f	b03545933b0d3f9a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:07:34Z	bot-send-router-list	run	8fb1c1d3f	cdd9eef5852d1525	exit 0, 4.4 s	holds
+2026-12-25T09:07:38Z	bot-send-router-list	sync	8fb1c1d3f	cdd9eef5852d1525	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:07:38Z	bot-failure-once	run	8fb1c1d3f	350ef8e9f0b44cb0	exit 0, 7.2 s	holds
+2026-12-25T09:07:45Z	bot-failure-once	sync	8fb1c1d3f	350ef8e9f0b44cb0	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:07:46Z	plan-mode-kept	run	8fb1c1d3f	9764a8f3cfc3728a	exit 0, 11 s	holds
+2026-12-25T09:07:57Z	plan-mode-kept	sync	8fb1c1d3f	9764a8f3cfc3728a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:08:30Z	undone-deletion-stays-undone	run	8fb1c1d3f	d7d29d6e255a60fc	exit 0, 5.4 s	holds
+2026-12-25T09:08:36Z	undone-deletion-stays-undone	sync	8fb1c1d3f	d7d29d6e255a60fc	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:09:35Z	provider-list-newest-wins	run	8fb1c1d3f	b8e81f3c48d6f58e	exit 0, 5.4 s	holds
+2026-12-25T09:09:41Z	provider-list-newest-wins	sync	8fb1c1d3f	b8e81f3c48d6f58e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:10:40Z	bots-switches-of-settings	run	8fb1c1d3f	6ce3bbac26bf29f7	exit 0, 8.8 s	holds
+2026-12-25T09:10:49Z	bots-switches-of-settings	sync	8fb1c1d3f	6ce3bbac26bf29f7	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:10:49Z	failure-news-after-retry	run	8fb1c1d3f	32b4e26645c488c2	exit 0, 13.5 s	holds
+2026-12-25T09:11:02Z	failure-news-after-retry	sync	8fb1c1d3f	32b4e26645c488c2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:11:02Z	inbox-read-on-screen	run	8fb1c1d3f	b1a2a51059b4f919	exit 0, 21.4 s	holds
+2026-12-25T09:11:24Z	inbox-read-on-screen	sync	8fb1c1d3f	b1a2a51059b4f919	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:12:29Z	built-in-list-is-announced	run	8fb1c1d3f	5b9f8409373ea356	exit 0, 5.9 s	holds
+2026-12-25T09:12:35Z	built-in-list-is-announced	sync	8fb1c1d3f	5b9f8409373ea356	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:12:35Z	inbox-marks-new-once	run	8fb1c1d3f	28f4768c8ec90d34	exit 0, 6.7 s	holds
+2026-12-25T09:12:42Z	inbox-marks-new-once	sync	8fb1c1d3f	28f4768c8ec90d34	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:12:42Z	group-room-every-row	run	8fb1c1d3f	819de985621d320d	exit 0, 4.3 s	holds
+2026-12-25T09:12:46Z	group-room-every-row	sync	8fb1c1d3f	819de985621d320d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:12:46Z	studio-files-page-of-location	run	8fb1c1d3f	350ef8e9f0b44cb0	exit 0, 5.4 s	holds
+2026-12-25T09:12:52Z	studio-files-page-of-location	sync	8fb1c1d3f	350ef8e9f0b44cb0	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:12:52Z	desk-route-of-thread	run	8fb1c1d3f	350ef8e9f0b44cb0	exit 0, 4.1 s	holds
+2026-12-25T09:12:56Z	desk-route-of-thread	sync	8fb1c1d3f	350ef8e9f0b44cb0	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:12:56Z	cleared-conversation-stays-deleted	run	8fb1c1d3f	bd7cae15cfd8c77a	exit 0, 9.6 s	holds
+2026-12-25T09:13:06Z	cleared-conversation-stays-deleted	sync	8fb1c1d3f	bd7cae15cfd8c77a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T09:13:06Z	bot-conversation-one-model	run	8fb1c1d3f	ec4d97679ae286a1	exit 0, 5.8 s	holds
+2026-12-25T09:13:12Z	bot-conversation-one-model	sync	8fb1c1d3f	ec4d97679ae286a1	Read the diff of this branch in the covered files; its command passed	holds

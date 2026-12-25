@@ -211,6 +211,20 @@ public struct BotDeskRouting: Equatable, Codable, Sendable {
         return model
     }
 
+    /// Takes over what a pick changed.
+    mutating func takeChanges(from old: BotDeskRouting, to new: BotDeskRouting) {
+        if new.model != old.model { model = new.model }
+        if new.permissionMode != old.permissionMode { permissionMode = new.permissionMode }
+        if new.reasoningEffort != old.reasoningEffort { reasoningEffort = new.reasoningEffort }
+        if new.reasoningModel != old.reasoningModel { reasoningModel = new.reasoningModel }
+        if new.distillMainEffortSelection != old.distillMainEffortSelection { distillMainEffortSelection = new.distillMainEffortSelection }
+        if new.distillReasoningEffortSelection != old.distillReasoningEffortSelection {
+            distillReasoningEffortSelection = new.distillReasoningEffortSelection
+        }
+        if new.distillExecutionMode != old.distillExecutionMode { distillExecutionMode = new.distillExecutionMode }
+        if new.serviceTier != old.serviceTier { serviceTier = new.serviceTier }
+    }
+
     /// Fits the efforts to what the run model offers; the desk and a routine's filled-in model share it.
     mutating func fitReasoning(to supported: [AgentReasoningEffort], supportsMainEffortAuto: Bool) {
         if !supported.isEmpty, !supported.contains(reasoningEffort) {
@@ -7752,16 +7766,79 @@ public final class BotsViewModel: ObservableObject {
         conversation: BotConversation
     ) -> BotDeskRouting {
         let resolved = resolvingUnlinkedModel(routing, for: conversation)
-        if deskRoutingByConversation[conversation.id] != resolved {
-            deskRoutingByConversation[conversation.id] = resolved
+        setDeskRoute(resolved, of: conversation)
+        do { try writeDeskRoute(resolved, toThreadOf: conversation) } catch { errorMessage = String(describing: error) }
+        return resolved
+    }
+
+    private func setDeskRoute(_ route: BotDeskRouting, of conversation: BotConversation) {
+        if deskRoutingByConversation[conversation.id] != route {
+            deskRoutingByConversation[conversation.id] = route
             persistDeskRouting(for: conversation.id, botID: conversation.botID)
         }
-        if selectedConversation?.id == conversation.id, deskRouting != resolved {
+        if selectedConversation?.id == conversation.id, deskRouting != route {
             isApplyingDeskRouting = true
-            deskRouting = resolved
+            deskRouting = route
             isApplyingDeskRouting = false
         }
-        return resolved
+    }
+
+    /// What the user picks in the composer of a started conversation is the conversation's route: a paired device shows it
+    /// and sends with it. Only what the pick changed: a run that another Bot or an Agent thread asked for leaves its own
+    /// model, permission and Worker on the thread.
+    func adoptComposerChoice(from before: AgentThread, to after: AgentThread) {
+        guard let conversation = (try? botStore.conversationLinked(to: after.id)) ?? nil, conversation.groupID == nil else { return }
+        var route = deskRoutingByConversation[conversation.id] ?? BotDeskRouting(thread: before)
+        let permission = route.permissionMode
+        route.takeChanges(from: BotDeskRouting(thread: before), to: BotDeskRouting(thread: after))
+        if isTitio(conversation.botID) { route.permissionMode = permission }
+        setDeskRoute(route, of: conversation)
+    }
+
+    /// The runs that a paired device asks Titio for have Full access, whatever is picked (`prepareSupervisedRun`).
+    private func isTitio(_ id: BotID) -> Bool { (try? botStore.get(id: id))??.handle == TitioBot.handle }
+
+    /// The composer of a started conversation reads and writes its thread. A route for another account or macOS user
+    /// gets a thread of its own with the next message.
+    private func writeDeskRoute(_ route: BotDeskRouting, toThreadOf conversation: BotConversation) throws {
+        guard let threadID = conversation.linkedAgentThreadID, let thread = try context.threadRepo.get(id: threadID),
+              thread.provider == route.provider,
+              isSameProviderInstance(thread.providerInstanceId, route.providerInstanceID, provider: route.provider) else { return }
+        let user = thread.runAsUser ?? AgentRunAsUser.current()
+        guard user.uid == route.runAsUser.uid, user.shortName == route.runAsUser.shortName else { return }
+        var route = route
+        route.model = route.resolvedModel(defaultModel: runDefaultModel(for:))
+        if thread.executionTarget == .vm || isTitio(conversation.botID) { route.permissionMode = thread.permissionMode }
+        let stored = thread.effectiveRoutingConfiguration
+        guard stored.manualSelection != route.modelSelection || thread.permissionMode != route.permissionMode
+                || thread.reasoningModel != route.reasoningModel else { return }
+        // First the write that can be refused, when a composer changed the thread at the same moment.
+        try context.threadRepo.setRoutingConfiguration(
+            stored.replacing(
+                expectedRevision: stored.revision,
+                mode: stored.mode,
+                manualSelection: route.modelSelection,
+                manualProviderInstanceId: stored.manualProviderInstanceId,
+                eligibleProviders: stored.eligibleProviders,
+                policyDigest: stored.policyDigest
+            ),
+            threadId: threadID,
+            expectedRevision: stored.revision
+        )
+        try context.threadRepo.setPickerConfig(
+            of: threadID,
+            provider: thread.provider,
+            providerInstanceId: thread.providerInstanceId ?? thread.provider.rawValue,
+            runAsUser: thread.runAsUser,
+            model: route.model,
+            permissionMode: route.permissionMode,
+            reasoningEffort: route.reasoningEffort,
+            serviceTier: route.serviceTier,
+            modelSelection: route.modelSelection,
+            interactionMode: thread.effectiveInteractionMode,
+            reasoningModel: route.reasoningModel
+        )
+        resolvedRouter()?.showStoredConfiguration(of: threadID)
     }
 
     public func addSkill() {
