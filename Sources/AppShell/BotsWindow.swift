@@ -4410,6 +4410,8 @@ public final class BotsViewModel: ObservableObject {
     private var liveObservedEventOverflowThreads: Set<AgentThreadID> = []
     private var settledTerminalRunIDByThread: [AgentThreadID: AgentRunID] = [:]
     private var queuedFollowUpsByBot: [BotID: [BotQueuedFollowUp]] = [:]
+    /// Conversations that are being deleted: what waits for them is not sent when their run stops.
+    private var deletingConversationIDs: Set<BotConversationID> = []
     private var composerDraftsByBot: [BotID: BotComposerDraft] = [:]
     private var composerHydrated = false
     private var isApplyingComposerDraft = false
@@ -6145,6 +6147,8 @@ public final class BotsViewModel: ObservableObject {
         guard id != titioInboxConversationID,
               let conversation = conversations.first(where: { $0.id == id })
                 ?? ((try? botStore.conversation(id: id)) ?? nil) else { return false }
+        deletingConversationIDs.insert(id)
+        defer { deletingConversationIDs.remove(id) }
         do {
             if let threadID = conversation.linkedAgentThreadID {
                 guard let router = resolvedRouter() else { throw JSONRPCError.internalError }
@@ -6157,6 +6161,7 @@ public final class BotsViewModel: ObservableObject {
             errorMessage = L("Could not delete thread: %1$@", error.localizedDescription)
             return false
         }
+        reloadQueuedFollowUpsFromStore(botID: conversation.botID)
         deskRoutingByConversation[id] = nil
         messagesByConversation[id] = nil
         attentionItems.removeAll { $0.conversationID == id }
@@ -6228,31 +6233,56 @@ public final class BotsViewModel: ObservableObject {
 
     public func clearAllDeskThreads() {
         guard let bot = selectedBot else { return }
-        // Titio's Notifications conversation is never cleared (the store keeps it too).
-        let kept = conversations.filter { $0.id == titioInboxConversationID }
-        let cleared = conversations.filter { $0.id != titioInboxConversationID }
-        for threadID in cleared.compactMap(\.linkedAgentThreadID) {
-            clearDeskObservedEvents(threadID: threadID)
-            settledTerminalRunIDByThread[threadID] = nil
-        }
         let handoffDeletion = context.botPeerHandoffAuthority.beginDeletion(originBotID: bot.id)
-        if deskRunIsLive, !kept.contains(where: { $0.id == selectedConversation?.id }) {
-            stopDeskRun()
-        }
         do {
-            try botStore.deleteConversations(botID: bot.id)
+            let cleared = try botStore.deleteConversations(botID: bot.id)
+            _ = context.botPeerHandoffAuthority.commitDeletion(handoffDeletion)
+            endCleared(cleared, bot: bot)
         } catch {
             context.botPeerHandoffAuthority.rollbackDeletion(handoffDeletion)
             errorMessage = String(describing: error)
-            return
         }
-        _ = context.botPeerHandoffAuthority.commitDeletion(handoffDeletion)
+    }
+
+    /// A paired device cleared the Bot's conversations: they end here as with Clear All on the Mac.
+    func pairedDeviceCleared(_ cleared: [(id: BotConversationID, threadID: AgentThreadID?)], botID: BotID) {
+        let handoffs = context.botPeerHandoffAuthority
+        _ = handoffs.commitDeletion(handoffs.beginDeletion(originBotID: botID))
+        guard let bot = (try? botStore.get(id: botID)) ?? nil else { return }
+        endCleared(cleared, bot: bot)
+    }
+
+    /// Stops what works or is still starting in cleared conversations and takes them off the desk.
+    private func endCleared(_ cleared: [(id: BotConversationID, threadID: AgentThreadID?)], bot: BotDefinition) {
+        let threads = cleared.compactMap(\.threadID)
+        // A message typed on the Mac waits in the queue of its thread, which would send it once the run has stopped.
+        for threadID in (try? context.queuedMessageRepo.threadIdsWithQueuedMessages()) ?? [] where threads.contains(threadID) {
+            for message in (try? context.queuedMessageRepo.list(threadId: threadID)) ?? [] {
+                _ = try? resolvedRouter()?.cancelAgentQueuedMessage(id: message.id)
+            }
+        }
+        for work in deskSendTasks[bot.id] ?? [] where work.threadID.map(threads.contains) == true { work.task.cancel() }
+        for threadID in threads {
+            context.coordinator.stopRun(threadId: threadID)
+            clearDeskObservedEvents(threadID: threadID)
+            settledTerminalRunIDByThread[threadID] = nil
+        }
         // The stored routes are deleted with their conversations (cascade).
         for conversation in cleared {
             deskRoutingByConversation[conversation.id] = nil
-        }
-        for conversation in cleared {
             messagesByConversation[conversation.id] = nil
+        }
+        reloadQueuedFollowUpsFromStore(botID: bot.id)
+        // The store keeps Titio's Notifications conversation.
+        let kept = (try? botStore.listConversations(botID: bot.id))
+            ?? destConversations(botID: bot.id).filter { row in !cleared.contains { $0.id == row.id } }
+        guard selectedBotID == bot.id else {
+            // Its desk is read from the store when it is opened again.
+            forgetResidentCaches(for: bot.id, leaving: false)
+            attentionItems.removeAll { item in cleared.contains { $0.id == item.conversationID } }
+            applyAttentionState(for: bot.id, conversations: kept)
+            Self.publishDestAttentionChanged()
+            return
         }
         conversations = kept
         if let selected = selectedConversation, !kept.contains(where: { $0.id == selected.id }) {
@@ -12056,6 +12086,8 @@ public final class BotsViewModel: ObservableObject {
                 conversations: destConversations(botID: bot.id, patched: next)
             )
             Self.publishDestAttentionChanged()
+        } catch BotStoreError.notFound {
+            // Deleted while its Bot was starting.
         } catch {
             errorMessage = String(describing: error)
         }
@@ -14033,7 +14065,8 @@ public final class BotsViewModel: ObservableObject {
         bot: BotDefinition,
         conversation: BotConversation
     ) {
-        guard let index = queuedFollowUpsByBot[bot.id]?.firstIndex(where: {
+        guard !deletingConversationIDs.contains(conversation.id),
+              let index = queuedFollowUpsByBot[bot.id]?.firstIndex(where: {
             $0.conversationID == conversation.id
         }), let next = queuedFollowUpsByBot[bot.id]?[index] else { return }
         if let threadID = conversation.linkedAgentThreadID,
@@ -14150,6 +14183,8 @@ public final class BotsViewModel: ObservableObject {
                 conversations: destConversations(botID: bot.id, patched: next)
             )
             Self.publishDestAttentionChanged()
+        } catch BotStoreError.notFound {
+            // Deleted while the run was going.
         } catch {
             errorMessage = String(describing: error)
         }
