@@ -188,6 +188,40 @@ final class PaneActionTests: XCTestCase {
         XCTAssertEqual(updated.layout.paneIDs().count, 2)
     }
 
+    func test_aNewTabOpensAfterTheLastTabOfTheFocusedPaneWasMoved() throws {
+        // WHY: a pane goes with its last tab, but the workspace went on calling it the focused one. New tabs were refused
+        // until the user clicked a tab, and each refused one had been started already and went on without a place.
+        for drag in [true, false] {
+            let (ctx, router) = try makeContext()
+            let ws = try router.createWorkspace(name: "move", cwd: "/tmp")
+            let target = try XCTUnwrap(ctx.state.workspaces[ws.id]?.layout.paneIDs().first)
+            _ = try router.splitPane(workspace: ws.id, paneID: target, direction: .left, surfaceType: .agentApp, title: nil)
+            let other = try XCTUnwrap(ctx.state.workspaces[ws.id]?.focusedPaneID)
+            let tab = try router.createSurface(workspace: ws.id, type: .agentApp, paneID: target, title: nil)
+            try router.splitSurface(workspace: ws.id, paneID: target, surface: tab.id, direction: .right)
+            let source = try XCTUnwrap(ctx.state.workspaces[ws.id]?.focusedPaneID)
+            XCTAssertEqual(ctx.state.workspaces[ws.id]?.layout.paneIDs(), [other, target, source])
+            let second = try router.createSurface(workspace: ws.id, type: .agentApp, paneID: source, title: nil)
+            func move(_ surface: SurfaceID) throws {
+                if drag {
+                    try router.surfaceReorder(workspace: ws.id, surface: surface, toPane: target, position: 0)
+                } else {
+                    try router.surfaceMove(workspace: ws.id, surface: surface, targetPane: target)
+                }
+            }
+
+            try move(second.id)
+            XCTAssertEqual(ctx.state.workspaces[ws.id]?.focusedPaneID, source, "a pane that stays keeps the focus")
+            try move(tab.id)
+            XCTAssertEqual(ctx.state.workspaces[ws.id]?.layout.paneIDs(), [other, target])
+            XCTAssertEqual(ctx.state.workspaces[ws.id]?.focusedPaneID, target)
+            let running = SurfaceRegistry.shared.all().count
+            XCTAssertNoThrow(try router.createSurface(workspace: ws.id, type: .agentApp, paneID: nil, title: nil))
+            XCTAssertEqual(ctx.state.workspaces[ws.id]?.layout.find(paneID: target)?.surfaces.count, 4)
+            XCTAssertEqual(SurfaceRegistry.shared.all().count, running + 1)
+        }
+    }
+
     func test_sidebarWorkspaceRowsDoNotSynchronouslyReadRunningThreads() throws {
         let (ctx, router) = try makeContext()
         let ws = try router.createWorkspace(name: "busy", cwd: NSTemporaryDirectory())
