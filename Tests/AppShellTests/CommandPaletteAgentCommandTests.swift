@@ -40,8 +40,9 @@ final class CommandPaletteAgentCommandTests: XCTestCase {
         return Fixture(context: context, router: router, workspace: workspace, palette: CommandPalette(router: router), tabs: tabs)
     }
 
-    /// Fills the palette's list and runs one of its rows, as Return and a double click do.
-    private func run(_ id: String, in palette: CommandPalette) throws {
+    /// Fills the palette's list and runs one of its rows, as Return and a double click do. Gives back what the row says.
+    @discardableResult
+    private func run(_ id: String, in palette: CommandPalette, whileOpen: () -> Void = {}) throws -> [String] {
         palette.rebuildCommands()
         func find(_ view: NSView) -> NSTableView? {
             (view as? NSTableView) ?? view.subviews.lazy.compactMap(find).first
@@ -49,8 +50,14 @@ final class CommandPaletteAgentCommandTests: XCTestCase {
         let table = try XCTUnwrap(palette.window.contentView.flatMap(find))
         let row = try XCTUnwrap(palette.commandIDsForTesting.firstIndex(of: id), "no row \(id)")
         table.selectRowIndexes([row], byExtendingSelection: false)
+        func labels(_ view: NSView) -> [String] {
+            ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap(labels)
+        }
+        let texts = palette.tableView(table, viewFor: nil, row: row).map(labels) ?? []
+        whileOpen()
         _ = (table.target as? NSObject)?.perform(table.doubleAction)
         XCTAssertEqual(palette.lastExecutedCommandID, id)
+        return texts
     }
 
     func test_agentCommandsActOnTheTabInFront() throws {
@@ -64,5 +71,57 @@ final class CommandPaletteAgentCommandTests: XCTestCase {
             XCTAssertNotEqual(front.viewModel.selectedThreadId, before.0)
             XCTAssertEqual(behind.viewModel.selectedThreadId, before.1)
         }
+    }
+
+    func test_aModelPickedInThePaletteBelongsToTheThread() throws {
+        // WHY: the palette changed only what the composer shows. The pick was gone after another thread was opened, and new
+        // threads did not start with it, while the same pick in the composer is stored.
+        let f = try makeFixture(tabs: 1)
+        let vm = f.tabs[0].viewModel
+        let suite = "palette-" + UUID().uuidString
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        vm.lastModelStore = AgentLastModelStore(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        let models = ["main-a", "main-b"].map { AgentModelDescriptor(id: $0, label: $0, provider: vm.provider) }
+        let ready = AgentProviderSnapshotFactory.snapshot(
+            provider: vm.provider, models: models, binaryPath: "/usr/bin/true", authenticated: true, id: vm.providerInstanceId)
+        vm.providerSnapshots = [ready]
+        vm.availableModels = models
+        vm.createThread(title: "New thread")
+        let thread = try XCTUnwrap(vm.selectedThreadId)
+        func storedModel(_ id: AgentThreadID) throws -> String? { try f.context.threadRepo.get(id: id)?.model }
+        vm.setModel("main-a")
+
+        try run("agent.model.main-b", in: f.palette)
+        XCTAssertEqual(vm.model, "main-b")
+        XCTAssertEqual(try storedModel(thread), "main-b")
+        vm.createThread(title: "Another")
+        XCTAssertEqual(vm.model, "main-b", "new threads start with it")
+        vm.selectThread(thread)
+        XCTAssertEqual(vm.model, "main-b")
+
+        // Read-only while a run works, as in the composer, also when it starts while the palette is open.
+        vm.setModel("main-b")
+        try run("agent.model.main-a", in: f.palette, whileOpen: { vm.isScheduledThreadRunning = { $0 == thread } })
+        XCTAssertTrue(vm.selectedThreadRunIsStartingOrRunning)
+        XCTAssertEqual(vm.model, "main-b")
+        let texts = try run("agent.model.main-b", in: f.palette)
+        XCTAssertTrue(texts.contains { $0.contains("Read-only while running") }, "\(texts)")
+        XCTAssertEqual(vm.statusMessage, "")
+        vm.isScheduledThreadRunning = nil
+
+        // Nor while the provider cannot run, nor in a conversation of a provider that MacCode does not run any more.
+        vm.providerSnapshots = []
+        try run("agent.model.main-a", in: f.palette)
+        XCTAssertEqual(try storedModel(thread), "main-b")
+        vm.providerSnapshots = [ready]
+        let old = AgentThread(workspaceId: f.workspace, title: "Old", provider: .codex, model: "gpt-5.5")
+        try f.context.threadRepo.upsert(old)
+        vm.reloadThreads()
+        vm.selectThread(old.id)
+        vm.provider = .distill  // as a load of the providers can do while an old conversation without messages is open
+        XCTAssertTrue(vm.selectedProviderCanRun)
+        XCTAssertTrue(vm.isLegacyProviderThread)
+        try run("agent.model.main-b", in: f.palette)
+        XCTAssertEqual(try storedModel(old.id), "gpt-5.5")
     }
 }
