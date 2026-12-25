@@ -11114,6 +11114,133 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertTrue(vm.deskMessages.contains { $0.text.contains("fresh start") })
     }
 
+    private struct WorkingDesk {
+        let context: AppContext
+        let router: AppCommandRouter
+        let runner: ControlledBotHandoffRunner
+        let vm: BotsViewModel
+        let bot: BotDefinition
+        let open: BotConversation
+        let other: BotConversation
+
+        /// A message from a paired device.
+        @MainActor func send(_ text: String, to conversation: BotConversation) throws {
+            _ = try vm.enqueueHostMessage(
+                botID: bot.id, text: text, conversationID: conversation.id,
+                routing: BotDeskRouting(provider: .claude, model: "opus")
+            )
+        }
+    }
+
+    /// A Bot with two conversations, one of them open.
+    private func makeWorkingDesk(_ name: String) throws -> WorkingDesk {
+        let context = try AppContext(channel: .debug, appSupportOverride: directory + "/" + name)
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .claude)
+        context.coordinator.replaceProvider(.claude, runner: runner)
+        router.rememberProviderSnapshotsForSend([
+            AgentProviderSnapshotFactory.snapshot(
+                provider: .claude,
+                models: [AgentModelDescriptor(id: "opus", label: "Opus", provider: .claude)],
+                binaryPath: "/usr/bin/true",
+                authenticated: true,
+                id: "claude"
+            )
+        ])
+        let vm = BotsViewModel(context: context, router: router)
+        router.botsViewModel = vm
+        let bot = try vm.create(name: "Piper", title: "Scout", provider: .claude)
+        func conversation() throws -> BotConversation {
+            let threadID = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 1).run.threadId
+            return try XCTUnwrap(try context.botStore.conversationLinked(to: threadID))
+        }
+        let (open, other) = (try conversation(), try conversation())
+        vm.reload()
+        vm.openDesk(bot)
+        vm.selectDeskThread(open.id)
+        return WorkingDesk(context: context, router: router, runner: runner, vm: vm, bot: bot, open: open, other: other)
+    }
+
+    func test_clearAllWhileTheBotWorksOrStartsKeepsItsConversationsDeleted() async throws {
+        // WHY: a run holds its conversation, and writing its end, or the failure of its start, inserted the row again: the
+        // conversation that Clear all had deleted was back a moment later, and a message that waited for it was sent.
+        // "A live run will be stopped first" held for the open conversation only, and not at all from the iPhone.
+        for way in ["Mac", "Mac while starting", "iPhone", "iPhone, another Bot open"] {
+            let desk = try makeWorkingDesk(way)
+            let (vm, runner, store) = (desk.vm, desk.runner, desk.context.botStore)
+            let starting = way == "Mac while starting"
+            var cleared = false
+            if starting {
+                vm.beforeBotRunDispatchForTesting = { [weak vm] _ in
+                    vm?.clearAllDeskThreads()
+                    cleared = true
+                }
+            }
+            try desk.send("work", to: desk.open)
+            try desk.send("work", to: desk.other)
+            if !starting {
+                let working = await waitUntil(timeout: 5) { runner.requests.count == 2 && !vm.deskSendInFlight }
+                XCTAssertTrue(working, way)
+                try desk.send("waits", to: desk.open)
+                XCTAssertEqual(vm.queuedFollowUps.map(\.text), ["waits"], way)
+                if way == "Mac" {
+                    vm.clearAllDeskThreads()
+                } else {
+                    if way == "iPhone, another Bot open" {
+                        vm.openDesk(try vm.create(name: "Quinn", title: "Reviewer", provider: .claude))
+                    }
+                    _ = try await desk.router.dispatchPairedBotRemote(method: "bot.conversation.clear_all", params: [
+                        "client_request_id": .string("clear"),
+                        "bot_id": .string(desk.bot.id.value.uuidString.lowercased()),
+                        "confirm": .string("clear"),
+                    ])
+                }
+                cleared = true
+            }
+            let stopped = await waitUntil(timeout: 5) {
+                cleared && desk.context.coordinator.activeThreadIdsSnapshot().isEmpty && !vm.deskSendInFlight
+            }
+            XCTAssertTrue(stopped, "\(way): the Bot still works")
+            try await Task.sleep(nanoseconds: 300_000_000)
+            XCTAssertEqual(vm.attentionState(for: desk.bot), .none, way)
+            if vm.selectedBotID != desk.bot.id { vm.openDesk(desk.bot) }
+            XCTAssertEqual(try store.listConversations(botID: desk.bot.id).map(\.title), [], way)
+            XCTAssertEqual(vm.conversations.map(\.title), [], way)
+            XCTAssertEqual(try store.listQueuedFollowUps(botID: desk.bot.id).map(\.text), [], way)
+            XCTAssertEqual(vm.queuedFollowUps.map(\.text), [], way)
+            XCTAssertEqual(runner.requests.count, starting ? 0 : 2, "\(way): a message was sent after Clear all")
+            XCTAssertNil(vm.errorMessage, way)
+        }
+    }
+
+    func test_deletingAConversationTakesItsWaitingMessageWithIt() async throws {
+        // WHY: a message from the iPhone that waited for the conversation was sent into it while it was being deleted, which
+        // ended in a database error on the desk. It then stayed the first of the queue, where nothing sends it any more,
+        // and each message that the user queued for this Bot later waited behind it for ever.
+        let desk = try makeWorkingDesk("one")
+        let (vm, runner) = (desk.vm, desk.runner)
+        try desk.send("work", to: desk.open)
+        let working = await waitUntil(timeout: 5) { runner.requests.count == 1 && !vm.deskSendInFlight }
+        XCTAssertTrue(working)
+        try desk.send("waits", to: desk.open)
+        let deleted = await vm.deleteDeskThread(desk.open.id)
+        XCTAssertTrue(deleted)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertNil(vm.errorMessage)
+        XCTAssertEqual(vm.queuedFollowUps.map(\.text), [])
+        XCTAssertEqual(try desk.context.botStore.listQueuedFollowUps(botID: desk.bot.id).map(\.text), [])
+
+        XCTAssertTrue(vm.send("next"))
+        let next = await waitUntil(timeout: 5) { runner.requests.count == 2 && vm.deskRunIsLive }
+        XCTAssertTrue(next)
+        vm.composerText = "later"
+        XCTAssertTrue(vm.send())
+        _ = runner.finish(runID: try XCTUnwrap(runner.requests.last).runId, status: .completed, reply: "done")
+        let later = await waitUntil(timeout: 5) { runner.requests.count == 3 }
+        XCTAssertTrue(later, "a later message waits behind one that nothing sends")
+    }
+
     func test_clearAllDeskThreadsRetiresOnlyVictimActiveHandoffWithoutResurrectionOrV1Rewrite() async throws {
         // WHY: Clear All is a real deletion boundary, not a cosmetic rail reset.
         // It must cancel the deleted conversation's exact continuation while a

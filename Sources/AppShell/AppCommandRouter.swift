@@ -5454,6 +5454,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 )
             }
         }
+        created.onConversationsCleared = { [weak self] botID, cleared in
+            Task { @MainActor [weak self] in self?.botsViewModel?.pairedDeviceCleared(cleared, botID: botID) }
+        }
         created.onStartGuest = { [weak self] id, _, requestID, context in
             self?.botsViewModel?.presentGuestDesktop(botID: id) { ready in
                 self?.settlePairedGuest(

@@ -1408,3 +1408,4 @@ ts	id	event	commit	hash	note	result
 2026-12-25T06:32:33Z	studio-files-page-of-location	sync	aee703f26	bfe0435e53734a70	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T06:32:33Z	desk-route-of-thread	run	aee703f26	bfe0435e53734a70	exit 0, 5.9 s	holds
 2026-12-25T06:32:39Z	desk-route-of-thread	sync	aee703f26	bfe0435e53734a70	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T07:04:22Z	cleared-conversation-stays-deleted	add	184b7cf01	4e75c4442c52f05c	Clear all, on the Mac or from a paired device, stops every run in the Bot's conversations, also one that is still starting; the conversations stay deleted when those runs end, and the messages that waited for them are not sent. Deleting one conversation takes its waiting messages with it, so later ones are sent. Not covered by the command: runs in groups, the runs that Bots ask of each other, and a second window of the Bot	unchecked
