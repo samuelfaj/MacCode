@@ -21535,6 +21535,7 @@ final class ControlledBotHandoffRunner: AgentProviderRunner, @unchecked Sendable
     private var capturedCancellationRequests: [AgentRunID] = []
     private let defersCancellationForTesting: Bool
     var startFailure: Error?
+    var onStartFailure: (() -> Void)?
 
     init(provider: AgentProvider, defersCancellationForTesting: Bool = false) {
         self.provider = provider
@@ -21557,7 +21558,10 @@ final class ControlledBotHandoffRunner: AgentProviderRunner, @unchecked Sendable
         _ request: AgentRunRequest,
         onEvent: @escaping @Sendable (AgentRunEvent) -> Void
     ) async throws -> AgentRunHandle {
-        if let startFailure { throw startFailure }
+        if let startFailure {
+            onStartFailure?()
+            throw startFailure
+        }
         let turnID = "turn-\(request.runId.value.uuidString.lowercased())"
         lock.lock()
         capturedRequests.append(request)
