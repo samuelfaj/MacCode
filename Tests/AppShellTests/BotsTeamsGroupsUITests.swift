@@ -317,6 +317,33 @@ final class BotsTeamsGroupsUITests: XCTestCase {
         XCTAssertTrue(aRead)
     }
 
+    func test_theOpenRoomFollowsEveryRowOfItsGroup() async throws {
+        // WHY: only replies were painted. After Stop or a silent turn the open room went on showing the bots
+        // as answering, and a line sent from a paired iPhone was missing, so the bots answered nothing.
+        let f = try makeFixture()
+        let group = try await makeGroup(f, bots: [f.ana, f.bob])
+        let vm = makeViewModel(f)
+        vm.openGroup(group.id)
+        let room = try XCTUnwrap(vm.teamsGroups.roomVM)
+        func answering() -> Int { room.messages.filter { BotPeerTranscript.parseActivity($0.content)?.phase == .waiting }.count }
+
+        _ = try f.service.send(groupID: group.id, text: "From the iPhone", submitKey: nil)
+        XCTAssertEqual(room.messages.filter { $0.role == .user }.map(\.content), ["From the iPhone"])
+        XCTAssertEqual(answering(), 2)
+
+        let ana = await waitUntil { f.runner.requests.count == 1 }
+        XCTAssertTrue(ana)
+        XCTAssertTrue(f.runner.finish(
+            runID: try XCTUnwrap(f.runner.requests.first).runId, status: .completed, reply: BotGroupPromptComposer.silentTurnMarker
+        ))
+        let bob = await waitUntil { f.runner.requests.count == 2 }
+        XCTAssertTrue(bob)
+        XCTAssertEqual(answering(), 1, "Ana had nothing to add, so her row is gone")
+
+        vm.teamsGroups.stop(groupID: group.id)
+        XCTAssertEqual(answering(), 0, "a stopped bot does not answer any more")
+    }
+
     func test_aReplyInTheOpenRoomIsReadAsItLands() async throws {
         let f = try makeFixture()
         let group = try await makeGroup(f, bots: [f.ana])
