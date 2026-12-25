@@ -1,0 +1,7 @@
+# palette-tab-in-front - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'CommandPaletteAgentCommandTests/test_agentCommandsActOnTheTabInFront'
+# defect: CommandPalette.swift of main 62b6d583b, which takes any tab of the workspace.
+Tests/AppShellTests/CommandPaletteAgentCommandTests.swift:64: error: -[AppShellTests.CommandPaletteAgentCommandTests test_agentCommandsActOnTheTabInFront] : XCTAssertNotEqual failed: ("nil") is equal to ("nil")
+Tests/AppShellTests/CommandPaletteAgentCommandTests.swift:65: error: -[AppShellTests.CommandPaletteAgentCommandTests test_agentCommandsActOnTheTabInFront] : XCTAssertEqual failed: ("Optional(5D516CD4-4D7A-4844-8541-8578353F9B8D)") is not equal to ("Optional(AA5DFE4E-2AB9-495A-A3CA-19E7B2E651DB)")
+'AppShellTests.xctest' 	 Executed 1 test, with 2 failures (0 unexpected) in 2.618 (2.618) seconds
+FAIL AppShellTests.CommandPaletteAgentCommandTests (the test of the command)
