@@ -196,6 +196,26 @@ final class BotGroupPromptComposerTests: XCTestCase {
         XCTAssertNil(pending.lastSeenMessageID, "a completed turn whose reply is not written yet still resolves")
     }
 
+    func test_theReplyOfARetriedTurnIsReadOnce_alsoBeforeTheWatermark() {
+        // WHY: Retry writes the reply into the row of the failed turn. A bot that had answered in the meantime
+        // never read it, and when the reply @mentioned that bot, it was told that there was nothing new.
+        let question = message(.user, "plan?", at: 0)
+        let betaRow = message(.assistant, BotPeerTranscript.encode(peer: beta, text: "@alpha please check"), at: 1)
+        let alphaRow = message(.assistant, BotPeerTranscript.encode(peer: alpha, text: "ALPHA-R1"), at: 2)
+        let long = message(.assistant, BotPeerTranscript.encode(peer: beta, text: String(repeating: "x", count: 500)), at: 5)
+        func prompt(alphaAnsweredAt own: TimeInterval, then later: [AgentMessage] = [], max: Int = 24_000) -> String {
+            var retried = turn(beta, row: betaRow, state: .completed), answered = turn(alpha, row: alphaRow, state: .completed)
+            retried.updatedAt = base.addingTimeInterval(20)
+            answered.updatedAt = base.addingTimeInterval(own)
+            return compose(me: alpha, [question, betaRow, alphaRow] + later, seenID: alphaRow.id, seenAt: alphaRow.createdAt,
+                           turns: [retried, answered], max: max).prompt
+        }
+        XCTAssertTrue(prompt(alphaAnsweredAt: 10).contains("Beta (@beta):\n@alpha please check"))
+        XCTAssertFalse(prompt(alphaAnsweredAt: 10).contains("plan?"), "what it has read already stays out")
+        XCTAssertFalse(prompt(alphaAnsweredAt: 30).contains("please check"), "its next turn does not read it again")
+        XCTAssertTrue(prompt(alphaAnsweredAt: 10, then: [long], max: 100).contains("please check"), "said last, so it is not cut first")
+    }
+
     func test_ownRows_areMatchedByBotIDNotHandle() {
         // WHY: handles can be renamed, and a deleted bot's handle can be
         // reused. Matching by handle would replay the bot's own old replies

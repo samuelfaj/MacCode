@@ -45,7 +45,17 @@ public enum BotGroupPromptComposer {
             groupTurns.map { ($0.roomMessageID, $0) },
             uniquingKeysWith: { first, _ in first }
         )
-        let entries = unseen.compactMap { entry(for: $0, me: me, turnsByRow: turnsByRow) }
+        // Retry writes a reply into the old row of its turn, which can lie before the watermark. Turns run
+        // one at a time: what completed after `me`'s last completed turn was not in that turn's prompt.
+        let answeredAt = groupTurns.filter { $0.botID == me.id && $0.state == .completed }.map(\.updatedAt).max()
+        var rows = unseen
+        for row in roomMessages.dropLast(unseen.count) {
+            guard let answeredAt, let turn = turnsByRow[row.id], turn.botID != me.id,
+                  turn.state == .completed, turn.updatedAt > answeredAt else { continue }
+            // Where it was said, not where it is shown: it can be the message that triggered this turn.
+            rows.insert(row, at: rows.firstIndex { $0.createdAt > turn.updatedAt } ?? rows.endIndex)
+        }
+        let entries = rows.compactMap { entry(for: $0, me: me, turnsByRow: turnsByRow) }
 
         // Keep the newest entries that fit; the newest one is always kept
         // whole so the message that triggered this turn is never cut.

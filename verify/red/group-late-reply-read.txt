@@ -1,0 +1,7 @@
+# group-late-reply-read - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotGroupPromptComposerTests/test_theReplyOfARetriedTurnIsReadOnce'
+# defect: BotGroupPromptComposer.swift of main 0fb0d3628, where only rows after the last read one are given.
+Tests/CoreModelTests/BotGroupPromptComposerTests.swift:213: error: -[CoreModelTests.BotGroupPromptComposerTests test_theReplyOfARetriedTurnIsReadOnce_alsoBeforeTheWatermark] : XCTAssertTrue failed
+Tests/CoreModelTests/BotGroupPromptComposerTests.swift:216: error: -[CoreModelTests.BotGroupPromptComposerTests test_theReplyOfARetriedTurnIsReadOnce_alsoBeforeTheWatermark] : XCTAssertTrue failed - said last, so it is not cut first
+'CoreModelTests.xctest' 	 Executed 1 test, with 2 failures (0 unexpected) in 0.393 (0.393) seconds
+FAIL CoreModelTests.BotGroupPromptComposerTests (the test of the command)
