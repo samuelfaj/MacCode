@@ -307,6 +307,10 @@ final class BotGroupOrchestrator: AgentRunObserver {
             seenThroughOnCompletion.removeValue(forKey: runID)
             // Also cancels a start still being prepared: `start` reserves its run.
             coordinator.stopRun(runID)
+            // The run may have failed a moment ago: the turn does not name MacCode's own retry of it yet.
+            if let memberThread = memberThreadID(groupID: groupID, botID: turn.botID) {
+                coordinator.callOffPlannedRun(threadId: memberThread)
+            }
         }
         return stopped
     }

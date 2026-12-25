@@ -2346,11 +2346,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         guard hasDurableRunningState || pendingStart != nil else {
             lock.lock()
             pendingThreadStops.remove(threadId)
-            // Nothing runs, but MacCode may be about to start a run by itself: a retry, or its check on an agent that waits.
-            autoContinuationTokens[threadId] = (autoContinuationTokens[threadId] ?? 0) + 1
-            let retryWaited = pendingAutoRetryThreads.removeValue(forKey: threadId) != nil
             lock.unlock()
-            if retryWaited { onStartRetryDropped?(threadId) }
+            callOffPlannedRun(threadId: threadId)
             return durableStatus
         }
         if pendingStart != nil && !hasDurableRunningState {
@@ -2408,6 +2405,16 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         lock.unlock()
         markStopRequested(threadId: threadId, runId: nil)
         return nil
+    }
+
+    /// MacCode may be about to start a run by itself: a retry, or its check on an agent that waits. That one does
+    /// not start any more. Unlike a stop of the conversation this leaves nothing behind for its next start.
+    public func callOffPlannedRun(threadId: AgentThreadID) {
+        lock.lock()
+        autoContinuationTokens[threadId] = (autoContinuationTokens[threadId] ?? 0) + 1
+        let retryWaited = pendingAutoRetryThreads.removeValue(forKey: threadId) != nil
+        lock.unlock()
+        if retryWaited { onStartRetryDropped?(threadId) }
     }
 
     /// The provider must bind interruption to its current turn, not just its thread.
