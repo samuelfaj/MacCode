@@ -738,16 +738,27 @@ ts	id	event	commit	hash	note	result
 2026-12-24T15:13:23Z	bot-failure-once	sync	7713d6e72	6df8cc790807782c	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T15:13:36Z	failure-news-after-retry	run	7713d6e72	65a25665ea78def0	exit 0, 12.6 s	holds
 2026-12-24T15:13:48Z	failure-news-after-retry	sync	7713d6e72	65a25665ea78def0	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:20:20Z	distill-own-turns	add	dc63f7675	511345b5e4622bf3	Every turn that Distill starts by itself (after a background command, a workflow, a subagent, several of them, or for a loop) becomes a run of its conversation: the conversation counts as running while it lasts, its answer is stored, and no automatic retry of MacCode starts beside it. A turn that ended without a word makes no run. Not covered by the command: a turn that arrives while a message of the user runs, and the text of a failure in such a turn	unchecked
 2026-12-24T15:20:20Z	idle-release-keeps-work	run	fe990278e	3e43554d5ff574b9	exit 0, 5.5 s	holds
 2026-12-24T15:20:25Z	idle-release-keeps-work	sync	fe990278e	3e43554d5ff574b9	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:20:33Z	distill-discovery-shared	run	359343b67	511345b5e4622bf3	exit 0, 9.5 s	holds
+2026-12-24T15:20:43Z	distill-discovery-shared	sync	359343b67	511345b5e4622bf3	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T15:20:43Z	bot-files-unsaved-draft	run	214a8cc46	ad5952f19eeab0df	exit 0, 16.6 s	holds
+2026-12-24T15:21:00Z	distill-path-same-adapter	run	359343b67	6a59baeb8313f477	exit 0, 7.2 s	holds
 2026-12-24T15:21:00Z	bot-files-unsaved-draft	sync	214a8cc46	ad5952f19eeab0df	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:21:07Z	distill-path-same-adapter	sync	359343b67	6a59baeb8313f477	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T15:21:07Z	bot-failure-once	run	214a8cc46	29823fd5a2257ce3	exit 0, 8.1 s	holds
+2026-12-24T15:21:15Z	device-stream-only-read-kinds	run	359343b67	12ee16439cb02abd	exit 0, 4.6 s	holds
 2026-12-24T15:21:15Z	bot-failure-once	sync	214a8cc46	29823fd5a2257ce3	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:21:20Z	device-stream-only-read-kinds	sync	359343b67	12ee16439cb02abd	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T15:21:20Z	bots-switches-of-settings	run	214a8cc46	0eb7facda44c502b	exit 0, 5.6 s	holds
+2026-12-24T15:21:26Z	plan-mode-kept	run	359343b67	6155834fdfa4a1cf	exit 0, 5.2 s	holds
 2026-12-24T15:21:26Z	bots-switches-of-settings	sync	214a8cc46	0eb7facda44c502b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:21:31Z	plan-mode-kept	sync	359343b67	6155834fdfa4a1cf	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T15:21:31Z	bot-send-router-list	run	214a8cc46	fe905435beb9d701	exit 0, 4.7 s	holds
+2026-12-24T15:21:36Z	distill-own-turns	run	359343b67	511345b5e4622bf3	exit 0, 12.5 s	holds
 2026-12-24T15:21:36Z	bot-send-router-list	sync	214a8cc46	fe905435beb9d701	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T15:21:48Z	distill-own-turns	sync	359343b67	511345b5e4622bf3	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T15:31:18Z	hidden-bot-keeps-home	add	dc63f7675	db33984cb32297df	Hiding a Bot and showing it again leave it in the same home folder, with its memory, its own skills and the files of its work. Not covered by the command: the same from a paired device, which calls the same function	unchecked
 2026-12-24T15:42:32Z	built-in-list-is-announced	add	dc63f7675	4ac268c9638d3ab5	While the model menu shows MacCode's built-in rows instead of the provider's own, it says so, offers Refresh and lists again when it is opened, also when a later fetch of the models succeeded	unchecked
 2026-12-24T15:45:28Z	hidden-bot-keeps-home	run	2e6d7da9f	db33984cb32297df	exit 0, 9.6 s	holds
@@ -766,21 +777,40 @@ ts	id	event	commit	hash	note	result
 2026-12-24T16:23:58Z	inbox-read-on-screen	run	cba3c2b88	5fe777e1b007c476	exit 0, 6 s	holds
 2026-12-24T16:24:04Z	inbox-read-on-screen	sync	cba3c2b88	5fe777e1b007c476	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T16:24:26Z	provider-list-newest-wins	add	dc63f7675	27608fe005437cb0	A provider listing that ends after a newer one has stored its result changes neither the tab nor the router's list, also when it fails	unchecked
+2026-12-24T16:31:21Z	distill-own-turns	amend	c3a05c3fd	dac183f58c351870	was {"property":"Every turn that Distill starts by itself (after a background command, a workflow, a subagent, several of them, or for a loop) becomes a run of its conversation: the conversation counts as running while it lasts, its answer is stored, and no automatic retry of MacCode starts beside it. A turn that ended without a word makes no run. Not covered by the command: a turn that arrives while a message of the user runs, and the text of a failure in such a turn","covers":"Sources/AgentRuntime/DistillACPAdapter.swift","command":"scripts/isolated-sandbox.sh test --filter 'DistillOwnTurnTests/test_theAnswerAfterBackgroundWork|DistillLoopAdapterTests/test_everyTurnThatDistillStarts'","level":"sampled"} evidence: A mode switch in a turn that no run had adopted was lost, and the retry of the user's failed run did not come after such a turn, above all when the turn was over before it had a run	unchecked
+2026-12-24T16:32:35Z	reaper-race	run	0ec41c795	43674147a68b424b	exit 0, 16.4 s	holds
+2026-12-24T16:32:51Z	reaper-race	sync	0ec41c795	43674147a68b424b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:34:42Z	recovery-beside-start	run	0ec41c795	43674147a68b424b	exit 0, 10.2 s	holds
 2026-12-24T16:34:44Z	notices-users-language	amend	f7780735d	187d92da79bd47c5	was {"property":"Only the user's own words decide the language of Titio's notices: the prompts that MacCode sends by itself and the question that a card tap quotes do not. Not covered: prompts of a Titio routine","covers":"Sources/AppShell/Titio/TitioNoticeWiring.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioVoiceCenterTests/test_onlyTheUsersOwnWords'","level":"sampled"} evidence: Answers of other Bots are stored as user rows as well	unchecked
+2026-12-24T16:34:52Z	recovery-beside-start	sync	0ec41c795	43674147a68b424b	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T16:34:52Z	queue-start-failure-loop	run	956944de0	c09a78b186555949	exit 0, 41.2 s	holds
 2026-12-24T16:35:34Z	queue-start-failure-loop	sync	956944de0	c09a78b186555949	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:37:11Z	distill-discovery-shared	run	0ec41c795	52ac2e340afddbea	exit 0, 11.9 s	holds
+2026-12-24T16:37:23Z	distill-discovery-shared	sync	0ec41c795	52ac2e340afddbea	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T16:37:23Z	ssh-transfer-host	run	956944de0	b9b1452b1bad27c8	exit 0, 5.6 s	holds
 2026-12-24T16:37:29Z	ssh-transfer-host	sync	956944de0	b9b1452b1bad27c8	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:38:42Z	distill-path-same-adapter	run	90092aa89	8e218bf466dddafa	exit 0, 7.4 s	holds
+2026-12-24T16:38:50Z	distill-path-same-adapter	sync	90092aa89	8e218bf466dddafa	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T16:39:35Z	bot-files-unsaved-draft	run	11d492984	3563ec287557a82e	exit 0, 18.7 s	holds
+2026-12-24T16:39:54Z	queue-start-failure-loop	run	90092aa89	50e2c1e12f88c4e3	exit 0, 15.2 s	holds
 2026-12-24T16:39:54Z	bot-files-unsaved-draft	sync	11d492984	3563ec287557a82e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:40:09Z	queue-start-failure-loop	sync	90092aa89	50e2c1e12f88c4e3	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T16:41:38Z	files-unsaved-list	run	11d492984	187d5fb98e8cb746	exit 0, 8.8 s	holds
+2026-12-24T16:41:46Z	device-stream-only-read-kinds	run	90092aa89	77843b5d97d2e1b1	exit 0, 5.4 s	holds
 2026-12-24T16:41:46Z	files-unsaved-list	sync	11d492984	187d5fb98e8cb746	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:41:52Z	device-stream-only-read-kinds	sync	90092aa89	77843b5d97d2e1b1	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T16:41:59Z	files-window-own-echo	run	11d492984	f08b03194ce806eb	exit 0, 7.4 s	holds
+2026-12-24T16:42:06Z	auto-retry-pending	run	90092aa89	e83fdfc1071510de	exit 0, 6.6 s	holds
 2026-12-24T16:42:06Z	files-window-own-echo	sync	11d492984	f08b03194ce806eb	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:42:13Z	auto-retry-pending	sync	90092aa89	e83fdfc1071510de	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T16:42:24Z	bot-send-router-list	run	11d492984	85bfbf597a01aa16	exit 0, 11.7 s	holds
+2026-12-24T16:42:35Z	plan-mode-kept	run	90092aa89	ec6e4cdbfe59bc2f	exit 0, 11.7 s	holds
 2026-12-24T16:42:35Z	bot-send-router-list	sync	11d492984	85bfbf597a01aa16	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:42:47Z	plan-mode-kept	sync	90092aa89	ec6e4cdbfe59bc2f	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T16:54:28Z	plan-mode-kept	run	11d492984	066cbf15ddff5f7b	exit 0, 15.7 s	holds
+2026-12-24T16:54:44Z	distill-own-turns	run	90092aa89	dac183f58c351870	exit 0, 18.5 s	holds
 2026-12-24T16:54:44Z	plan-mode-kept	sync	11d492984	066cbf15ddff5f7b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T16:55:02Z	distill-own-turns	sync	90092aa89	dac183f58c351870	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T16:55:09Z	undone-deletion-stays-undone	run	11d492984	b8cb336f527a8f16	exit 0, 7.1 s	holds
 2026-12-24T16:55:16Z	undone-deletion-stays-undone	sync	11d492984	b8cb336f527a8f16	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T16:57:49Z	provider-list-newest-wins	run	11d492984	27608fe005437cb0	exit 0, 6.5 s	holds
@@ -811,22 +841,35 @@ ts	id	event	commit	hash	note	result
 2026-12-24T17:45:11Z	files-unsaved-list	sync	97a08d3f4	5959047e38ae2069	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T17:47:38Z	files-window-own-echo	run	97a08d3f4	bde5d245a5fdc45b	exit 0, 13 s	holds
 2026-12-24T17:47:51Z	files-window-own-echo	sync	97a08d3f4	bde5d245a5fdc45b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:48:20Z	distill-own-turns	amend	47ab58636	0a11b5b7cc0693f9	was {"property":"A turn that Distill starts by itself after a background command, a workflow, a subagent or several of them becomes a run of its conversation: the conversation counts as running while it lasts, its answer is stored, and MacCode's own retry of a failed run comes after it, not beside it. A turn that reports nothing but its end makes no run, and a mode that the agent switched to in such a turn is set back for the user's next message. Not covered by the command: a turn that arrives while a message of the user runs, the text of a failure in such a turn, and a turn that MacCode cannot adopt","covers":"Sources/AgentRuntime/DistillACPAdapter.swift,Sources/AgentRuntime/DistillBackgroundWork.swift,Sources/AgentRuntime/AgentRunCoordinator.swift","command":"scripts/isolated-sandbox.sh test --filter 'DistillOwnTurnTests/test_theAnswerAfterBackgroundWork|DistillLoopAdapterTests/test_everyTurnThatDistillStarts'","level":"sampled"} evidence: The retry of the user's failed run was called off by such a turn and made anew after it: a scheduled task counted as done meanwhile, and a task in Plan went on in Default	unchecked
 2026-12-24T17:50:14Z	bot-send-router-list	run	97a08d3f4	7bf0b0695b654929	exit 0, 15.8 s	holds
+2026-12-24T17:50:30Z	reaper-race	run	e287e0abd	be96aef6faa844fc	exit 0, 17.9 s	holds
 2026-12-24T17:50:30Z	bot-send-router-list	sync	97a08d3f4	7bf0b0695b654929	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:50:48Z	reaper-race	sync	e287e0abd	be96aef6faa844fc	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T17:56:06Z	plan-mode-kept	run	97a08d3f4	af7f5e8492ff7d3b	exit 0, 34.8 s	holds
+2026-12-24T17:56:41Z	recovery-beside-start	run	e287e0abd	be96aef6faa844fc	exit 0, 25.7 s	holds
 2026-12-24T17:56:41Z	plan-mode-kept	sync	97a08d3f4	af7f5e8492ff7d3b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:57:07Z	recovery-beside-start	sync	e287e0abd	be96aef6faa844fc	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T17:57:07Z	reaper-race	run	1db2e70f9	501cb4ad26270918	exit 0, 68.8 s	holds
 2026-12-24T17:58:16Z	reaper-race	sync	1db2e70f9	501cb4ad26270918	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T17:58:43Z	undone-deletion-stays-undone	run	97a08d3f4	3574d005b6017e96	exit 0, 16.2 s	holds
+2026-12-24T17:59:00Z	queue-start-failure-loop	run	e287e0abd	3f37200c6f788a60	exit 0, 26.5 s	holds
 2026-12-24T17:59:00Z	undone-deletion-stays-undone	sync	97a08d3f4	3574d005b6017e96	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T17:59:27Z	queue-start-failure-loop	sync	e287e0abd	3f37200c6f788a60	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T17:59:27Z	recovery-beside-start	run	1db2e70f9	501cb4ad26270918	exit 0, 21 s	holds
 2026-12-24T17:59:48Z	recovery-beside-start	sync	1db2e70f9	501cb4ad26270918	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T18:00:22Z	provider-list-newest-wins	run	97a08d3f4	505e09e9f49ee25f	exit 0, 15.6 s	holds
+2026-12-24T18:00:37Z	thread-list-once	run	e287e0abd	4933881def802051	exit 0, 13.1 s	holds
 2026-12-24T18:00:37Z	provider-list-newest-wins	sync	97a08d3f4	505e09e9f49ee25f	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:00:50Z	thread-list-once	sync	e287e0abd	4933881def802051	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T18:00:50Z	queue-start-failure-loop	run	1db2e70f9	d88deeace5acdebe	exit 0, 15.4 s	holds
 2026-12-24T18:01:06Z	queue-start-failure-loop	sync	1db2e70f9	d88deeace5acdebe	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:01:50Z	auto-retry-pending	run	e287e0abd	b3594c910558dd60	exit 0, 11.3 s	holds
+2026-12-24T18:02:02Z	auto-retry-pending	sync	e287e0abd	b3594c910558dd60	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T18:02:02Z	auto-retry-pending	run	1db2e70f9	3381e4c30321fd4b	exit 0, 14.6 s	holds
+2026-12-24T18:02:17Z	distill-own-turns	run	e287e0abd	0a11b5b7cc0693f9	exit 0, 23.3 s	holds
 2026-12-24T18:02:17Z	auto-retry-pending	sync	1db2e70f9	3381e4c30321fd4b	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-24T18:02:40Z	distill-own-turns	sync	e287e0abd	0a11b5b7cc0693f9	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T18:04:55Z	bot-send-router-list	run	1db2e70f9	817289dde0baf6b1	exit 0, 9.8 s	holds
 2026-12-24T18:05:05Z	bot-send-router-list	sync	1db2e70f9	817289dde0baf6b1	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-24T18:07:19Z	bot-failure-once	run	1db2e70f9	aa511a9473bc1429	exit 0, 11.6 s	holds
@@ -1255,6 +1298,7 @@ ts	id	event	commit	hash	note	result
 2026-12-25T00:12:14Z	inbox-marks-new-once	sync	6d8700d82	2256a4677fdd6385	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T00:12:14Z	group-room-every-row	run	6d8700d82	63cf0aae2133cf90	exit 0, 5 s	holds
 2026-12-25T00:12:19Z	group-room-every-row	sync	6d8700d82	63cf0aae2133cf90	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:13:00Z	auto-retry-pending	amend	a50d298e3	e2dade5418dfd9d7	was {"property":"A failed run counts as waiting for its automatic retry only while that retry will still start: a newer start on the thread or a stop ends the wait at once. A scheduled occurrence then ends: with the result of the run that is active in its conversation when the scheduler looks, or else as failed, and the task can run again. Not covered by the test: the stop","covers":"Sources/AgentRuntime/AgentRunCoordinator.swift,Sources/AppShell/ScheduledTaskRuntime.swift","command":"scripts/isolated-sandbox.sh test --filter 'TimerWorkOffMainTests/test_scheduledRunEndsWhenTheUserGoesOn'","level":"sampled"} evidence: The start of a turn that Distill begins by itself no longer calls the retry off, which the old wording denied (review of #297, round 3)	unchecked
 2026-12-25T00:31:18Z	waiting-agent-is-checked	amend	666dace73	7b4dfd6aafaddee8	was {"property":"MacCode's check on an agent that said that it waits comes when the same commands have run alone for two hours, also when one of them never ends. Subagents, a workflow and a turn that Distill began by itself hold it back as long as they work, and the two hours begin again after them and with every new command, except after a turn of Distill's own that begins and ends between two looks. A process that the user asked to keep for that conversation holds it back for as long as it runs. The check exists only with full access. Not covered by the command: the two hours themselves, which the test shortens, the list of kept processes, which it replaces, a new command, and workflows and turns of Distill's own, which are asked for in the same place","covers":"Sources/AgentRuntime/AgentRunCoordinator.swift","command":"scripts/isolated-sandbox.sh test --filter 'DistillBackgroundSubagentLifecycleTests/test_aCommandThatNeverEnds'","level":"sampled"} evidence: The test would have passed without the wait for subagents, because the kept process held the check all the time (review, round 2)	unchecked
 2026-12-25T00:32:22Z	group-turn-follows-retry	amend	713d88c35	8d5b3c13060e2453	was {"property":"When MacCode resumes a failed run of a Bot in a group by itself, the turn goes on with that run: its answer reaches the group, the next Bot waits for it, and Stop prevents it from starting. If it does not come, or its start fails for good, the turn fails. Not covered by the command: a start that fails and is tried again, which MacCode does for Distill only, a Bot that is removed while the run waits, and a Stop in the moment in which the run claims the VM of its Bot","covers":"Sources/AppShell/BotGroupOrchestrator.swift,Sources/AgentRuntime/AgentRunCoordinator.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotGroupOrchestratorTests/test_aTurnGoesOnWithTheRunThatMacCodeRetries'","level":"sampled"} evidence: The turn waited for ever when the start of the resumed run failed and the database refused to store that failure at first, or when that run was stopped while it started: nobody told the group (review, round 2)	unchecked
 2026-12-25T00:32:31Z	reaper-race	run	5f00e7ec0	7b4dfd6aafaddee8	exit 0, 80.5 s	holds
@@ -1298,40 +1342,72 @@ ts	id	event	commit	hash	note	result
 2026-12-25T00:47:07Z	group-late-reply-read	run	9137200fe	2ee504994dccb57b	exit 0, 86.3 s	holds
 2026-12-25T00:48:33Z	group-late-reply-read	sync	9137200fe	2ee504994dccb57b	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T00:48:53Z	notices-off-period	amend	85957111f	d1b9ee40c948b58d	was {"property":"Runs, requests, pushes, scripts, transfers and connections of the time in which Titio's notices were off are not announced when they are switched on again; rows that an older build left open are closed at a start with the switch still off; an event that could not be handled because MacCode ended with the switch on still gives its notice at the next start. Not covered by the command: questions and blocks of Bots, which are announced while they are open","covers":"Sources/AppShell/Titio/TitioNoticeCenter.swift","command":"scripts/isolated-sandbox.sh test --filter 'TitioNoticeRecoveryTests/test_switchingTitioOnAgain'","level":"sampled"} evidence: With the switch off an event counts as handled before MacCode's own retry of a failed run is over; if MacCode ends in that time, nothing announces the failure (review, round 2)	unchecked
+2026-12-25T00:52:11Z	distill-own-turns	amend	d89195886	097174c86d717801	was {"property":"A turn that Distill starts by itself after a background command, a workflow, a subagent or several of them becomes a run of its conversation: the conversation counts as running while it lasts, its answer is stored, and it keeps the mode of the run before it. MacCode's own retry of a failed run counts as pending while such a turn runs, and then goes on once, in the mode of the failed run. A turn that reports nothing but its end makes no run, and a mode that the agent switched to in such a turn is set back for the user's next message. Not covered by the command: a turn that MacCode cannot adopt, the text of a failure in such a turn, and the scheduler itself","covers":"Sources/AgentRuntime/DistillACPAdapter.swift,Sources/AgentRuntime/DistillBackgroundWork.swift,Sources/AgentRuntime/AgentRunCoordinator.swift","command":"scripts/isolated-sandbox.sh test --filter 'DistillOwnTurnTests/test_theAnswerAfterBackgroundWork|DistillLoopAdapterTests/test_everyTurnThatDistillStarts'","level":"sampled"} evidence: A turn of Distill's own that said that it still waits for another command planned MacCode's check on background work, which took the place of the waiting retry: nobody went on with the interrupted task	unchecked
 2026-12-25T00:52:11Z	reaper-race	run	f60e5d690	7168117f79a20dd8	exit 0, 102.8 s	holds
 2026-12-25T00:53:54Z	reaper-race	sync	f60e5d690	7168117f79a20dd8	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T00:55:39Z	recovery-beside-start	run	f60e5d690	7168117f79a20dd8	exit 0, 9.9 s	holds
+2026-12-25T00:55:49Z	reaper-race	run	fecce4907	f107a78e6a397bbe	exit 0, 113.2 s	holds
 2026-12-25T00:55:49Z	recovery-beside-start	sync	f60e5d690	7168117f79a20dd8	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:57:42Z	reaper-race	sync	fecce4907	f107a78e6a397bbe	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T00:57:42Z	queue-start-failure-loop	run	f60e5d690	e0c304a98abca192	exit 0, 14.6 s	holds
+2026-12-25T00:57:57Z	recovery-beside-start	run	fecce4907	f107a78e6a397bbe	exit 0, 9.8 s	holds
 2026-12-25T00:57:57Z	queue-start-failure-loop	sync	f60e5d690	e0c304a98abca192	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:58:07Z	recovery-beside-start	sync	fecce4907	f107a78e6a397bbe	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T00:58:07Z	auto-retry-pending	run	f60e5d690	5320b7437ec02fc6	exit 0, 16.5 s	holds
+2026-12-25T00:58:23Z	distill-discovery-shared	run	fecce4907	d33ce44ba46d78a9	exit 0, 14.9 s	holds
 2026-12-25T00:58:23Z	auto-retry-pending	sync	f60e5d690	5320b7437ec02fc6	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:58:38Z	distill-discovery-shared	sync	fecce4907	d33ce44ba46d78a9	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T00:58:38Z	failure-news-after-retry	run	f60e5d690	1c00c95f6c1d8d47	exit 0, 18 s	holds
+2026-12-25T00:58:56Z	distill-path-same-adapter	run	fecce4907	5d7515401fe978d4	exit 0, 9.8 s	holds
 2026-12-25T00:58:56Z	failure-news-after-retry	sync	f60e5d690	1c00c95f6c1d8d47	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:59:06Z	distill-path-same-adapter	sync	fecce4907	5d7515401fe978d4	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T00:59:06Z	cleanup-spares-agents-at-work	run	f60e5d690	bbb9cebf57aa3d75	exit 0, 10.9 s	holds
+2026-12-25T00:59:17Z	queue-start-failure-loop	run	fecce4907	3c54311e6c1c77ff	exit 0, 10.7 s	holds
 2026-12-25T00:59:17Z	cleanup-spares-agents-at-work	sync	f60e5d690	bbb9cebf57aa3d75	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T00:59:28Z	queue-start-failure-loop	sync	fecce4907	3c54311e6c1c77ff	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T00:59:28Z	retry-waits-for-agents	run	f60e5d690	11a225013ff1bf0a	exit 0, 19.1 s	holds
+2026-12-25T00:59:47Z	device-stream-only-read-kinds	run	fecce4907	a281f464f777c6e4	exit 0, 14.8 s	holds
 2026-12-25T00:59:47Z	retry-waits-for-agents	sync	f60e5d690	11a225013ff1bf0a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T01:00:02Z	device-stream-only-read-kinds	sync	fecce4907	a281f464f777c6e4	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T01:00:02Z	planned-start-follows-user	run	f60e5d690	7168117f79a20dd8	exit 0, 11.2 s	holds
+2026-12-25T01:00:13Z	thread-list-once	run	fecce4907	06ea6a015bfff5eb	exit 0, 4.4 s	holds
 2026-12-25T01:00:13Z	planned-start-follows-user	sync	f60e5d690	7168117f79a20dd8	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T01:00:17Z	thread-list-once	sync	fecce4907	06ea6a015bfff5eb	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T01:00:17Z	notices-off-period	run	f60e5d690	d1b9ee40c948b58d	exit 0, 4.2 s	holds
+2026-12-25T01:00:22Z	auto-retry-pending	run	fecce4907	ea5af440b1345160	exit 0, 6.3 s	holds
 2026-12-25T01:00:22Z	notices-off-period	sync	f60e5d690	d1b9ee40c948b58d	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T01:00:28Z	auto-retry-pending	sync	fecce4907	ea5af440b1345160	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T01:00:28Z	waiting-agent-is-checked	run	f60e5d690	7168117f79a20dd8	exit 0, 11.6 s	holds
+2026-12-25T01:00:40Z	plan-mode-kept	run	fecce4907	9d13bf57c2cf7e43	exit 0, 11.1 s	holds
 2026-12-25T01:00:40Z	waiting-agent-is-checked	sync	f60e5d690	7168117f79a20dd8	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T01:00:51Z	plan-mode-kept	sync	fecce4907	9d13bf57c2cf7e43	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T01:00:51Z	group-turn-follows-retry	run	f60e5d690	1525c38192c257fe	exit 0, 13.1 s	holds
 2026-12-25T01:01:04Z	group-turn-follows-retry	sync	f60e5d690	1525c38192c257fe	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T01:03:14Z	distill-own-turns	run	fecce4907	b568d5cee3a04887	exit 0, 34.3 s	holds
+2026-12-25T01:03:48Z	distill-own-turns	sync	fecce4907	b568d5cee3a04887	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T01:04:08Z	failure-news-after-retry	run	fecce4907	fa7df18daff56e1b	exit 0, 14.1 s	holds
+2026-12-25T01:04:22Z	failure-news-after-retry	sync	fecce4907	fa7df18daff56e1b	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T01:05:20Z	group-stop-stops-one-start	add	b14565250	23e6ba63818efc38	Stop in a group while a Bot is still starting cancels that start only: the Bot answers the next message	unchecked
 2026-12-25T01:05:27Z	group-goes-on-after-failed-start	run	18520abb9	23e6ba63818efc38	exit 0, 24.2 s	holds
+2026-12-25T01:05:52Z	cleanup-spares-agents-at-work	run	fecce4907	32362a9782c2690a	exit 1, 21.6 s	broken
 2026-12-25T01:05:52Z	group-goes-on-after-failed-start	sync	18520abb9	23e6ba63818efc38	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T01:06:13Z	group-turn-follows-retry	run	18520abb9	8892de5b9dd0a034	exit 0, 17.4 s	holds
 2026-12-25T01:06:31Z	group-turn-follows-retry	sync	18520abb9	8892de5b9dd0a034	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T01:07:12Z	group-stop-stops-one-start	run	18520abb9	23e6ba63818efc38	exit 0, 4.3 s	holds
 2026-12-25T01:07:13Z	stream-says-gap	add	573032e04	632eaa0db54c6dd2	The first answer of events.stream on the Mac's socket says requires_baseline as events.recent does for the same number: true when the numbers kept after it are not complete, and also when the number is above the newest one. A client that names none, or 0, gets false. Not covered by the command: events that are pushed out between that answer and the subscription, a number of an earlier run that the new one has passed already, and the events themselves, which the stream does not send	unchecked
+2026-12-25T01:07:17Z	retry-waits-for-agents	run	fecce4907	34906306ea3d5ed4	exit 0, 20.2 s	holds
 2026-12-25T01:07:17Z	group-stop-stops-one-start	sync	18520abb9	23e6ba63818efc38	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T01:07:37Z	retry-waits-for-agents	sync	fecce4907	34906306ea3d5ed4	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T01:07:37Z	stream-replay-paced	run	446432e8b	632eaa0db54c6dd2	exit 0, 88.6 s	holds
+2026-12-25T01:09:06Z	planned-start-follows-user	run	fecce4907	f107a78e6a397bbe	exit 0, 20.6 s	holds
 2026-12-25T01:09:06Z	stream-replay-paced	sync	446432e8b	632eaa0db54c6dd2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T01:09:26Z	planned-start-follows-user	sync	fecce4907	f107a78e6a397bbe	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T01:09:26Z	stream-says-gap	run	446432e8b	632eaa0db54c6dd2	exit 0, 6.4 s	holds
+2026-12-25T01:09:33Z	waiting-agent-is-checked	run	fecce4907	f107a78e6a397bbe	exit 0, 20.4 s	holds
 2026-12-25T01:09:33Z	stream-says-gap	sync	446432e8b	632eaa0db54c6dd2	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T01:09:53Z	waiting-agent-is-checked	sync	fecce4907	f107a78e6a397bbe	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T01:09:53Z	group-turn-follows-retry	run	fecce4907	e7a841a27411ff5d	exit 0, 12 s	holds
+2026-12-25T01:10:05Z	group-turn-follows-retry	sync	fecce4907	e7a841a27411ff5d	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T01:35:31Z	stream-says-gap	amend	d4a2d6308	632eaa0db54c6dd2	was {"property":"The first answer of events.stream on the Mac's socket says requires_baseline as events.recent does for the same number: true when the numbers kept after it are not complete, and also when the number is above the newest one. A client that names none, or 0, gets false. Not covered by the command: events that are pushed out between that answer and the subscription, a number of an earlier run that the new one has passed already, and the events themselves, which the stream does not send","covers":"Sources/SocketServer/UnixSocketServer.swift","command":"scripts/isolated-sandbox.sh test --filter 'UnixSocketServerTests/testAStreamSaysWhenEventsAfterItsCursorAreGone'","level":"sampled"} evidence: The first answer of events.stream says only that the stream has begun, also when the events after the number of the client are gone	unchecked
 2026-12-25T01:37:54Z	stream-says-gap	run	b9c4f5925	632eaa0db54c6dd2	exit 0, 9.2 s	holds
 2026-12-25T01:38:03Z	stream-says-gap	sync	b9c4f5925	632eaa0db54c6dd2	Read the diff of this branch in the covered files; its command passed	holds
@@ -1360,3 +1436,29 @@ ts	id	event	commit	hash	note	result
 2026-12-25T01:48:46Z	group-turn-follows-retry	sync	e3e3e17ea	8cda424a90cf0a79	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T01:48:47Z	group-stop-stops-one-start	run	e3e3e17ea	8cda424a90cf0a79	exit 0, 5.3 s	holds
 2026-12-25T01:48:52Z	group-stop-stops-one-start	sync	e3e3e17ea	8cda424a90cf0a79	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:03:15Z	reaper-race	run	27284fe77	ef9119776e1038e4	exit 0, 96.2 s	holds
+2026-12-25T02:04:52Z	reaper-race	sync	27284fe77	ef9119776e1038e4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:04:52Z	recovery-beside-start	run	27284fe77	ef9119776e1038e4	exit 0, 6.4 s	holds
+2026-12-25T02:04:58Z	recovery-beside-start	sync	27284fe77	ef9119776e1038e4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:04:58Z	queue-start-failure-loop	run	27284fe77	cd15555b85fd2be1	exit 0, 11.6 s	holds
+2026-12-25T02:05:10Z	queue-start-failure-loop	sync	27284fe77	cd15555b85fd2be1	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:08:20Z	auto-retry-pending	run	27284fe77	ae6ab8375774f2ea	exit 0, 8.7 s	holds
+2026-12-25T02:08:29Z	auto-retry-pending	sync	27284fe77	ae6ab8375774f2ea	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:10:58Z	distill-own-turns	run	27284fe77	2fb3ddca8ee8fd1e	exit 0, 37.6 s	holds
+2026-12-25T02:11:35Z	distill-own-turns	sync	27284fe77	2fb3ddca8ee8fd1e	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:12:01Z	failure-news-after-retry	run	27284fe77	e7e87555bb94db2a	exit 0, 13.7 s	holds
+2026-12-25T02:12:15Z	failure-news-after-retry	sync	27284fe77	e7e87555bb94db2a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:12:43Z	cleanup-spares-agents-at-work	run	27284fe77	4b5d177d2cb0b22c	exit 1, 19.8 s	broken
+2026-12-25T02:13:07Z	retry-waits-for-agents	run	27284fe77	3d0559a1d1191c2a	exit 0, 17.5 s	holds
+2026-12-25T02:13:25Z	retry-waits-for-agents	sync	27284fe77	3d0559a1d1191c2a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:13:32Z	planned-start-follows-user	run	27284fe77	ef9119776e1038e4	exit 0, 13.8 s	holds
+2026-12-25T02:13:46Z	planned-start-follows-user	sync	27284fe77	ef9119776e1038e4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:13:46Z	waiting-agent-is-checked	run	27284fe77	ef9119776e1038e4	exit 0, 9.9 s	holds
+2026-12-25T02:13:56Z	waiting-agent-is-checked	sync	27284fe77	ef9119776e1038e4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:14:46Z	group-turn-follows-retry	run	27284fe77	d219ae42b24db5df	exit 0, 13.1 s	holds
+2026-12-25T02:14:59Z	group-turn-follows-retry	sync	27284fe77	d219ae42b24db5df	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:15:41Z	group-stop-stops-one-start	run	27284fe77	d219ae42b24db5df	exit 0, 10.9 s	holds
+2026-12-25T02:15:52Z	group-stop-stops-one-start	sync	27284fe77	d219ae42b24db5df	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T02:26:15Z	cleanup-spares-agents-at-work	amend	2477644cd	4b5d177d2cb0b22c	was {"property":"While subagents, a workflow or a turn that Distill began by itself work in a conversation without a run, no pass of the clean-up takes its commands while MacCode runs, also a pass for another conversation; what they leave behind gets two hours from the last look that found them at work, as after a turn that waits. A command that was left running alone is no such work. Not covered by the command: a workflow, which is asked for in the same place, the order of the look and the pass in AppDelegate.swift, and the stopping of a real process","covers":"Sources/AgentRuntime/AgentResourceReaperState.swift,Sources/AgentRuntime/AgentRunCoordinator.swift,Sources/AgentRuntime/DistillBackgroundWork.swift,Sources/AppShell/AppContext.swift","command":"scripts/isolated-sandbox.sh test --filter 'AgentResourceReapTests/test_commandsStayWhileAgentsWork'","level":"sampled"} evidence: On this branch a turn that Distill began by itself is a run, so the look of the clean-up no longer has to note it: it keeps its commands as any other run	unchecked
+2026-12-25T02:26:46Z	cleanup-spares-agents-at-work	run	4e714577d	4b5d177d2cb0b22c	exit 0, 9.4 s	holds
+2026-12-25T02:26:55Z	cleanup-spares-agents-at-work	sync	4e714577d	4b5d177d2cb0b22c	Read the diff of this branch in the covered files; its command passed	holds

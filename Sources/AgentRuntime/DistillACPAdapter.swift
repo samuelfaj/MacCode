@@ -230,7 +230,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         /// Distill `/loop` tasks folded from scheduler notifications.
         var ledger = DistillLoopLedger()
         var loops: [DistillLoopState] { ledger.loops }
-        /// Wake-turn (`subagent-completed-<id>`) updates seen while no turn adopts them, per prompt id.
+        /// Updates of turns that Distill started after background work, seen while no run adopts them, per prompt id.
         var pendingWake: [String: [[String: Any]]] = [:]
         var pendingWakeOrder: [String] = []
         /// Wake prompt ids already announced through `onProviderInitiatedTurn` and not yet attached.
@@ -2132,6 +2132,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         }
         foldLoops(method: method, params: params, session: session)
         observeBackgroundWork(method: method, params: params, session: session, live: true)
+        trackMode(method: method, params: params, session: session)
         if routeWakeNotification(method: method, params: params, session: session) { return }
         guard method == "session/update",
               let params = params as? [String: Any],
@@ -2161,13 +2162,19 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
             }
             return
         }
-        // The agent can switch modes itself (enter_plan_mode). Track it, so the
-        // next turn sets the session back to the mode the user chose.
-        if update["sessionUpdate"] as? String == "current_mode_update",
-           let modeId = update["currentModeId"] as? String {
-            synchronized { session.mode = modeId }
-        }
         for event in session.mapper.consumeSessionUpdate(update) { emit(event, session: session) }
+    }
+
+    /// The agent can switch modes itself (enter_plan_mode), also in a turn that no run has adopted yet.
+    /// Track it, so the next turn sets the session back to the mode the user chose.
+    private func trackMode(method: String, params: Any?, session: Session) {
+        guard method == "session/update",
+              let params = params as? [String: Any],
+              params["sessionId"] as? String == session.providerThreadId,
+              let update = params["update"] as? [String: Any],
+              update["sessionUpdate"] as? String == "current_mode_update",
+              let modeId = update["currentModeId"] as? String else { return }
+        synchronized { session.mode = modeId }
     }
 
     /// Tracks the work this process keeps running between turns, and sends native
@@ -2269,7 +2276,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
               let update = dict["update"] as? [String: Any] else { return false }
         if resolvedMethod == "session/update" {
             guard let promptId = (dict["_meta"] as? [String: Any])?["promptId"] as? String,
-                  DistillLoopReducer.isWakePromptID(promptId) != nil else { return false }
+                  DistillBackgroundWork.isFinishedWorkPromptID(promptId) else { return false }
             var dropped: [(promptId: String, reason: String)] = []
             let consumed: Bool = synchronized {
                 if session.attachedPromptId == promptId {
@@ -2279,6 +2286,8 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                 }
                 if session.handledWake.contains(promptId) { return true }
                 if session.pendingWake[promptId] == nil {
+                    // Distill can stamp later updates with the id of a turn that is over: they start no run.
+                    guard session.backgroundWork.agentTurns.contains(promptId.lowercased()) else { return false }
                     while session.pendingWakeOrder.count >= Self.maxPendingWakePrompts,
                           let oldest = session.pendingWakeOrder.first(where: { !session.wakeNotified.contains($0) }) {
                         dropPendingWakeLocked(session: session, promptId: oldest)
@@ -2305,7 +2314,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         guard name == "x.ai/session_notification",
               update["sessionUpdate"] as? String == "turn_completed",
               let promptId = update["prompt_id"] as? String,
-              DistillLoopReducer.isWakePromptID(promptId) != nil else { return false }
+              DistillBackgroundWork.isFinishedWorkPromptID(promptId) else { return false }
         let stopReason = update["stop_reason"] as? String ?? "end_turn"
         let usage = update["usage"] as? [String: Any]
         let attached: Bool? = synchronized {
@@ -2400,9 +2409,12 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                       !session.wakeNotified.contains($0) && !session.wakeFailed.contains($0)
                   }) else { return nil }
             session.wakeNotified.insert(promptId)
-            let subagentId = DistillLoopReducer.isWakePromptID(promptId)
-            let loop = session.loops.first { $0.lastIteration?.subagentID == subagentId }
-            let label = loop.map { "Loop · \($0.humanSchedule) · iteration \($0.iterations)" } ?? "Loop iteration"
+            let loop = DistillLoopReducer.isWakePromptID(promptId).flatMap { subagentId in
+                session.loops.first { $0.lastIteration?.subagentID == subagentId }
+            }
+            // Outside a loop the user's row is the one of MacCode's own nudge, which Mac and iPhone show as a system line.
+            let label = loop.map { "Loop · \($0.humanSchedule) · iteration \($0.iterations)" }
+                ?? IncompleteTurnContinuation.prompt(for: .backgroundAwait)
             return (callback, promptId, label)
         }
         if let announcement { announcement.callback(session.threadId, announcement.promptId, announcement.label) }

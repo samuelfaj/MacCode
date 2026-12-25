@@ -817,7 +817,7 @@ public struct AgentRunRequest: Codable, Sendable, Equatable {
     /// Distill Ultracode mode for this turn's session.
     public let distillExecutionMode: DistillExecutionMode
     public let serviceTier: AgentServiceTier
-    public let interactionMode: AgentInteractionMode
+    public var interactionMode: AgentInteractionMode
     public let providerBinary: String?
     public let environment: [String: String]
     public let extraArgs: [String]

@@ -1,0 +1,17 @@
+# distill-own-turns - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'DistillOwnTurnTests/test_theAnswerAfterBackgroundWork|DistillLoopAdapterTests/test_everyTurnThatDistillStarts'
+# defect: DistillACPAdapter.swift of main, where only turns after a subagent are followed.
+Tests/AgentRuntimeTests/DistillLoopAdapterTests.swift:131: error: -[AgentRuntimeTests.DistillLoopAdapterTests test_everyTurnThatDistillStartsAfterBackgroundWorkIsAnnouncedAndDelivered_exceptOneThatEndedWithoutAWord] : failed - not announced: workflow-completed-wf_1-23
+Tests/AgentRuntimeTests/DistillLoopAdapterTests.swift:133: error: -[AgentRuntimeTests.DistillLoopAdapterTests test_everyTurnThatDistillStartsAfterBackgroundWorkIsAnnouncedAndDelivered_exceptOneThatEndedWithoutAWord] : XCTAssertEqual failed: ("subagent-completed-1") is not equal to ("task-completed-toolu_1")
+Tests/AgentRuntimeTests/DistillLoopAdapterTests.swift:134: error: -[AgentRuntimeTests.DistillLoopAdapterTests test_everyTurnThatDistillStartsAfterBackgroundWorkIsAnnouncedAndDelivered_exceptOneThatEndedWithoutAWord] : XCTAssertEqual failed: ("Loop iteration") is not equal to ("The background task you launched may now b
+Tests/AppShellTests/DistillOwnTurnTests.swift:60: error: -[AppShellTests.DistillOwnTurnTests test_theAnswerAfterBackgroundWorkIsPartOfTheConversation] : XCTAssertTrue failed - shown as a system line
+Tests/AppShellTests/DistillOwnTurnTests.swift:64: error: -[AppShellTests.DistillOwnTurnTests test_theAnswerAfterBackgroundWorkIsPartOfTheConversation] : XCTAssertEqual failed: ("1") is not equal to ("2")
+Tests/AppShellTests/DistillOwnTurnTests.swift:64: error: -[AppShellTests.DistillOwnTurnTests test_theAnswerAfterBackgroundWorkIsPartOfTheConversation] : XCTAssertEqual failed: ("1") is not equal to ("3")
+Tests/AppShellTests/DistillOwnTurnTests.swift:64: error: -[AppShellTests.DistillOwnTurnTests test_theAnswerAfterBackgroundWorkIsPartOfTheConversation] : XCTAssertEqual failed: ("2") is not equal to ("3")
+Tests/AppShellTests/DistillOwnTurnTests.swift:65: error: -[AppShellTests.DistillOwnTurnTests test_theAnswerAfterBackgroundWorkIsPartOfTheConversation] : XCTAssertEqual failed: ("Optional("plan ")") is not equal to ("Optional("plan plan ")") - once, and in the mode of the run that failed
+Tests/AppShellTests/DistillOwnTurnTests.swift:74: error: -[AppShellTests.DistillOwnTurnTests test_theAnswerAfterBackgroundWorkIsPartOfTheConversation] : XCTAssertTrue failed - Distill's own turn counts as running
+Tests/AppShellTests/DistillOwnTurnTests.swift:74: error: -[AppShellTests.DistillOwnTurnTests test_theAnswerAfterBackgroundWorkIsPartOfTheConversation] : XCTAssertTrue failed - its answer is stored
+Tests/AppShellTests/DistillOwnTurnTests.swift:74: error: -[AppShellTests.DistillOwnTurnTests test_theAnswerAfterBackgroundWorkIsPartOfTheConversation] : XCTAssertTrue failed - then the failed task goes on
+'AppShellTests.xctest' 	 Executed 1 test, with 22 failures (0 unexpected) in 87.622 (87.622) seconds
+'AgentRuntimeTests.xctest' 	 Executed 1 test, with 3 failures (0 unexpected) in 3.467 (3.468) seconds
+FAIL AppShellTests.DistillOwnTurnTests, AgentRuntimeTests.DistillLoopAdapterTests (both tests of the command)

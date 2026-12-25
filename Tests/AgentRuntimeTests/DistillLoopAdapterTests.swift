@@ -112,6 +112,46 @@ final class DistillLoopAdapterTests: ProviderProcessTestCase {
         XCTAssertEqual(fixture.lastLoops.last?.isEmpty, true, "GUI must be told the loop is gone")
     }
 
+    func test_everyTurnThatDistillStartsAfterBackgroundWorkIsAnnouncedAndDelivered_exceptOneThatEndedWithoutAWord() async throws {
+        // WHY: only the turn after a subagent was announced. What Distill answered after a background
+        // command, a workflow or several of them was neither shown nor stored.
+        let fixture = try Fixture(name: "own-turns")
+        defer { fixture.cleanup() }
+        let first = LoopEventBox(log: fixture.log)
+        _ = try await fixture.adapter.startSession(fixture.request("OWNTURNS")) { first.append($0) }
+        _ = try await first.waitForFinish()
+
+        let systemLine = IncompleteTurnContinuation.prompt(for: .backgroundAwait)
+        for (index, turn) in [
+            ("task-completed-toolu_1", systemLine), ("workflow-completed-wf_1-23", systemLine),
+            ("notifications-1", systemLine), ("subagent-completed-1", systemLine),
+        ].enumerated() {
+            let deadline = Date().addingTimeInterval(3)
+            while fixture.wakeCallbacks.count <= index, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+            guard fixture.wakeCallbacks.count > index else { return XCTFail("not announced: \(turn.0)") }
+            let wake = fixture.wakeCallbacks[index]
+            XCTAssertEqual(wake.promptId, turn.0)
+            XCTAssertEqual(wake.label, turn.1)
+            let run = LoopEventBox(log: fixture.log)
+            var attach = fixture.request("")
+            attach.attachToProviderPromptId = wake.promptId
+            _ = try await fixture.adapter.sendTurn(attach) { run.append($0) }
+            let finished = try await run.waitForFinish()
+            XCTAssertEqual(finished.status, .completed)
+            XCTAssertEqual(run.assistantText, wake.promptId)
+        }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(fixture.wakeCallbacks.count, 4, "a turn of another kind is not followed")
+        XCTAssertEqual(fixture.recordedMethods().filter { $0 == "session/prompt" }.count, 1)
+
+        // One of these turns switched the mode of the session: the user's next message sets it back.
+        XCTAssertEqual(fixture.recordedMethods().filter { $0 == "session/set_mode" }.count, 1)
+        let next = LoopEventBox(log: fixture.log)
+        _ = try await fixture.adapter.sendTurn(fixture.request("next")) { next.append($0) }
+        _ = try await next.waitForFinish()
+        XCTAssertEqual(fixture.recordedMethods().filter { $0 == "session/set_mode" }.count, 2)
+    }
+
     func test_hasLiveSessionIsFalseWithoutASession_becauseGuestRecoveryOpensNothing() async throws {
         let fixture = try Fixture(name: "loop-wake")
         defer { fixture.cleanup() }
@@ -321,6 +361,16 @@ private final class Fixture: @unchecked Sendable {
                     count = int(text.split("WAKES")[1].split()[0].strip('"\\'))
                     for i in range(count):
                         wake_chunks("subagent-completed-w%d" % i, ["w%d" % i])
+                elif "OWNTURNS" in text:
+                    send({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "end_turn"}})
+                    # Folded into another turn: it ends without a word, and a later update still carries its id.
+                    ext("_x.ai/session_notification", {"sessionUpdate": "turn_completed", "prompt_id": "task-completed-folded", "stop_reason": "cancelled"}, with_meta=False)
+                    chunk(SID, "LATE", {"promptId": "task-completed-folded"})
+                    for own in ["task-completed-toolu_1", "workflow-completed-wf_1-23", "notifications-1", "subagent-completed-1"]:
+                        wake_chunks(own, [own])
+                        if own.startswith("task"): send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": SID, "_meta": {"promptId": own}, "update": {"sessionUpdate": "current_mode_update", "currentModeId": "plan"}}})
+                        wake_done(own)
+                    wake_chunks("goal-summary-1", ["GOAL"])
                 elif "TIMING" in text:
                     wake_lines()
                     time.sleep(0.2)
