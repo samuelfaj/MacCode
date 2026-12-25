@@ -504,7 +504,7 @@ final class BotGroupOrchestratorTests: XCTestCase {
         let answered = await waitUntil { (try? self.turns(f, group).last?.state) == .completed }
         XCTAssertTrue(answered)
 
-        // Stop once the VM is up and the run is being started: the provider gets nothing of that message.
+        // Stop once the VM is up and the run is being started: the provider is not started for that message.
         var stopped = false
         f.router.sendAgentMessageAfterPreflightProbeForTesting = {
             guard !stopped else { return }
@@ -528,7 +528,7 @@ final class BotGroupOrchestratorTests: XCTestCase {
     /// between must reach it as well: else the stopped bot goes on by itself, in a conversation nobody sees.
     func test_stopRightAfterAFailureCallsOffTheRetry() async throws {
         let f = try makeFixture()
-        f.ctx.coordinator.networkRetryDelays = [0.3]
+        f.ctx.coordinator.networkRetryDelays = [1]
         let group = try await makeGroup(f, bots: [f.ana])
         try f.orchestrator.send(groupID: group.id, text: "Check the budget")
         let started = await waitUntil {
@@ -544,7 +544,7 @@ final class BotGroupOrchestratorTests: XCTestCase {
         XCTAssertEqual(try turns(f, group).last?.memberRunID, request.runId)
         XCTAssertEqual(f.orchestrator.stop(groupID: group.id).map(\.state), [.cancelled])
 
-        try await Task.sleep(nanoseconds: 800_000_000)
+        try await Task.sleep(nanoseconds: 1_600_000_000)
         XCTAssertEqual(f.runner.requests.count, 1, "the stopped bot does not go on")
         try f.orchestrator.send(groupID: group.id, text: "Plan the launch")
         let next = await waitUntil { f.runner.requests.last?.prompt.contains("Plan the launch") == true }
