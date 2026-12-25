@@ -788,10 +788,11 @@ extension AppCommandRouter {
         }
     }
 
-    /// A cleared inbox message leaves every open Agent App on that thread
-    /// (the in-process side of `agent.messages.removed`).
+    /// A cleared inbox message, or the row of a silent group turn, leaves every open
+    /// Agent App on that thread (the in-process side of `agent.messages.removed`).
     func projectTitioInboxRemoval(_ ids: [AgentMessageID], threadID: AgentThreadID) {
         botsViewModel?.deskAgentVM?.applyHostRemovedMessages(ids, threadId: threadID)
+        botsViewModel?.teamsGroups.roomVM?.applyHostRemovedMessages(ids, threadId: threadID)
         for surface in SurfaceRegistry.shared.all() {
             guard let agent = surface as? AgentAppSurface else { continue }
             agent.viewModel.applyHostRemovedMessages(ids, threadId: threadID)

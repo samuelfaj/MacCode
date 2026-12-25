@@ -224,6 +224,43 @@ final class TitioNoticeRecoveryTests: XCTestCase {
         XCTAssertEqual(f.recorder.banners.first?.title, "Run failed")
     }
 
+    func test_switchingTitioOnAgainDoesNotAnnounceTheOffPeriod() async throws {
+        // WHY: every event of the off period stayed unprocessed. The next launch with the switch on
+        // posted all of them as new: one message, banner and push per failure the user already knew.
+        let path = NSTemporaryDirectory() + "titio-recovery-" + UUID().uuidString
+        let off = try makeFixture(path: path)
+        setHub(false, off)
+        off.center.handleEvent(gitFailure(42, off))
+        off.center.handleEvent(EventBus.Event(seq: 41, kind: "agent.run.finished", payload: .object([
+            "thread_id": .string(requestThread.value.uuidString), "run_id": .string(UUID().uuidString), "status": .string("failed"),
+        ]), ts: off.scheduler.now.timeIntervalSince1970))
+        await off.center.idle()
+        let observations = TitioNoticeObservationRepository(db: off.db)
+        XCTAssertEqual(try observations.pending().map(\.seq), [])
+        // Left by a build that kept them pending.
+        try observations.record(seq: 43, kind: "git.push", payloadJSON: EventBus.encodePayloadForPersistence(gitFailure(43, off).payload),
+                                occurredAt: off.scheduler.now.timeIntervalSince1970)
+        off.center.start(subscribeToEvents: false)
+        await off.center.idle()
+
+        let on = try makeFixture(path: path)
+        setHub(true, on)
+        on.center.start(subscribeToEvents: false)
+        await on.center.idle()
+        XCTAssertEqual(on.recorder.banners.map(\.body), [])
+        XCTAssertEqual(on.recorder.pushes.count, 0)
+
+        // What MacCode did not finish before it quit, with the switch on, still arrives.
+        try observations.record(seq: 44, kind: "git.push", payloadJSON: EventBus.encodePayloadForPersistence(gitFailure(44, on).payload),
+                                occurredAt: on.scheduler.now.timeIntervalSince1970)
+        let relaunched = try makeFixture(path: path)
+        relaunched.center.start(subscribeToEvents: false)
+        await relaunched.center.idle()
+        XCTAssertEqual(try relaunched.repo.get(key: "pet.event.44")?.state, .posted)
+        // A start can post a banner once more under its identifier, which replaces the first one.
+        XCTAssertEqual(Set(relaunched.recorder.banners.map(\.identifier)), ["pet.event.44"])
+    }
+
     func test_mutedWorkspaceRetainsPetFactsWithoutInterrupting() async throws {
         // WHY (§2): workspace mutes gate every notice before ingest.
         let f = try makeFixture()

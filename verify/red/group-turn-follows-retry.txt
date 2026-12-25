@@ -1,0 +1,16 @@
+# group-turn-follows-retry - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotGroupOrchestratorTests/test_aTurnGoesOnWithTheRunThatMacCodeRetries'
+# defect: BotGroupOrchestrator.swift and AgentRunCoordinator.swift of main, where the first failure ends the turn.
+Tests/AppShellTests/BotGroupOrchestratorTests.swift:554: error: -[AppShellTests.BotGroupOrchestratorTests test_aTurnGoesOnWithTheRunThatMacCodeRetriesByItself] : XCTAssertEqual failed: ("B519F137-DE31-48F7-B352-DBA9D0C3DFAD") is not equal to ("F452CC01-E7E7-4767-97BB-5603419742FF") - Ana goes on before Bob starts
+Tests/AppShellTests/BotGroupOrchestratorTests.swift:555: error: -[AppShellTests.BotGroupOrchestratorTests test_aTurnGoesOnWithTheRunThatMacCodeRetriesByItself] : XCTAssertEqual failed: ("Optional(CoreModel.BotGroupTurn.State.failed)") is not equal to ("Optional(CoreModel.BotGroupTurn.State.running)")
+Tests/AppShellTests/BotGroupOrchestratorTests.swift:558: error: -[AppShellTests.BotGroupOrchestratorTests test_aTurnGoesOnWithTheRunThatMacCodeRetriesByItself] : XCTAssertTrue failed
+Tests/AppShellTests/BotGroupOrchestratorTests.swift:570: error: -[AppShellTests.BotGroupOrchestratorTests test_aTurnGoesOnWithTheRunThatMacCodeRetriesByItself] : XCTAssertEqual failed: ("Optional(CoreModel.BotGroupTurn.State.failed)") is not equal to ("Optional(CoreModel.BotGroupTurn.State.cancelled)")
+Tests/AppShellTests/BotGroupOrchestratorTests.swift:573: error: -[AppShellTests.BotGroupOrchestratorTests test_aTurnGoesOnWithTheRunThatMacCodeRetriesByItself] : XCTAssertEqual failed: ("6") is not equal to ("5") - the stopped bot does not go on
+Tests/AppShellTests/BotGroupOrchestratorTests.swift:580: error: -[AppShellTests.BotGroupOrchestratorTests test_aTurnGoesOnWithTheRunThatMacCodeRetriesByItself] : XCTAssertEqual failed: ("Optional("Ana is busy in its private thread. Retry when it finishes.")") is not equal to ("Optional("controlled failure")")
+Tests/AppShellTests/BotGroupOrchestratorTests.swift:583: error: -[AppShellTests.BotGroupOrchestratorTests test_aTurnGoesOnWithTheRunThatMacCodeRetriesByItself] : XCTAssertTrue failed
+Tests/AppShellTests/BotGroupOrchestratorTests.swift:606: error: -[AppShellTests.BotGroupOrchestratorTests test_aTurnGoesOnWithTheRunThatMacCodeRetriesByItself] : XCTAssertEqual failed: ("false") is not equal to ("true")
+Tests/AppShellTests/BotGroupOrchestratorTests.swift:607: error: -[AppShellTests.BotGroupOrchestratorTests test_aTurnGoesOnWithTheRunThatMacCodeRetriesByItself] : XCTAssertEqual failed: ("Optional(false)") is not equal to ("Optional(true)")
+Tests/AppShellTests/BotGroupOrchestratorTests.swift:611: error: -[AppShellTests.BotGroupOrchestratorTests test_aTurnGoesOnWithTheRunThatMacCodeRetriesByItself] : XCTAssertTrue failed
+Tests/AppShellTests/BotGroupOrchestratorTests.swift:612: error: -[AppShellTests.BotGroupOrchestratorTests test_aTurnGoesOnWithTheRunThatMacCodeRetriesByItself] : XCTAssertTrue failed
+'AppShellTests.xctest' 	 Executed 1 test, with 13 failures (0 unexpected) in 21.865 (21.866) seconds
+FAIL AppShellTests.BotGroupOrchestratorTests (the test of the command)

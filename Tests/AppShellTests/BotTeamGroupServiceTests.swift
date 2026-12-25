@@ -51,6 +51,7 @@ final class BotTeamGroupServiceTests: XCTestCase {
             )
         ])
         ctx.botGroupOrchestrator.vmPreflight = { _ in nil }
+        ctx.coordinator.networkRetryDelays = []  // a failed run is final here
         let ana = try ctx.botStore.create(name: "Ana", title: "Writer", description: "", handle: "ana", soul: "ANA-SOUL")
         let bob = try ctx.botStore.create(name: "Bob", title: "Critic", description: "", handle: "bob", soul: "BOB-SOUL")
         return Fixture(ctx: ctx, router: router, runner: runner, ana: ana, bob: bob)

@@ -682,8 +682,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     private var scheduledAutoContinuations: [AgentThreadID: Int] = [:]
     /// Consecutive automatic resumes after transient provider network failures.
     private var networkRetryCounts: [AgentThreadID: Int] = [:]
-    /// Token of the automatic retry each thread is waiting to start. A newer start or a stop ends the wait.
-    private var pendingAutoRetryThreads: [AgentThreadID: Int] = [:]
+    /// Token and run of the automatic retry each thread is waiting to start. A newer start or a stop ends the wait.
+    private var pendingAutoRetryThreads: [AgentThreadID: (token: Int, runId: AgentRunID)] = [:]
     // PERF-MAC_AGENT-006: last assistant text persisted per thread, to dedup the
     // turnCompleted/finished pair without reloading the whole thread history.
     private var lastPersistedAssistantContent: [AgentThreadID: String] = [:]
@@ -780,6 +780,19 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     /// How often a due auto-continuation re-checks a provider that is still
     /// running background work for the thread. Injectable so tests drive it to ~0.
     public var backgroundWorkRecheckInterval: TimeInterval = 30
+    /// How long the same commands alone hold back the check on a waiting agent: as long as MacCode keeps the
+    /// commands of a run that waits. That clean-up does not end a shell loop, only what the loop starts.
+    var backgroundCommandWaitLimit: TimeInterval = 7200
+    /// True while a process runs that the user asked to keep for this thread: the check would end it with the provider.
+    /// Also when nobody can say for which thread, as for one that Distill's own tool keeps, or when the list is unreadable.
+    var keepsAProcess: @Sendable (AgentThreadID) -> Bool = { threadId in
+        if case .unknown = AgentResourceReaper.KeptResources.loadResult() { return true }
+        return AgentResourceReaper.KeptResourcesStore().list().contains { item in
+            guard item.kind == "process", let pid = item.pid, let start = item.startTimeSec,
+                  AgentResourceReaper.startTimeSec(pid) == start else { return false }
+            return item.ownerThreadId.map { $0.caseInsensitiveCompare(threadId.value.uuidString) == .orderedSame } ?? true
+        }
+    }
     /// Backoff before each automatic resume of a turn that failed on a transient
     /// network error (e.g. Distill "error decoding response body"). The count
     /// bounds the retries; injectable so tests drive it to ~0.
@@ -1134,8 +1147,14 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     /// True while a failed run on this thread waits to be retried automatically,
     /// so observers (scheduled tasks) do not report the failure as final yet.
     public func isAutoRetryPending(threadId: AgentThreadID) -> Bool {
+        automaticRetryRun(threadId: threadId) != nil
+    }
+
+    /// The run that MacCode will start by itself because the thread's last one failed. Nil when none waits.
+    public func automaticRetryRun(threadId: AgentThreadID) -> AgentRunID? {
         lock.lock(); defer { lock.unlock() }
-        return pendingAutoRetryThreads[threadId].map { $0 == autoContinuationTokens[threadId] } ?? false
+        guard let retry = pendingAutoRetryThreads[threadId], retry.token == autoContinuationTokens[threadId] else { return nil }
+        return retry.runId
     }
 
     /// True while an automatic retry waits on the thread, or a start that calls it off: that run is stored later.
@@ -2239,6 +2258,10 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         if let owner = reservedProviderStarts.removeValue(forKey: runId) {
             cancelledProviderStartRuns[runId] = owner
         }
+        // An automatic retry that has not started yet does not start any more.
+        if threadId == nil, let waiting = pendingAutoRetryThreads.first(where: { $0.value.runId == runId })?.key {
+            autoContinuationTokens[waiting] = (autoContinuationTokens[waiting] ?? 0) + 1
+        }
         let handle = active[runId]
         lock.unlock()
         if let threadId {
@@ -2323,11 +2346,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         guard hasDurableRunningState || pendingStart != nil else {
             lock.lock()
             pendingThreadStops.remove(threadId)
-            // Nothing runs, but MacCode may be about to start a run by itself: a retry, or its check on an agent that waits.
-            autoContinuationTokens[threadId] = (autoContinuationTokens[threadId] ?? 0) + 1
-            let retryWaited = pendingAutoRetryThreads.removeValue(forKey: threadId) != nil
             lock.unlock()
-            if retryWaited { onStartRetryDropped?(threadId) }
+            callOffPlannedRun(threadId: threadId)
             return durableStatus
         }
         if pendingStart != nil && !hasDurableRunningState {
@@ -2385,6 +2405,16 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         lock.unlock()
         markStopRequested(threadId: threadId, runId: nil)
         return nil
+    }
+
+    /// MacCode may be about to start a run by itself: a retry, or its check on an agent that waits. That one does
+    /// not start any more. Unlike a stop of the conversation this leaves nothing behind for its next start.
+    public func callOffPlannedRun(threadId: AgentThreadID) {
+        lock.lock()
+        autoContinuationTokens[threadId] = (autoContinuationTokens[threadId] ?? 0) + 1
+        let retryWaited = pendingAutoRetryThreads.removeValue(forKey: threadId) != nil
+        lock.unlock()
+        if retryWaited { onStartRetryDropped?(threadId) }
     }
 
     /// The provider must bind interruption to its current turn, not just its thread.
@@ -4211,7 +4241,14 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             // Distill wakes the agent itself when its background work ends, and
             // this run would restart the provider process and kill that work.
             var loggedWait = false
-            while self.backgroundWorkReporter(for: provider)?.hasLiveBackgroundWork(threadId: threadId) == true {
+            var commands: [String]?, commandLimit = Date()
+            while let reporter = self.backgroundWorkReporter(for: provider), reporter.hasLiveBackgroundWork(threadId: threadId) {
+                let running = reporter.reportedBackgroundTasks(threadId: threadId).map(\.id)
+                if running != commands || reporter.mayHaveAgentsAtWork(threadId: threadId) {
+                    commands = running
+                    commandLimit = Date().addingTimeInterval(self.backgroundCommandWaitLimit)
+                }
+                guard Date() < commandLimit || self.keepsAProcess(threadId) else { break }
                 if !loggedWait {
                     loggedWait = true
                     agentRunLog.info("run.autoContinue.waiting_background_work thread=\(threadId.value.uuidString, privacy: .public)")
@@ -4260,10 +4297,12 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         let token = (autoContinuationTokens[threadId] ?? 0) + 1
         autoContinuationTokens[threadId] = token
         let delay = networkRetryDelays[attempt - 1]
-        pendingAutoRetryThreads[threadId] = token
+        let retryRunId = AgentRunID()
+        pendingAutoRetryThreads[threadId] = (token, retryRunId)
         lock.unlock()
         let identity = try? threadRepo.identity(of: threadId)
         let request = AgentRunRequest(
+            runId: retryRunId,
             threadId: threadId,
             provider: runMetadata.provider,
             providerInstanceId: runMetadata.providerInstanceId,
@@ -4302,7 +4341,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     @discardableResult
     private func clearPendingAutoRetry(threadId: AgentThreadID, token: Int) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard pendingAutoRetryThreads[threadId] == token else { return false }
+        guard pendingAutoRetryThreads[threadId]?.token == token else { return false }
         pendingAutoRetryThreads.removeValue(forKey: threadId)
         return autoContinuationTokens[threadId] == token
     }
@@ -7507,9 +7546,11 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         let token = (autoContinuationTokens[threadId] ?? 0) + 1
         autoContinuationTokens[threadId] = token
         let delay = networkRetryDelays[attempt - 1]
-        pendingAutoRetryThreads[threadId] = token
+        let retryRunId = AgentRunID()
+        pendingAutoRetryThreads[threadId] = (token, retryRunId)
         lock.unlock()
         let request = AgentRunRequest(
+            runId: retryRunId,
             threadId: threadId,
             provider: original.provider,
             providerInstanceId: original.providerInstanceId,
