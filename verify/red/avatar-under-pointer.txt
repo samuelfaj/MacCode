@@ -1,0 +1,5 @@
+# avatar-under-pointer - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotAvatarAppearanceTests/test_studioOpensUnder'
+# defect: BotBlobatarView.swift of main 8e8c1932d, where the avatar becomes another view when the pointer is over it.
+AppShellTests/BotAvatarAppearanceTests.swift:101: error: -[AppShellTests.BotAvatarAppearanceTests test_studioOpensUnderARestingPointer] : Studio: the main thread does not come back
+FAIL AppShellTests.BotAvatarAppearanceTests (the test of the command)

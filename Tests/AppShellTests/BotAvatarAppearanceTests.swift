@@ -65,6 +65,69 @@ final class BotAvatarAppearanceTests: XCTestCase {
         XCTAssertEqual(segments.count, 5, "four avatars must match the rendered swatch, including Needs you")
     }
 
+    /// WHY: Studio opened in the main window while the pointer rested where its avatar appears. The avatar changed to
+    /// another view for the pointer and back, for ever: the main thread never came back, and a test with that window
+    /// hung until somebody moved the mouse.
+    func test_studioOpensUnderARestingPointer() throws {
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "the avatar does not breathe with Reduce Motion")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("avatar-pointer-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let context = try AppContext(channel: .debug, appSupportOverride: root.path)
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let bot = try context.botStore.create(name: "Piper", title: "Scout", description: "", provider: .distill)
+        // SwiftUI asks the window where the pointer is. Here it rests where the test says, wherever the user's is:
+        // on the avatar, whose middle is about 172 points from the right and 249 from the top.
+        var pointer = NSPoint(x: 1200 - 172, y: 720 - 249)
+        let location = try XCTUnwrap(class_getInstanceMethod(NSWindow.self, #selector(getter: NSWindow.mouseLocationOutsideOfEventStream)))
+        let resting: @convention(block) (AnyObject) -> NSPoint = { _ in pointer }
+        let original = method_setImplementation(location, imp_implementationWithBlock(resting))
+        defer { method_setImplementation(location, original) }
+        let controller = MainWindowController(context: context, router: router)
+        router.windowController = controller
+        let window = controller.window
+        defer { window.orderOut(nil) }
+        window.setFrame(NSRect(x: 80, y: 80, width: 1200, height: 720), display: true)
+        window.ignoresMouseEvents = true
+        window.orderFrontRegardless()
+        XCTAssertTrue(try router.openBotsDesk(botID: bot.id))
+        let vm = try XCTUnwrap(router.botsViewModel)
+
+        /// A test cannot end such a loop, so the run reports it and stops.
+        func comesBack(_ step: String, _ change: () -> Void) {
+            let back = DispatchSemaphore(value: 0)
+            Thread.detachNewThread {
+                guard back.wait(timeout: .now() + 10) == .timedOut else { return }
+                // XCTest prints its failures at the end of the test, which does not come.
+                fputs("\(#fileID):\(#line): error: -[AppShellTests.BotAvatarAppearanceTests test_studioOpensUnderARestingPointer] : \(step): the main thread does not come back\n", stderr)
+                exit(1)
+            }
+            change()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+            back.signal()
+        }
+        /// Pictures of the place of the avatar while the clock runs: more than one when it breathes.
+        func picturesOfTheAvatar() throws -> Int {
+            let view = try XCTUnwrap(window.contentView), area = NSRect(x: 1200 - 172 - 90, y: 720 - 249 - 90, width: 180, height: 180)
+            return try Set((0..<5).map { _ in
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                let picture = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: area))
+                view.cacheDisplay(in: area, to: picture)
+                return try XCTUnwrap(picture.tiffRepresentation)
+            }).count
+        }
+        for (x, y) in [(0, 0), (-60, -60), (60, 60)] as [(CGFloat, CGFloat)] {
+            comesBack("desk") { vm.screen = .desk }
+            pointer = NSPoint(x: 1200 - 172 + x, y: 720 - 249 + y)
+            comesBack("Studio") { vm.openStudio(bot) }
+            XCTAssertGreaterThan(try picturesOfTheAvatar(), 1, "the pointer is on the avatar, so it breathes")
+        }
+        comesBack("desk") { vm.screen = .desk }
+        pointer = NSPoint(x: 1200 - 172, y: 20)
+        comesBack("Studio") { vm.openStudio(bot) }
+        XCTAssertEqual(try picturesOfTheAvatar(), 1, "it is still beside the pointer")
+    }
+
     func test_studioSaveReopenAndSchedulesKeepTheSameAvatar() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("avatar-studio-\(UUID())")
         defer { try? FileManager.default.removeItem(at: directory) }

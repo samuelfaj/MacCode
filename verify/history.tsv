@@ -1371,6 +1371,11 @@ ts	id	event	commit	hash	note	result
 2026-12-25T03:29:20Z	bots-switches-of-settings	sync	1871f182f	c938586028ca38fa	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T03:29:20Z	failure-news-after-retry	run	1871f182f	2e031ef23484915a	exit 0, 14 s	holds
 2026-12-25T03:29:34Z	failure-news-after-retry	sync	1871f182f	2e031ef23484915a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T04:26:24Z	avatar-under-pointer	add	8e8c1932d	b3fe82bf32d75765	When Studio of a Bot appears in the main window with the pointer resting on its avatar, the main thread comes back, and the avatar breathes there and is still beside the pointer. Not covered by the command: that the clock is paused while it rests, which costs time and not looks	unchecked
+2026-12-25T04:27:48Z	working-avatar-cpu	run	10e2e558d	f71f487ac52cb214	exit 0, 26.2 s	holds
+2026-12-25T04:28:15Z	working-avatar-cpu	sync	10e2e558d	f71f487ac52cb214	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T04:28:15Z	avatar-under-pointer	run	10e2e558d	b3fe82bf32d75765	exit 0, 9.8 s	holds
+2026-12-25T04:28:24Z	avatar-under-pointer	sync	10e2e558d	b3fe82bf32d75765	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T04:36:45Z	ssh-remote-pane-clicks	add	8e8c1932d	7cd89a264ca13ab2	A click anywhere in a row of the remote pane of an SSH tab reaches that row, and the pane still has its view for dropped files. A double click asks before it replaces a local file of the same name. The question goes away when its row is no longer listed and after Disconnect. Not covered by the command: that Delete in the menu asks, a right click, a real drop, an upload over a file on the server, and a deletion from a paired device, which goes another way	unchecked
 2026-12-25T04:36:48Z	ssh-stale-listing	run	b4841754b	7cd89a264ca13ab2	exit 0, 30.9 s	holds
 2026-12-25T04:37:19Z	ssh-stale-listing	sync	b4841754b	7cd89a264ca13ab2	Read the diff of this branch in the covered files; its command passed	holds
