@@ -317,6 +317,33 @@ final class BotsTeamsGroupsUITests: XCTestCase {
         XCTAssertTrue(aRead)
     }
 
+    func test_theOpenRoomFollowsEveryRowOfItsGroup() async throws {
+        // WHY: only replies were painted. After Stop or a silent turn the open room went on showing the bots
+        // as answering, and a line sent from a paired iPhone was missing, so the bots answered nothing.
+        let f = try makeFixture()
+        let group = try await makeGroup(f, bots: [f.ana, f.bob])
+        let vm = makeViewModel(f)
+        vm.openGroup(group.id)
+        let room = try XCTUnwrap(vm.teamsGroups.roomVM)
+        func answering() -> Int { room.messages.filter { BotPeerTranscript.parseActivity($0.content)?.phase == .waiting }.count }
+
+        _ = try f.service.send(groupID: group.id, text: "From the iPhone", submitKey: nil)
+        XCTAssertEqual(room.messages.filter { $0.role == .user }.map(\.content), ["From the iPhone"])
+        XCTAssertEqual(answering(), 2)
+
+        let ana = await waitUntil { f.runner.requests.count == 1 }
+        XCTAssertTrue(ana)
+        XCTAssertTrue(f.runner.finish(
+            runID: try XCTUnwrap(f.runner.requests.first).runId, status: .completed, reply: BotGroupPromptComposer.silentTurnMarker
+        ))
+        let bob = await waitUntil { f.runner.requests.count == 2 }
+        XCTAssertTrue(bob)
+        XCTAssertEqual(answering(), 1, "Ana had nothing to add, so her row is gone")
+
+        vm.teamsGroups.stop(groupID: group.id)
+        XCTAssertEqual(answering(), 0, "a stopped bot does not answer any more")
+    }
+
     func test_aReplyInTheOpenRoomIsReadAsItLands() async throws {
         let f = try makeFixture()
         let group = try await makeGroup(f, bots: [f.ana])
@@ -352,6 +379,60 @@ final class BotsTeamsGroupsUITests: XCTestCase {
         ))
         let unread = await waitUntil { (try? f.ctx.botStore.group(id: group.id))??.unread == true }
         XCTAssertTrue(unread, "a group nobody is looking at gets its unread dot")
+    }
+
+    func test_aRoomBehindAWorkspaceIsNotRead() async throws {
+        // WHY: Bots keeps the open room when the user goes to a workspace. Replies still counted as read, so
+        // the iPhone showed no new replies, and at launch the hidden room cleared the mark of a failed turn.
+        let f = try makeFixture()
+        let group = try await makeGroup(f, bots: [f.ana])
+        let controller = MainWindowController(context: f.ctx, router: f.router)
+        f.router.windowController = controller
+        defer { controller.window.orderOut(nil) }
+        let vm = controller.sidebarBotsViewModelForTesting
+        func unread() -> Bool { (try? f.ctx.botStore.group(id: group.id))??.unread == true }
+
+        // As at launch: the room of the last session behind a workspace.
+        try f.ctx.botStore.setGroupAttention(id: group.id, attentionState: .needsAttention, unread: true)
+        vm.openGroup(group.id)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertTrue(unread())
+        // The user goes to a Bot: Bots comes on screen, but not this room.
+        controller.presentBotsInMainContent()
+        vm.openDesk(f.ana)
+        try await Task.sleep(nanoseconds: 800_000_000)
+        XCTAssertTrue(unread())
+        controller.presentWorkspaceContent()
+        vm.openGroup(group.id)
+        controller.presentBotsInMainContent()
+        let seen = await waitUntil { !unread() }
+        XCTAssertTrue(seen)
+
+        _ = try f.service.send(groupID: group.id, text: "Status?", submitKey: nil)
+        let started = await waitUntil { f.runner.requests.count == 1 }
+        XCTAssertTrue(started)
+        controller.presentWorkspaceContent()
+        XCTAssertTrue(f.runner.finish(
+            runID: try XCTUnwrap(f.runner.requests.first).runId, status: .completed, reply: "All green."
+        ))
+        let marked = await waitUntil { unread() }
+        XCTAssertTrue(marked, "the reply came while a workspace was on screen")
+        controller.presentBotsInMainContent()
+        let read = await waitUntil {
+            !unread() && vm.teamsGroups.selectedGroup?.unread == false && vm.teamsGroups.groups.first?.unread == false
+        }
+        XCTAssertTrue(read, "in the database, in the list and in the room")
+
+        // Teams opens over the last room: a failure there is not seen before that is closed.
+        controller.presentWorkspaceContent()
+        try f.ctx.botStore.setGroupAttention(id: group.id, attentionState: .needsAttention, unread: true)
+        controller.presentBotsInMainContent()
+        vm.openTeamsManager()
+        try await Task.sleep(nanoseconds: 800_000_000)
+        XCTAssertTrue(unread())
+        vm.teamsGroups.sheet = nil
+        let seenAfterTeams = await waitUntil { !unread() }
+        XCTAssertTrue(seenAfterTeams)
     }
 
     func test_aFailedTurnIsRetriedFromTheRoom() async throws {
