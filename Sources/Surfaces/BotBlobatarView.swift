@@ -39,8 +39,7 @@ public struct BotBlobatarView: View {
         Group {
             if let fixedTime {
                 canvas(figure, Self.pose(motion: motion, seed: motionSeed, time: fixedTime, expression: spec.expression))
-            } else if reduceMotion || motion == .frozen || (motion == .hover && !hovering) {
-                // Still avatars draw once; only moving ones pay for a timeline.
+            } else if reduceMotion || motion == .frozen {
                 canvas(figure, .still)
             } else if motion == .working {
                 BotBlobatarWorkingAvatar(
@@ -48,8 +47,11 @@ public struct BotBlobatarView: View {
                     head: headPath(figure), eyes: figure.eyes.map(superellipse)
                 )
             } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
-                    canvas(figure, Self.pose(motion: motion, seed: motionSeed, time: timeline.date.timeIntervalSinceReferenceDate, expression: spec.expression))
+                // Paused while still, so it draws once. The view stays the same one: another view under a resting
+                // pointer makes SwiftUI ask for the hover state again, which can go on for ever.
+                let isStill = motion == .hover && !hovering
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: isStill)) { timeline in
+                    canvas(figure, isStill ? .still : Self.pose(motion: motion, seed: motionSeed, time: timeline.date.timeIntervalSinceReferenceDate, expression: spec.expression))
                 }
             }
         }
