@@ -8842,6 +8842,60 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertEqual(runner.requests.count, 2, "the queued follow-up must start exactly once")
     }
 
+    func test_openingAConversationKeepsTheRouteOfItsThread() async throws {
+        // WHY: the main window paints a conversation before it reads the store. One whose route is stored on its thread
+        // only, such as a fork, got the default provider and model with full access for that first frame, and they were
+        // saved as its route: the next message from the iPhone ran with them.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let piper = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        let quinn = try seedVM.create(name: "Quinn", title: "Reviewer", provider: .claude)
+        func conversation(_ model: String, _ permissions: AgentPermissionMode) throws -> BotConversation {
+            let threadID = try seedLinkedTurn(context: context, bot: piper, extraReasoning: 1).run.threadId
+            var thread = try XCTUnwrap(try context.threadRepo.get(id: threadID))
+            thread.model = model
+            thread.permissionMode = permissions
+            try context.threadRepo.upsert(thread)
+            return try XCTUnwrap(try context.botStore.conversationLinked(to: threadID))
+        }
+        let first = try conversation("opus", .fullAccess)
+        let clicked = try conversation("haiku", .supervised)
+        let leftAtOnce = try conversation("sonnet", .supervised)
+
+        let vm = BotsViewModel(context: context)
+        vm.enableNavigationFirstFrameDeferral()
+        vm.openDesk(piper)
+        await vm.waitForNavigationFreshnessForTesting()
+        vm.selectDeskThread(first.id)
+        await vm.waitForNavigationFreshnessForTesting()
+
+        func keepsItsRoute(_ conversation: BotConversation, _ model: String, line: UInt = #line) async throws {
+            let settled = await waitUntil(timeout: 5) { vm.deskRouting.model == model }
+            XCTAssertTrue(settled, "the desk shows \(vm.deskRouting.provider) \(vm.deskRouting.model)", line: line)
+            let forTheiPhone = try XCTUnwrap(vm.effectiveDeskRouting(for: conversation))
+            XCTAssertEqual(forTheiPhone.provider, .claude, line: line)
+            XCTAssertEqual(forTheiPhone.model, model, line: line)
+            XCTAssertEqual(forTheiPhone.permissionMode, .supervised, line: line)
+        }
+        vm.selectDeskThread(clicked.id)
+        await vm.waitForNavigationFreshnessForTesting()
+        try await keepsItsRoute(clicked, "haiku")
+
+        // Left before its route was read, and opened again with its Bot.
+        vm.selectDeskThread(leftAtOnce.id)
+        vm.openDesk(quinn)
+        vm.openDesk(piper)
+        await vm.waitForNavigationFreshnessForTesting()
+        try await keepsItsRoute(leftAtOnce, "sonnet")
+
+        let afterRestart = BotsViewModel(context: context)
+        for (conversation, model) in [(clicked, "haiku"), (leftAtOnce, "sonnet")] {
+            let route = try XCTUnwrap(afterRestart.effectiveDeskRouting(for: conversation))
+            XCTAssertEqual(route.model, model, "after a new start")
+            XCTAssertEqual(route.permissionMode, .supervised, "after a new start")
+        }
+    }
+
     func test_sendAfterFailedReplacementReadRetriesRouteAndRunsWithStoredRoute() async throws {
         // WHY: a transient store failure on the replacement's route read must not
         // leave the Desk silently stuck. The next send re-reads the route, and the

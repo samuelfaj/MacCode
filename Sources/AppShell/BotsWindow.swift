@@ -6311,14 +6311,7 @@ public final class BotsViewModel: ObservableObject {
         selectedConversation = conversation
         publishInterestedDeskThreadID()
         selectedConversationByBot[conversation.botID] = conversation.id
-        if routingFromStore {
-            applyDeskRouting(
-                for: conversation,
-                allowStoreLookup: !navigationFirstFrameDeferral
-            )
-        } else {
-            applyAdoptedDeskRouting(for: conversation)
-        }
+        applyDeskRouting(for: conversation, allowStoreLookup: routingFromStore && !navigationFirstFrameDeferral)
         // Only patch a snapshot loaded from the store: a cold Desk has empty
         // placeholders (routines, skills) that must not be cached as truth.
         if studioSupportByBot[conversation.botID] != nil {
@@ -9048,7 +9041,7 @@ public final class BotsViewModel: ObservableObject {
         if let selected = selectedConversation, let kept = rail.first(where: { $0.id == selected.id }) {
             selectedConversation = kept
             selectedConversationByBot[botID] = kept.id
-            applyAdoptedDeskRouting(for: kept)
+            applyDeskRouting(for: kept, allowStoreLookup: false)
         } else {
             retireDeskSelection(botID: botID)
             if let next = filteredDeskConversations.first {
@@ -10241,6 +10234,18 @@ public final class BotsViewModel: ObservableObject {
         allowStoreLookup: Bool = true,
         storedThread: AgentThread? = nil
     ) {
+        // Refresh adoption and the first frame run on the MainActor. A linked conversation without a saved route
+        // shows the default route now; its stored route arrives from a detached read that is applied only if the
+        // same conversation is still open. Until then nothing is saved: the default is not this conversation's route.
+        if !allowStoreLookup, let conversation, let threadID = conversation.linkedAgentThreadID,
+           deskRoutingByConversation[conversation.id] == nil {
+            isApplyingDeskRouting = true
+            deskRouting = BotDeskRouting()
+            isApplyingDeskRouting = false
+            deskRoutingHydrated = true
+            loadStoredDeskRouting(conversationID: conversation.id, botID: conversation.botID, threadID: threadID)
+            return
+        }
         if conversation?.id != deskRoutingLoadConversationID {
             cancelDeskRoutingLoad()
         }
@@ -10271,25 +10276,6 @@ public final class BotsViewModel: ObservableObject {
         if routingChanged, let conversationID = conversation?.id {
             captureDeskRouting(for: conversationID)
         }
-    }
-
-    /// Refresh adoption runs on the MainActor. A linked conversation without a
-    /// saved route shows the default route now; its stored route arrives from a
-    /// detached read that is applied only if the same conversation is still open.
-    private func applyAdoptedDeskRouting(for conversation: BotConversation?) {
-        guard let conversation, let threadID = conversation.linkedAgentThreadID,
-              deskRoutingByConversation[conversation.id] == nil else {
-            applyDeskRouting(for: conversation, allowStoreLookup: false)
-            return
-        }
-        isApplyingDeskRouting = true
-        deskRouting = BotDeskRouting()
-        isApplyingDeskRouting = false
-        loadStoredDeskRouting(
-            conversationID: conversation.id,
-            botID: conversation.botID,
-            threadID: threadID
-        )
     }
 
     private func loadStoredDeskRouting(

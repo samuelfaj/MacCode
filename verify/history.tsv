@@ -1391,3 +1391,20 @@ ts	id	event	commit	hash	note	result
 2026-12-25T04:41:43Z	inbox-read-on-screen	sync	c197aaeaa	cf2c2fed554ea593	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T04:41:43Z	studio-files-page-of-location	run	c197aaeaa	2107728c402c4595	exit 0, 6.1 s	holds
 2026-12-25T04:41:49Z	studio-files-page-of-location	sync	c197aaeaa	2107728c402c4595	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T06:30:50Z	desk-route-of-thread	add	b439c8378	bfe0435e53734a70	Opening a Bot's conversation whose model and permission are stored with its thread only keeps them, on the desk, in what a paired device is told and after a new start, also when it is left before they were read and opened again with its Bot. Not covered by the command: a message that is sent while they are still loading, a thread that cannot be read, and threads of Codex, Claude and Grok, which MacCode turns into Distill without a model	unchecked
+2026-12-25T06:30:54Z	bot-files-unsaved-draft	run	aee703f26	e22ddd2ab12a08da	exit 0, 16.2 s	holds
+2026-12-25T06:31:10Z	bot-files-unsaved-draft	sync	aee703f26	e22ddd2ab12a08da	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T06:31:10Z	bot-send-router-list	run	aee703f26	3816c5ba749461a7	exit 0, 9.5 s	holds
+2026-12-25T06:31:20Z	bot-send-router-list	sync	aee703f26	3816c5ba749461a7	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T06:31:20Z	bot-failure-once	run	aee703f26	bfe0435e53734a70	exit 0, 12.5 s	holds
+2026-12-25T06:31:33Z	bot-failure-once	sync	aee703f26	bfe0435e53734a70	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T06:31:33Z	bots-switches-of-settings	run	aee703f26	b9687b2ca207b415	exit 0, 6.6 s	holds
+2026-12-25T06:31:39Z	bots-switches-of-settings	sync	aee703f26	b9687b2ca207b415	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T06:31:40Z	failure-news-after-retry	run	aee703f26	729ef759f1d91287	exit 0, 19.2 s	holds
+2026-12-25T06:31:59Z	failure-news-after-retry	sync	aee703f26	729ef759f1d91287	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T06:31:59Z	inbox-read-on-screen	run	aee703f26	bd3eb5a690e376a4	exit 0, 26.5 s	holds
+2026-12-25T06:32:26Z	inbox-read-on-screen	sync	aee703f26	bd3eb5a690e376a4	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T06:32:26Z	studio-files-page-of-location	run	aee703f26	bfe0435e53734a70	exit 0, 7.4 s	holds
+2026-12-25T06:32:33Z	studio-files-page-of-location	sync	aee703f26	bfe0435e53734a70	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T06:32:33Z	desk-route-of-thread	run	aee703f26	bfe0435e53734a70	exit 0, 5.9 s	holds
+2026-12-25T06:32:39Z	desk-route-of-thread	sync	aee703f26	bfe0435e53734a70	Read the diff of this branch in the covered files; its command passed	holds
