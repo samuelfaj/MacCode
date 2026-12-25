@@ -1391,3 +1391,4 @@ ts	id	event	commit	hash	note	result
 2026-12-25T04:41:43Z	inbox-read-on-screen	sync	c197aaeaa	cf2c2fed554ea593	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T04:41:43Z	studio-files-page-of-location	run	c197aaeaa	2107728c402c4595	exit 0, 6.1 s	holds
 2026-12-25T04:41:49Z	studio-files-page-of-location	sync	c197aaeaa	2107728c402c4595	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T06:30:50Z	desk-route-of-thread	add	b439c8378	bfe0435e53734a70	Opening a Bot's conversation whose model and permission are stored with its thread only keeps them, on the desk, in what a paired device is told and after a new start, also when it is left before they were read and opened again with its Bot. Not covered by the command: a message that is sent while they are still loading, a thread that cannot be read, and threads of Codex, Claude and Grok, which MacCode turns into Distill without a model	unchecked
