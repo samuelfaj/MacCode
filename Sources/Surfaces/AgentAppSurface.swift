@@ -9561,8 +9561,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     ) {
         guard resolvedWorkspaceID(for: threadId) == workspaceID,
               let message = try? messageRepo.get(id: messageID),
-              message.threadId == threadId,
-              message.role == .assistant else { return }
+              message.threadId == threadId else { return }
         if selectedThreadId == threadId {
             if let index = messages.firstIndex(where: { $0.id == messageID }) {
                 messages[index] = message
