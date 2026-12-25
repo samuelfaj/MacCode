@@ -343,11 +343,9 @@ public final class CommandPalette: NSObject, NSWindowDelegate, NSTableViewDataSo
                 _ = try? router.projectOpenInEditor(workspace: wid)
             })
 
-            // Agent App commands - reach the live VM of the agent surface
+            // Agent App commands - reach the live VM of the agent surface in front
             // in the selected workspace (t3code palette parity).
-            if let agent = SurfaceRegistry.shared.all()
-                .compactMap({ $0 as? AgentAppSurface })
-                .first(where: { $0.descriptor.metadata["workspace"] == wid.value.uuidString }) {
+            if let agent = router.preferredAgentAppSurface(in: wid) {
                 let vm = agent.viewModel
                 // UX-IMP-010: mark the row matching the live selection so the
                 // user sees what provider/model/thread is already active.

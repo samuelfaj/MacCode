@@ -1545,3 +1545,4 @@ ts	id	event	commit	hash	note	result
 2026-12-25T09:36:27Z	bot-conversation-one-model	sync	849c116b9	c7934fd24d68ea28	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T09:37:16Z	fork-keeps-route	run	849c116b9	9c29d889311e4417	exit 0, 4.9 s	holds
 2026-12-25T09:37:21Z	fork-keeps-route	sync	849c116b9	9c29d889311e4417	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T10:21:56Z	palette-tab-in-front	add	62b6d583b	3b42b689d38d5e15	The Agent App commands of the command palette act on the Agent App tab in front of the workspace, also when there are two. Not covered by the command: a workspace whose front tab is no Agent App tab, a detached window, two panes with an Agent App tab each, a focused pane whose last tab was moved away, and the model and the jump to a thread, which use the same tab as New Thread	unchecked
