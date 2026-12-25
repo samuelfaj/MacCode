@@ -1466,3 +1466,15 @@ ts	id	event	commit	hash	note	result
 2026-12-25T08:13:07Z	cleared-conversation-stays-deleted	run	c77129e84	d9b163020fc861cb	exit 0, 70.4 s	holds
 2026-12-25T08:14:18Z	cleared-conversation-stays-deleted	sync	c77129e84	d9b163020fc861cb	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T08:40:01Z	no-alert-without-run	add	184b7cf01	3d2358badeb7c36a	Deleting a conversation that never ran sends the phone no alert, and a run that was stopped is still told to the phone as cancelled, also when its conversation is deleted right after. Not covered by the command: a Stop before the run has a row, which sends no alert either	unchecked
+2026-12-25T08:40:05Z	receipt-writer-queue	run	768057ac6	3d2358badeb7c36a	exit 0, 74.5 s	holds
+2026-12-25T08:41:20Z	receipt-writer-queue	sync	768057ac6	3d2358badeb7c36a	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T08:41:20Z	queue-start-failure-loop	run	768057ac6	e0a52ce1619acfc0	exit 0, 9.7 s	holds
+2026-12-25T08:41:29Z	queue-start-failure-loop	sync	768057ac6	e0a52ce1619acfc0	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T08:41:29Z	failure-news-after-retry	run	768057ac6	8b31ea484f4b9010	exit 0, 14.4 s	holds
+2026-12-25T08:41:44Z	failure-news-after-retry	sync	768057ac6	8b31ea484f4b9010	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T08:41:44Z	accounts-distill-path	run	768057ac6	c52b194a9fcd3d27	exit 0, 11.4 s	holds
+2026-12-25T08:41:55Z	accounts-distill-path	sync	768057ac6	c52b194a9fcd3d27	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T08:41:56Z	cleanup-spares-agents-at-work	run	768057ac6	1ef91378be367ee7	exit 0, 7.7 s	holds
+2026-12-25T08:42:03Z	cleanup-spares-agents-at-work	sync	768057ac6	1ef91378be367ee7	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-25T08:42:03Z	no-alert-without-run	run	768057ac6	3d2358badeb7c36a	exit 0, 15.7 s	holds
+2026-12-25T08:42:19Z	no-alert-without-run	sync	768057ac6	3d2358badeb7c36a	Read the diff of this branch in the covered files; its command passed	holds
