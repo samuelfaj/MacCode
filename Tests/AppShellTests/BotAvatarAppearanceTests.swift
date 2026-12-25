@@ -66,8 +66,8 @@ final class BotAvatarAppearanceTests: XCTestCase {
     }
 
     /// WHY: Studio opened in the main window while the pointer rested where its avatar appears. The avatar changed to
-    /// another view for the pointer and back, for ever: the main thread never came back, and every test with that
-    /// window hung as long as nobody moved the mouse.
+    /// another view for the pointer and back, for ever: the main thread never came back, and a test with that window
+    /// hung until somebody moved the mouse.
     func test_studioOpensUnderARestingPointer() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("avatar-pointer-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
