@@ -1724,3 +1724,11 @@ ts	id	event	commit	hash	note	result
 2026-12-25T12:10:35Z	pane-focus-follows-click	sync	dc0779b6c	379a7120922e8697	Read the diff of this branch in the covered files; its command passed	holds
 2026-12-25T12:10:35Z	remote-names-stay-in-folder	run	dc0779b6c	f364b1e7ae267dba	exit 0, 7.9 s	holds
 2026-12-25T12:10:43Z	remote-names-stay-in-folder	sync	dc0779b6c	f364b1e7ae267dba	Read the diff of this branch in the covered files; its command passed	holds
+2026-12-26T04:01:42Z	network-retry-default-schedule	add	68e855b09	a88f85048eeb814f	A persistent transient network failure is retried at most networkRetryDelays.count times, and the default schedule is 10, 30, 60, 120 and 300 seconds (5 retries), so the wait outlasts the first ~100s before falling back to Retry.	unchecked
+2026-12-26T04:01:44Z	network-retry-default-schedule	run	68e855b09	a88f85048eeb814f	exit 0, 9.8 s	holds
+2026-12-26T04:03:41Z	reaper-race	run	68e855b09	7a9d61d63127a8ab	exit 0, 100.3 s	holds
+2026-12-26T04:05:21Z	recovery-beside-start	run	68e855b09	7a9d61d63127a8ab	exit 0, 7.6 s	holds
+2026-12-26T04:05:29Z	queue-start-failure-loop	run	68e855b09	dbd7711dbd53368b	exit 0, 11.9 s	holds
+2026-12-26T04:05:46Z	reaper-race	sync	68e855b09	7a9d61d63127a8ab	Read the only change to AgentRunCoordinator.swift: networkRetryDelays default widened from [10, 30, 60] to [10, 30, 60, 120, 300]; no effect on this row's model or behavior. Row re-run green.	holds
+2026-12-26T04:05:46Z	recovery-beside-start	sync	68e855b09	7a9d61d63127a8ab	Read the only change to AgentRunCoordinator.swift: networkRetryDelays default widened from [10, 30, 60] to [10, 30, 60, 120, 300]; no effect on this row's model or behavior. Row re-run green.	holds
+2026-12-26T04:05:46Z	queue-start-failure-loop	sync	68e855b09	dbd7711dbd53368b	Read the only change to AgentRunCoordinator.swift: networkRetryDelays default widened from [10, 30, 60] to [10, 30, 60, 120, 300]; no effect on this row's model or behavior. Row re-run green.	holds
