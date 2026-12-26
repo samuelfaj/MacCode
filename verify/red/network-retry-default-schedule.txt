@@ -1,0 +1,7 @@
+# network-retry-default-schedule - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter TransientNetworkRetryCoordinatorTests
+# defect: the Sources of main 68e855b09. networkRetryDelays default reverted to [10, 30, 60], only 3 retries.
+Tests/AgentRuntimeTests/TransientNetworkRetryCoordinatorTests.swift:160: error: -[AgentRuntimeTests.TransientNetworkRetryCoordinatorTests test_defaultBackoff_isFiveRetriesAt10_30_60_120_300Seconds] : XCTAssertEqual failed: ("[10.0, 30.0, 60.0]") is not equal to ("[10.0, 30.0, 60.0, 120.0, 300.0]")
+Test Case '-[AgentRuntimeTests.TransientNetworkRetryCoordinatorTests test_defaultBackoff_isFiveRetriesAt10_30_60_120_300Seconds]' failed (1.374 seconds).
+ Executed 15 tests, with 1 failure (0 unexpected) in 3.965 (3.966) seconds
+FAIL AgentRuntimeTests.TransientNetworkRetryCoordinatorTests (1 failure, seeded defect above)
