@@ -210,6 +210,29 @@ final class BotDeskRoutingParityTests: XCTestCase {
         for request in f.runner.requests { f.runner.finish(runID: request.runId, status: .completed, reply: "ok") }
     }
 
+    func test_theOpenConversationListsItsWaitingMessageUntilItIsSent() async throws {
+        // WHY: a message waiting in the Bot's queue must be visible on the Mac, with only the typed words.
+        let f = try makeFixture()
+        let bot = try f.vm.create(name: "Piper", title: "Scout")
+        XCTAssertTrue(f.vm.createDeskThread())
+        let conversation = try XCTUnwrap(f.vm.selectedConversation).id
+        for text in ["message first", "message second"] {
+            _ = try f.vm.enqueueHostMessage(botID: bot.id, text: text, conversationID: conversation)
+        }
+        XCTAssertEqual(f.vm.deskQueuedFollowUps.map(\.text), ["message second"])
+
+        XCTAssertTrue(f.vm.createDeskThread())
+        XCTAssertTrue(f.vm.deskQueuedFollowUps.isEmpty, "another conversation must not list it")
+
+        let started = await waitUntil { !f.runner.requests.isEmpty }
+        XCTAssertTrue(started)
+        if let request = f.runner.requests.first { f.runner.finish(runID: request.runId, status: .completed, reply: "ok") }
+        let sent = await waitUntil { f.vm.queuedFollowUpsForTesting(botID: bot.id).isEmpty }
+        XCTAssertTrue(sent)
+        XCTAssertTrue(f.vm.queuedFollowUps.isEmpty)
+        for request in f.runner.requests.dropFirst() { f.runner.finish(runID: request.runId, status: .completed, reply: "ok") }
+    }
+
     func test_aBotSendUsesTheRoutersProviderList_becauseTheDesksCopyMissesALaterSignIn() async throws {
         // WHY: the desk reads the list when Bots loads. An account connected later reached the router
         // only, and each Bot send put the desk's old list back in its place: the send was refused as

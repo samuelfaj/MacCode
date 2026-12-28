@@ -7132,6 +7132,11 @@ public final class BotsViewModel: ObservableObject {
         composerText = DroppedFilePaths.appending(insertion, to: composerText)
     }
 
+    /// Waiting Bot sends of the open conversation.
+    var deskQueuedFollowUps: [BotQueuedFollowUp] {
+        queuedFollowUps.filter { $0.conversationID == nil || $0.conversationID == selectedConversation?.id }
+    }
+
     public func removeQueuedFollowUp(_ item: BotQueuedFollowUp) {
         guard let botID = selectedBotID else { return }
         queuedFollowUpsByBot[botID]?.removeAll { $0.id == item.id }
@@ -16313,6 +16318,31 @@ public struct BotsRootView: View {
         .accessibilityIdentifier("bots.desk.sideChat")
     }
 
+    @ViewBuilder
+    private var deskQueuedStrip: some View {
+        if !vm.deskQueuedFollowUps.isEmpty {
+            VStack(alignment: .leading, spacing: DS.Space.sm) {
+                AgentQueuedHeader(count: vm.deskQueuedFollowUps.count, identifier: "bots.desk.queued.header")
+                ForEach(vm.deskQueuedFollowUps) { item in
+                    AgentQueuedRow(
+                        text: AgentChatTranscriptChrome.displayUserLine(text: item.text, attachments: item.attachments),
+                        identifier: "bots.desk.queued.row"
+                    ) {
+                        Button(L("Remove")) { vm.removeQueuedFollowUp(item) }
+                            .buttonStyle(.plain)
+                            .font(DS.Font.caption.weight(.medium))
+                            .foregroundColor(DS.Palette.textSecondary)
+                            .accessibilityIdentifier("bots.desk.queued.remove")
+                    }
+                }
+            }
+            .padding(.horizontal, DS.Space.lg)
+            .padding(.vertical, DS.Space.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DS.Palette.bg)
+        }
+    }
+
     private func deskChat(_ bot: BotDefinition) -> some View {
         HStack(spacing: 0) {
             if vm.isDeskThreadRailVisible {
@@ -16331,7 +16361,8 @@ public struct BotsRootView: View {
                             showsThreadRail: false,
                             showsHeader: false
                         ),
-                        timelineAccessory: AnyView(deskNewThreadFAB)
+                        timelineAccessory: AnyView(deskNewThreadFAB),
+                        composerAccessory: AnyView(deskQueuedStrip)
                     )
                     .id(agentVM.selectedThreadId)
                 } else if let conversation = vm.selectedConversation,
