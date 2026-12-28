@@ -538,6 +538,37 @@ final class BrowserSurfaceTests: XCTestCase {
         return nil
     }
 
+    // Agents and paired devices fill forms with paths and code; the page must receive
+    // the exact text, never run it, and report a bad ref instead of a broken script.
+    func test_automationStrings_reachThePageAsText() async throws {
+        let page = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).html")
+        try Data(#"<textarea></textarea><p data-x="${a}">x</p>"#.utf8).write(to: page)
+        defer { try? FileManager.default.removeItem(at: page) }
+        let surface = BrowserSurface(workspaceID: WorkspaceID(), initialURL: page)
+        defer { surface.close() }
+        await waitForIdle(surface)
+        _ = await withCheckedContinuation { c in surface.snapshot { c.resume(returning: $0) } }
+
+        let text = "C:\\new ${1+1} ` \" '\r\n\u{2028}"
+        for kind in ["fill", "type"] {
+            _ = await withCheckedContinuation { c in surface.performAction("fill", ref: "rc2-1", value: "") { c.resume(returning: $0) } }
+            let result = await withCheckedContinuation { c in surface.performAction(kind, ref: "rc2-1", value: text) { c.resume(returning: $0) } }
+            XCTAssertEqual(result, #"{"ok":true}"#, kind)
+            let typed: String? = await withCheckedContinuation { c in
+                surface.evaluate("document.querySelector('textarea').value") { value, _ in c.resume(returning: value as? String) }
+            }
+            // CRLF must arrive as one line break.
+            XCTAssertEqual(typed.map { Array($0.utf8) }, Array(text.replacingOccurrences(of: "\r\n", with: "\n").utf8), kind)
+        }
+
+        let badRef = await withCheckedContinuation { c in surface.performAction("click", ref: #"a"b"#, value: nil) { c.resume(returning: $0) } }
+        XCTAssertTrue(badRef.contains("ref not found"), badRef)
+        let badKind = await withCheckedContinuation { c in surface.performAction(#"a"b"#, ref: "rc2-1", value: nil) { c.resume(returning: $0) } }
+        XCTAssertEqual(badKind, #"{"ok":true}"#)
+        let found = await withCheckedContinuation { c in surface.waitFor(#"[data-x="${a}"]"#, timeoutMs: 2000) { c.resume(returning: $0) } }
+        XCTAssertEqual(found, #"{"ok":true}"#)
+    }
+
     private func writeFixture(_ name: String) throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-\(name).html")
         try Data("<title>\(name)</title><p>\(name)</p>".utf8).write(to: url)
