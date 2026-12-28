@@ -1483,6 +1483,8 @@ final class FilesViewModel: ObservableObject {
                 setDraft("")
                 renderedText = ""
                 isDirty = false
+                errorText = nil
+                saveError = nil
             }
         }
         persistOpenTabs()
@@ -1543,6 +1545,11 @@ final class FilesViewModel: ObservableObject {
         flushPendingEditorChange()
         snapshotCurrentSession()
         pendingDebounceText = nil
+        // Both messages are about one file: Retry would save whichever is open now.
+        if sessionPath != entry.relativePath {
+            errorText = nil
+            saveError = nil
+        }
         // Close the previous clean session now that it has been snapshotted (or there was nothing
         // to snapshot). Dirty sessions stay open so the snapshotted sessionID remains valid for a
         // later restore. This bounds the number of live host edit sessions to (dirty open files + 1).

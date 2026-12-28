@@ -1,0 +1,8 @@
+# files-message-outlives-file - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'FilesEditorPersistenceTests/(test_aFailedSaveMessage|test_closingATabThatDoesNotOpen)'
+# defect: main keeps the failed-save and file error of one file over the next one
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:784: error: -[AppShellTests.FilesEditorPersistenceTests test_aFailedSaveMessageDoesNotFollowTheUserToAnotherFile] : XCTAssertNil failed: "Error Domain=SaveUnavailable Code=1 "(null)"" - the message of a.txt is gone over b.txt
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:803: error: -[AppShellTests.FilesEditorPersistenceTests test_closingATabThatDoesNotOpenTakesItsErrorAlong] : XCTAssertNil failed: "JSONRPCError(code: -32602, message: "not found", data: Optional(SocketServer.JSONValue.string("/var/folders/wp/st3y6js14rs708k9pgyxr7jr0000gn/T/files-persistence-2FC10CFB-B7E3-4751-ABC2-F24C5D693519/gone.txt")))" - 
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:808: error: -[AppShellTests.FilesEditorPersistenceTests test_closingATabThatDoesNotOpenTakesItsErrorAlong] : XCTAssertNil failed: "JSONRPCError(code: -32602, message: "not found", data: Optional(SocketServer.JSONValue.string("/var/folders/wp/st3y6js14rs708k9pgyxr7jr0000gn/T/files-persistence-2FC10CFB-B7E3-4751-ABC2-F24C5D693519/gone.txt")))" - 
+	 Executed 2 tests, with 3 failures (0 unexpected) in 2.956 (2.957) seconds
+FAIL AppShellTests.FilesEditorPersistenceTests (test_aFailedSaveMessageDoesNotFollowTheUserToAnotherFile, test_closingATabThatDoesNotOpenTakesItsErrorAlong)

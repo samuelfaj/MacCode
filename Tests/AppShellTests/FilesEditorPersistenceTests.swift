@@ -760,6 +760,54 @@ final class FilesEditorPersistenceTests: XCTestCase {
         try assertBKeepsItsDraft("Save")
     }
 
+    func test_aFailedSaveMessageDoesNotFollowTheUserToAnotherFile() async throws {
+        // WHY: the banner's Retry saves the file on screen. Over another file it would write that one, not the failed one.
+        for name in ["a.txt", "b.txt"] {
+            try name.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("sub"), withIntermediateDirectories: true)
+        let model = makeModel()
+        defer { model.close() }
+        model.loadDirectory("")
+        let first = try row("a.txt", in: model)
+        model.select(first)
+        model.editorChanged("edited")
+        router?.failsSaves = true
+        await model.save()
+        XCTAssertNotNil(model.saveError)
+
+        model.select(try row("sub", in: model))
+        model.select(first)
+        XCTAssertNotNil(model.saveError, "opening the same file again keeps its message")
+
+        model.select(try row("b.txt", in: model))
+        XCTAssertNil(model.saveError, "the message of a.txt is gone over b.txt")
+        XCTAssertTrue(model.isTabDirty(first), "a.txt stays marked as unsaved")
+    }
+
+    func test_closingATabThatDoesNotOpenTakesItsErrorAlong() throws {
+        // WHY: the error replaces the editor, so one left behind hides the next file, or an empty Files tab.
+        try "kept".write(to: root.appendingPathComponent("kept.txt"), atomically: true, encoding: .utf8)
+        let model = makeModel()
+        defer { model.close() }
+        model.loadDirectory("")
+        func openMissingAndClose() throws {
+            model.mergeOpenTabs(["gone.txt"])
+            let gone = try XCTUnwrap(model.openTabs.first { $0.relativePath == "gone.txt" })
+            model.activateTab(gone)
+            XCTAssertNotNil(model.errorText, "a tab whose file is missing does not open")
+            model.closeTab(gone)
+        }
+
+        try openMissingAndClose()
+        XCTAssertNil(model.errorText, "no file is open, so there is no file error")
+
+        model.select(try row("kept.txt", in: model))
+        try openMissingAndClose()
+        XCTAssertEqual(model.draftText, "kept")
+        XCTAssertNil(model.errorText, "the next tab is shown, not the closed one's error")
+    }
+
     private func waitUntil(_ what: String, _ condition: () -> Bool) async {
         let deadline = Date().addingTimeInterval(5)
         while !condition(), Date() < deadline { try? await Task.sleep(nanoseconds: 5_000_000) }
