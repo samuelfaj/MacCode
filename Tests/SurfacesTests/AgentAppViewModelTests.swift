@@ -5628,6 +5628,28 @@ final class AgentAppViewModelTests: XCTestCase {
         XCTAssertEqual(vm.messages.last?.role, .system)
     }
 
+    func test_slashModel_isReadOnlyWhileARunWorks() async throws {
+        // WHY: the model menu and the palette take no model during a run. A typed /model changed it anyway, so the
+        // composer and the thread showed a model that is not the one answering.
+        let (vm, threadRepo) = try makeVM()
+        vm.createThread(title: "t")
+        let thread = try XCTUnwrap(vm.selectedThreadId)
+        vm.availableModels = [AgentModelDescriptor(id: "gpt-5", label: "GPT-5", provider: .codex),
+                              AgentModelDescriptor(id: "o4", label: "O4 Mini", provider: .codex)]
+        vm.setModel("gpt-5")
+        vm.isScheduledThreadRunning = { $0 == thread }
+
+        vm.prompt = "/model o4"
+        await vm.send()
+        XCTAssertEqual(vm.model, "gpt-5")
+        XCTAssertEqual(try threadRepo.get(id: thread)?.model, "gpt-5")
+        XCTAssertEqual(vm.messages.last?.content, L("Read-only while running"))
+
+        vm.prompt = "/model"
+        await vm.send()
+        XCTAssertTrue(vm.messages.last?.content.contains("O4 Mini") ?? false, "the list stays readable during a run")
+    }
+
     func test_slashStatus_appendsSystemSummary() throws {
         let (vm, _) = try makeVM()
         vm.createThread(title: "t")
