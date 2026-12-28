@@ -1,8 +1,14 @@
 # auto-retry-pending - seeded defect, typed by hand from a real run
-# command: scripts/isolated-sandbox.sh test --filter 'TimerWorkOffMainTests/test_scheduledRunEndsWhenTheUserGoesOn'
-# defect: AgentRunCoordinator.swift of main 5fdacd579, where a retry that a newer start cancelled still counts as waiting.
+# command: scripts/isolated-sandbox.sh test --filter 'TimerWorkOffMainTests/test_scheduledRunEndsWhenTheUserGoesOn|DistillOwnTurnTests/test_theAnswerAfterBackgroundWork'
+# defect 1 (first test alone): AgentRunCoordinator.swift of main 5fdacd579, where a retry that a newer start cancelled still counts as waiting.
 Tests/AppShellTests/TimerWorkOffMainTests.swift:329: error: -[AppShellTests.TimerWorkOffMainTests test_scheduledRunEndsWhenTheUserGoesOnInItsConversationWhileARetryWaits] : XCTAssertEqual failed: ("Optional(CoreModel.ScheduledTaskRunStatus.running)") is not equal to ("Optional(CoreModel.ScheduledTaskRunStatus.completed)")
 Tests/AppShellTests/TimerWorkOffMainTests.swift:329: error: -[AppShellTests.TimerWorkOffMainTests test_scheduledRunEndsWhenTheUserGoesOnInItsConversationWhileARetryWaits] : XCTAssertEqual failed: ("Optional(CoreModel.ScheduledTaskRunStatus.running)") is not equal to ("Optional(CoreModel.ScheduledTaskRunStatus.failed)")
 Tests/AppShellTests/TimerWorkOffMainTests.swift:330: error: -[AppShellTests.TimerWorkOffMainTests test_scheduledRunEndsWhenTheUserGoesOnInItsConversationWhileARetryWaits] : XCTAssertNoThrow failed: threw error "Invalid scheduled task row: This scheduled task already has 1 active run(s) (limit 1)." - Run Now must work again
 'AppShellTests.xctest' 	 Executed 1 test, with 4 failures (0 unexpected) in 3.329 (3.330) seconds
-FAIL AppShellTests.TimerWorkOffMainTests (the test of the command)
+# defect 2: a turn that the provider begins by itself calls the waiting retry off (the exemption in AgentRunCoordinator.startRun removed).
+Tests/AppShellTests/DistillOwnTurnTests.swift:56: error: -[AppShellTests.DistillOwnTurnTests test_theAnswerAfterBackgroundWorkIsPartOfTheConversation] : XCTAssertEqual failed: ("false") is not equal to ("true") - a scheduled task waits for it
+Tests/AppShellTests/DistillOwnTurnTests.swift:74: error: -[AppShellTests.DistillOwnTurnTests test_theAnswerAfterBackgroundWorkIsPartOfTheConversation] : XCTAssertTrue failed - then the failed task goes on
+Tests/AppShellTests/DistillOwnTurnTests.swift:64: error: -[AppShellTests.DistillOwnTurnTests test_theAnswerAfterBackgroundWorkIsPartOfTheConversation] : XCTAssertEqual failed: ("2") is not equal to ("3")
+Tests/AppShellTests/DistillOwnTurnTests.swift:65: error: -[AppShellTests.DistillOwnTurnTests test_theAnswerAfterBackgroundWorkIsPartOfTheConversation] : XCTAssertEqual failed: ("Optional("plan ")") is not equal to ("Optional("plan plan ")") - once, and in the mode of the run that failed
+'AppShellTests.xctest'  Executed 2 tests, with 14 failures (0 unexpected) in 52.489 (52.490) seconds
+FAIL AppShellTests.DistillOwnTurnTests (the test of the command)
