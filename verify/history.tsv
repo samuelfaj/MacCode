@@ -2021,3 +2021,5 @@ ts	id	event	commit	hash	note	result
 2026-12-28T08:36:40Z	schedule-conversation-deleted	sync	027781735	6aed65731a698d4c	Diff only adds notifyFailure calls in reclaimOrphanedActiveRuns for runs closed as failed; observeRunning, which cancels a run whose conversation is deleted, is unchanged	holds
 2026-12-28T08:36:40Z	auto-retry-pending	sync	027781735	e474768621651a8f	Diff only adds notifyFailure calls in the launch reclaim; retry wait in observeRunning and the coordinator is unchanged	holds
 2026-12-28T08:36:40Z	schedule-worker-live-list	sync	027781735	6aed65731a698d4c	Diff only adds notifyFailure calls in the launch reclaim; model list check in preflight is unchanged	holds
+2026-12-28T09:06:35Z	bot-send-while-starting	add	8707e6ede	e3670a476d0c02a0	A message sent to a Bot while the provider is still starting the previous one waits in the Bot's own queue with the text the user typed, and is sent after that start ends, also when it fails or is stopped.	unchecked
+2026-12-28T09:06:35Z	bot-send-while-starting	run	8707e6ede	e3670a476d0c02a0	exit 0, 150.8 s	holds

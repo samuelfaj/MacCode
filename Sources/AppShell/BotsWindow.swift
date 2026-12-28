@@ -4017,6 +4017,7 @@ public final class BotsViewModel: ObservableObject {
     /// Owner of the in-flight send so roster switch does not paint Loading on the wrong desk.
     private var deskSendInFlightBotID: BotID?
     private var deskSendTasks: [BotID: [DeskSendWork]] = [:]
+    private var deskRunStops: [AgentThreadID: Task<Void, Never>] = [:]
     private var deskStopEpoch: [BotID: Int] = [:]
     private var deskStopJoins: [BotID: DeskStopJoin] = [:]
     /// Test seam: force `liveThreadIDs` to throw so stop must still await cancelled sends.
@@ -7266,8 +7267,9 @@ public final class BotsViewModel: ObservableObject {
         matchingWorks.forEach { $0.task.cancel() }
         context.coordinator.stopRun(threadId: threadID)
         deskStopRunIssuedCountForTesting += 1
-        Task { @MainActor [weak self] in
+        deskRunStops[threadID] = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { self.deskRunStops[threadID] = nil }
             for work in matchingWorks {
                 await work.task.value
                 self.forgetDeskSend(work, botID: botID)
@@ -7407,7 +7409,8 @@ public final class BotsViewModel: ObservableObject {
             ]
         }
         drainHostQueuedFollowUp(bot: bot, conversation: conversation)
-        if context.coordinator.hasPendingProviderStart(threadId: threadID) || ownsQueuedDeskSendReservation() {
+        if context.coordinator.hasPendingProviderStart(threadId: threadID) || ownsQueuedDeskSendReservation()
+            || deskStopJoins[botID] != nil {
             return ["force_status": "queued", "conversation_id": conversationID.value.uuidString.lowercased(), "thread_id": threadID.value.uuidString.lowercased()]
         }
         guard queuedFollowUpsByBot[botID]?.contains(where: { $0.id == itemID }) != true,
@@ -7684,8 +7687,11 @@ public final class BotsViewModel: ObservableObject {
                     return consumed
                 }
             }
+            // A start that the provider has not accepted yet is busy too.
             if let threadID = existing.linkedAgentThreadID,
-               let activeRunID = context.coordinator.activeRunId(threadId: threadID) {
+               let activeRunID = context.coordinator.activeRunId(threadId: threadID)
+                ?? deskSendTasks[bot.id]?.first(where: { $0.threadID == threadID })?.runID
+                ?? context.coordinator.pendingProviderStartRunId(threadId: threadID) {
                 let routing = hostSendRouting(explicitRouting, adopt: adoptAsDeskRoute, conversation: existing)
                 let followUp = BotQueuedFollowUp(
                     text: message,
@@ -13728,6 +13734,11 @@ public final class BotsViewModel: ObservableObject {
                             runId: runID
                         )
                     }
+                    // A start that failed or was stopped has no terminal run to drain the queue.
+                    if !work.providerAccepted {
+                        self.forgetDeskSend(work, botID: bot.id)
+                        self.drainQueueAfterUnstartedSend(botID: bot.id, conversationID: conversation.id)
+                    }
                 }
                 await Task.yield()
                 guard !Task.isCancelled, (self.deskStopEpoch[bot.id] ?? 0) == epoch else {
@@ -14160,6 +14171,15 @@ public final class BotsViewModel: ObservableObject {
         syncQueuedFollowUps()
     }
 
+    private func drainQueueAfterUnstartedSend(botID: BotID, conversationID: BotConversationID) {
+        Task { @MainActor [weak self] in
+            guard let self, let bot = try? self.botStore.get(id: botID), bot.deletedAt == nil,
+                  let conversation = try? self.botStore.conversation(id: conversationID) else { return }
+            self.drainHostQueuedFollowUp(bot: bot, conversation: conversation)
+            if self.isViewing(botID) { self.drainQueuedFollowUp() }
+        }
+    }
+
     /// Host sends are accepted for an exact conversation even when the user is
     /// looking at another Bot. Drain those after that conversation's terminal
     /// transition without borrowing selection/composer state from the UI.
@@ -14171,6 +14191,17 @@ public final class BotsViewModel: ObservableObject {
               let index = queuedFollowUpsByBot[bot.id]?.firstIndex(where: {
             $0.conversationID == conversation.id
         }), let next = queuedFollowUpsByBot[bot.id]?[index] else { return }
+        // A send started during a Stop would be stopped with it, so it waits for the Stop to end.
+        let botStop = deskStopJoins[bot.id]?.task
+        let runStop = conversation.linkedAgentThreadID.flatMap { deskRunStops[$0] }
+        if botStop != nil || runStop != nil {
+            Task { @MainActor [weak self] in
+                _ = await botStop?.value
+                await runStop?.value
+                self?.drainHostQueuedFollowUp(bot: bot, conversation: conversation)
+            }
+            return
+        }
         if let threadID = conversation.linkedAgentThreadID,
            (context.coordinator.activeRunId(threadId: threadID) != nil || context.coordinator.hasPendingProviderStart(threadId: threadID)) {
             return

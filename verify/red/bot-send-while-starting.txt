@@ -1,0 +1,13 @@
+# bot-send-while-starting - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotDeskRoutingParityTests/test_(aSecondSend|theMessageQueued)'
+# defect: main queues the second message on the agent thread, not on the Bot, and drains nothing when the start fails or is stopped
+Tests/AppShellTests/BotDeskRoutingParityTests.swift:125: error: -[AppShellTests.BotDeskRoutingParityTests test_aSecondSendWhileTheFirstStartsWaitsInTheBotsQueueAndThenRuns] : XCTAssertEqual failed: ("Optional(SocketServer.JSONValue.bool(false))") is not equal to ("Optional(SocketServer.JSONValue.boo
+Tests/AppShellTests/BotDeskRoutingParityTests.swift:126: error: -[AppShellTests.BotDeskRoutingParityTests test_aSecondSendWhileTheFirstStartsWaitsInTheBotsQueueAndThenRuns] : XCTAssertEqual failed: ("Optional(SocketServer.JSONValue.string("44d13322-64de-4432-b020-d22e79d0eb2f"))") is not equal to ("
+Tests/AppShellTests/BotDeskRoutingParityTests.swift:127: error: -[AppShellTests.BotDeskRoutingParityTests test_aSecondSendWhileTheFirstStartsWaitsInTheBotsQueueAndThenRuns] : XCTAssertEqual failed: ("[]") is not equal to ("["message second"]")
+Tests/AppShellTests/BotDeskRoutingParityTests.swift:131: error: -[AppShellTests.BotDeskRoutingParityTests test_aSecondSendWhileTheFirstStartsWaitsInTheBotsQueueAndThenRuns] : XCTAssertEqual failed: ("["You are Piper (@piper). Handle is create-only. Not a self-config write. Role: Scout. Avatar: Auto.
+Tests/AppShellTests/BotDeskRoutingParityTests.swift:148: error: -[AppShellTests.BotDeskRoutingParityTests test_theMessageQueuedBehindAStartThatFailsIsStillSent] : XCTAssertTrue failed
+Tests/AppShellTests/BotDeskRoutingParityTests.swift:149: error: -[AppShellTests.BotDeskRoutingParityTests test_theMessageQueuedBehindAStartThatFailsIsStillSent] : XCTAssertTrue failed
+Tests/AppShellTests/BotDeskRoutingParityTests.swift:178: error: -[AppShellTests.BotDeskRoutingParityTests test_theMessageQueuedBehindAStartThatThePhoneStopsIsStillSent] : XCTAssertTrue failed - cancelled
+Tests/AppShellTests/BotDeskRoutingParityTests.swift:162: error: -[AppShellTests.BotDeskRoutingParityTests test_theMessageQueuedBehindAStoppedStartIsStillSent] : XCTAssertTrue failed
+	 Executed 16 tests, with 8 failures (0 unexpected) in 25.442 (25.445) seconds
+FAIL AppShellTests.BotDeskRoutingParityTests (4 tests)
