@@ -1067,6 +1067,17 @@ public final class AgentOrchestrationRepository: @unchecked Sendable {
         }
     }
 
+    /// Every receipt of one run: a routed run has more than one.
+    public func receipts(runId: AgentRunID) throws -> [AgentOrchestrationAdmissionReceipt] {
+        try withReceiptRead {
+            var records: [AgentOrchestrationAdmissionReceipt] = []
+            try forEachReceiptRecordUnlocked(.run, runId.value) { receipt in
+                if receipt.runId == runId { records.append(receipt) }
+            }
+            return latestReceipts(from: records, limit: records.count)
+        }
+    }
+
     fileprivate func receiptUnlocked(runId: AgentRunID) throws -> AgentOrchestrationAdmissionReceipt? {
         // Signature-guarded memo: `isNestedAgentWorker` resolves the same run
         // repeatedly after terminal events; the memo avoids the lookup
@@ -2533,6 +2544,10 @@ public final class AgentOrchestrationRuntime: @unchecked Sendable {
     /// session_update is on the token hot path.
     public func receipt(runId: AgentRunID) throws -> AgentOrchestrationAdmissionReceipt? {
         try repository.receipt(runId: runId)
+    }
+
+    public func receipts(runId: AgentRunID) throws -> [AgentOrchestrationAdmissionReceipt] {
+        try repository.receipts(runId: runId)
     }
 
     /// Default bound for nested-worker (`parentReceiptId`) rows in a thread-scoped
