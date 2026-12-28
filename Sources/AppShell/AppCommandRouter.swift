@@ -4401,6 +4401,15 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         others.forEach { $0.reloadThreadConfiguration() }
     }
 
+    /// The thread, when it is that of a Bot's conversation. Not Titio's, whose thread can hold the Full access of a run.
+    /// Other threads are not read: routing changes skip the full row for them.
+    private func botThreadThatTakesPicks(_ id: AgentThreadID) -> AgentThread? {
+        guard let store = context?.botStore,
+              let conversation = (try? store.conversationLinked(to: id)) ?? nil,
+              (try? store.get(id: conversation.botID))??.handle != TitioBot.handle else { return nil }
+        return (try? context?.threadRepo.get(id: id)) ?? nil
+    }
+
     private struct BotWorkspaceRunUnavailable: LocalizedError {
         var errorDescription: String? { L("Bot unavailable.") }
     }
@@ -6781,7 +6790,19 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             && before.runAsUser == after.runAsUser
     }
 
+    /// What is picked here for the thread of a Bot's conversation is the conversation's choice too, as a pick in a
+    /// composer on the Mac. Titio's conversation is left as it is: his thread can hold the Full access of a run.
     public func configureAgentThreadRouting(thread: AgentThreadID, provider: AgentProvider?, model: String?, permissionMode: AgentPermissionMode?, reasoningEffort: AgentReasoningEffort?, serviceTier: AgentServiceTier?, modelSelection: AgentModelSelection?, providerInstanceId: String?, runAsUser: AgentRunAsUser?, routing: AgentRoutingRequest?) async throws -> AgentThread {
+        let before = botThreadThatTakesPicks(thread)
+        let updated = try await writeAgentThreadRouting(thread: thread, provider: provider, model: model, permissionMode: permissionMode, reasoningEffort: reasoningEffort, serviceTier: serviceTier, modelSelection: modelSelection, providerInstanceId: providerInstanceId, runAsUser: runAsUser, routing: routing)
+        if let before, let after = botThreadThatTakesPicks(thread) {
+            botsViewModel?.adoptComposerChoice(from: before, to: after)
+            showStoredConfiguration(of: thread)
+        }
+        return updated
+    }
+
+    private func writeAgentThreadRouting(thread: AgentThreadID, provider: AgentProvider?, model: String?, permissionMode: AgentPermissionMode?, reasoningEffort: AgentReasoningEffort?, serviceTier: AgentServiceTier?, modelSelection: AgentModelSelection?, providerInstanceId: String?, runAsUser: AgentRunAsUser?, routing: AgentRoutingRequest?) async throws -> AgentThread {
         // Every refusal before the first write is a definite rejection: the
         // remote request ledger then returns the real error and frees the id.
         // Left unmarked, a refusal (stale routing revision, Auto with no

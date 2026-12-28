@@ -21131,6 +21131,66 @@ final class BotsWindowTests: XCTestCase {
         }
     }
 
+    func test_aPickOnTheThreadOfAConversationFromTheiPhoneIsTheConversations() async throws {
+        // WHY: the iPhone can also pick in the thread behind a Bot's conversation (`agent.thread.configure`). Only the
+        // thread took it, so the Mac showed and sent the old model and permission, for example Full access after the
+        // user had taken it away.
+        AgentProvider.selectableForTesting = nil
+        defer { AgentProvider.selectableForTesting = AgentProvider.allCases }
+        let desk = try await makePickDesk { _, vm in try vm.create(name: "Piper", title: "Scout") }
+        let threadID = try XCTUnwrap(desk.conversation.linkedAgentThreadID)
+        desk.composer.setPermissionMode(.fullAccess)
+
+        func pickInTheThread(_ model: String, _ permission: AgentPermissionMode) async throws {
+            let revision = try XCTUnwrap(try desk.context.threadRepo.routingConfiguration(of: threadID)).revision
+            _ = try await desk.router.configureAgentThreadRouting(
+                thread: threadID, provider: .distill, model: model, permissionMode: permission,
+                reasoningEffort: nil, serviceTier: nil, modelSelection: nil, providerInstanceId: nil, runAsUser: nil,
+                routing: AgentRoutingRequest(
+                    mode: .manual, expectedRevision: revision,
+                    manualSelection: AgentModelSelection(provider: .distill, modelId: model)
+                )
+            )
+            XCTAssertEqual(desk.vm.effectiveDeskRouting(for: desk.conversation)?.model, model)
+            XCTAssertEqual(desk.vm.effectiveDeskRouting(for: desk.conversation)?.permissionMode, permission)
+            XCTAssertEqual(desk.composer.model, model)
+            XCTAssertEqual(desk.composer.permissionMode, permission)
+        }
+        try await pickInTheThread("main-b", .supervised)
+
+        desk.composer.prompt = "from the Mac"
+        await desk.composer.send()
+        let request = try await finishRun(2, desk.runner, desk.vm, desk.context)
+        XCTAssertEqual(request.model, "main-b")
+        XCTAssertEqual(request.permissionMode, .supervised)
+    }
+
+    func test_aPickOnTitiosThreadFromTheiPhoneDoesNotGiveHisComposerFullAccess() async throws {
+        // WHY: the runs a paired device asks Titio for leave Full access on his thread. A model picked there must not
+        // bring that permission into the composer that the user left on Supervised.
+        AgentProvider.selectableForTesting = nil
+        defer { AgentProvider.selectableForTesting = AgentProvider.allCases }
+        let desk = try await makePickDesk { context, vm in
+            let titio = try TitioBot.ensure(store: context.botStore, appSupportDirectory: context.appSupportDirectory)
+            vm.reload()
+            return titio
+        }
+        let threadID = try XCTUnwrap(desk.conversation.linkedAgentThreadID)
+        desk.composer.setPermissionMode(.supervised)
+        try desk.run("from the iPhone", model: "main-a", .fullAccess, picked: true)
+        _ = try await finishRun(2, desk.runner, desk.vm, desk.context)
+        let revision = try XCTUnwrap(try desk.context.threadRepo.routingConfiguration(of: threadID)).revision
+        _ = try await desk.router.configureAgentThreadRouting(
+            thread: threadID, provider: .distill, model: "main-b", permissionMode: nil,
+            reasoningEffort: nil, serviceTier: nil, modelSelection: nil, providerInstanceId: nil, runAsUser: nil,
+            routing: AgentRoutingRequest(
+                mode: .manual, expectedRevision: revision,
+                manualSelection: AgentModelSelection(provider: .distill, modelId: "main-b")
+            )
+        )
+        XCTAssertEqual(desk.composer.permissionMode, .supervised)
+    }
+
     func test_aChoiceInATabOfTheAgentAppIsTheOneOfTheBotsConversation() throws {
         // WHY: a Bot's conversation in a workspace is also a thread of the Agent App. A choice in its tab was unknown to the
         // iPhone's chat with the Bot, as one on the desk was.

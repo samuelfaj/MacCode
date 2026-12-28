@@ -2012,3 +2012,33 @@ ts	id	event	commit	hash	note	result
 2026-12-28T07:20:15Z	files-tab-kind	sync	3d3b62d35	0c167c76f2e38665	Added diff only drops the failed-save message of a file that is no longer open; conflict, draft, tab, session and disk behaviour are unchanged; check reran and passed	holds
 2026-12-28T07:20:15Z	files-close-question-file	run	3d3b62d35	0c167c76f2e38665	exit 0, 6.2 s	holds
 2026-12-28T07:20:21Z	files-close-question-file	sync	3d3b62d35	0c167c76f2e38665	Added diff only drops the failed-save message of a file that is no longer open; conflict, draft, tab, session and disk behaviour are unchanged; check reran and passed	holds
+2026-12-28T07:41:42Z	bot-thread-pick-from-device	add	027781735	c2967839bdfcba72	A model, effort or permission that a paired device picks in the thread of a Bot's conversation (agent.thread.configure), other than Titio's, is the conversation's choice: the desk composer shows it and the next message from the Mac runs with it	unchecked
+2026-12-28T07:41:42Z	bot-thread-pick-from-device	run	027781735	c2967839bdfcba72	exit 0, 74.5 s	holds
+2026-12-28T07:43:03Z	queue-start-failure-loop	run	027781735	40a930c6d3c856ee	exit 0, 15.3 s	holds
+2026-12-28T07:43:18Z	ssh-transfer-host	run	027781735	b1b7123dbb78a145	exit 0, 6.3 s	holds
+2026-12-28T07:43:24Z	bot-files-unsaved-draft	run	027781735	793e43978ec10554	exit 0, 6.6 s	holds
+2026-12-28T07:43:31Z	files-unsaved-list	run	027781735	34eb75642ca9a0ef	exit 0, 8.7 s	holds
+2026-12-28T07:43:40Z	files-window-own-echo	run	027781735	29cb8b06a0328918	exit 0, 10.3 s	holds
+2026-12-28T07:43:50Z	bot-send-router-list	run	027781735	cdb36c9e25d776b1	exit 0, 6.2 s	holds
+2026-12-28T07:43:57Z	undone-deletion-stays-undone	run	027781735	c2967839bdfcba72	exit 0, 8 s	holds
+2026-12-28T07:44:05Z	provider-list-newest-wins	run	027781735	9739debc96a81202	exit 0, 5.8 s	holds
+2026-12-28T07:44:11Z	inbox-marks-new-once	run	027781735	d807228732974043	exit 0, 9.3 s	holds
+2026-12-28T07:44:20Z	cleared-conversation-stays-deleted	run	027781735	03cf8a702c4b3f5c	exit 0, 12.8 s	holds
+2026-12-28T07:44:33Z	bot-conversation-one-model	run	027781735	4985612ae83fda73	exit 0, 7.9 s	holds
+2026-12-28T07:44:41Z	deleted-conversation-threads	run	027781735	6f1aebd0efdae2d3	exit 0, 9.8 s	holds
+2026-12-28T07:44:51Z	pane-focus-follows-click	run	027781735	cdfe0e5a4cef48e8	exit 0, 8 s	holds
+2026-12-28T07:44:59Z	remote-names-stay-in-folder	run	027781735	c2967839bdfcba72	exit 0, 5.3 s	holds
+2026-12-28T07:45:21Z	queue-start-failure-loop	sync	027781735	40a930c6d3c856ee	Read the AppCommandRouter diff: it only wraps configureAgentThreadRouting (agent.thread.configure) so a Bot conversation adopts the pick, and adds a helper; the code of this property is unchanged, and its check passed.	holds
+2026-12-28T07:45:21Z	ssh-transfer-host	sync	027781735	b1b7123dbb78a145	Read the AppCommandRouter diff: it only wraps configureAgentThreadRouting (agent.thread.configure) so a Bot conversation adopts the pick, and adds a helper; the code of this property is unchanged, and its check passed.	holds
+2026-12-28T07:45:21Z	bot-files-unsaved-draft	sync	027781735	793e43978ec10554	Read the AppCommandRouter diff: it only wraps configureAgentThreadRouting (agent.thread.configure) so a Bot conversation adopts the pick, and adds a helper; the code of this property is unchanged, and its check passed.	holds
+2026-12-28T07:45:21Z	files-unsaved-list	sync	027781735	34eb75642ca9a0ef	Read the AppCommandRouter diff: it only wraps configureAgentThreadRouting (agent.thread.configure) so a Bot conversation adopts the pick, and adds a helper; the code of this property is unchanged, and its check passed.	holds
+2026-12-28T07:45:21Z	files-window-own-echo	sync	027781735	29cb8b06a0328918	Read the AppCommandRouter diff: it only wraps configureAgentThreadRouting (agent.thread.configure) so a Bot conversation adopts the pick, and adds a helper; the code of this property is unchanged, and its check passed.	holds
+2026-12-28T07:45:21Z	bot-send-router-list	sync	027781735	cdb36c9e25d776b1	Read the AppCommandRouter diff: it only wraps configureAgentThreadRouting (agent.thread.configure) so a Bot conversation adopts the pick, and adds a helper; the code of this property is unchanged, and its check passed.	holds
+2026-12-28T07:45:21Z	undone-deletion-stays-undone	sync	027781735	c2967839bdfcba72	Read the AppCommandRouter diff: it only wraps configureAgentThreadRouting (agent.thread.configure) so a Bot conversation adopts the pick, and adds a helper; the code of this property is unchanged, and its check passed.	holds
+2026-12-28T07:45:21Z	provider-list-newest-wins	sync	027781735	9739debc96a81202	Read the AppCommandRouter diff: it only wraps configureAgentThreadRouting (agent.thread.configure) so a Bot conversation adopts the pick, and adds a helper; the code of this property is unchanged, and its check passed.	holds
+2026-12-28T07:45:21Z	inbox-marks-new-once	sync	027781735	d807228732974043	Read the AppCommandRouter diff: it only wraps configureAgentThreadRouting (agent.thread.configure) so a Bot conversation adopts the pick, and adds a helper; the code of this property is unchanged, and its check passed.	holds
+2026-12-28T07:45:22Z	cleared-conversation-stays-deleted	sync	027781735	03cf8a702c4b3f5c	Read the AppCommandRouter diff: it only wraps configureAgentThreadRouting (agent.thread.configure) so a Bot conversation adopts the pick, and adds a helper; the code of this property is unchanged, and its check passed.	holds
+2026-12-28T07:45:22Z	bot-conversation-one-model	sync	027781735	4985612ae83fda73	Read the AppCommandRouter diff: it only wraps configureAgentThreadRouting (agent.thread.configure) so a Bot conversation adopts the pick, and adds a helper; the code of this property is unchanged, and its check passed.	holds
+2026-12-28T07:45:22Z	deleted-conversation-threads	sync	027781735	6f1aebd0efdae2d3	Read the AppCommandRouter diff: it only wraps configureAgentThreadRouting (agent.thread.configure) so a Bot conversation adopts the pick, and adds a helper; the code of this property is unchanged, and its check passed.	holds
+2026-12-28T07:45:22Z	pane-focus-follows-click	sync	027781735	cdfe0e5a4cef48e8	Read the AppCommandRouter diff: it only wraps configureAgentThreadRouting (agent.thread.configure) so a Bot conversation adopts the pick, and adds a helper; the code of this property is unchanged, and its check passed.	holds
+2026-12-28T07:45:22Z	remote-names-stay-in-folder	sync	027781735	c2967839bdfcba72	Read the AppCommandRouter diff: it only wraps configureAgentThreadRouting (agent.thread.configure) so a Bot conversation adopts the pick, and adds a helper; the code of this property is unchanged, and its check passed.	holds
