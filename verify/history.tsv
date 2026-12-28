@@ -2211,3 +2211,9 @@ ts	id	event	commit	hash	note	result
 2026-12-28T10:58:23Z	slash-model-read-only-during-run	sync	ce3f307b8	e1f5ea08ea40af94	Read the diff: it only changes the forced (second click) Stop branch of stop(), when the slow-stop status is written. It does not touch this property. The row's command passed.	holds
 2026-12-28T11:05:33Z	startup-reload-newest-events	add	10ce67553	d167609bea43127e	After a restart, a client resuming from shortly before the end of the event log gets the events it missed, because MacCode reloads the newest stored events.	unchecked
 2026-12-28T11:05:33Z	startup-reload-newest-events	run	10ce67553	d167609bea43127e	exit 0, 5.6 s	holds
+2026-12-28T11:21:34Z	palette-row-press	add	20ae35839	5172a2ddb49f8a9e	A VoiceOver press on a command palette row that can run runs that row, and a press on a section header runs nothing.	unchecked
+2026-12-28T11:21:34Z	palette-row-press	run	20ae35839	5172a2ddb49f8a9e	exit 0, 52 s	holds
+2026-12-28T11:22:26Z	palette-tab-in-front	run	20ae35839	5172a2ddb49f8a9e	exit 0, 4.2 s	holds
+2026-12-28T11:22:31Z	palette-model-kept	run	20ae35839	5172a2ddb49f8a9e	exit 0, 4 s	holds
+2026-12-28T11:22:45Z	palette-tab-in-front	sync	20ae35839	5172a2ddb49f8a9e	Read diff: only adds an accessibility press on runnable rows, via the existing submit path; agent commands and model rows unchanged.	holds
+2026-12-28T11:22:45Z	palette-model-kept	sync	20ae35839	5172a2ddb49f8a9e	Read diff: only adds an accessibility press on runnable rows, via the existing submit path; agent commands and model rows unchanged.	holds

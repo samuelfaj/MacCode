@@ -1,0 +1,7 @@
+# palette-row-press - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'CommandPaletteAccessibilityLabelTests/test_press'
+# defect: CommandPalette.swift of main 20ae35839, whose row cell has no accessibility press action.
+Tests/AppShellTests/CommandPaletteAccessibilityLabelTests.swift:94: error: -[AppShellTests.CommandPaletteAccessibilityLabelTests test_pressOnRow_runsThatRow] : XCTAssertTrue failed
+Tests/AppShellTests/CommandPaletteAccessibilityLabelTests.swift:95: error: -[AppShellTests.CommandPaletteAccessibilityLabelTests test_pressOnRow_runsThatRow] : XCTAssertEqual failed: ("nil") is not equal to ("Optional("session.save")")
+'AppShellTests.xctest'  Executed 8 tests, with 2 failures (0 unexpected) in 1.632 (1.632) seconds
+FAIL AppShellTests.CommandPaletteAccessibilityLabelTests (the press tests)

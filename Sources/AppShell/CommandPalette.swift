@@ -867,6 +867,7 @@ public final class CommandPalette: NSObject, NSWindowDelegate, NSTableViewDataSo
     private func isHeader(_ id: String) -> Bool { id.hasPrefix("palette.section.") }
 
     private static let rowReuseID = NSUserInterfaceItemIdentifier("commandPalette.cell")
+    private static let inertRowReuseID = NSUserInterfaceItemIdentifier("commandPalette.inertCell")
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let cmd = filtered[row]
@@ -874,24 +875,36 @@ public final class CommandPalette: NSObject, NSWindowDelegate, NSTableViewDataSo
         // PERF-001/002: recycle the cell view tree instead of allocating a
         // fresh NSTableCellView + labels + stack + constraints on every reload
         // and scroll tick; only the strings/colors are updated on reuse.
-        let cell = (tableView.makeView(withIdentifier: Self.rowReuseID, owner: self) as? PaletteRowCellView)
-            ?? PaletteRowCellView(identifier: Self.rowReuseID)
+        // Separate classes: AppKit advertises a press for any class that
+        // overrides it, so rows that cannot run must not be the runnable class.
+        let reuseID = dimmed ? Self.inertRowReuseID : Self.rowReuseID
+        let cell = (tableView.makeView(withIdentifier: reuseID, owner: self) as? PaletteRowCellView)
+            ?? (dimmed ? PaletteRowCellView(identifier: reuseID) : RunnablePaletteRowCellView(identifier: reuseID))
         cell.configure(with: cmd, dimmed: dimmed, isHeader: isHeader(cmd.id), query: currentQuery)
         // QA-001: per-row stable identifier for XCUITest (commandPalette.row.<id>).
         cell.setAccessibilityIdentifier("commandPalette.row.\(cmd.id)")
+        let id = cmd.id
+        (cell as? RunnablePaletteRowCellView)?.onPress = { [weak self] in self?.press(id: id) ?? false }
         return cell
+    }
+
+    /// Runs a row for an accessibility press, through the same path as Return.
+    private func press(id: String) -> Bool {
+        guard let row = filtered.firstIndex(where: { $0.id == id }) else { return false }
+        tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        submit()
+        return true
     }
 }
 
 /// Reusable palette row: icon + (title / subtitle) + trailing chord. Built
 /// once, mutated on reuse (PERF-002). Section headers reuse the same tree with
 /// the icon/subtitle/chord hidden and a caption-styled title (UX-003).
-private final class PaletteRowCellView: NSTableCellView {
+private class PaletteRowCellView: NSTableCellView {
     private let icon = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let chord = NSTextField(labelWithString: "")
-
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
         self.identifier = identifier
@@ -995,4 +1008,10 @@ private final class PaletteRowCellView: NSTableCellView {
         // Runnable rows act as buttons; VoiceOver appends "button" automatically.
         setAccessibilityRole(.button)
     }
+}
+
+private final class RunnablePaletteRowCellView: PaletteRowCellView {
+    var onPress: (() -> Bool)?
+
+    override func accessibilityPerformPress() -> Bool { onPress?() ?? false }
 }

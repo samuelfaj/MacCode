@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import AppShell
 
@@ -79,5 +80,39 @@ final class CommandPaletteAccessibilityLabelTests: XCTestCase {
         let first  = CommandPalette.accessibilityLabel(title: args.0, subtitle: args.1, shortcut: args.2)
         let second = CommandPalette.accessibilityLabel(title: args.0, subtitle: args.1, shortcut: args.2)
         XCTAssertEqual(first, second)
+    }
+
+    // MARK: - Press
+
+    func test_pressOnRow_runsThatRow() throws {
+        // WHY: rows are announced as buttons, so a VoiceOver press must run the
+        // pressed command, not the keyboard selection and not nothing.
+        let palette = try makePalette()
+        let row = try XCTUnwrap(palette.commandIDsForTesting.firstIndex(of: "session.save"))
+        let cell = try XCTUnwrap(palette.tableView(NSTableView(), viewFor: nil, row: row))
+
+        XCTAssertTrue(cell.accessibilityPerformPress())
+        XCTAssertEqual(palette.lastExecutedCommandID, "session.save")
+    }
+
+    func test_pressOnSectionHeader_runsNothing() throws {
+        // WHY: a header is plain text; pressing it must not run the selected command.
+        let palette = try makePalette()
+        let row = try XCTUnwrap(palette.commandIDsForTesting.firstIndex { $0.hasPrefix("palette.section.") })
+        let cell = try XCTUnwrap(palette.tableView(NSTableView(), viewFor: nil, row: row))
+
+        XCTAssertFalse(cell.accessibilityPerformPress())
+        XCTAssertNil(palette.lastExecutedCommandID)
+    }
+
+    private func makePalette() throws -> CommandPalette {
+        let dir = NSTemporaryDirectory() + "RC2CPPress-" + UUID().uuidString
+        let context = try AppContext(channel: .debug, appSupportOverride: dir)
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        addTeardownBlock { _ = (context, router) }
+        let palette = CommandPalette(router: router)
+        palette.rebuildCommands()
+        return palette
     }
 }
