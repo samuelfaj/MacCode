@@ -702,6 +702,7 @@ final class FilesEditorPersistenceTests: XCTestCase {
         await closing.value
 
         XCTAssertFalse(model.isDirty, "precondition: the open file is clean")
+        XCTAssertNil(model.saveError, "a save that fails late says nothing over the file opened meanwhile")
         XCTAssertTrue(model.openTabs.contains { $0.id == first.id }, "the tab whose save failed stays open")
         XCTAssertTrue(model.isTabDirty(first), "its unsaved draft is kept")
 
@@ -783,6 +784,15 @@ final class FilesEditorPersistenceTests: XCTestCase {
         model.select(try row("b.txt", in: model))
         XCTAssertNil(model.saveError, "the message of a.txt is gone over b.txt")
         XCTAssertTrue(model.isTabDirty(first), "a.txt stays marked as unsaved")
+
+        model.activateTab(first)
+        router?.holdsSaves = true
+        let pending = Task { await model.save() }
+        await waitForHeldSave(try XCTUnwrap(router))
+        for tab in model.openTabs { model.closeTab(tab) }
+        router?.releaseHeldSave()
+        await pending.value
+        XCTAssertNil(model.saveError, "no file is open, so a late failure has nothing to say")
     }
 
     func test_closingATabThatDoesNotOpenTakesItsErrorAlong() throws {

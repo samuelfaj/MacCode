@@ -5,4 +5,7 @@ Tests/AppShellTests/FilesEditorPersistenceTests.swift:784: error: -[AppShellTest
 Tests/AppShellTests/FilesEditorPersistenceTests.swift:803: error: -[AppShellTests.FilesEditorPersistenceTests test_closingATabThatDoesNotOpenTakesItsErrorAlong] : XCTAssertNil failed: "JSONRPCError(code: -32602, message: "not found", data: Optional(SocketServer.JSONValue.string("/var/folders/wp/st3y6js14rs708k9pgyxr7jr0000gn/T/files-persistence-2FC10CFB-B7E3-4751-ABC2-F24C5D693519/gone.txt")))" - 
 Tests/AppShellTests/FilesEditorPersistenceTests.swift:808: error: -[AppShellTests.FilesEditorPersistenceTests test_closingATabThatDoesNotOpenTakesItsErrorAlong] : XCTAssertNil failed: "JSONRPCError(code: -32602, message: "not found", data: Optional(SocketServer.JSONValue.string("/var/folders/wp/st3y6js14rs708k9pgyxr7jr0000gn/T/files-persistence-2FC10CFB-B7E3-4751-ABC2-F24C5D693519/gone.txt")))" - 
 	 Executed 2 tests, with 3 failures (0 unexpected) in 2.956 (2.957) seconds
+# second seeded defect: the failure branch of save() publishes over whatever is on screen
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:795: error: -[AppShellTests.FilesEditorPersistenceTests test_aFailedSaveMessageDoesNotFollowTheUserToAnotherFile] : XCTAssertNil failed: "Error Domain=SaveUnavailable Code=1 "(null)"" - no file is open, so a late failure has nothing to say
+	 Executed 2 tests, with 2 failures (0 unexpected) in 2.585 (2.586) seconds
 FAIL AppShellTests.FilesEditorPersistenceTests (test_aFailedSaveMessageDoesNotFollowTheUserToAnotherFile, test_closingATabThatDoesNotOpenTakesItsErrorAlong)

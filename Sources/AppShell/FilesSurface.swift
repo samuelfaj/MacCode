@@ -1690,6 +1690,8 @@ final class FilesViewModel: ObservableObject {
             applyEditPayload(payload, remote: false)
         } catch {
             logFailure("save", error: error)
+            // A late failure of a file no longer open: its tab stays marked as unsaved.
+            guard self.sessionID == sessionID else { return }
             // Show save failure as a dismissible banner (P1: do NOT replace the
             // editor with the empty-state, so the unsaved draft remains visible).
             saveError = String(describing: error)

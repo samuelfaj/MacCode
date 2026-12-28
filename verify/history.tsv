@@ -1996,3 +1996,19 @@ ts	id	event	commit	hash	note	result
 2026-12-28T07:14:44Z	files-deleted-file-tab	sync	10e0ece07	bed47561d33a520f	Diff only clears errorText and saveError when loadFile opens another path and when the last tab closes; no draft, session, tab, conflict or disk behaviour of this property changes; check reran and passed	holds
 2026-12-28T07:14:44Z	files-tab-kind	sync	10e0ece07	8e13315314153350	Diff only clears errorText and saveError when loadFile opens another path and when the last tab closes; no draft, session, tab, conflict or disk behaviour of this property changes; check reran and passed	holds
 2026-12-28T07:14:44Z	files-close-question-file	sync	10e0ece07	8e13315314153350	Diff only clears errorText and saveError when loadFile opens another path and when the last tab closes; no draft, session, tab, conflict or disk behaviour of this property changes; check reran and passed	holds
+2026-12-28T07:19:13Z	files-message-outlives-file	run	3d3b62d35	0c167c76f2e38665	exit 0, 9.1 s	holds
+2026-12-28T07:19:22Z	files-message-outlives-file	sync	3d3b62d35	0c167c76f2e38665	Added diff only drops the failed-save message of a file that is no longer open; conflict, draft, tab, session and disk behaviour are unchanged; check reran and passed	holds
+2026-12-28T07:19:23Z	files-remote-conflict	run	3d3b62d35	0c167c76f2e38665	exit 0, 7.1 s	holds
+2026-12-28T07:19:30Z	files-remote-conflict	sync	3d3b62d35	0c167c76f2e38665	Added diff only drops the failed-save message of a file that is no longer open; conflict, draft, tab, session and disk behaviour are unchanged; check reran and passed	holds
+2026-12-28T07:19:30Z	files-pane-close-question	run	3d3b62d35	83a2ad3671d321b3	exit 0, 9.5 s	holds
+2026-12-28T07:19:39Z	files-pane-close-question	sync	3d3b62d35	83a2ad3671d321b3	Added diff only drops the failed-save message of a file that is no longer open; conflict, draft, tab, session and disk behaviour are unchanged; check reran and passed	holds
+2026-12-28T07:19:39Z	files-open-file-not-row	run	3d3b62d35	0c167c76f2e38665	exit 0, 7.3 s	holds
+2026-12-28T07:19:47Z	files-open-file-not-row	sync	3d3b62d35	0c167c76f2e38665	Added diff only drops the failed-save message of a file that is no longer open; conflict, draft, tab, session and disk behaviour are unchanged; check reran and passed	holds
+2026-12-28T07:19:47Z	files-window-own-echo	run	3d3b62d35	fb17e8426f3831bc	exit 0, 9.7 s	holds
+2026-12-28T07:19:57Z	files-window-own-echo	sync	3d3b62d35	fb17e8426f3831bc	Added diff only drops the failed-save message of a file that is no longer open; conflict, draft, tab, session and disk behaviour are unchanged; check reran and passed	holds
+2026-12-28T07:19:57Z	files-deleted-file-tab	run	3d3b62d35	2236a0082a6643b6	exit 0, 7.5 s	holds
+2026-12-28T07:20:04Z	files-deleted-file-tab	sync	3d3b62d35	2236a0082a6643b6	Added diff only drops the failed-save message of a file that is no longer open; conflict, draft, tab, session and disk behaviour are unchanged; check reran and passed	holds
+2026-12-28T07:20:04Z	files-tab-kind	run	3d3b62d35	0c167c76f2e38665	exit 0, 10.2 s	holds
+2026-12-28T07:20:15Z	files-tab-kind	sync	3d3b62d35	0c167c76f2e38665	Added diff only drops the failed-save message of a file that is no longer open; conflict, draft, tab, session and disk behaviour are unchanged; check reran and passed	holds
+2026-12-28T07:20:15Z	files-close-question-file	run	3d3b62d35	0c167c76f2e38665	exit 0, 6.2 s	holds
+2026-12-28T07:20:21Z	files-close-question-file	sync	3d3b62d35	0c167c76f2e38665	Added diff only drops the failed-save message of a file that is no longer open; conflict, draft, tab, session and disk behaviour are unchanged; check reran and passed	holds
