@@ -2646,6 +2646,11 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         return pendingProviderStarts[threadId] != nil
     }
 
+    public func pendingProviderStartRunId(threadId: AgentThreadID) -> AgentRunID? {
+        lock.lock(); defer { lock.unlock() }
+        return pendingProviderStarts[threadId]?.runId
+    }
+
     /// S5: true while accept→spawn preparation is live (preparing/providerStarting).
     public func isPreparingProviderStart(threadId: AgentThreadID) -> Bool {
         lock.lock(); defer { lock.unlock() }

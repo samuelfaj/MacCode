@@ -13748,6 +13748,8 @@ public struct AgentAppView: View {
     private let layout: AgentAppViewLayout
     /// Host action on the transcript's bottom-trailing corner (Bots Desk +).
     private let timelineAccessory: AnyView?
+    /// Host rows shown with the queue, above the composer (a Bot's waiting sends).
+    private let composerAccessory: AnyView?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Message a reply-quote jump landed on; cleared 1.2s later by the latest jump only.
     @State private var quoteJumpHighlightID: AgentMessageID?
@@ -13819,12 +13821,14 @@ public struct AgentAppView: View {
         vm: AgentAppViewModel,
         openAccountsSettings: (() -> Void)? = nil,
         layout: AgentAppViewLayout = .standard,
-        timelineAccessory: AnyView? = nil
+        timelineAccessory: AnyView? = nil,
+        composerAccessory: AnyView? = nil
     ) {
         self.vm = vm
         self.openAccountsSettings = openAccountsSettings
         self.layout = layout
         self.timelineAccessory = timelineAccessory
+        self.composerAccessory = composerAccessory
     }
 
     static let fullAccessScopeDescription =
@@ -16613,6 +16617,7 @@ public struct AgentAppView: View {
                 )
             }
             queuedMessagesSection
+            composerAccessory
             if vm.selectedThreadIsEphemeral {
                 sideChatParentStatusStrip
                     .padding(.horizontal, 22)

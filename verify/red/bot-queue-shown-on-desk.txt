@@ -1,0 +1,6 @@
+# bot-queue-shown-on-desk - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotDeskRoutingParityTests/test_theOpenConversationLists'
+# defect: the desk lists no waiting message (main publishes the queue and draws it nowhere)
+Tests/AppShellTests/BotDeskRoutingParityTests.swift:222: error: -[AppShellTests.BotDeskRoutingParityTests test_theOpenConversationListsItsWaitingMessageUntilItIsSent] : XCTAssertEqual failed: ("[]") is not equal to ("["message second"]")
+	 Executed 1 test, with 1 failure (0 unexpected) in 3.597 (3.599) seconds
+FAIL AppShellTests.BotDeskRoutingParityTests (1 test)
