@@ -21156,13 +21156,72 @@ final class BotsWindowTests: XCTestCase {
             XCTAssertEqual(desk.composer.model, model)
             XCTAssertEqual(desk.composer.permissionMode, permission)
         }
+        // A run that an Agent thread asked for has left the model and permission that the user then picks.
+        try desk.run("for an Agent thread", model: "main-b", .supervised, picked: false)
+        _ = try await finishRun(2, desk.runner, desk.vm, desk.context)
         try await pickInTheThread("main-b", .supervised)
 
         desk.composer.prompt = "from the Mac"
         await desk.composer.send()
-        let request = try await finishRun(2, desk.runner, desk.vm, desk.context)
+        var request = try await finishRun(3, desk.runner, desk.vm, desk.context)
         XCTAssertEqual(request.model, "main-b")
         XCTAssertEqual(request.permissionMode, .supervised)
+
+        // The iPhone sends every value it shows. A Full access that a run left is not picked by changing the model.
+        try desk.run("for an Agent thread again", model: "main-b", .fullAccess, picked: false)
+        _ = try await finishRun(4, desk.runner, desk.vm, desk.context)
+        let revision = try XCTUnwrap(try desk.context.threadRepo.routingConfiguration(of: threadID)).revision
+        let answer = try await desk.router.configureAgentThreadRouting(
+            thread: threadID, provider: .distill, model: "main-a", permissionMode: .fullAccess,
+            reasoningEffort: nil, serviceTier: nil, modelSelection: nil, providerInstanceId: nil, runAsUser: nil,
+            routing: AgentRoutingRequest(
+                mode: .manual, expectedRevision: revision,
+                manualSelection: AgentModelSelection(provider: .distill, modelId: "main-a")
+            )
+        )
+        XCTAssertEqual(answer.permissionMode, .supervised, "the iPhone is answered with what the conversation has")
+        XCTAssertEqual(try desk.context.threadRepo.get(id: threadID)?.permissionMode, .supervised)
+        XCTAssertEqual(desk.composer.permissionMode, .supervised)
+        desk.composer.prompt = "from the Mac again"
+        await desk.composer.send()
+        request = try await finishRun(5, desk.runner, desk.vm, desk.context)
+        XCTAssertEqual(request.model, "main-a")
+        XCTAssertEqual(request.permissionMode, .supervised)
+    }
+
+    func test_aPickInAThreadLooksForItsConversationOffTheMainActor() async throws {
+        // WHY: every model pick of a paired device asks whether the thread is a Bot's. Asked on the MainActor, the Mac's
+        // windows freeze for as long as the database is busy.
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let thread = AgentThread(title: "t", provider: .codex, model: "fake-model")
+        try context.threadRepo.upsert(thread)
+        let queries = context.botStore.conversationLinkedQueryCountForTesting
+
+        let held = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let reader = context.readDB
+        DispatchQueue.global().async {
+            reader.performSync { _ in
+                held.signal()
+                _ = release.wait(timeout: .now() + 3)
+            }
+        }
+        XCTAssertEqual(held.wait(timeout: .now() + 3), .success)
+        let start = Date()
+        let pick = Task { @MainActor in
+            try await router.configureAgentThreadRouting(
+                thread: thread.id, provider: nil, model: "other-model", permissionMode: nil, reasoningEffort: nil,
+                serviceTier: nil, modelSelection: nil, providerInstanceId: nil, runAsUser: nil, routing: nil
+            )
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1.5, "the MainActor waited for the database")
+        release.signal()
+        _ = try await pick.value
+        XCTAssertEqual(context.botStore.conversationLinkedQueryCountForTesting, queries,
+                       "the lookup must not use the store of the MainActor")
     }
 
     func test_aPickOnTitiosThreadFromTheiPhoneDoesNotGiveHisComposerFullAccess() async throws {

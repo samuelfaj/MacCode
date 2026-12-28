@@ -9,3 +9,7 @@ Tests/AppShellTests/BotsWindowTests.swift:21164: error: -[AppShellTests.BotsWind
 Tests/AppShellTests/BotsWindowTests.swift:21165: error: -[AppShellTests.BotsWindowTests test_aPickOnTheThreadOfAConversationFromTheiPhoneIsTheConversations] : XCTAssertEqual failed: ("fullAccess") is not equal to ("supervised")
 'AppShellTests.xctest'  Executed 4 tests, with 7 failures (0 unexpected) in 9.231 (9.232) seconds (the run also had test_hostCatalogFollowUp..., known on main, and the 1000-row peer handoff test)
 FAIL AppShellTests.BotsWindowTests (test_aPickOnTheThreadOfAConversationFromTheiPhoneIsTheConversations)
+
+# second defect, same command: head 27c4450fb compared the thread before and after only
+'AppShellTests.xctest'  Executed 3 tests, with 7 failures (0 unexpected) (one of them in test_aPickInAThreadLooksForItsConversationOffTheMainActor)
+FAIL AppShellTests.BotsWindowTests (test_aPickOnTheThreadOfAConversationFromTheiPhoneIsTheConversations)

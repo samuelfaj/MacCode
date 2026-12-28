@@ -7795,14 +7795,29 @@ public final class BotsViewModel: ObservableObject {
     /// What the user picks in the composer of a started conversation is the conversation's route: a paired device shows it
     /// and sends with it. Only what the pick changed: a run that another Bot or an Agent thread asked for leaves its own
     /// model, permission and Worker on the thread.
-    func adoptComposerChoice(from before: AgentThread, to after: AgentThread) {
-        guard let conversation = (try? botStore.conversationLinked(to: after.id)) ?? nil, conversation.groupID == nil else { return }
+    @discardableResult
+    func adoptComposerChoice(
+        from before: AgentThread, to after: AgentThread,
+        naming: (inout BotDeskRouting, BotDeskRouting) -> Void = { _, _ in }
+    ) -> (conversation: BotConversation, route: BotDeskRouting)? {
+        guard let conversation = (try? botStore.conversationLinked(to: after.id)) ?? nil, conversation.groupID == nil else { return nil }
         var route = deskRoutingByConversation[conversation.id] ?? BotDeskRouting(thread: before)
-        guard runsAsThread(after, route) else { return }
+        guard runsAsThread(after, route) else { return nil }
         let permission = route.permissionMode
         route.takeChanges(from: BotDeskRouting(thread: before), to: BotDeskRouting(thread: after))
+        naming(&route, BotDeskRouting(thread: after))
         if isTitio(conversation.botID) { route.permissionMode = permission }
         setDeskRoute(route, of: conversation)
+        return (conversation, route)
+    }
+
+    /// A pick made on the thread itself (`agent.thread.configure`). The thread then takes the conversation's whole route,
+    /// so that its open composers do not show, and send, what a run of another caller had left there.
+    func adoptThreadPick(
+        from before: AgentThread, to after: AgentThread, naming: (inout BotDeskRouting, BotDeskRouting) -> Void
+    ) {
+        guard let adopted = adoptComposerChoice(from: before, to: after, naming: naming) else { return }
+        do { try writeDeskRoute(adopted.route, toThreadOf: adopted.conversation) } catch { errorMessage = String(describing: error) }
     }
 
     /// The runs that a paired device asks Titio for have Full access, whatever is picked (`prepareSupervisedRun`).
