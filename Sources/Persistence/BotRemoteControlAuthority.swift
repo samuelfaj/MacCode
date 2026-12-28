@@ -188,6 +188,8 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     public var onVMWorkspaceExists: ((WorkspaceID) -> Bool)?
     public var onHasLiveRun: ((BotID) -> Bool)?
     public var onStopRun: ((BotID, String?, String?, String?, Bool, String) -> Void)?
+    /// Clear all deleted these conversations: what still works there has to end.
+    public var onConversationsCleared: ((BotID, [(id: BotConversationID, threadID: AgentThreadID?)]) -> Void)?
     public var onContextBindingChanged: ((BotContextBinding) -> Bool)?
     public var onStartGuest: ((BotID, String, String, [String: Any]) -> Void)?
     public var onStopGuest: ((BotID, String, [String: Any]) -> Void)?
@@ -2812,7 +2814,8 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
             return receipt(requestID: requestID, status: .accepted, botID: string(params, "bot_id"), readback: ["confirm_required": true])
         }
         let bot = try requireBot(params)
-        try store.deleteConversations(botID: bot.id)
+        let cleared = try store.deleteConversations(botID: bot.id)
+        onConversationsCleared?(bot.id, cleared)
         selectedConversation[id(bot)] = nil
         touchSidecar(SidecarKey.selectedConversations)
         return receipt(requestID: requestID, status: .completed, botID: id(bot), readback: ["cleared": true])

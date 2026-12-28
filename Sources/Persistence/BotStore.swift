@@ -63,15 +63,19 @@ public final class BotStore: @unchecked Sendable {
     private static let legacyCompatibleRouteSetColumnValue = ["default"]
 
     let db: SQLiteDB
+    /// Conversations deleted since this start. A run that is still going holds one of them, and writing its start or its
+    /// end must not bring the conversation back. Used inside `db.performSync` only.
+    private var deletedConversationIDs: Set<BotConversationID> = []
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
 #if DEBUG
     var onBeforePublishCommitForTesting: (() throws -> Void)?
 #endif
     /// Called after a bot delete commits, with the ids of the group turns the
-    /// delete cancelled. Every delete path (Bots window, paired remote) goes
-    /// through `delete(id:)`, so the group orchestrator hears of each one.
-    public var onBotDeleted: ((BotID, [BotGroupTurnID]) -> Void)?
+    /// delete cancelled and the threads of its own conversations. Every delete
+    /// path (Bots window, paired remote) goes through `delete(id:)`, so the
+    /// group orchestrator hears of each one.
+    public var onBotDeleted: ((BotID, [BotGroupTurnID], [AgentThreadID]) -> Void)?
     private let dates = LockedISO8601Formatter({
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
@@ -680,7 +684,7 @@ public final class BotStore: @unchecked Sendable {
     }
 
     public func delete(id: BotID, now: Date = Date()) throws {
-        let cancelledTurnIDs: [BotGroupTurnID]? = try db.transaction {
+        let ended: (turns: [BotGroupTurnID], threads: [AgentThreadID])? = try db.transaction {
             guard let bot = try loadBot(id: id, database: db) else { throw BotStoreError.notFound }
             if bot.deletedAt != nil { return nil }
             let update = try db.prepare("""
@@ -719,16 +723,32 @@ public final class BotStore: @unchecked Sendable {
             try acknowledgeAttention.bind(2, id.value.uuidString.lowercased())
             _ = try acknowledgeAttention.step()
 
+            let threads = try linkedThreads(botID: id, database: db)
             try executeBound("DELETE FROM bot_conversations WHERE bot_id = ?;", id: id)
             try executeBound("DELETE FROM bot_skill_bindings WHERE bot_id = ?;", id: id)
             try executeBound("DELETE FROM bot_routine_activations WHERE bot_id = ?;", id: id)
             try executeBound("DELETE FROM bot_routine_definitions WHERE bot_id = ?;", id: id)
             try executeBound("DELETE FROM bot_queued_follow_ups WHERE bot_id = ?;", id: id)
-            return try removeFromTeamsAndGroupsLocked(botID: id, now: now)
+            return (try removeFromTeamsAndGroupsLocked(botID: id, now: now), threads)
         }
         forgetLinkedThreads(botID: id)
         bumpBotsListRevision()
-        if let cancelledTurnIDs { onBotDeleted?(id, cancelledTurnIDs) }
+        if let ended { onBotDeleted?(id, ended.turns, ended.threads) }
+    }
+
+    /// Not those of its conversations in groups: the group's side ends that work.
+    private func linkedThreads(botID: BotID, database: SQLiteDB) throws -> [AgentThreadID] {
+        let rows = try database.prepare("""
+            SELECT linked_agent_thread_id FROM bot_conversations
+            WHERE bot_id = ? AND group_id IS NULL AND linked_agent_thread_id IS NOT NULL;
+            """)
+        defer { rows.reset() }
+        try rows.bind(1, botID.value.uuidString.lowercased())
+        var threads: [AgentThreadID] = []
+        while try rows.step() {
+            if let id = rows.columnText(0).flatMap(UUID.init(uuidString:)) { threads.append(AgentThreadID(id)) }
+        }
+        return threads
     }
 
     static let hiddenTaskThreadsSQL = """
@@ -1036,32 +1056,48 @@ public final class BotStore: @unchecked Sendable {
 
     /// Clears the bot's desk conversations. Group member conversations stay:
     /// their group participants still point at them. Titio's Notifications
-    /// conversation stays too.
-    public func deleteConversations(botID: BotID) throws {
-        let deskThreads: [AgentThreadID] = try db.performSync { database in
-            let linked = try database.prepare("""
-                SELECT linked_agent_thread_id FROM bot_conversations
-                WHERE bot_id = ? AND group_id IS NULL AND linked_agent_thread_id IS NOT NULL
-                  AND \(Self.keepsTitioInbox);
-                """)
-            defer { linked.reset() }
-            try linked.bind(1, botID.value.uuidString.lowercased())
-            var threads: [AgentThreadID] = []
-            while try linked.step() {
-                if let raw = linked.columnText(0), let uuid = UUID(uuidString: raw) {
-                    threads.append(AgentThreadID(uuid))
+    /// conversation stays too. Returns the deleted ones: the caller stops what
+    /// still works there.
+    @discardableResult
+    public func deleteConversations(botID: BotID) throws -> [(id: BotConversationID, threadID: AgentThreadID?)] {
+        let deleted: [(id: BotConversationID, threadID: AgentThreadID?)] = try db.performSync { database in
+            let deleted = try database.transaction {
+                let rows = try database.prepare("""
+                    SELECT id, linked_agent_thread_id FROM bot_conversations
+                    WHERE bot_id = ? AND group_id IS NULL AND \(Self.keepsTitioInbox);
+                    """)
+                defer { rows.reset() }
+                try rows.bind(1, botID.value.uuidString.lowercased())
+                var deleted: [(id: BotConversationID, threadID: AgentThreadID?)] = []
+                while try rows.step() {
+                    guard let id = rows.columnText(0).flatMap(UUID.init(uuidString:)) else { continue }
+                    let threadID = rows.columnText(1).flatMap(UUID.init(uuidString:)).map(AgentThreadID.init)
+                    deleted.append((BotConversationID(id), threadID))
                 }
+                rows.reset()
+                let statement = try database.prepare(
+                    "DELETE FROM bot_conversations WHERE bot_id = ? AND group_id IS NULL AND \(Self.keepsTitioInbox);"
+                )
+                defer { statement.reset() }
+                try statement.bind(1, botID.value.uuidString.lowercased())
+                _ = try statement.step()
+                try deleteOrphanedFollowUps(botID: botID)
+                return deleted
             }
-            linked.reset()
-            let statement = try database.prepare(
-                "DELETE FROM bot_conversations WHERE bot_id = ? AND group_id IS NULL AND \(Self.keepsTitioInbox);"
-            )
-            defer { statement.reset() }
-            try statement.bind(1, botID.value.uuidString.lowercased())
-            _ = try statement.step()
-            return threads
+            deletedConversationIDs.formUnion(deleted.map(\.id))
+            return deleted
         }
-        forgetLinkedThreads(deskThreads)
+        forgetLinkedThreads(deleted.compactMap(\.threadID))
+        return deleted
+    }
+
+    /// A message that waits for a deleted conversation goes with it: nothing sends it any more, and as the first in the
+    /// queue it would hold back the Bot's later messages.
+    private func deleteOrphanedFollowUps(botID: BotID) throws {
+        try executeBound("""
+            DELETE FROM bot_queued_follow_ups WHERE bot_id = ? AND conversation_id IS NOT NULL
+              AND lower(conversation_id) NOT IN (SELECT lower(id) FROM bot_conversations);
+            """, id: botID)
     }
 
     /// Targeted writes: a full upsert would persist derived unread/attention
@@ -1095,19 +1131,24 @@ public final class BotStore: @unchecked Sendable {
     /// linked thread is the caller's to delete.
     public func deleteConversation(id: BotConversationID) throws {
         guard try !isTitioInbox(id) else { throw BotStoreError.invalidInput(Self.titioInboxKeptMessage) }
-        let threadID = try conversation(id: id)?.linkedAgentThreadID
+        let deleted = try conversation(id: id)
         try db.performSync { database in
-            let statement = try database.prepare("DELETE FROM bot_conversations WHERE id = ?;")
-            defer { statement.reset() }
-            try statement.bind(1, id.value.uuidString.lowercased())
-            _ = try statement.step()
+            try database.transaction {
+                let statement = try database.prepare("DELETE FROM bot_conversations WHERE id = ?;")
+                defer { statement.reset() }
+                try statement.bind(1, id.value.uuidString.lowercased())
+                _ = try statement.step()
+                if let deleted { try deleteOrphanedFollowUps(botID: deleted.botID) }
+            }
+            deletedConversationIDs.insert(id)
         }
-        if let threadID { forgetLinkedThreads([threadID]) }
+        if let threadID = deleted?.linkedAgentThreadID { forgetLinkedThreads([threadID]) }
     }
 
     public func upsertConversation(_ conversation: BotConversation) throws {
         try db.performSync { database in
-            guard let bot = try loadBot(id: conversation.botID, database: database), bot.deletedAt == nil else {
+            guard !deletedConversationIDs.contains(conversation.id),
+                  let bot = try loadBot(id: conversation.botID, database: database), bot.deletedAt == nil else {
                 throw BotStoreError.notFound
             }
             let statement = try database.prepare("""

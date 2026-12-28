@@ -1106,6 +1106,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     /// H3: throttles terminal OSC title commits (persist + surface.renamed) per surface.
     let terminalTitleCoalescer = TerminalTitleCoalescer()
     public weak var botsViewModel: BotsViewModel?
+    /// The composers that can hold a Bot's conversation: tabs, the desk, Activity and windows of a Bot.
+    private let composers = NSHashTable<AgentAppViewModel>.weakObjects()
     private let botComputerReconciliationQueue = DispatchQueue(
         label: "io.remotecode.bot-computer-reconciliation",
         qos: .utility
@@ -3990,18 +3992,11 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             .filter { $0.viewModel.workspaceID == workspaceID }
         guard !candidates.isEmpty else { return nil }
 
-        if let focusedPaneID = workspace.focusedPaneID,
-           let selectedID = workspace.layout.find(paneID: focusedPaneID)?.selectedSurfaceID,
-           let focused = candidates.first(where: { $0.descriptor.id == selectedID }) {
-            return focused
-        }
-
-        for paneID in workspace.layout.paneIDs() {
-            for descriptor in workspace.layout.find(paneID: paneID)?.surfaces ?? [] {
-                if let candidate = candidates.first(where: { $0.descriptor.id == descriptor.id }) {
-                    return candidate
-                }
-            }
+        // The tab in front of the focused pane, then one in front of another pane, then any.
+        let panes = workspace.layout.paneIDs().compactMap { workspace.layout.find(paneID: $0) }
+        let inFront = (panes.filter { $0.id == workspace.focusedPaneID } + panes).compactMap(\.selectedSurfaceID)
+        for id in inFront + panes.flatMap({ $0.surfaces.map(\.id) }) {
+            if let candidate = candidates.first(where: { $0.descriptor.id == id }) { return candidate }
         }
         return nil
     }
@@ -4343,8 +4338,14 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
 
     /// The bot VM hooks every Agent App that runs bot threads shares (Agent
     /// App tabs and the embedded Bots Desk): target default, the queue behind
-    /// a VM rebuild or stop, Mac-execution approvals, and the VM gate behind the D11 banner.
+    /// a VM rebuild or stop, Mac-execution approvals, the VM gate behind the D11 banner, and
+    /// the model that a conversation shares with paired devices.
     func configureBotVMHooks(on viewModel: AgentAppViewModel) {
+        composers.add(viewModel)
+        viewModel.onConfigurationPicked = { [weak self, weak viewModel] before, after in
+            self?.botsViewModel?.adoptComposerChoice(from: before, to: after)
+            self?.showStoredConfiguration(of: after.id, except: viewModel)
+        }
         viewModel.importFilesToBotComputer = { [weak self] botID, threadID, urls in
             guard let context = self?.context else { throw BotWorkspaceRunUnavailable() }
             let resource = try context.botStore.guestResourceID(botID: botID, threadID: threadID)
@@ -4378,8 +4379,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         viewModel.botReleaseVM = { [weak self] runID in self?.releaseBotVMRun(runID) }
         // iOS parity: the composer's bot lock and "Run this thread on the Mac"
         // reach paired devices from the Desk too, as from Agent App tabs.
-        viewModel.onThreadConfigPersisted = { [weak self] thread in
+        viewModel.onThreadConfigPersisted = { [weak self, weak viewModel] thread in
             self?.publishAgentThreadUpdated(thread)
+            self?.showStoredConfiguration(of: thread.id, except: viewModel)
         }
         viewModel.botMacExecutionResolver = { [weak self] threadID, approve in
             // A store failure keeps the request open and puts the banner back.
@@ -4390,6 +4392,13 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         }
         viewModel.botVMProvision = { [weak self] botID in await self?.provisionBotVM(botID) }
         viewModel.pendingMacExecutionByThread = pendingMacExecution
+    }
+
+    /// The configuration of a Bot's conversation was changed: the other open composers of its thread show it.
+    func showStoredConfiguration(of threadID: AgentThreadID, except composer: AgentAppViewModel? = nil) {
+        let others = composers.allObjects.filter { $0 !== composer && $0.selectedThreadId == threadID }
+        guard !others.isEmpty, (try? context?.botStore.conversationLinked(to: threadID)) ?? nil != nil else { return }
+        others.forEach { $0.reloadThreadConfiguration() }
     }
 
     private struct BotWorkspaceRunUnavailable: LocalizedError {
@@ -5453,6 +5462,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                     ]
                 )
             }
+        }
+        created.onConversationsCleared = { [weak self] botID, cleared in
+            Task { @MainActor [weak self] in self?.botsViewModel?.pairedDeviceCleared(cleared, botID: botID) }
         }
         created.onStartGuest = { [weak self] id, _, requestID, context in
             self?.botsViewModel?.presentGuestDesktop(botID: id) { ready in
@@ -9186,6 +9198,35 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         closeSideChatPanes(threadIds: Set(sideThreadIds))
         // Open Agent App tabs and paired clients learn about a deletion only from this event.
         publishAgentThreadDeletions([thread] + sideThreadIds)
+    }
+
+    /// Clear all, or deleting a Bot, deleted the conversations of these threads. Their work ends, and the threads go too,
+    /// as when one conversation is deleted: no conversation shows them any more. A thread of a workspace is still shown
+    /// there and stays; one of another conversation is left alone.
+    func endThreads(ofDeletedConversations threads: [AgentThreadID]) {
+        guard let ctx = context, !threads.isEmpty else { return }
+        let used = try? ctx.botStore.listLinkedAgentThreadIDs()
+        let ended = threads.filter { used?.contains($0) != true }
+        // A message typed on the Mac waits in the queue of its thread, which would send it once the run has stopped.
+        for threadID in (try? ctx.queuedMessageRepo.threadIdsWithQueuedMessages()) ?? [] where ended.contains(threadID) {
+            for message in (try? ctx.queuedMessageRepo.list(threadId: threadID)) ?? [] {
+                _ = try? cancelAgentQueuedMessage(id: message.id)
+            }
+        }
+        ended.forEach { ctx.coordinator.stopRun(threadId: $0) }
+        guard used != nil else { return }
+        // The command of a paired device is answered before this ends, and its answer takes no more events.
+        EventBus.outsideMutationCapture {
+            Task {
+                await stopDistillLoops(threads: ended, ctx: ctx)
+                do {
+                    let rows = try await listAgentThreadsOffMain(workspace: nil, ids: Set(ended))
+                    try await deleteAgentThreads(rows.filter { $0.workspaceId == nil }.map(\.id))
+                } catch {
+                    NSLog("RemoteCode: threads of deleted conversations could not be deleted: \(error)")
+                }
+            }
+        }
     }
 
     public func deleteAgentThreads(_ threads: [AgentThreadID]) async throws {
@@ -13262,7 +13303,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         ])
     }
 
-    private func makeRemoteSSHFileListing(output: String, requestedPath: String) -> JSONValue {
+    func makeRemoteSSHFileListing(output: String, requestedPath: String) -> JSONValue {
         var lines = output
             .replacingOccurrences(of: "\r", with: "")
             .split(separator: "\n", omittingEmptySubsequences: false)
@@ -13276,6 +13317,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             guard parts.count >= 4 else { return nil }
             let name = parts[0]
             let kind = parts[1]
+            // The server names the files, and a download joins the name to a local folder: none may lead out of it.
+            // Bytes, because a "/" with a combining mark is another character, and still a "/" for the file system.
+            guard !name.isEmpty, name != ".", name != ".." || kind == "directory",
+                  !name.utf8.contains(where: { $0 == UInt8(ascii: "/") || $0 == 0 }) else { return nil }
             let child = name == ".." ? ((path as NSString).deletingLastPathComponent.isEmpty ? "/" : (path as NSString).deletingLastPathComponent)
                 : (path as NSString).appendingPathComponent(name)
             return .object([

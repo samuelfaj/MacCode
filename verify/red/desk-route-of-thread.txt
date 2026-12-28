@@ -1,0 +1,16 @@
+# desk-route-of-thread - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_openingAConversationKeepsTheRoute'
+# defect: BotsWindow.swift of main b439c8378, where the defaults of the first frame are saved as the choice of the conversation.
+Tests/AppShellTests/BotsWindowTests.swift:8882: error: -[AppShellTests.BotsWindowTests test_openingAConversationKeepsTheRouteOfItsThread] : XCTAssertEqual failed: ("") is not equal to ("haiku")
+Tests/AppShellTests/BotsWindowTests.swift:8882: error: -[AppShellTests.BotsWindowTests test_openingAConversationKeepsTheRouteOfItsThread] : XCTAssertEqual failed: ("codex") is not equal to ("claude")
+Tests/AppShellTests/BotsWindowTests.swift:8882: error: -[AppShellTests.BotsWindowTests test_openingAConversationKeepsTheRouteOfItsThread] : XCTAssertEqual failed: ("fullAccess") is not equal to ("supervised")
+Tests/AppShellTests/BotsWindowTests.swift:8882: error: -[AppShellTests.BotsWindowTests test_openingAConversationKeepsTheRouteOfItsThread] : XCTAssertTrue failed - the desk shows codex 
+Tests/AppShellTests/BotsWindowTests.swift:8889: error: -[AppShellTests.BotsWindowTests test_openingAConversationKeepsTheRouteOfItsThread] : XCTAssertEqual failed: ("") is not equal to ("sonnet")
+Tests/AppShellTests/BotsWindowTests.swift:8889: error: -[AppShellTests.BotsWindowTests test_openingAConversationKeepsTheRouteOfItsThread] : XCTAssertEqual failed: ("codex") is not equal to ("claude")
+Tests/AppShellTests/BotsWindowTests.swift:8889: error: -[AppShellTests.BotsWindowTests test_openingAConversationKeepsTheRouteOfItsThread] : XCTAssertEqual failed: ("fullAccess") is not equal to ("supervised")
+Tests/AppShellTests/BotsWindowTests.swift:8889: error: -[AppShellTests.BotsWindowTests test_openingAConversationKeepsTheRouteOfItsThread] : XCTAssertTrue failed - the desk shows codex 
+Tests/AppShellTests/BotsWindowTests.swift:8894: error: -[AppShellTests.BotsWindowTests test_openingAConversationKeepsTheRouteOfItsThread] : XCTAssertEqual failed: ("") is not equal to ("haiku") - after a new start
+Tests/AppShellTests/BotsWindowTests.swift:8894: error: -[AppShellTests.BotsWindowTests test_openingAConversationKeepsTheRouteOfItsThread] : XCTAssertEqual failed: ("") is not equal to ("sonnet") - after a new start
+Tests/AppShellTests/BotsWindowTests.swift:8895: error: -[AppShellTests.BotsWindowTests test_openingAConversationKeepsTheRouteOfItsThread] : XCTAssertEqual failed: ("fullAccess") is not equal to ("supervised") - after a new start
+'AppShellTests.xctest' 	 Executed 1 test, with 12 failures (0 unexpected) in 10.635 (10.636) seconds
+FAIL AppShellTests.BotsWindowTests (the test of the command)

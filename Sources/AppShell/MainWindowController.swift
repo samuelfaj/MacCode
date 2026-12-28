@@ -90,7 +90,19 @@ final class InteractiveTitlebarWindow: NSWindow {
         if event.type == .leftMouseDown, dispatchInteractiveTitlebarClick(event) {
             return
         }
+        if event.type == .leftMouseDown || event.type == .rightMouseDown { focusPane(under: event) }
         super.sendEvent(event)
+    }
+
+    /// AppKit gives a click to the view under the pointer, and a terminal, a text field or a web page keeps it, so the pane
+    /// around it is told here. A left click that only brings the window to the front does not reach the content either, nor
+    /// does a press on the edge, where the window is resized: there the frame view finds itself.
+    func focusPane(under event: NSEvent) {
+        guard let hit = contentView?.superview?.hitTest(event.locationInWindow),
+              let pane = enclosingView(from: hit, as: PaneRootView.self),
+              let content = pane.chromeContentArea, hit.isDescendant(of: content),
+              isKeyWindow || event.type == .rightMouseDown || hit.acceptsFirstMouse(for: event) else { return }
+        pane.onContentAreaMouseDown?()
     }
 
     private func routeTitlebarTabDrag(_ event: NSEvent) -> Bool {

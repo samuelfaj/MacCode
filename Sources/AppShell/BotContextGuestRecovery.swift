@@ -162,7 +162,7 @@ struct BotContextGuestRecovery {
     private static func nativeHome(identity: BotContextRuntimeIdentity, appSupport: URL) throws -> PrivateDirectory {
         let support = try PrivateDirectory(appSupport, create: false)
         defer { support.close() }
-        let guests = try support.child("bot-guests", create: false)
+        let guests = try support.child(support.guestHomeRootName, create: false)
         defer { guests.close() }
         let guest = try guests.child(identity.storageBotID.value.uuidString.lowercased(), create: false)
         defer { guest.close() }

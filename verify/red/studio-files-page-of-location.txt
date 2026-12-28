@@ -1,0 +1,8 @@
+# studio-files-page-of-location - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_theStudioFilesPageBelongs'
+# defect: BotsWindow.swift of main 8e8c1932d, where the page stays the same view when it gets another model.
+Tests/AppShellTests/BotsWindowTests.swift:7259: error: -[AppShellTests.BotsWindowTests test_theStudioFilesPageBelongsToTheChosenLocation] : XCTAssertEqual failed: ("["/var/folders/wp/st3y6js14rs708k9pgyxr7jr0000gn/T/rc-bots-window-7A80003B-8215-4E1E-B2DF-E24266517C1A/bot-guests/85161f00-509a-47ba-b6a3-2d8af7a1e6da/home
+Tests/AppShellTests/BotsWindowTests.swift:7266: error: -[AppShellTests.BotsWindowTests test_theStudioFilesPageBelongsToTheChosenLocation] : XCTAssertEqual failed: ("of the Bot") is not equal to ("Notes of the Bot") - typed text belongs to the file on screen
+Tests/AppShellTests/BotsWindowTests.swift:7267: error: -[AppShellTests.BotsWindowTests test_theStudioFilesPageBelongsToTheChosenLocation] : XCTAssertTrue failed
+'AppShellTests.xctest' 	 Executed 1 test, with 3 failures (0 unexpected) in 6.160 (6.161) seconds
+FAIL AppShellTests.BotsWindowTests (the test of the command)

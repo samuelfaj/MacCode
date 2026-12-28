@@ -147,8 +147,9 @@ final class TransientNetworkRetryCoordinatorTests: XCTestCase {
         XCTAssertEqual(runner.requests.last?.providerThreadId, "session-1")
     }
 
-    func test_defaultBackoff_isThreeRetriesAt10_30_60Seconds() throws {
-        // WHY: user-requested schedule — up to 3 automatic retries, 10s, then 30s, then 60s.
+    func test_defaultBackoff_isFiveRetriesAt10_30_60_120_300Seconds() throws {
+        // WHY: user-requested schedule — up to 5 automatic retries, 10s, then 30s, then 60s, 120s, 300s,
+        // so a flaky network outlasts the first ~100s of waiting instead of falling back to Retry.
         let tmp = NSTemporaryDirectory() + "rc2-net-retry-" + UUID().uuidString
         let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: tmp).run()
         let coordinator = AgentRunCoordinator(
@@ -157,7 +158,7 @@ final class TransientNetworkRetryCoordinatorTests: XCTestCase {
             threadRepo: AgentThreadRepository(db: db),
             providers: [:]
         )
-        XCTAssertEqual(coordinator.networkRetryDelays, [10, 30, 60])
+        XCTAssertEqual(coordinator.networkRetryDelays, [10, 30, 60, 120, 300])
     }
 
     func test_unknownAndTransientFailures_retry_permanentOnesStop() {

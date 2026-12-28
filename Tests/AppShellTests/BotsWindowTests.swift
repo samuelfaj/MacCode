@@ -1,4 +1,5 @@
 import Darwin
+import os
 import XCTest
 import SwiftUI
 import CoreModel
@@ -7304,6 +7305,51 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertTrue(model.isDirty)
     }
 
+    func test_theStudioFilesPageBelongsToTheChosenLocation() throws {
+        // WHY: the page stayed and got another model. Its list went on showing the files of the location before, so
+        // "Bot files" listed Docker home, where Delete then hit the wrong file; and text typed in the editor went to
+        // the file that had been open there and was lost.
+        defer { FileEditSessionStore.shared.resetForTests() }
+        let (_, vm, bot, _) = try makeDockerStudio()
+        for (location, text) in [(BotStudioFilesLocation.botFiles, "of the Bot"), (.dockerHome, "in the VM")] {
+            vm.setStudioFilesLocation(location, for: bot)
+            try text.write(toFile: XCTUnwrap(vm.homeFilesModel?.root) + "/notes.txt", atomically: true, encoding: .utf8)
+        }
+        _ = try openStudioFile("notes.txt", in: vm)
+        vm.studioTab = .files
+        let hosting = NSHostingView(rootView: BotsRootView(vm: vm).frame(width: 1_100, height: 760))
+        hosting.frame = NSRect(x: 0, y: 0, width: 1_100, height: 760)
+        let window = NSWindow(contentRect: hosting.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        defer { window.close() }
+        func find<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
+            view as? T ?? view.subviews.lazy.compactMap { find(type, in: $0) }.first
+        }
+        func pump() { RunLoop.main.run(until: Date().addingTimeInterval(0.3)) }
+        func listed() -> Set<String> {
+            guard let outline = find(ExplorerOutlineView.self, in: hosting) else { return [] }
+            return Set((0..<outline.numberOfRows).compactMap { (outline.item(atRow: $0) as? ExplorerNode)?.entry.path })
+        }
+        func files() throws -> Set<String> { try Set(XCTUnwrap(vm.homeFilesModel).entries.map(\.path)) }
+        pump()
+        XCTAssertEqual(listed(), try files())
+        XCTAssertEqual(find(CodeEditorTextView.self, in: hosting)?.string, "in the VM")
+
+        vm.setStudioFilesLocation(.botFiles, for: bot)
+        let model = try openStudioFile("notes.txt", in: vm)
+        pump()
+        XCTAssertEqual(listed(), try files(), "the list shows the chosen location")
+        let editor = try XCTUnwrap(find(CodeEditorTextView.self, in: hosting))
+        XCTAssertEqual(editor.string, "of the Bot")
+        window.makeFirstResponder(editor)
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        editor.insertText("Notes ", replacementRange: NSRange(location: NSNotFound, length: 0))
+        pump()
+        XCTAssertEqual(model.draftText, "Notes of the Bot", "typed text belongs to the file on screen")
+        XCTAssertTrue(model.isDirty)
+    }
+
     func test_clearDockerDataAlsoDropsUnsavedEditsKeptFromAnEarlierVisit() async throws {
         // WHY: the owner confirmed that every file goes. Text kept from an earlier visit
         // must not come back over a new file that has the same name.
@@ -8854,9 +8900,8 @@ final class BotsWindowTests: XCTestCase {
         vm.selectDeskThread(conversationA.id)
         vm.composerText = "first"
         XCTAssertTrue(vm.send())
-        let running = await waitUntil(timeout: 5) { runner.requests.count == 1 }
-        XCTAssertTrue(running)
-        XCTAssertTrue(vm.deskRunIsLive, "the first run must be live so the next send queues")
+        let running = await waitUntil(timeout: 5) { runner.requests.count == 1 && vm.deskRunIsLive }
+        XCTAssertTrue(running, "the first run must be live so the next send queues")
         vm.composerText = "second"
         XCTAssertTrue(vm.send(), "a send while the run is live is accepted into the queue")
         XCTAssertEqual(vm.queuedFollowUps.map(\.text), ["second"])
@@ -8877,6 +8922,60 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertTrue(vm.queuedFollowUps.isEmpty)
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertEqual(runner.requests.count, 2, "the queued follow-up must start exactly once")
+    }
+
+    func test_openingAConversationKeepsTheRouteOfItsThread() async throws {
+        // WHY: the main window paints a conversation before it reads the store. One whose route is stored on its thread
+        // only, such as a fork, got the default provider and model with full access for that first frame, and they were
+        // saved as its route: the next message from the iPhone ran with them.
+        let context = try makeContext()
+        let seedVM = BotsViewModel(context: context)
+        let piper = try seedVM.create(name: "Piper", title: "Scout", provider: .claude)
+        let quinn = try seedVM.create(name: "Quinn", title: "Reviewer", provider: .claude)
+        func conversation(_ model: String, _ permissions: AgentPermissionMode) throws -> BotConversation {
+            let threadID = try seedLinkedTurn(context: context, bot: piper, extraReasoning: 1).run.threadId
+            var thread = try XCTUnwrap(try context.threadRepo.get(id: threadID))
+            thread.model = model
+            thread.permissionMode = permissions
+            try context.threadRepo.upsert(thread)
+            return try XCTUnwrap(try context.botStore.conversationLinked(to: threadID))
+        }
+        let first = try conversation("opus", .fullAccess)
+        let clicked = try conversation("haiku", .supervised)
+        let leftAtOnce = try conversation("sonnet", .supervised)
+
+        let vm = BotsViewModel(context: context)
+        vm.enableNavigationFirstFrameDeferral()
+        vm.openDesk(piper)
+        await vm.waitForNavigationFreshnessForTesting()
+        vm.selectDeskThread(first.id)
+        await vm.waitForNavigationFreshnessForTesting()
+
+        func keepsItsRoute(_ conversation: BotConversation, _ model: String, line: UInt = #line) async throws {
+            let settled = await waitUntil(timeout: 5) { vm.deskRouting.model == model }
+            XCTAssertTrue(settled, "the desk shows \(vm.deskRouting.provider) \(vm.deskRouting.model)", line: line)
+            let forTheiPhone = try XCTUnwrap(vm.effectiveDeskRouting(for: conversation))
+            XCTAssertEqual(forTheiPhone.provider, .claude, line: line)
+            XCTAssertEqual(forTheiPhone.model, model, line: line)
+            XCTAssertEqual(forTheiPhone.permissionMode, .supervised, line: line)
+        }
+        vm.selectDeskThread(clicked.id)
+        await vm.waitForNavigationFreshnessForTesting()
+        try await keepsItsRoute(clicked, "haiku")
+
+        // Left before its route was read, and opened again with its Bot.
+        vm.selectDeskThread(leftAtOnce.id)
+        vm.openDesk(quinn)
+        vm.openDesk(piper)
+        await vm.waitForNavigationFreshnessForTesting()
+        try await keepsItsRoute(leftAtOnce, "sonnet")
+
+        let afterRestart = BotsViewModel(context: context)
+        for (conversation, model) in [(clicked, "haiku"), (leftAtOnce, "sonnet")] {
+            let route = try XCTUnwrap(afterRestart.effectiveDeskRouting(for: conversation))
+            XCTAssertEqual(route.model, model, "after a new start")
+            XCTAssertEqual(route.permissionMode, .supervised, "after a new start")
+        }
     }
 
     func test_sendAfterFailedReplacementReadRetriesRouteAndRunsWithStoredRoute() async throws {
@@ -11095,6 +11194,211 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertTrue(vm.send("fresh start"))
         XCTAssertEqual(try context.botStore.listConversations(botID: piper.id).count, 1)
         XCTAssertTrue(vm.deskMessages.contains { $0.text.contains("fresh start") })
+    }
+
+    private struct WorkingDesk {
+        let context: AppContext
+        let router: AppCommandRouter
+        let runner: ControlledBotHandoffRunner
+        let vm: BotsViewModel
+        let bot: BotDefinition
+        let open: BotConversation
+        let other: BotConversation
+
+        /// What waits in the queue of the open conversation's thread.
+        @MainActor func typedMessages() throws -> [String] {
+            try open.linkedAgentThreadID.map { try context.queuedMessageRepo.list(threadId: $0).map(\.text) } ?? []
+        }
+
+        /// A message from a paired device.
+        @MainActor func send(_ text: String, to conversation: BotConversation) throws {
+            _ = try vm.enqueueHostMessage(
+                botID: bot.id, text: text, conversationID: conversation.id,
+                routing: BotDeskRouting(provider: .claude, model: "opus")
+            )
+        }
+    }
+
+    /// A Bot with two conversations, one of them open.
+    private func makeWorkingDesk(_ name: String) throws -> WorkingDesk {
+        let context = try AppContext(channel: .debug, appSupportOverride: directory + "/" + name)
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .claude)
+        context.coordinator.replaceProvider(.claude, runner: runner)
+        router.rememberProviderSnapshotsForSend([
+            AgentProviderSnapshotFactory.snapshot(
+                provider: .claude,
+                models: [AgentModelDescriptor(id: "opus", label: "Opus", provider: .claude)],
+                binaryPath: "/usr/bin/true",
+                authenticated: true,
+                id: "claude"
+            )
+        ])
+        let vm = BotsViewModel(context: context, router: router)
+        router.botsViewModel = vm
+        let bot = try vm.create(name: "Piper", title: "Scout", provider: .claude)
+        func conversation() throws -> BotConversation {
+            let threadID = try seedLinkedTurn(context: context, bot: bot, extraReasoning: 1).run.threadId
+            return try XCTUnwrap(try context.botStore.conversationLinked(to: threadID))
+        }
+        let (open, other) = (try conversation(), try conversation())
+        vm.reload()
+        vm.openDesk(bot)
+        vm.selectDeskThread(open.id)
+        return WorkingDesk(context: context, router: router, runner: runner, vm: vm, bot: bot, open: open, other: other)
+    }
+
+    func test_clearAllWhileTheBotWorksOrStartsKeepsItsConversationsDeleted() async throws {
+        // WHY: a run holds its conversation, and writing its end, or the failure of its start, inserted the row again: the
+        // conversation that Clear all had deleted was back a moment later, and a message that waited for it was sent.
+        // "A live run will be stopped first" held for the open conversation only, and not at all from the iPhone. A message
+        // typed on the Mac waits in the queue of the thread, which sent it once the run was stopped.
+        for way in ["Mac", "Mac while starting", "iPhone", "iPhone, another Bot open"] {
+            let desk = try makeWorkingDesk(way)
+            let (vm, runner, store) = (desk.vm, desk.runner, desk.context.botStore)
+            let starting = way == "Mac while starting"
+            var cleared = false
+            if starting {
+                vm.beforeBotRunDispatchForTesting = { [weak vm] _ in
+                    vm?.clearAllDeskThreads()
+                    cleared = true
+                }
+            }
+            try desk.send("work", to: desk.open)
+            try desk.send("work", to: desk.other)
+            if !starting {
+                let working = await waitUntil(timeout: 5) { runner.requests.count == 2 && !vm.deskSendInFlight }
+                XCTAssertTrue(working, way)
+                try desk.send("waits", to: desk.open)
+                XCTAssertEqual(vm.queuedFollowUps.map(\.text), ["waits"], way)
+                let composer = try XCTUnwrap(vm.deskAgentVM)
+                composer.prompt = "typed on the Mac"
+                await composer.send()
+                XCTAssertEqual(try desk.typedMessages(), ["typed on the Mac"], way)
+                if way == "Mac" {
+                    vm.clearAllDeskThreads()
+                } else {
+                    if way == "iPhone, another Bot open" {
+                        vm.openDesk(try vm.create(name: "Quinn", title: "Reviewer", provider: .claude))
+                    }
+                    _ = try await desk.router.dispatchPairedBotRemote(method: "bot.conversation.clear_all", params: [
+                        "client_request_id": .string("clear"),
+                        "bot_id": .string(desk.bot.id.value.uuidString.lowercased()),
+                        "confirm": .string("clear"),
+                    ])
+                }
+                cleared = true
+            }
+            let stopped = await waitUntil(timeout: 5) {
+                cleared && desk.context.coordinator.activeThreadIdsSnapshot().isEmpty && !vm.deskSendInFlight
+            }
+            XCTAssertTrue(stopped, "\(way): the Bot still works")
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            XCTAssertEqual(try desk.typedMessages(), [], way)
+            XCTAssertEqual(vm.attentionState(for: desk.bot), .none, way)
+            if vm.selectedBotID != desk.bot.id { vm.openDesk(desk.bot) }
+            XCTAssertEqual(try store.listConversations(botID: desk.bot.id).map(\.title), [], way)
+            XCTAssertEqual(vm.conversations.map(\.title), [], way)
+            XCTAssertEqual(try store.listQueuedFollowUps(botID: desk.bot.id).map(\.text), [], way)
+            XCTAssertEqual(vm.queuedFollowUps.map(\.text), [], way)
+            XCTAssertEqual(runner.requests.count, starting ? 0 : 2, "\(way): a message was sent after Clear all")
+            XCTAssertNil(vm.errorMessage, way)
+        }
+    }
+
+    func test_clearAllAndDeletingABotDeleteTheThreadsToo() async throws {
+        // WHY: only the conversations were deleted. Their threads stayed with all messages, although "Deletes every thread
+        // for this teammate" is what the dialog says, and a /loop in them went on. A Bot that was deleted while it worked
+        // worked on, with nothing left in Bots that shows it.
+        for way in ["Clear all", "Clear all on the iPhone", "Delete the Bot", "Delete the Bot on the iPhone"] {
+            let desk = try makeWorkingDesk(way)
+            let (threads, store, typed) = (desk.context.threadRepo, desk.context.botStore, desk.context.queuedMessageRepo)
+            let folder = directory + "/\(way) workspace"
+            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+            let workspace = try desk.router.createWorkspace(name: way, cwd: folder)
+            let shown = AgentThread(workspaceId: workspace.id, title: "In a workspace", provider: .claude, model: "opus")
+            try threads.upsert(shown)
+            let inAWorkspace = BotConversation(botID: desk.bot.id, title: "In a workspace", linkedAgentThreadID: shown.id)
+            try store.upsertConversation(inAWorkspace)
+            let shared = AgentThread(title: "Another Bot uses it", provider: .claude, model: "opus")
+            try threads.upsert(shared)
+            for id in [desk.bot.id, try desk.vm.create(name: "Quinn", title: "Reviewer", provider: .claude).id] {
+                try store.upsertConversation(BotConversation(botID: id, title: shared.title, linkedAgentThreadID: shared.id))
+            }
+            desk.vm.openDesk(desk.bot)
+            try desk.send("work", to: desk.open)
+            try desk.send("work", to: inAWorkspace)
+            let working = await waitUntil(timeout: 5) { desk.runner.requests.count == 2 && !desk.vm.deskSendInFlight }
+            XCTAssertTrue(working, way)
+            _ = try typed.enqueue(threadId: shown.id, text: "typed", attachments: [], interactionMode: .default)
+
+            let news = OSAllocatedUnfairLock(initialState: Set<String>())
+            let subscription = EventBus.shared.subscribeFromCurrent(filter: .agentThreadAndQueue) { event in
+                guard event.kind == "agent.thread.deleted_many" else { return }
+                let ids = event.payload.objectValue?["thread_ids"]?.arrayValue?.compactMap(\.stringValue) ?? []
+                news.withLock { $0.formUnion(ids) }
+            }
+            defer { EventBus.shared.unsubscribe(subscription.id) }
+            func fromTheiPhone(_ method: String, _ confirm: String) async throws {
+                let sink = EventBus.MutationEventSink()
+                _ = try await EventBus.$activeMutationEventSink.withValue(sink) {
+                    try await desk.router.dispatchPairedBotRemote(method: method, params: [
+                        "client_request_id": .string(way), "confirm": .string(confirm),
+                        "bot_id": .string(desk.bot.id.value.uuidString.lowercased()),
+                    ])
+                }
+            }
+            switch way {
+            case "Clear all": desk.vm.clearAllDeskThreads()
+            case "Delete the Bot": desk.vm.delete(id: desk.bot.id)
+            case "Clear all on the iPhone": try await fromTheiPhone("bot.conversation.clear_all", "clear")
+            default: try await fromTheiPhone("bot.delete", "delete")
+            }
+            let gone = try [desk.open, desk.other].map { try XCTUnwrap($0.linkedAgentThreadID) }
+            let told = Set(gone.map(\.value.uuidString))
+            _ = await waitUntil(timeout: 5) {
+                desk.context.coordinator.activeThreadIdsSnapshot().isEmpty && news.withLock { $0 } == told
+            }
+            try await Task.sleep(nanoseconds: 300_000_000)
+            XCTAssertEqual(desk.context.coordinator.activeThreadIdsSnapshot(), [], "\(way): the Bot works on")
+            XCTAssertEqual(desk.runner.requests.count, 2, "\(way): a message was sent afterwards")
+            XCTAssertEqual(try typed.list(threadId: shown.id).map(\.text), [], way)
+            for id in gone {
+                XCTAssertNil(try threads.get(id: id), way)
+                XCTAssertEqual(try desk.context.messageRepo.list(threadId: id).count, 0, way)
+            }
+            XCTAssertNotNil(try threads.get(id: shown.id), "\(way): the workspace still shows its thread")
+            XCTAssertNotNil(try threads.get(id: shared.id), "\(way): another Bot still uses its thread")
+            XCTAssertEqual(news.withLock { $0 }, told, "\(way): what paired devices are told")
+        }
+    }
+
+    func test_deletingAConversationTakesItsWaitingMessageWithIt() async throws {
+        // WHY: a message from the iPhone that waited for the conversation was sent into it while it was being deleted, which
+        // ended in a database error on the desk. It then stayed the first of the queue, where nothing sends it any more,
+        // and each message that the user queued for this Bot later waited behind it for ever.
+        let desk = try makeWorkingDesk("one")
+        let (vm, runner) = (desk.vm, desk.runner)
+        try desk.send("work", to: desk.open)
+        let working = await waitUntil(timeout: 5) { runner.requests.count == 1 && !vm.deskSendInFlight }
+        XCTAssertTrue(working)
+        try desk.send("waits", to: desk.open)
+        let deleted = await vm.deleteDeskThread(desk.open.id)
+        XCTAssertTrue(deleted)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertNil(vm.errorMessage)
+        XCTAssertEqual(vm.queuedFollowUps.map(\.text), [])
+        XCTAssertEqual(try desk.context.botStore.listQueuedFollowUps(botID: desk.bot.id).map(\.text), [])
+
+        XCTAssertTrue(vm.send("next"))
+        let next = await waitUntil(timeout: 5) { runner.requests.count == 2 && vm.deskRunIsLive }
+        XCTAssertTrue(next)
+        vm.composerText = "later"
+        XCTAssertTrue(vm.send())
+        _ = runner.finish(runID: try XCTUnwrap(runner.requests.last).runId, status: .completed, reply: "done")
+        let later = await waitUntil(timeout: 5) { runner.requests.count == 3 }
+        XCTAssertTrue(later, "a later message waits behind one that nothing sends")
     }
 
     func test_clearAllDeskThreadsRetiresOnlyVictimActiveHandoffWithoutResurrectionOrV1Rewrite() async throws {
@@ -20551,6 +20855,295 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertEqual(try context.threadRepo.get(id: threadID)?.model, "main-b",
                        "the lazily created thread must store the picked model, not a copied route")
         runner.finish(runID: request.runId, status: .completed, reply: "ok")
+    }
+
+    func test_aConversationHasOneModelOnTheMacAndTheiPhone() async throws {
+        // WHY: the composer of a started conversation wrote its model into the thread only, and the iPhone's choice went into
+        // the conversation's route only. A model picked on the Mac was not shown on the iPhone, whose next message ran with
+        // the old one, and the Mac went on with the old one after a choice on the iPhone.
+        AgentProvider.selectableForTesting = nil
+        defer { AgentProvider.selectableForTesting = AgentProvider.allCases }
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .distill)
+        context.coordinator.replaceProvider(.distill, runner: runner)
+        let snapshot = unlinkedDeskDistillSnapshot()
+        router.providerSnapshotsOverrideForTesting = [snapshot]
+        router.rememberProviderSnapshotsForSend([snapshot])
+        router.preflightListedProviderSnapshotsForTesting = false
+        let vm = BotsViewModel(context: context, router: router)
+        router.botsViewModel = vm
+        vm.lastModelStore = isolatedLastModelStore(distill: nil)
+        vm.replaceProvidersForTests([snapshot])
+        let bot = try vm.create(name: "Piper", title: "Scout")
+        let botID = JSONValue.string(bot.id.value.uuidString.lowercased())
+        vm.openDesk(bot)
+
+        func finishRun(_ count: Int, _ model: String, line: UInt = #line) async throws {
+            let started = await waitUntil(timeout: 5) { runner.requests.count == count && !vm.deskSendInFlight }
+            XCTAssertTrue(started, line: line)
+            let request = try XCTUnwrap(runner.requests.last)
+            XCTAssertEqual(request.model, model, line: line)
+            _ = runner.finish(runID: request.runId, status: .completed, reply: "ok")
+            let ended = await waitUntil(timeout: 5) { !vm.deskRunIsLive && context.coordinator.activeThreadIdsSnapshot().isEmpty }
+            XCTAssertTrue(ended, line: line)
+        }
+        XCTAssertTrue(vm.createDeskThread())
+        vm.setDeskModel("main-a")
+        XCTAssertTrue(vm.send("first"))
+        try await finishRun(1, "main-a")
+        let conversation = try XCTUnwrap(vm.selectedConversation)
+        let conversationID = JSONValue.string(conversation.id.value.uuidString.lowercased())
+        let thread = try XCTUnwrap(try context.threadRepo.get(id: XCTUnwrap(conversation.linkedAgentThreadID)))
+        let desk = try XCTUnwrap(vm.deskAgentVM)
+        let activity = try XCTUnwrap(vm.makeActivityDeskAgent(conversation: conversation, thread: thread))
+        defer { activity.close() }
+        let window = BotsViewModel(context: context, router: router)
+        window.openDesk(bot)
+        window.selectDeskThread(conversation.id)
+        let inItsWindow = try XCTUnwrap(window.deskAgentVM)
+
+        func theiPhoneIsTold(_ model: String, _ permission: String, line: UInt = #line) async throws {
+            let list = try await router.dispatchPairedBotRemote(method: "bot.conversation.list", params: ["bot_id": botID])
+            let rows = list.objectValue?.values.compactMap(\.arrayValue).first { !$0.isEmpty }
+            let row = try XCTUnwrap(rows?.first { $0.objectValue?["id"] == conversationID }?.objectValue, line: line)
+            XCTAssertEqual(row["desk_routing"]?.objectValue?["model"], .string(model), line: line)
+            XCTAssertEqual(row["desk_routing"]?.objectValue?["permission_mode"], .string(permission), line: line)
+        }
+        func sendFromTheiPhone(_ text: String) async throws {
+            _ = try await router.dispatchPairedBotRemote(method: "bot.send", params: [
+                "client_request_id": .string(text), "host_id": .string("paired-host"),
+                "bot_id": botID, "conversation_id": conversationID, "text": .string(text),
+            ])
+        }
+
+        // Picked on the Mac.
+        desk.setModel("main-b")
+        desk.setPermissionMode(.supervised)
+        try await theiPhoneIsTold("main-b", "supervised")
+        XCTAssertEqual(activity.viewModel.model, "main-b")
+        XCTAssertEqual(inItsWindow.model, "main-b")
+        try await sendFromTheiPhone("from the iPhone")
+        try await finishRun(2, "main-b")
+        XCTAssertEqual(desk.model, "main-b")
+
+        // Picked on the iPhone.
+        _ = try await router.dispatchPairedBotRemote(method: "bot.routing.set", params: [
+            "client_request_id": .string("pick"), "bot_id": botID, "conversation_id": conversationID,
+            "provider": .string("distill"), "provider_instance_id": .string("distill-acp"), "model": .string("main-a"),
+            "routing_mode": .string("manual"), "permission_mode": .string("full_access"),
+            "reasoning_effort": .string("medium"), "service_tier": .string("auto"),
+        ])
+        for composer in [desk, activity.viewModel, inItsWindow] {
+            XCTAssertEqual(composer.model, "main-a")
+            XCTAssertEqual(composer.permissionMode, .fullAccess)
+        }
+        func openAgain() throws -> AgentAppViewModel {
+            XCTAssertTrue(vm.createDeskThread())
+            vm.selectDeskThread(conversation.id)
+            return try XCTUnwrap(vm.deskAgentVM)
+        }
+        var composer = try openAgain()
+        XCTAssertEqual(composer.model, "main-a")
+        XCTAssertEqual(composer.permissionMode, .fullAccess)
+        func sendFromTheMac(_ text: String) async { composer.prompt = text; await composer.send() }
+        await sendFromTheMac("from the Mac")
+        try await finishRun(3, "main-a")
+        try await theiPhoneIsTold("main-a", "full_access")
+
+        // Picked in a window of the Bot, and back.
+        inItsWindow.setModel("main-b")
+        try await theiPhoneIsTold("main-b", "full_access")
+        composer.setModel("main-a")
+        try await theiPhoneIsTold("main-a", "full_access")
+        XCTAssertEqual(inItsWindow.model, "main-a")
+
+        // A run that an Agent thread asks for with a route of its own is no choice of the user, also not when the
+        // conversation is opened again afterwards and the Mac sends a message.
+        func runForAnAgentThread(_ count: Int) async throws {
+            _ = try vm.enqueueHostMessage(
+                botID: bot.id, text: "for an Agent thread", conversationID: conversation.id,
+                routing: BotDeskRouting(
+                    provider: .distill, providerInstanceID: "distill-acp", model: "main-b",
+                    permissionMode: .supervised, reasoningModel: "main-b"
+                )
+            )
+            try await finishRun(count, "main-b")
+        }
+        try await runForAnAgentThread(4)
+        composer = try openAgain()
+        XCTAssertEqual(composer.model, "main-a")
+        await sendFromTheMac("from the Mac again")
+        try await finishRun(5, "main-a")
+        try await theiPhoneIsTold("main-a", "full_access")
+        XCTAssertNil(vm.effectiveDeskRouting(for: conversation)?.reasoningModel)
+
+        // What the user picks counts, also when it is what such a run left on the thread.
+        composer.setPermissionMode(.fullAccess)
+        try await runForAnAgentThread(6)
+        composer.setModel("main-b")
+        composer.setPermissionMode(.supervised)
+        try await theiPhoneIsTold("main-b", "supervised")
+        XCTAssertNil(vm.effectiveDeskRouting(for: conversation)?.reasoningModel)
+
+        // A conversation that has two models from before: a message from the Mac does not change what the iPhone has.
+        let routing = try XCTUnwrap(try context.threadRepo.get(id: thread.id)).effectiveRoutingConfiguration
+        try context.threadRepo.setRoutingConfiguration(
+            routing.replacing(
+                expectedRevision: routing.revision, mode: .manual,
+                manualSelection: AgentModelSelection(provider: .distill, modelId: "main-a"),
+                manualProviderInstanceId: routing.manualProviderInstanceId,
+                eligibleProviders: routing.eligibleProviders, policyDigest: routing.policyDigest
+            ),
+            threadId: thread.id, expectedRevision: routing.revision
+        )
+        composer = try openAgain()
+        await sendFromTheMac("with the Mac's model")
+        try await finishRun(7, "main-a")
+        try await theiPhoneIsTold("main-b", "supervised")
+    }
+
+    private struct PickDesk {
+        let context: AppContext
+        let router: AppCommandRouter
+        let runner: ControlledBotHandoffRunner
+        let vm: BotsViewModel
+        let conversation: BotConversation
+        let composer: AgentAppViewModel
+
+        @MainActor func pickOnTheiPhone(_ permission: String, instance: String = "distill-acp") async throws {
+            _ = try await router.dispatchPairedBotRemote(method: "bot.routing.set", params: [
+                "client_request_id": .string(UUID().uuidString), "bot_id": .string(conversation.botID.value.uuidString.lowercased()),
+                "conversation_id": .string(conversation.id.value.uuidString.lowercased()),
+                "provider": .string("distill"), "provider_instance_id": .string(instance), "model": .string("main-a"),
+                "routing_mode": .string("manual"), "permission_mode": .string(permission),
+                "reasoning_effort": .string("medium"), "service_tier": .string("auto"),
+            ])
+        }
+
+        /// A message for the conversation from outside of the desk, and its run.
+        @MainActor func run(_ text: String, model: String, _ permission: AgentPermissionMode, picked: Bool) throws {
+            _ = try vm.enqueueHostMessage(
+                botID: conversation.botID, text: text, conversationID: conversation.id,
+                routing: BotDeskRouting(provider: .distill, providerInstanceID: "distill-acp", model: model, permissionMode: permission),
+                adoptAsDeskRoute: picked
+            )
+        }
+    }
+
+    /// A conversation with one finished run, open on the Mac. Two accounts can be picked.
+    private func makePickDesk(_ makeBot: (AppContext, BotsViewModel) throws -> BotDefinition) async throws -> PickDesk {
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .distill)
+        context.coordinator.replaceProvider(.distill, runner: runner)
+        let snapshots = [unlinkedDeskDistillSnapshot(), unlinkedDeskDistillSnapshot(id: "distill-second")]
+        router.providerSnapshotsOverrideForTesting = snapshots
+        router.rememberProviderSnapshotsForSend(snapshots)
+        router.preflightListedProviderSnapshotsForTesting = false
+        let vm = BotsViewModel(context: context, router: router)
+        router.botsViewModel = vm
+        vm.lastModelStore = isolatedLastModelStore(distill: nil)
+        vm.replaceProvidersForTests(snapshots)
+        vm.openDesk(try makeBot(context, vm))
+        XCTAssertTrue(vm.createDeskThread())
+        vm.setDeskModel("main-a")
+        XCTAssertTrue(vm.send("first"))
+        _ = try await finishRun(1, runner, vm, context)
+        return PickDesk(
+            context: context, router: router, runner: runner, vm: vm,
+            conversation: try XCTUnwrap(vm.selectedConversation), composer: try XCTUnwrap(vm.deskAgentVM)
+        )
+    }
+
+    private func finishRun(
+        _ count: Int, _ runner: ControlledBotHandoffRunner, _ vm: BotsViewModel, _ context: AppContext, line: UInt = #line
+    ) async throws -> AgentRunRequest {
+        let started = await waitUntil(timeout: 5) { runner.requests.count == count && !vm.deskSendInFlight }
+        XCTAssertTrue(started, line: line)
+        let request = try XCTUnwrap(runner.requests.last)
+        _ = runner.finish(runID: request.runId, status: .completed, reply: "ok")
+        let ended = await waitUntil(timeout: 5) { !vm.deskRunIsLive && context.coordinator.activeThreadIdsSnapshot().isEmpty }
+        XCTAssertTrue(ended, line: line)
+        return request
+    }
+
+    func test_aPickOnTheiPhoneIsShownAfterARunOfAnAgentThreadAndStaysWholeForAnotherAccount() async throws {
+        // WHY: a run that an Agent thread asks for leaves its permission on the thread, and the open composer goes on
+        // showing the user's. When the user then picked just this permission on the iPhone, there was nothing to write, the
+        // composer was not told, and the next message from the Mac went out with Full access. And a pick on the Mac was
+        // mixed into the iPhone's choice for another account.
+        AgentProvider.selectableForTesting = nil
+        defer { AgentProvider.selectableForTesting = AgentProvider.allCases }
+        let desk = try await makePickDesk { _, vm in try vm.create(name: "Piper", title: "Scout") }
+        let composer = desk.composer
+        try await desk.pickOnTheiPhone("full_access")
+        XCTAssertEqual(composer.permissionMode, .fullAccess)
+
+        try desk.run("for an Agent thread", model: "main-b", .supervised, picked: false)
+        _ = try await finishRun(2, desk.runner, desk.vm, desk.context)
+        XCTAssertEqual(composer.permissionMode, .fullAccess, "the run's own permission is not the user's")
+        try await desk.pickOnTheiPhone("supervised")
+        XCTAssertEqual(composer.permissionMode, .supervised)
+        composer.prompt = "from the Mac"
+        await composer.send()
+        let sent = try await finishRun(3, desk.runner, desk.vm, desk.context)
+        XCTAssertEqual(sent.permissionMode, .supervised)
+        XCTAssertEqual(sent.model, "main-a")
+
+        // The iPhone's choice for another account waits for its next message.
+        try await desk.pickOnTheiPhone("supervised", instance: "distill-second")
+        composer.setModel("main-b")
+        let waiting = try XCTUnwrap(desk.vm.effectiveDeskRouting(for: desk.conversation))
+        XCTAssertEqual(waiting.providerInstanceID, "distill-second")
+        XCTAssertEqual(waiting.model, "main-a")
+        XCTAssertEqual(composer.model, "main-b")
+    }
+
+    func test_messagesOfTheiPhoneToTitioLeaveThePermissionPickedOnTheMacAlone() async throws {
+        // WHY: the runs that a paired device asks Titio for have Full access, whatever is picked, and leave it on the
+        // thread. That is nobody's pick: an open composer with Supervised must not go on with Full access because of it.
+        AgentProvider.selectableForTesting = nil
+        defer { AgentProvider.selectableForTesting = AgentProvider.allCases }
+        let desk = try await makePickDesk { context, vm in
+            let titio = try TitioBot.ensure(store: context.botStore, appSupportDirectory: context.appSupportDirectory)
+            vm.reload()
+            return titio
+        }
+        desk.composer.setPermissionMode(.supervised)
+        for count in [2, 3] {
+            try desk.run("from the iPhone \(count)", model: "main-a", .fullAccess, picked: true)
+            let request = try await finishRun(count, desk.runner, desk.vm, desk.context)
+            XCTAssertEqual(request.permissionMode, .fullAccess)
+            XCTAssertEqual(desk.composer.permissionMode, .supervised, "after message \(count)")
+        }
+    }
+
+    func test_aChoiceInATabOfTheAgentAppIsTheOneOfTheBotsConversation() throws {
+        // WHY: a Bot's conversation in a workspace is also a thread of the Agent App. A choice in its tab was unknown to the
+        // iPhone's chat with the Bot, as one on the desk was.
+        let desk = try makeWorkspaceLinkedDesk()
+        desk.router.botsViewModel = desk.vm
+        let conversation = try XCTUnwrap(try desk.context.botStore.conversationLinked(to: desk.thread.id))
+        desk.vm.openDesk(desk.bot)
+        desk.vm.selectDeskThread(conversation.id)
+        XCTAssertEqual(desk.vm.effectiveDeskRouting(for: conversation)?.permissionMode, .supervised)
+        let tab = AgentAppSurface(
+            workspaceID: try XCTUnwrap(desk.thread.workspaceId), cwd: desk.workspaceDir,
+            coordinator: desk.context.coordinator, threadRepo: desk.context.threadRepo,
+            messageRepo: desk.context.messageRepo, initialThreadId: desk.thread.id
+        )
+        defer { tab.close() }
+        desk.router.configureAgentAppBotMentions(tab)
+        XCTAssertEqual(tab.viewModel.selectedThreadId, desk.thread.id)
+
+        tab.viewModel.setPermissionMode(.fullAccess)
+        XCTAssertEqual(desk.vm.effectiveDeskRouting(for: conversation)?.permissionMode, .fullAccess)
+        XCTAssertEqual(desk.vm.deskAgentVM?.permissionMode, .fullAccess)
+        desk.vm.deskAgentVM?.setPermissionMode(.supervised)
+        XCTAssertEqual(tab.viewModel.permissionMode, .supervised)
     }
 
     func test_newDeskConversationNeverRunsOnAnInvisibleEmptyOrStaleModel() throws {
