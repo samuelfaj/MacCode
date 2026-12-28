@@ -3503,6 +3503,11 @@ private final class DeskStopJoin {
     var task: Task<Bool, Never>!
 }
 
+/// The newest run-bound stop of a thread; it ends only after the earlier ones.
+private final class DeskRunStop {
+    var task: Task<Void, Never>!
+}
+
 struct BotDraftPersistenceMetrics: Equatable {
     var encodeCount = 0
     var setCount = 0
@@ -4017,7 +4022,8 @@ public final class BotsViewModel: ObservableObject {
     /// Owner of the in-flight send so roster switch does not paint Loading on the wrong desk.
     private var deskSendInFlightBotID: BotID?
     private var deskSendTasks: [BotID: [DeskSendWork]] = [:]
-    private var deskRunStops: [AgentThreadID: Task<Void, Never>] = [:]
+    private var deskRunStops: [AgentThreadID: DeskRunStop] = [:]
+    var holdRunStopForTesting: (() async -> Void)?
     private var deskStopEpoch: [BotID: Int] = [:]
     private var deskStopJoins: [BotID: DeskStopJoin] = [:]
     /// Test seam: force `liveThreadIDs` to throw so stop must still await cancelled sends.
@@ -7267,9 +7273,12 @@ public final class BotsViewModel: ObservableObject {
         matchingWorks.forEach { $0.task.cancel() }
         context.coordinator.stopRun(threadId: threadID)
         deskStopRunIssuedCountForTesting += 1
-        deskRunStops[threadID] = Task { @MainActor [weak self] in
+        let stop = DeskRunStop()
+        let earlier = deskRunStops[threadID]?.task
+        deskRunStops[threadID] = stop
+        stop.task = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.deskRunStops[threadID] = nil }
+            await self.holdRunStopForTesting?()
             for work in matchingWorks {
                 await work.task.value
                 self.forgetDeskSend(work, botID: botID)
@@ -7285,6 +7294,8 @@ public final class BotsViewModel: ObservableObject {
                 onSettled?(false)
             }
             _ = runRequestID // receipt identity is validated by the authority.
+            await earlier?.value
+            if self.deskRunStops[threadID] === stop { self.deskRunStops[threadID] = nil }
         }
     }
 
@@ -7410,7 +7421,7 @@ public final class BotsViewModel: ObservableObject {
         }
         drainHostQueuedFollowUp(bot: bot, conversation: conversation)
         if context.coordinator.hasPendingProviderStart(threadId: threadID) || ownsQueuedDeskSendReservation()
-            || deskStopJoins[botID] != nil {
+            || deskStopJoins[botID] != nil || deskRunStops[threadID] != nil {
             return ["force_status": "queued", "conversation_id": conversationID.value.uuidString.lowercased(), "thread_id": threadID.value.uuidString.lowercased()]
         }
         guard queuedFollowUpsByBot[botID]?.contains(where: { $0.id == itemID }) != true,
@@ -13737,7 +13748,7 @@ public final class BotsViewModel: ObservableObject {
                     // A start that failed or was stopped has no terminal run to drain the queue.
                     if !work.providerAccepted {
                         self.forgetDeskSend(work, botID: bot.id)
-                        self.drainQueueAfterUnstartedSend(botID: bot.id, conversationID: conversation.id)
+                        self.drainQueueAfterUnstartedSend(bot: bot, conversation: prepared.conversation)
                     }
                 }
                 await Task.yield()
@@ -14171,12 +14182,11 @@ public final class BotsViewModel: ObservableObject {
         syncQueuedFollowUps()
     }
 
-    private func drainQueueAfterUnstartedSend(botID: BotID, conversationID: BotConversationID) {
+    private func drainQueueAfterUnstartedSend(bot: BotDefinition, conversation: BotConversation) {
         Task { @MainActor [weak self] in
-            guard let self, let bot = try? self.botStore.get(id: botID), bot.deletedAt == nil,
-                  let conversation = try? self.botStore.conversation(id: conversationID) else { return }
+            guard let self else { return }
             self.drainHostQueuedFollowUp(bot: bot, conversation: conversation)
-            if self.isViewing(botID) { self.drainQueuedFollowUp() }
+            if self.isViewing(bot.id) { self.drainQueuedFollowUp() }
         }
     }
 
@@ -14193,7 +14203,7 @@ public final class BotsViewModel: ObservableObject {
         }), let next = queuedFollowUpsByBot[bot.id]?[index] else { return }
         // A send started during a Stop would be stopped with it, so it waits for the Stop to end.
         let botStop = deskStopJoins[bot.id]?.task
-        let runStop = conversation.linkedAgentThreadID.flatMap { deskRunStops[$0] }
+        let runStop = conversation.linkedAgentThreadID.flatMap { deskRunStops[$0]?.task }
         if botStop != nil || runStop != nil {
             Task { @MainActor [weak self] in
                 _ = await botStop?.value

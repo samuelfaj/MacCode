@@ -160,7 +160,6 @@ final class BotDeskRoutingParityTests: XCTestCase {
 
         let started = await waitUntil { f.runner.requests.contains { $0.prompt.contains("message second") } }
         XCTAssertTrue(started)
-        print("DBG error=\(f.vm.errorMessage ?? "-") queue=\(f.vm.queuedFollowUpsForTesting(botID: bot.id).map(\.text)) requests=\(f.runner.requests.count) msgs=\(try f.context.messageRepo.list(threadId: f.context.threadRepo.list().first!.id).map { $0.content.prefix(20) })")
         let dequeued = await waitUntil { f.vm.queuedFollowUpsForTesting(botID: bot.id).isEmpty }
         XCTAssertTrue(dequeued)
         for request in f.runner.requests { f.runner.finish(runID: request.runId, status: .completed, reply: "ok") }
@@ -178,6 +177,36 @@ final class BotDeskRoutingParityTests: XCTestCase {
         XCTAssertTrue(started, f.vm.errorMessage ?? "")
         let dequeued = await waitUntil { f.vm.queuedFollowUpsForTesting(botID: bot.id).isEmpty }
         XCTAssertTrue(dequeued)
+        for request in f.runner.requests { f.runner.finish(runID: request.runId, status: .completed, reply: "ok") }
+    }
+
+    func test_aSecondStopOfTheSameRunKeepsTheQueuedMessageWaiting() async throws {
+        // WHY: the first Stop to finish released the queued message while the other still ran and could end it.
+        let f = try makeFixture()
+        let (bot, first, _) = try sendTwiceWhileStarting(f)
+        var stops = 0
+        var secondStopReleased = false
+        f.vm.holdRunStopForTesting = {
+            stops += 1
+            if stops == 2 { _ = await self.waitUntil { secondStopReleased } }
+        }
+        var settled = 0
+        for _ in 0..<2 {
+            f.vm.stopLiveRun(
+                for: bot.id, conversationID: first["conversation_id"]?.stringValue,
+                runID: first["run_id"]?.stringValue, runRequestID: nil, force: false) { _ in settled += 1 }
+        }
+        let oneSettled = await waitUntil { settled == 1 }
+        XCTAssertTrue(oneSettled)
+
+        let item = try XCTUnwrap(f.vm.queuedFollowUpsForTesting(botID: bot.id).first)
+        let forced = try f.vm.forceQueuedFollowUpFromStore(botID: bot.id, id: item.id.uuidString)
+        XCTAssertEqual(forced["force_status"] as? String, "queued")
+        XCTAssertEqual(f.vm.queuedFollowUpsForTesting(botID: bot.id).map(\.text), ["message second"])
+
+        secondStopReleased = true
+        let started = await waitUntil { f.runner.requests.contains { $0.prompt.contains("message second") } }
+        XCTAssertTrue(started, f.vm.errorMessage ?? "")
         for request in f.runner.requests { f.runner.finish(runID: request.runId, status: .completed, reply: "ok") }
     }
 
