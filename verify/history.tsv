@@ -1960,3 +1960,5 @@ ts	id	event	commit	hash	note	result
 2026-12-28T06:28:15Z	pick-shown-after-agent-run	sync	0164bfad3	3f59249a8a722b31	Diff of BotsWindow/MainWindowController only changes when and how the open desk is marked read on return to Bots; does not touch this property. Command green.	holds
 2026-12-28T06:28:15Z	pane-focus-follows-click	sync	0164bfad3	eca14b69ce907632	Diff of BotsWindow/MainWindowController only changes when and how the open desk is marked read on return to Bots; does not touch this property. Command green.	holds
 2026-12-28T06:28:15Z	desk-read-on-screen	sync	0164bfad3	d3a7f8543356e493	The return to Bots now reads only for the latest visit and applies the marked list without loading the desk again; property unchanged, command green.	holds
+2026-12-28T06:37:19Z	git-real-file-names	add	a0437a82f	b05bc71d264b6b4b	The Git panel and checkpoint diffs list renamed files and files with accented, quoted or tabbed names under their real names, so each can be diffed, discarded or committed.	unchecked
+2026-12-28T06:37:19Z	git-real-file-names	run	a0437a82f	b05bc71d264b6b4b	exit 0, 6.3 s	holds
