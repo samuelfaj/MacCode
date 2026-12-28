@@ -179,6 +179,32 @@ final class DistillLoopAdapterTests: ProviderProcessTestCase {
         XCTAssertEqual(finished.status, .completed)
     }
 
+    func test_requestOfADistillThatExitedFailsInsteadOfWaiting_whetherItRegisteredBeforeOrAfterTheExit() async throws {
+        // WHY: nothing can answer a question of a process that is gone; its task must not wait for ever.
+        for (prompt, registersAfterExit) in [("PERMWAKE EXITS", false), ("PERMWAKE EXITS", true), ("PLANEXIT", true)] {
+            let fixture = try Fixture(name: "loop-permission-exit")
+            defer { fixture.cleanup() }
+            let failed = OrderLog()
+            let (gate, release) = AsyncStream<Void>.makeStream()
+            fixture.adapter.serverRequestFailedForTesting = { _ in failed.append("failed") }
+            if registersAfterExit {
+                fixture.adapter.beforePermissionRegistrationForTesting = { for await _ in gate {} }
+            }
+            let first = LoopEventBox(log: fixture.log)
+            var request = fixture.request(prompt)
+            request.permissionMode = .supervised
+            _ = try await fixture.adapter.startSession(request) { first.append($0) }
+            let deadline = Date().addingTimeInterval(5)
+            while fixture.adapter.hasLiveSession(threadId: fixture.threadId), Date() < deadline {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertFalse(fixture.adapter.hasLiveSession(threadId: fixture.threadId), prompt)
+            release.finish()
+            while failed.entries.isEmpty, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+            XCTAssertEqual(failed.entries, ["failed"], "\(prompt), registered after the exit: \(registersAfterExit)")
+        }
+    }
+
     func test_hasLiveSessionIsFalseWithoutASession_becauseGuestRecoveryOpensNothing() async throws {
         let fixture = try Fixture(name: "loop-wake")
         defer { fixture.cleanup() }
@@ -396,6 +422,13 @@ private final class Fixture: @unchecked Sendable {
                     time.sleep(0.3)
                     wake_chunks(WAKE, ["W"])
                     send({"jsonrpc": "2.0", "id": 900, "method": "session/request_permission", "params": {"sessionId": SID, "toolCall": {"toolCallId": "t-1", "title": "rm"}, "options": [{"optionId": "once", "name": "Allow", "kind": "allow_once"}]}})
+                    if "EXITS" in text:
+                        time.sleep(0.5)
+                        sys.exit(0)
+                elif "PLANEXIT" in text:
+                    send({"jsonrpc": "2.0", "id": 901, "method": "x.ai/exit_plan_mode", "params": {"sessionId": SID, "planContent": "P"}})
+                    time.sleep(0.5)
+                    sys.exit(0)
                 elif "OWNTURNS" in text:
                     send({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "end_turn"}})
                     # Folded into another turn: it ends without a word, and a later update still carries its id.

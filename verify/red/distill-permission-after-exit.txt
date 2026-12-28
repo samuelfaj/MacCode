@@ -1,0 +1,7 @@
+# distill-permission-after-exit - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'DistillLoopAdapterTests/test_requestOfADistillThatExited'
+# defect: a request handled after the process exited registers in the dead session and never settles
+Tests/AgentRuntimeTests/DistillLoopAdapterTests.swift:204: error: -[AgentRuntimeTests.DistillLoopAdapterTests test_requestOfADistillThatExitedFailsInsteadOfWaiting_whetherItRegisteredBeforeOrAfterTheExit] : XCTAssertEqual failed: ("[]") is not equal to ("["failed"]") - PERMWAKE EXITS, registered after the exit: true
+Tests/AgentRuntimeTests/DistillLoopAdapterTests.swift:204: error: -[AgentRuntimeTests.DistillLoopAdapterTests test_requestOfADistillThatExitedFailsInsteadOfWaiting_whetherItRegisteredBeforeOrAfterTheExit] : XCTAssertEqual failed: ("[]") is not equal to ("["failed"]") - PLANEXIT, registered after the exit: true
+	 Executed 1 test, with 2 failures (0 unexpected) in 11.955 (11.955) seconds
+FAIL AgentRuntimeTests.DistillLoopAdapterTests (test_requestOfADistillThatExitedFailsInsteadOfWaiting_whetherItRegisteredBeforeOrAfterTheExit)

@@ -2161,3 +2161,19 @@ ts	id	event	commit	hash	note	result
 2026-12-28T10:12:51Z	plan-mode-kept	sync	00e067a3a	6eb13becbc300bc9	Read diff: only permission requests with no live turn are marked and shown by the adopting run, and unadopted ones are resumed on process exit; property unaffected, check passed.	holds
 2026-12-28T10:12:51Z	retry-waits-for-agents	sync	00e067a3a	506924d52cfa57e4	Read diff: only permission requests with no live turn are marked and shown by the adopting run, and unadopted ones are resumed on process exit; property unaffected, check passed.	holds
 2026-12-28T10:12:51Z	distill-own-turns	sync	00e067a3a	d8b8b9f46ea6d0c1	Read diff: only permission requests with no live turn are marked and shown by the adopting run, and unadopted ones are resumed on process exit; property unaffected, check passed.	holds
+2026-12-28T10:24:41Z	distill-permission-after-exit	add	545ca83b1	7753aa546e667a7b	A permission or plan question of a Distill process that exited is answered with an error and never left waiting, also when it is handled after the exit.	unchecked
+2026-12-28T10:24:41Z	distill-permission-after-exit	run	545ca83b1	7753aa546e667a7b	exit 0, 8.3 s	holds
+2026-12-28T10:24:49Z	distill-wake-permission-card	run	545ca83b1	7753aa546e667a7b	exit 0, 4.6 s	holds
+2026-12-28T10:24:54Z	distill-wake-permission-card	sync	545ca83b1	7753aa546e667a7b	Read diff: a request is no longer registered once the session is dead; property unaffected, check passed.	holds
+2026-12-28T10:24:54Z	distill-discovery-shared	run	545ca83b1	7753aa546e667a7b	exit 0, 9.8 s	holds
+2026-12-28T10:25:04Z	distill-discovery-shared	sync	545ca83b1	7753aa546e667a7b	Read diff: a request is no longer registered once the session is dead; property unaffected, check passed.	holds
+2026-12-28T10:25:04Z	distill-path-same-adapter	run	545ca83b1	23819ba33efa32b3	exit 0, 5.5 s	holds
+2026-12-28T10:25:09Z	distill-path-same-adapter	sync	545ca83b1	23819ba33efa32b3	Read diff: a request is no longer registered once the session is dead; property unaffected, check passed.	holds
+2026-12-28T10:25:10Z	device-stream-only-read-kinds	run	545ca83b1	a087b5a59b282580	exit 0, 4.1 s	holds
+2026-12-28T10:25:14Z	device-stream-only-read-kinds	sync	545ca83b1	a087b5a59b282580	Read diff: a request is no longer registered once the session is dead; property unaffected, check passed.	holds
+2026-12-28T10:25:14Z	plan-mode-kept	run	545ca83b1	4b223528bd83db6a	exit 0, 5.6 s	holds
+2026-12-28T10:25:19Z	plan-mode-kept	sync	545ca83b1	4b223528bd83db6a	Read diff: a request is no longer registered once the session is dead; property unaffected, check passed.	holds
+2026-12-28T10:25:20Z	retry-waits-for-agents	run	545ca83b1	b4321cdd76e9d8f9	exit 0, 11.9 s	holds
+2026-12-28T10:25:32Z	retry-waits-for-agents	sync	545ca83b1	b4321cdd76e9d8f9	Read diff: a request is no longer registered once the session is dead; property unaffected, check passed.	holds
+2026-12-28T10:25:32Z	distill-own-turns	run	545ca83b1	6fa22db9ced71762	exit 0, 25 s	holds
+2026-12-28T10:25:57Z	distill-own-turns	sync	545ca83b1	6fa22db9ced71762	Read diff: a request is no longer registered once the session is dead; property unaffected, check passed.	holds
