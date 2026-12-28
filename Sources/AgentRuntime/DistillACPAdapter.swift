@@ -327,6 +327,8 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         }
         let kind: Kind
         let continuation: CheckedContinuation<Any?, Error>
+        /// Arrived with no live turn to show its card; the adopting run emits it.
+        var unshown = false
     }
 
     public let provider: AgentProvider = .distill
@@ -415,6 +417,9 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
     /// Runs on the cancel-write queue before `session/cancel`. Tests block here
     /// without stalling `interruptTurn`.
     var beforeCancelWriteForTesting: (() -> Void)?
+    /// Holds a server request between its dispatch and the registration of its continuation.
+    var beforePermissionRegistrationForTesting: (@Sendable () async -> Void)?
+    var serverRequestFailedForTesting: (@Sendable (Error) -> Void)?
     /// When set, the ACP cancel write is skipped and treated as a diagnostic
     /// failure. Teardown stays armed and the terminal stays cancelled.
     var cancelWriteErrorForTesting: Error?
@@ -426,6 +431,10 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         synchronized { promptWriteAcceptanceCountForTestingStorage }
     }
     private var turnWatchdogTimersScheduledForTestingStorage = 0
+    func pendingPermissionCountForTesting(threadId: AgentThreadID) -> Int {
+        synchronized { sessions[threadId]?.pendingPermissions.count ?? 0 }
+    }
+
     /// Inactivity timers the turn watchdog has created (one per prompt turn).
     var turnWatchdogTimersScheduledForTesting: Int {
         synchronized { turnWatchdogTimersScheduledForTestingStorage }
@@ -1677,7 +1686,12 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
             }
             client.serverRequestHandler = { [weak self, weak session] id, method, params in
                 guard let self, let session else { throw AgentProviderAdapterError.unsupported("Distill ACP adapter released") }
-                return try await self.handleServerRequest(id: id, method: method, params: params, session: session)
+                do {
+                    return try await self.handleServerRequest(id: id, method: method, params: params, session: session)
+                } catch {
+                    self.serverRequestFailedForTesting?(error)
+                    throw error
+                }
             }
             client.terminationHandler = { [weak self, weak session] reason, status, error in
                 guard let self, let session else { return }
@@ -2492,6 +2506,17 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                 break
             }
         }
+        let unshown = synchronized {
+            session.pendingPermissions.keys.sorted().compactMap { key -> (String, DistillACPPermissionRequest)? in
+                guard session.pendingPermissions[key]?.unshown == true,
+                      case .tool(let request) = session.pendingPermissions[key]?.kind else { return nil }
+                session.pendingPermissions[key]?.unshown = false
+                return (key, request)
+            }
+        }
+        for (key, request) in unshown {
+            emit(Self.permissionCard(key: key, request: request, turnId: session.mapper.activeTurnId), session: session)
+        }
         if let terminal {
             completeWakeTurn(session: session, stopReason: terminal.stopReason, usage: terminal.usage)
         }
@@ -2608,22 +2633,34 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         guard request.sessionId == session.providerThreadId else {
             throw AgentProviderAdapterError.unsupported("Distill ACP permission session mismatch")
         }
+        await beforePermissionRegistrationForTesting?()
         return try await withCheckedThrowingContinuation { continuation in
             let key = id.stringValue
-            let turnId = synchronized { () -> String? in
-                session.pendingPermissions[key] = PendingPermission(kind: .tool(request), continuation: continuation)
-                return session.mapper.activeTurnId
+            let registered = synchronized { () -> (live: Bool, turnId: String?)? in
+                // The exit that drains these requests may already be over.
+                guard session.isLive else { return nil }
+                let live = !session.turnTerminalEmitted
+                session.pendingPermissions[key] = PendingPermission(kind: .tool(request), continuation: continuation, unshown: !live)
+                return (live, session.mapper.activeTurnId)
             }
-            emit(.requestOpened(AssistantPendingRequest(
-                id: key,
-                turnId: turnId,
-                kind: .dynamic,
-                title: request.title,
-                detail: request.detail,
-                createdAtMs: Int64(Date().timeIntervalSince1970 * 1000),
-                supportsSessionApproval: request.options.contains { $0.kind == "allow_always" }
-            )), session: session)
+            guard let (live, turnId) = registered else {
+                continuation.resume(throwing: AgentProviderAdapterError.sessionNotFound(session.threadId))
+                return
+            }
+            if live { emit(Self.permissionCard(key: key, request: request, turnId: turnId), session: session) }
         }
+    }
+
+    private static func permissionCard(key: String, request: DistillACPPermissionRequest, turnId: String?) -> AssistantEvent {
+        .requestOpened(AssistantPendingRequest(
+            id: key,
+            turnId: turnId,
+            kind: .dynamic,
+            title: request.title,
+            detail: request.detail,
+            createdAtMs: Int64(Date().timeIntervalSince1970 * 1000),
+            supportsSessionApproval: request.options.contains { $0.kind == "allow_always" }
+        ))
     }
 
     /// Distill asks the client before leaving the plan mode the agent entered with
@@ -2680,10 +2717,17 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
             return result
         }
         let plan = (fields?["planContent"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        await beforePermissionRegistrationForTesting?()
         return try await withCheckedThrowingContinuation { continuation in
             let key = id.stringValue
-            synchronized {
+            let registered = synchronized {
+                guard session.isLive else { return false }
                 session.pendingPermissions[key] = PendingPermission(kind: .planApproval, continuation: continuation)
+                return true
+            }
+            guard registered else {
+                continuation.resume(throwing: AgentProviderAdapterError.sessionNotFound(session.threadId))
+                return
             }
             emit(.requestOpened(AssistantPendingRequest(
                 id: key,
@@ -2752,7 +2796,10 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         session.promptWritePermit.invalidate()
         session.forceKillWorkItem?.cancel()
         session.forceKillWorkItem = nil
+        let orphaned = session.inFlight ? [:] : session.pendingPermissions
+        if !session.inFlight { session.pendingPermissions.removeAll() }
         lock.unlock()
+        for pending in orphaned.values { pending.continuation.resume(throwing: error) }
         guard active else {
             distillAcpLog.info(
                 "grok.turn.termination.stale thread=\(session.threadId.value.uuidString, privacy: .public) generation=\(generation, privacy: .public)"
