@@ -67,6 +67,25 @@ final class DurableReplayRestartTests: XCTestCase {
         return (cursor, bus.currentSeq, context.liveActivityHostIdentity.bootEpoch)
     }
 
+    // A client that was almost up to date when MacCode quit must get the events
+    // it missed, not the oldest ones the log still holds.
+    func test_startupReload_keepsNewestStoredEventsForResumingClients() throws {
+        let context = try AppContext(channel: .debug, appSupportOverride: directory)
+        let base = try context.eventLog.lastSeq()
+        try context.eventLog.appendBatch((1...600).map {
+            EventLogRepository.PendingRow(seq: base + Int64($0), kind: "workspace.updated", payloadJSON: "{}")
+        })
+        let head = base + 600
+        let bus = EventBus()
+
+        try AppDelegate.reloadRecentEvents(from: context.eventLog, into: bus)
+
+        let replay = bus.recentEvents(since: head - 10, maxBytes: nil)
+        XCTAssertFalse(replay.requiresBaseline)
+        XCTAssertEqual(replay.events.map(\.seq), Array((head - 9)...head))
+        XCTAssertEqual(bus.snapshot().recent.map(\.seq), Array((head - 255)...head))
+    }
+
     func testMacLiveBootWakeReplaysAboveCleanQuitHighWater() throws {
         let old = try runOldBoot(cleanQuit: true)
         let context = try AppContext(channel: .debug, appSupportOverride: directory)

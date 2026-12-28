@@ -524,14 +524,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
 
         if let log = context?.eventLog {
             do {
-                let rows = try log.read(since: 0, limit: 256)
-                let events = rows.compactMap { row -> EventBus.Event? in
-                    guard let data = row.payloadJSON.data(using: .utf8),
-                          let val = JSONValue.decode(from: data)
-                    else { return nil }
-                    return EventBus.Event(seq: row.seq, kind: row.kind, payload: val, ts: Date().timeIntervalSince1970)
-                }
-                EventBus.shared.reloadFromPersistence(lastSeq: try log.lastSeq(), recent: events)
+                try Self.reloadRecentEvents(from: log, into: .shared)
             } catch {
                 appLifecycleLog.error("event_log.deferred_reload_failed error=\(error.localizedDescription, privacy: .public)")
             }
@@ -766,6 +759,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         // Sparkle may relaunch immediately after this hook returns. Make every
         // previously published event durable before handing control back.
         context?.flushEventPersistence()
+    }
+
+    static func reloadRecentEvents(from log: EventLogRepository, into eventBus: EventBus) throws {
+        let rows = try log.readNewest(limit: 256)
+        let events = rows.compactMap { row -> EventBus.Event? in
+            guard let data = row.payloadJSON.data(using: .utf8),
+                  let val = JSONValue.decode(from: data)
+            else { return nil }
+            return EventBus.Event(seq: row.seq, kind: row.kind, payload: val, ts: Date().timeIntervalSince1970)
+        }
+        eventBus.reloadFromPersistence(lastSeq: try log.lastSeq(), recent: events)
     }
 
     static func restoreEventLogAndPublishBoot(
