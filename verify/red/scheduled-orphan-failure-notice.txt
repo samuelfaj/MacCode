@@ -1,0 +1,8 @@
+# scheduled-orphan-failure-notice - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'ScheduledReclaimOrphanTerminalProbeTests/test_reclaimOrphans_postsFailureNoticeOnlyForRunsClosedAsFailed'
+# defect: main closes orphaned scheduled runs as failed at launch and posts no notice.
+Tests/AppShellTests/ScheduledReclaimOrphanTerminalProbeTests.swift:135: error: -[AppShellTests.ScheduledReclaimOrphanTerminalProbeTests test_reclaimOrphans_postsFailureNoticeOnlyForRunsClosedAsFailed] : XCTAssertEqual failed: ("nil") is not equal to ("Optional(CoreModel.TitioNoticeKind.scheduledFailed)")
+Tests/AppShellTests/ScheduledReclaimOrphanTerminalProbeTests.swift:135: error: -[AppShellTests.ScheduledReclaimOrphanTerminalProbeTests test_reclaimOrphans_postsFailureNoticeOnlyForRunsClosedAsFailed] : XCTAssertEqual failed: ("nil") is not equal to ("Optional(CoreModel.TitioNoticeKind.scheduledFailed)")
+Tests/AppShellTests/ScheduledReclaimOrphanTerminalProbeTests.swift:135: error: -[AppShellTests.ScheduledReclaimOrphanTerminalProbeTests test_reclaimOrphans_postsFailureNoticeOnlyForRunsClosedAsFailed] : XCTAssertEqual failed: ("nil") is not equal to ("Optional(CoreModel.TitioNoticeKind.scheduledFailed)")
+	 Executed 4 tests, with 3 failures (0 unexpected) in 1.888 (1.889) seconds
+FAIL AppShellTests.ScheduledReclaimOrphanTerminalProbeTests (the test of the command)
