@@ -2217,3 +2217,9 @@ ts	id	event	commit	hash	note	result
 2026-12-28T11:22:31Z	palette-model-kept	run	20ae35839	5172a2ddb49f8a9e	exit 0, 4 s	holds
 2026-12-28T11:22:45Z	palette-tab-in-front	sync	20ae35839	5172a2ddb49f8a9e	Read diff: only adds an accessibility press on runnable rows, via the existing submit path; agent commands and model rows unchanged.	holds
 2026-12-28T11:22:45Z	palette-model-kept	sync	20ae35839	5172a2ddb49f8a9e	Read diff: only adds an accessibility press on runnable rows, via the existing submit path; agent commands and model rows unchanged.	holds
+2026-12-28T11:28:57Z	palette-row-press	run	9f1bd8baa	e7d57874a53556f2	exit 0, 44.1 s	holds
+2026-12-28T11:29:41Z	palette-tab-in-front	run	9f1bd8baa	e7d57874a53556f2	exit 0, 4 s	holds
+2026-12-28T11:29:46Z	palette-model-kept	run	9f1bd8baa	e7d57874a53556f2	exit 0, 4.1 s	holds
+2026-12-28T11:29:50Z	palette-row-press	sync	9f1bd8baa	e7d57874a53556f2	Read diff: the press moved from the table cell to a button view inside it; same submit path; agent commands and model rows unchanged.	holds
+2026-12-28T11:29:50Z	palette-tab-in-front	sync	9f1bd8baa	e7d57874a53556f2	Read diff: the press moved from the table cell to a button view inside it; same submit path; agent commands and model rows unchanged.	holds
+2026-12-28T11:29:50Z	palette-model-kept	sync	9f1bd8baa	e7d57874a53556f2	Read diff: the press moved from the table cell to a button view inside it; same submit path; agent commands and model rows unchanged.	holds

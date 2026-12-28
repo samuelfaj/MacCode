@@ -875,16 +875,15 @@ public final class CommandPalette: NSObject, NSWindowDelegate, NSTableViewDataSo
         // PERF-001/002: recycle the cell view tree instead of allocating a
         // fresh NSTableCellView + labels + stack + constraints on every reload
         // and scroll tick; only the strings/colors are updated on reuse.
-        // Separate classes: AppKit advertises a press for any class that
-        // overrides it, so rows that cannot run must not be the runnable class.
+        // Rows that cannot run are built without the button, so they offer no press.
         let reuseID = dimmed ? Self.inertRowReuseID : Self.rowReuseID
         let cell = (tableView.makeView(withIdentifier: reuseID, owner: self) as? PaletteRowCellView)
-            ?? (dimmed ? PaletteRowCellView(identifier: reuseID) : RunnablePaletteRowCellView(identifier: reuseID))
+            ?? PaletteRowCellView(identifier: reuseID, content: dimmed ? NSStackView() : PaletteRowButtonView())
         cell.configure(with: cmd, dimmed: dimmed, isHeader: isHeader(cmd.id), query: currentQuery)
         // QA-001: per-row stable identifier for XCUITest (commandPalette.row.<id>).
         cell.setAccessibilityIdentifier("commandPalette.row.\(cmd.id)")
         let id = cmd.id
-        (cell as? RunnablePaletteRowCellView)?.onPress = { [weak self] in self?.press(id: id) ?? false }
+        cell.button?.onPress = { [weak self] in self?.press(id: id) ?? false }
         return cell
     }
 
@@ -900,12 +899,16 @@ public final class CommandPalette: NSObject, NSWindowDelegate, NSTableViewDataSo
 /// Reusable palette row: icon + (title / subtitle) + trailing chord. Built
 /// once, mutated on reuse (PERF-002). Section headers reuse the same tree with
 /// the icon/subtitle/chord hidden and a caption-styled title (UX-003).
-private class PaletteRowCellView: NSTableCellView {
+private final class PaletteRowCellView: NSTableCellView {
     private let icon = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let chord = NSTextField(labelWithString: "")
-    init(identifier: NSUserInterfaceItemIdentifier) {
+    private let content: NSStackView
+    var button: PaletteRowButtonView? { content as? PaletteRowButtonView }
+
+    init(identifier: NSUserInterfaceItemIdentifier, content: NSStackView) {
+        self.content = content
         super.init(frame: .zero)
         self.identifier = identifier
         translatesAutoresizingMaskIntoConstraints = false
@@ -929,17 +932,17 @@ private class PaletteRowCellView: NSTableCellView {
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let hstack = NSStackView(views: [icon, labels, spacer, chord])
-        hstack.orientation = .horizontal
-        hstack.alignment = .centerY
-        hstack.spacing = 8
-        hstack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(hstack)
+        for view in [icon, labels, spacer, chord] { content.addArrangedSubview(view) }
+        content.orientation = .horizontal
+        content.alignment = .centerY
+        content.spacing = 8
+        content.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(content)
         NSLayoutConstraint.activate([
             icon.widthAnchor.constraint(equalToConstant: 16),
-            hstack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            hstack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            hstack.centerYAnchor.constraint(equalTo: centerYAnchor)
+            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            content.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
     }
 
@@ -1003,15 +1006,21 @@ private class PaletteRowCellView: NSTableCellView {
         // P3-CP-VO: compose a descriptive VoiceOver label so the cell announces
         // itself as "New Terminal Surface, In current workspace, Command+T" rather
         // than reading the raw concatenated text of three child labels.
-        setAccessibilityLabel(CommandPalette.accessibilityLabel(
-            title: cmd.title, subtitle: cmd.subtitle, shortcut: cmd.shortcut))
+        let label = CommandPalette.accessibilityLabel(
+            title: cmd.title, subtitle: cmd.subtitle, shortcut: cmd.shortcut)
         // Runnable rows act as buttons; VoiceOver appends "button" automatically.
-        setAccessibilityRole(.button)
+        // AppKit reports a press on a table cell view as failed even when it ran,
+        // so the button is the content view inside the cell.
+        let element: NSView = button ?? self
+        element.setAccessibilityLabel(label)
+        element.setAccessibilityRole(.button)
     }
 }
 
-private final class RunnablePaletteRowCellView: PaletteRowCellView {
+private final class PaletteRowButtonView: NSStackView {
     var onPress: (() -> Bool)?
 
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityChildren() -> [Any]? { [] }
     override func accessibilityPerformPress() -> Bool { onPress?() ?? false }
 }

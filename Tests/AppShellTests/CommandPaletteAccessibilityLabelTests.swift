@@ -91,7 +91,13 @@ final class CommandPaletteAccessibilityLabelTests: XCTestCase {
         let row = try XCTUnwrap(palette.commandIDsForTesting.firstIndex(of: "session.save"))
         let cell = try XCTUnwrap(palette.tableView(NSTableView(), viewFor: nil, row: row))
 
-        XCTAssertTrue(cell.accessibilityPerformPress())
+        // AppKit reports a press on the table cell itself to clients as failed,
+        // so the button has to be an element inside the cell.
+        let button = try XCTUnwrap(cell.subviews.first { $0.accessibilityRole() == .button })
+
+        XCTAssertTrue(button.isAccessibilityElement())
+        XCTAssertEqual(button.accessibilityLabel(), "Save Session Snapshot")
+        XCTAssertTrue(button.accessibilityPerformPress())
         XCTAssertEqual(palette.lastExecutedCommandID, "session.save")
     }
 
@@ -101,7 +107,7 @@ final class CommandPaletteAccessibilityLabelTests: XCTestCase {
         let row = try XCTUnwrap(palette.commandIDsForTesting.firstIndex { $0.hasPrefix("palette.section.") })
         let cell = try XCTUnwrap(palette.tableView(NSTableView(), viewFor: nil, row: row))
 
-        XCTAssertFalse(cell.accessibilityPerformPress())
+        XCTAssertFalse(([cell] + cell.subviews).contains { $0.accessibilityPerformPress() })
         XCTAssertNil(palette.lastExecutedCommandID)
     }
 
