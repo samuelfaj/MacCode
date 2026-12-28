@@ -236,7 +236,7 @@ enum HostScopedSessionBackup {
     }
 
     private static func home(_ session: HostScopedSessionArchive.Session, support: PrivateDirectory, create: Bool) throws -> PrivateDirectory {
-        let guests = try child("bot-guests", in: support, create: create)
+        let guests = try child(support.guestHomeRootName, in: support, create: create)
         defer { guests.close() }
         let scope = try child(session.storageBotID.value.uuidString.lowercased(), in: guests, create: create)
         defer { scope.close() }

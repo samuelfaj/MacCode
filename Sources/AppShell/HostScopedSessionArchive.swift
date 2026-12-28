@@ -273,7 +273,7 @@ internal enum HostScopedSessionArchive {
         let indexed = Set(manifest.sessions.map { "\($0.storageBotID.value.uuidString.lowercased())/\(BotContextSessionStore.directoryName(pin: $0.binding.pin))" })
         let support = try PrivateDirectory(appSupport, create: false)
         defer { support.close() }
-        guard let guests = try openOptionalChild(support, "bot-guests") else { return }
+        guard let guests = try openOptionalChild(support, support.guestHomeRootName) else { return }
         defer { guests.close() }
         for botName in try PrivateDirectoryTree.childNames(guests) {
             if botName == ".DS_Store" { continue }
@@ -359,7 +359,7 @@ internal enum HostScopedSessionArchive {
     }
 
     private static func openGuestHome(_ storageName: String, support: PrivateDirectory) throws -> PrivateDirectory? {
-        guard let guests = try openOptionalChild(support, "bot-guests") else { return nil }
+        guard let guests = try openOptionalChild(support, support.guestHomeRootName) else { return nil }
         defer { guests.close() }
         guard let scope = try openOptionalChild(guests, storageName) else { return nil }
         defer { scope.close() }
