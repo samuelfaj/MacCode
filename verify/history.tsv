@@ -2193,3 +2193,19 @@ ts	id	event	commit	hash	note	result
 2026-12-28T10:33:59Z	bot-conversation-one-model	sync	e4bf39b4f	e30da7b2d1f90697	Diff only guards the /model slash case during a run; nothing this property reads.	holds
 2026-12-28T10:44:44Z	browser-automation-text	add	0a9341c0a	c79af76d4e512b30	Browser automation writes the given value, ref, kind and wait selector into the page as plain text, never as JavaScript.	unchecked
 2026-12-28T10:44:44Z	browser-automation-text	run	0a9341c0a	c79af76d4e512b30	exit 0, 5.6 s	holds
+2026-12-28T10:57:21Z	slow-stop-reported	add	ce3f307b8	e1f5ea08ea40af94	When a forced Stop in the Agent App returns and the run is still going, the status line says that Stop is taking longer than expected even if an older status stands there; only the failure reason of that same Stop keeps the line	unchecked
+2026-12-28T10:57:21Z	slow-stop-reported	run	ce3f307b8	e1f5ea08ea40af94	exit 0, 5.5 s	holds
+2026-12-28T10:57:27Z	queue-start-failure-loop	run	ce3f307b8	f67e90f39df1923d	exit 0, 10 s	holds
+2026-12-28T10:57:37Z	plan-mode-kept	run	ce3f307b8	ced39999fd414914	exit 0, 5.2 s	holds
+2026-12-28T10:57:42Z	provider-list-newest-wins	run	ce3f307b8	07244e8b94414601	exit 0, 5.1 s	holds
+2026-12-28T10:57:47Z	built-in-list-is-announced	run	ce3f307b8	e1f5ea08ea40af94	exit 0, 3.9 s	holds
+2026-12-28T10:57:52Z	group-room-every-row	run	ce3f307b8	007838d2125f8d4e	exit 0, 4.2 s	holds
+2026-12-28T10:57:56Z	bot-conversation-one-model	run	ce3f307b8	06682b3aa49066bb	exit 0, 5.6 s	holds
+2026-12-28T10:58:02Z	slash-model-read-only-during-run	run	ce3f307b8	e1f5ea08ea40af94	exit 0, 4.5 s	holds
+2026-12-28T10:58:22Z	queue-start-failure-loop	sync	ce3f307b8	f67e90f39df1923d	Read the diff: it only changes the forced (second click) Stop branch of stop(), when the slow-stop status is written. It does not touch this property. The row's command passed.	holds
+2026-12-28T10:58:22Z	plan-mode-kept	sync	ce3f307b8	ced39999fd414914	Read the diff: it only changes the forced (second click) Stop branch of stop(), when the slow-stop status is written. It does not touch this property. The row's command passed.	holds
+2026-12-28T10:58:22Z	provider-list-newest-wins	sync	ce3f307b8	07244e8b94414601	Read the diff: it only changes the forced (second click) Stop branch of stop(), when the slow-stop status is written. It does not touch this property. The row's command passed.	holds
+2026-12-28T10:58:22Z	built-in-list-is-announced	sync	ce3f307b8	e1f5ea08ea40af94	Read the diff: it only changes the forced (second click) Stop branch of stop(), when the slow-stop status is written. It does not touch this property. The row's command passed.	holds
+2026-12-28T10:58:22Z	group-room-every-row	sync	ce3f307b8	007838d2125f8d4e	Read the diff: it only changes the forced (second click) Stop branch of stop(), when the slow-stop status is written. It does not touch this property. The row's command passed.	holds
+2026-12-28T10:58:23Z	bot-conversation-one-model	sync	ce3f307b8	06682b3aa49066bb	Read the diff: it only changes the forced (second click) Stop branch of stop(), when the slow-stop status is written. It does not touch this property. The row's command passed.	holds
+2026-12-28T10:58:23Z	slash-model-read-only-during-run	sync	ce3f307b8	e1f5ea08ea40af94	Read the diff: it only changes the forced (second click) Stop branch of stop(), when the slow-stop status is written. It does not touch this property. The row's command passed.	holds

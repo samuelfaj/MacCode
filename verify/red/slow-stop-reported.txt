@@ -1,0 +1,6 @@
+# slow-stop-reported - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'test_slowStopIsReportedOverAnOlderStatus|test_forceStopFailureKeepsItsReason'
+# defect: main writes the slow-stop text only when the status line is empty, so an older refusal hides it.
+Tests/SurfacesTests/AgentAppGhostRunLatchTests.swift:72: error: -[SurfacesTests.AgentAppGhostRunLatchTests test_slowStopIsReportedOverAnOlderStatus] : failed - timed out waiting for: slow stop reaches the status line
+	'SurfacesTests.xctest'  Executed 14 tests, with 1 failure (0 unexpected) in 7.037 (7.038) seconds (AgentAppGhostRunLatchTests, which holds both tests)
+FAIL SurfacesTests.AgentAppGhostRunLatchTests (test_slowStopIsReportedOverAnOlderStatus)

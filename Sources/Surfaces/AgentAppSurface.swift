@@ -10922,9 +10922,11 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         // is the only path that then releases that live adapter session.
         if isStopping, let tid {
             Task { @MainActor in
+                var forceStopFailed = false
                 do {
                     try await self.coordinator.stopAndAwaitTermination(threadId: tid)
                 } catch {
+                    forceStopFailed = true
                     self.setStopStatus(L("Force stop: %1$@", error.localizedDescription), for: tid)
                 }
                 // If the coordinator still owns the run after the hard deadline,
@@ -10945,7 +10947,9 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                     // Loud failure: hard timeout still left ownership — drop the
                     // latch so Stop is usable again and surface the error.
                     self.clearStopping(tid)
-                    if self.selectedThreadId == tid ? self.statusMessage.isEmpty : self.pendingStopStatusByThread[tid] == nil {
+                    // Only this Stop's own failure keeps the slot; an older
+                    // status must not hide that the run is still going.
+                    if !forceStopFailed {
                         self.setStopStatus(L("Stop is taking longer than expected. Try again or restart the agent."), for: tid)
                     }
                 }
