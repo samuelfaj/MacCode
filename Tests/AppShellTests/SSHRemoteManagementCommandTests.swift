@@ -338,6 +338,30 @@ final class SSHRemoteCommandExecutionTests: XCTestCase {
         XCTAssertFalse(result.output.contains(NSHomeDirectory()))
     }
 
+    // WHY: the user must see one ".." row to go up, and every hidden file once,
+    // including names that start with two dots.
+    func testListingShowsParentRowOnceAndKeepsHiddenFiles() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bare = root.appendingPathComponent("bare", isDirectory: true)
+        let folder = root.appendingPathComponent("hidden", isDirectory: true)
+        try FileManager.default.createDirectory(at: bare, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let files = [".env", "..foo", "...", "plain.txt"]
+        for name in files {
+            try "x".write(to: folder.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        for (path, expected) in [(bare.path, [".."]), (folder.path, [".."] + files)] {
+            let argv = SSHRemoteManagementCommand.listingArguments(profile: profile(), path: path)
+            let result = try runAsSshWould(argv, destination: destination, cwd: root)
+            XCTAssertEqual(result.status, 0, result.output)
+            let names = result.output.components(separatedBy: "\n")
+                .filter { $0.contains("\t") }
+                .map { String($0.prefix { $0 != "\t" }) }
+            XCTAssertEqual(names.sorted(), expected.sorted(), result.output)
+        }
+    }
+
     // WHY: ssh re-splits everything after the destination. Every builder must emit
     // exactly one remote element, or the remote command is cut at the first space.
     func testEveryBuilderSendsExactlyOneRemoteElement() throws {

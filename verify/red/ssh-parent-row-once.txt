@@ -1,0 +1,7 @@
+# ssh-parent-row-once - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'testListingShowsParentRowOnceAndKeepsHiddenFiles'
+# defect: main lists with 'for f in .. .* *', so .* matches .. a second time
+Tests/AppShellTests/SSHRemoteManagementCommandTests.swift:361: error: -[AppShellTests.SSHRemoteCommandExecutionTests testListingShowsParentRowOnceAndKeepsHiddenFiles] : XCTAssertEqual failed: ("["..", ".."]") is not equal to ("[".."]") - /var/folders/wp/st3y6js14rs708k9pgyxr7jr0000gn/T/ssh argv B5247E31-4A08-447E-B0D1-4C59FD9B86AD/bare
+Tests/AppShellTests/SSHRemoteManagementCommandTests.swift:361: error: -[AppShellTests.SSHRemoteCommandExecutionTests testListingShowsParentRowOnceAndKeepsHiddenFiles] : XCTAssertEqual failed: ("["..", "..", "...", "..foo", ".env", "plain.txt"]") is not equal to ("["..", "...", "..foo", ".env", "plain.txt"]") - /var/folders/wp/st3y6js14rs708k9pgyxr7jr0000gn/T/ssh argv B5247E31-4A08-447E-B0D1-4C59FD9B86AD/hidden
+	 Executed 1 test, with 2 failures (0 unexpected) in 1.939 (1.939) seconds
+FAIL AppShellTests.SSHRemoteCommandExecutionTests (testListingShowsParentRowOnceAndKeepsHiddenFiles)
