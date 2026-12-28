@@ -350,10 +350,47 @@ final class AgentAppGhostRunLatchTests: XCTestCase {
         XCTAssertEqual(h.vm.statusMessage, expected)
     }
 
+    /// WHY: a refusal left in the status line ("A run is already preparing…") must
+    /// not hide that this Stop did not work, or the user believes the run ended.
+    func test_slowStopIsReportedOverAnOlderStatus() async throws {
+        let h = try makeSwitchHarness()
+        // The scheduled run outlives the coordinator stop, which returns cleanly.
+        h.vm.isScheduledThreadRunning = { $0 == h.threads[0].id }
+        h.vm.stopScheduledThread = { _, _ in true }
+        await h.open(0)
+        h.vm.stop()
+        h.vm.statusMessage = L("A run is already preparing. Stop it first, or wait.")
+        var ended = h.runs[0]
+        ended.status = .completed
+        try h.runRepo.upsert(ended)
+
+        h.vm.stop()
+
+        let expected = L("Stop is taking longer than expected. Try again or restart the agent.")
+        await waitAsync("slow stop reaches the status line") { h.vm.statusMessage == expected }
+    }
+
+    /// WHY: when this Stop itself failed, its "Force stop:" reason says more than
+    /// the generic slow-stop text and must stay.
+    func test_forceStopFailureKeepsItsReason() async throws {
+        let h = try makeSwitchHarness()
+        // The durable row stays running, so the hard stop times out and throws.
+        h.vm.coordinator.hardStopTimeout = 0.2
+        h.vm.isScheduledThreadRunning = { $0 == h.threads[0].id }
+        h.vm.stopScheduledThread = { _, _ in true }
+        await h.open(0)
+        h.vm.stop()
+
+        h.vm.stop()
+
+        await waitAsync("force stop reason shows") { h.vm.statusMessage.hasPrefix(L("Force stop: %1$@", "")) }
+    }
+
     @MainActor
     private struct SwitchHarness {
         let vm: AgentAppViewModel
         let adapter: SessionCountingAdapter
+        let runRepo: AgentRunRepository
         let threads: [AgentThread]
         let runs: [AgentRun]
 
@@ -403,7 +440,7 @@ final class AgentAppGhostRunLatchTests: XCTestCase {
             runs.append(run)
         }
         vm.reloadThreads()
-        return SwitchHarness(vm: vm, adapter: adapter, threads: threads, runs: runs)
+        return SwitchHarness(vm: vm, adapter: adapter, runRepo: runRepo, threads: threads, runs: runs)
     }
 }
 
