@@ -1,3 +1,4 @@
+import CoreModel
 import Foundation
 import os
 
@@ -696,6 +697,11 @@ public struct PrivateDirectory {
     }
 
     public func close() { Darwin.close(descriptor) }
+
+    /// Name of the guest-homes folder when this directory is App Support.
+    public var guestHomeRootName: String {
+        BotComputerGuestSpec.guestHomeRootName(appSupport: URL(fileURLWithPath: path, isDirectory: true))
+    }
 
     public func synchronize() throws {
         guard fsync(descriptor) == 0 else {

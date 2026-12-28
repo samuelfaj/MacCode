@@ -66,8 +66,20 @@ public enum BotComputerGuestSpec {
         "remotecode-bot-\(botID.value.uuidString.lowercased())"
     }
 
+    /// Spotlight skips folders that end in `.noindex`; guest homes hold whole
+    /// `node_modules` trees. An install that already has `bot-guests` keeps it:
+    /// its containers bind that path.
+    public static func guestHomeRootName(appSupport: URL) -> String {
+        let legacy = "bot-guests"
+        let unindexed = "bot-guests.noindex"
+        func exists(_ name: String) -> Bool {
+            FileManager.default.fileExists(atPath: appSupport.appendingPathComponent(name).path)
+        }
+        return exists(legacy) && !exists(unindexed) ? legacy : unindexed
+    }
+
     public static func guestHomeRoot(appSupport: URL) -> URL {
-        appSupport.appendingPathComponent("bot-guests", isDirectory: true)
+        appSupport.appendingPathComponent(guestHomeRootName(appSupport: appSupport), isDirectory: true)
     }
 
     public static func guestBotRootURL(appSupport: URL, botID: BotID) -> URL {
