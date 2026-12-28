@@ -499,6 +499,60 @@ final class DiffPanelGitClientSeamTests: XCTestCase {
         (0..<n).map { GitCommit(hash: "h\($0)", shortHash: "h\($0)", author: "a", date: "d", subject: "s") }
     }
 
+    /// WHY: discarding a renamed row must undo the rename, or the user cannot get the
+    /// file back from the panel. Edits to other files are not part of that row.
+    func test_liveDiscardOfRenamedFileRestoresOldPathAndKeepsOtherEdits() throws {
+        for (old, new) in [("old name.txt", "nov\u{00e3} name.txt"), ("case.txt", "CASE.txt")] {
+            let dir = try makeRenamedRepo(old: old, new: new)
+            defer { try? FileManager.default.removeItem(atPath: dir) }
+
+            let result = LiveGitClient().restorePathToHead(in: dir, path: new)
+
+            XCTAssertTrue(result.ok, result.message)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir).sorted(), [".git", old, "other.txt"].sorted())
+            XCTAssertEqual(try String(contentsOfFile: dir + "/" + old, encoding: .utf8), "committed\n")
+            XCTAssertEqual(LiveGitClient().summary(in: dir)?.files.map(\.path), ["other.txt"])
+        }
+    }
+
+    /// WHY: a file the user created at the old path after the rename is in no commit,
+    /// so undoing the rename over it would destroy it.
+    func test_liveDiscardOfRenamedFileKeepsUntrackedFileAtOldPath() throws {
+        let dir = try makeRenamedRepo(old: "old.txt", new: "new.txt")
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        try "mine\n".write(toFile: dir + "/old.txt", atomically: true, encoding: .utf8)
+
+        let result = LiveGitClient().restorePathToHead(in: dir, path: "new.txt")
+
+        XCTAssertFalse(result.ok)
+        XCTAssertEqual(result.message, L("Could not discard the rename, file kept: %1$@", "old.txt"))
+        XCTAssertEqual(try String(contentsOfFile: dir + "/old.txt", encoding: .utf8), "mine\n")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir + "/new.txt"))
+    }
+
+    /// A repository with `old` staged as renamed to `new` and an unrelated edit in `other.txt`.
+    private func makeRenamedRepo(old: String, new: String) throws -> String {
+        let dir = NSTemporaryDirectory() + "rc2-discard-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        func git(_ args: String...) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = ["git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t.t"] + args
+            try process.run()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0, args.joined(separator: " "))
+        }
+        try git("init", "-q")
+        for name in [old, "other.txt"] {
+            try "committed\n".write(toFile: dir + "/" + name, atomically: true, encoding: .utf8)
+        }
+        try git("add", ".")
+        try git("commit", "-q", "-m", "init")
+        try git("mv", old, new)
+        try "edited\n".write(toFile: dir + "/other.txt", atomically: true, encoding: .utf8)
+        return dir
+    }
+
     /// WHY: a discard, branch switch or new branch sent while another git action
     /// runs is refused. It must not vanish silently: the selected file stays on
     /// screen, no git call runs, and the banner says the user should retry.

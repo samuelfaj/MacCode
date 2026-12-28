@@ -1,0 +1,10 @@
+# git-real-file-names - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'GitDiffTests.test_quotedAndRenamedNames'
+# defect: main parses git's human output, so quoted names and rename rows become the file path
+Tests/AgentRuntimeTests/GitDiffTests.swift:897: error: -[AgentRuntimeTests.GitDiffTests test_quotedAndRenamedNames_keepRealPathForDiffDiscardAndCommit] : XCTAssertEqual failed: ("["\"say \\\"hi\\\"\\tnow.txt\"", "\"n\\303\\243o rastreado.txt\"", "\"caf\\303\\251.txt\"", "old name.txt => \"nov\\303\\
+Tests/AgentRuntimeTests/GitDiffTests.swift:899: error: -[AgentRuntimeTests.GitDiffTests test_quotedAndRenamedNames_keepRealPathForDiffDiscardAndCommit] : XCTAssertEqual failed: ("nil") is not equal to ("Optional(AgentRuntime.GitFileStatus.renamed)")
+Tests/AgentRuntimeTests/GitDiffTests.swift:900: error: -[AgentRuntimeTests.GitDiffTests test_quotedAndRenamedNames_keepRealPathForDiffDiscardAndCommit] : XCTAssertEqual failed: ("nil") is not equal to ("Optional("old name.txt")")
+Tests/AgentRuntimeTests/GitDiffTests.swift:903: error: -[AgentRuntimeTests.GitDiffTests test_quotedAndRenamedNames_keepRealPathForDiffDiscardAndCommit] : XCTAssertEqual failed: ("[]") is not equal to ("["café.txt", "say \"hi\"\tnow.txt", "novã name.txt"]")
+Tests/AgentRuntimeTests/GitDiffTests.swift:909: error: -[AgentRuntimeTests.GitDiffTests test_quotedAndRenamedNames_keepRealPathForDiffDiscardAndCommit] : XCTAssertEqual failed: ("["\"n\\303\\243o rastreado.txt\""]") is not equal to ("["não rastreado.txt"]")
+Executed 1 test, with 5 failures (0 unexpected) in 2.719 (2.720) seconds
+FAIL AgentRuntimeTests.GitDiffTests (test_quotedAndRenamedNames_keepRealPathForDiffDiscardAndCommit)

@@ -1,0 +1,13 @@
+# git-discard-rename - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'DiffPanelGitClientSeamTests.test_liveDiscardOfRenamed'
+# defect: main discards only the new path, which HEAD does not have
+Tests/SurfacesTests/DiffPanelGitClientSeamTests.swift:528: error: -[SurfacesTests.DiffPanelGitClientSeamTests test_liveDiscardOfRenamedFileKeepsUntrackedFileAtOldPath] : XCTAssertEqual failed: ("error: pathspec 'new.txt' did not match any file(s) known to git") is not equal to ("Could not discard th
+Tests/SurfacesTests/DiffPanelGitClientSeamTests.swift:511: error: -[SurfacesTests.DiffPanelGitClientSeamTests test_liveDiscardOfRenamedFileRestoresOldPathAndKeepsOtherEdits] : XCTAssertTrue failed - error: pathspec 'novã name.txt' did not match any file(s) known to git
+Tests/SurfacesTests/DiffPanelGitClientSeamTests.swift:512: error: -[SurfacesTests.DiffPanelGitClientSeamTests test_liveDiscardOfRenamedFileRestoresOldPathAndKeepsOtherEdits] : XCTAssertEqual failed: ("[".git", "novã name.txt", "other.txt"]") is not equal to ("[".git", "old name.txt", "other.txt"]")
+Tests/SurfacesTests/DiffPanelGitClientSeamTests.swift:513: error: -[SurfacesTests.DiffPanelGitClientSeamTests test_liveDiscardOfRenamedFileRestoresOldPathAndKeepsOtherEdits] : XCTAssertEqual failed: threw error "Error Domain=NSCocoaErrorDomain Code=260 "The file “old name.txt” couldn’t be opened bec
+Tests/SurfacesTests/DiffPanelGitClientSeamTests.swift:514: error: -[SurfacesTests.DiffPanelGitClientSeamTests test_liveDiscardOfRenamedFileRestoresOldPathAndKeepsOtherEdits] : XCTAssertEqual failed: ("Optional(["novã name.txt", "other.txt"])") is not equal to ("Optional(["other.txt"])")
+Tests/SurfacesTests/DiffPanelGitClientSeamTests.swift:511: error: -[SurfacesTests.DiffPanelGitClientSeamTests test_liveDiscardOfRenamedFileRestoresOldPathAndKeepsOtherEdits] : XCTAssertTrue failed - error: pathspec 'CASE.txt' did not match any file(s) known to git
+Tests/SurfacesTests/DiffPanelGitClientSeamTests.swift:512: error: -[SurfacesTests.DiffPanelGitClientSeamTests test_liveDiscardOfRenamedFileRestoresOldPathAndKeepsOtherEdits] : XCTAssertEqual failed: ("[".git", "CASE.txt", "other.txt"]") is not equal to ("[".git", "case.txt", "other.txt"]")
+Tests/SurfacesTests/DiffPanelGitClientSeamTests.swift:514: error: -[SurfacesTests.DiffPanelGitClientSeamTests test_liveDiscardOfRenamedFileRestoresOldPathAndKeepsOtherEdits] : XCTAssertEqual failed: ("Optional(["CASE.txt", "other.txt"])") is not equal to ("Optional(["other.txt"])")
+Executed 2 tests, with 8 failures (1 unexpected) in 3.591 (3.591) seconds
+FAIL SurfacesTests.DiffPanelGitClientSeamTests (test_liveDiscardOfRenamed*)

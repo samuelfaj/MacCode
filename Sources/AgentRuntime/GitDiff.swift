@@ -199,9 +199,9 @@ public enum GitDiff {
         for args in [
             ["rev-parse", "--abbrev-ref", "HEAD"],
             // Numstat over uncommitted changes (staged + unstaged combined).
-            ["diff", "--numstat", "HEAD"],
-            ["diff", "--name-status", "HEAD"],
-            ["ls-files", "--others", "--exclude-standard"],
+            ["diff", "--numstat", "-z", "HEAD"],
+            ["diff", "--name-status", "-z", "HEAD"],
+            ["ls-files", "--others", "--exclude-standard", "-z"],
         ] {
             let r = run(args, cwd: cwd)
             // The rest would likely stall the same way; one deadline is enough.
@@ -215,39 +215,30 @@ public enum GitDiff {
 
         var statusMap: [String: GitFileStatus] = [:]
         var renameOldPath: [String: String] = [:]
-        for line in nameStatus.split(separator: "\n") {
-            let parts = line.split(separator: "\t", maxSplits: 3, omittingEmptySubsequences: false).map(String.init)
-            guard let code = parts.first else { continue }
-            if code.hasPrefix("R") {
-                if parts.count >= 3 {
-                    let old = parts[1]
-                    let new = parts[2]
-                    statusMap[new] = .renamed
-                    renameOldPath[new] = old
-                }
-            } else if code.hasPrefix("C") {
-                if parts.count >= 3 {
-                    let new = parts[2]
-                    statusMap[new] = .copied
-                    renameOldPath[new] = parts[1]
-                }
-            } else if let single = code.first {
-                let path = parts.count >= 2 ? parts[1] : ""
-                if path.isEmpty { continue }
-                switch single {
-                case "A": statusMap[path] = .added
-                case "M": statusMap[path] = .modified
-                case "D": statusMap[path] = .deleted
-                default: statusMap[path] = .unknown
-                }
+        for record in nameStatusRecords(nameStatus) {
+            switch record.code.first {
+            case "R": statusMap[record.path] = .renamed
+            case "C": statusMap[record.path] = .copied
+            case "A": statusMap[record.path] = .added
+            case "M": statusMap[record.path] = .modified
+            case "D": statusMap[record.path] = .deleted
+            default: statusMap[record.path] = .unknown
             }
+            renameOldPath[record.path] = record.oldPath
         }
 
         var files: [GitFileEntry] = []
         var totalA = 0, totalD = 0
-        for line in numstat.split(separator: "\n") {
-            let parts = line.split(separator: "\t").map(String.init)
-            guard parts.count >= 3 else { continue }
+        // `-z` records are `adds\tdels\tpath\0`; a rename is `adds\tdels\t\0old\0new\0`.
+        var numstatFields = numstat.split(separator: "\0", omittingEmptySubsequences: false).makeIterator()
+        while let record = numstatFields.next() {
+            var parts = record.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 3 else { continue }
+            if parts[2].isEmpty {
+                _ = numstatFields.next()
+                guard let new = numstatFields.next(), !new.isEmpty else { continue }
+                parts[2] = String(new)
+            }
             let isBinary = parts[0] == "-"
             let adds = isBinary ? 0 : Int(parts[0]) ?? 0
             let dels = isBinary ? 0 : Int(parts[1]) ?? 0
@@ -263,7 +254,7 @@ public enum GitDiff {
                 binary: isBinary
             ))
         }
-        for line in untracked.split(separator: "\n") {
+        for line in untracked.split(separator: "\0") {
             let p = String(line)
             guard !p.isEmpty else { continue }
             files.append(GitFileEntry(path: p, oldPath: nil, status: .untracked, additions: 0, deletions: 0, binary: false))
@@ -392,7 +383,10 @@ public enum GitDiff {
                 // Extract the `b/<path>` component from `diff --git a/X b/Y`.
                 // The `b/` prefix length is 2. Handle spaces in paths: the
                 // split point is the last ` b/` occurrence after ` a/`.
-                if let bRange = line.range(of: " b/", options: .backwards) {
+                // Git C-quotes a side holding a non-ASCII byte, quote, backslash or control character.
+                if line.hasSuffix("\""), let bRange = line.range(of: " \"b/", options: .backwards) {
+                    currentPath = unquoteGitPath(line[bRange.upperBound...].dropLast())
+                } else if let bRange = line.range(of: " b/", options: .backwards) {
                     let bPath = String(line[line.index(bRange.lowerBound, offsetBy: 3)...])
                     currentPath = bPath.isEmpty ? nil : bPath
                 } else {
@@ -406,6 +400,25 @@ public enum GitDiff {
         }
         flush()
         return result
+    }
+
+    /// Decodes the body of a C-quoted git path; octal escapes are raw UTF-8 bytes.
+    private static func unquoteGitPath(_ quoted: Substring) -> String {
+        let controls: [UInt8: UInt8] = [97: 7, 98: 8, 116: 9, 110: 10, 118: 11, 102: 12, 114: 13]
+        var bytes: [UInt8] = []
+        var input = quoted.utf8.makeIterator()
+        while let byte = input.next() {
+            guard byte == UInt8(ascii: "\\"), let next = input.next() else {
+                bytes.append(byte)
+                continue
+            }
+            if (48...55).contains(next), let second = input.next(), let third = input.next() {
+                bytes.append((next &- 48) &* 64 &+ (second &- 48) &* 8 &+ (third &- 48))
+            } else {
+                bytes.append(controls[next] ?? next)
+            }
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     /// Synthesizes a unified-diff–style all-addition patch for an untracked
@@ -513,6 +526,25 @@ public enum GitDiff {
     public static func restorePathToHead(in cwd: String, path: String) -> GitActionResult {
         guard isGit(cwd) else { return GitActionResult(ok: false, message: "Not a git repository.") }
         let r = run(["--literal-pathspecs", "checkout", "HEAD", "--", path], cwd: cwd)
+        return GitActionResult(ok: r.exit == 0, message: actionMessage(r))
+    }
+
+    /// The Git panel's discard. A renamed file's HEAD copy lives under its old path,
+    /// so both paths go back to HEAD together.
+    public static func discardChanges(in cwd: String, path: String) -> GitActionResult {
+        guard isGit(cwd) else { return GitActionResult(ok: false, message: "Not a git repository.") }
+        let renames = run(["diff", "HEAD", "--name-status", "-M", "-z", "--diff-filter=R"], cwd: cwd)
+        guard renames.exit == 0 else { return GitActionResult(ok: false, message: actionMessage(renames)) }
+        guard let old = renameSources(ofNameStatusZ: renames.stdout, toNewPaths: [path]).first else {
+            return restorePathToHead(in: cwd, path: path)
+        }
+        // `restore` would overwrite a file created at the old path since the rename.
+        let untracked = run(["--literal-pathspecs", "ls-files", "--others", "-z", "--", old], cwd: cwd)
+        guard untracked.exit == 0 else { return GitActionResult(ok: false, message: actionMessage(untracked)) }
+        guard untracked.stdout.isEmpty else {
+            return GitActionResult(ok: false, message: L("Could not discard the rename, file kept: %1$@", old))
+        }
+        let r = runRetryingIndexLock(["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--", old, path], cwd: cwd)
         return GitActionResult(ok: r.exit == 0, message: actionMessage(r))
     }
 
@@ -705,19 +737,28 @@ public enum GitDiff {
         return GitActionResult(ok: r.exit == 0, message: actionMessage(r))
     }
 
-    /// Old paths of renames in `git diff --name-status -z` output whose new path is in `newPaths`.
-    /// Records are `R<score>\0old\0new\0`, `C<score>\0old\0new\0` (copy: old path is not removed)
-    /// and `<status>\0path\0`.
+    /// Old paths of renames in `git diff --name-status -z` output whose new path is in `newPaths`
+    /// (a copy's source is not removed).
     private static func renameSources(ofNameStatusZ output: String, toNewPaths newPaths: Set<String>) -> [String] {
+        nameStatusRecords(output).compactMap { $0.code.hasPrefix("R") && newPaths.contains($0.path) ? $0.oldPath : nil }
+    }
+
+    /// Records of `git diff --name-status -z` output: `R<score>\0old\0new\0`,
+    /// `C<score>\0old\0new\0` and `<status>\0path\0`.
+    private static func nameStatusRecords(_ output: String) -> [(code: String, oldPath: String?, path: String)] {
         let fields = output.split(separator: "\0", omittingEmptySubsequences: false).map(String.init)
-        var sources: [String] = []
+        var records: [(code: String, oldPath: String?, path: String)] = []
         var i = 0
         while i < fields.count {
-            let isRename = fields[i].hasPrefix("R")
-            if isRename, i + 2 < fields.count, newPaths.contains(fields[i + 2]) { sources.append(fields[i + 1]) }
-            i += isRename || fields[i].hasPrefix("C") ? 3 : 2
+            let code = fields[i]
+            let paired = code.hasPrefix("R") || code.hasPrefix("C")
+            let last = i + (paired ? 2 : 1)
+            if last < fields.count, !fields[last].isEmpty {
+                records.append((code, paired ? fields[i + 1] : nil, fields[last]))
+            }
+            i = last + 1
         }
-        return sources
+        return records
     }
 
     public static func log(in cwd: String, limit: Int = 100) -> [GitCommit] {

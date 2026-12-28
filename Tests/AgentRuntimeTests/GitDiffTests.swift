@@ -873,6 +873,42 @@ final class GitDiffTests: XCTestCase {
         XCTAssertEqual(try String(contentsOfFile: path + "/notes.txt", encoding: .utf8), "user notes\n")
     }
 
+    // MARK: names git quotes in its human-readable output
+
+    /// WHY: a file with an accent, a quote or a tab in its name, and a renamed file, must show in the
+    /// Git panel under its real name, or the user cannot see its diff, discard it or commit it alone.
+    func test_quotedAndRenamedNames_keepRealPathForDiffDiscardAndCommit() throws {
+        let dir = try mkTmpRepo()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        run(["git", "-C", dir, "config", "core.quotePath", "true"])
+        let accented = "caf\u{00e9}.txt", quoted = "say \"hi\"\tnow.txt"
+        let old = "old name.txt", new = "nov\u{00e3} name.txt", untracked = "n\u{00e3}o rastreado.txt"
+        for path in [accented, quoted, old] {
+            try "\(path)\nbefore\n".write(toFile: dir + "/" + path, atomically: true, encoding: .utf8)
+        }
+        run(["git", "-C", dir, "add", "."])
+        run(["git", "-C", dir, "commit", "-q", "-m", "init"])
+        for path in [accented, quoted, untracked] {
+            try "after\n".write(toFile: dir + "/" + path, atomically: true, encoding: .utf8)
+        }
+        run(["git", "-C", dir, "mv", old, new])
+
+        let files = try XCTUnwrap(GitDiff.summary(in: dir)).files
+        XCTAssertEqual(Set(files.map(\.path)), [accented, quoted, new, untracked])
+        let renamed = files.first { $0.path == new }
+        XCTAssertEqual(renamed?.status, .renamed)
+        XCTAssertEqual(renamed?.oldPath, old)
+
+        let diffs = GitDiff.diffAll(in: dir, paths: [accented, quoted, old, new])
+        XCTAssertEqual(Set(diffs.keys), [accented, quoted, new])
+
+        let discarded = GitDiff.restorePathToHead(in: dir, path: accented)
+        XCTAssertTrue(discarded.ok, discarded.message)
+        let committed = GitDiff.commitPaths(in: dir, message: "two", paths: [quoted, new])
+        XCTAssertTrue(committed.ok, committed.message)
+        XCTAssertEqual(try XCTUnwrap(GitDiff.summary(in: dir)).files.map(\.path), [untracked])
+    }
+
     // MARK: splitCombinedDiff -- per-file splitting of a combined git diff output
     //
     // WHY: captureFileDiffs collapses N per-file git subprocesses into one
