@@ -7795,29 +7795,35 @@ public final class BotsViewModel: ObservableObject {
     /// What the user picks in the composer of a started conversation is the conversation's route: a paired device shows it
     /// and sends with it. Only what the pick changed: a run that another Bot or an Agent thread asked for leaves its own
     /// model, permission and Worker on the thread.
-    @discardableResult
-    func adoptComposerChoice(
-        from before: AgentThread, to after: AgentThread,
-        naming: (inout BotDeskRouting, BotDeskRouting) -> Void = { _, _ in }
-    ) -> (conversation: BotConversation, route: BotDeskRouting)? {
-        guard let conversation = (try? botStore.conversationLinked(to: after.id)) ?? nil, conversation.groupID == nil else { return nil }
+    func adoptComposerChoice(from before: AgentThread, to after: AgentThread) {
+        guard let conversation = (try? botStore.conversationLinked(to: after.id)) ?? nil, conversation.groupID == nil else { return }
         var route = deskRoutingByConversation[conversation.id] ?? BotDeskRouting(thread: before)
-        guard runsAsThread(after, route) else { return nil }
+        guard runsAsThread(after, route) else { return }
         let permission = route.permissionMode
         route.takeChanges(from: BotDeskRouting(thread: before), to: BotDeskRouting(thread: after))
-        naming(&route, BotDeskRouting(thread: after))
         if isTitio(conversation.botID) { route.permissionMode = permission }
         setDeskRoute(route, of: conversation)
-        return (conversation, route)
     }
 
-    /// A pick made on the thread itself (`agent.thread.configure`). The thread then takes the conversation's whole route,
-    /// so that its open composers do not show, and send, what a run of another caller had left there.
+    /// The route that a pick on a conversation's thread (`agent.thread.configure`) starts from. Nil for another account
+    /// or macOS user, whose route stays whole.
+    func threadPickRoute(of conversation: BotConversation, on thread: AgentThread) -> BotDeskRouting? {
+        var route = deskRoutingByConversation[conversation.id] ?? BotDeskRouting(thread: thread)
+        guard runsAsThread(thread, route) else { return nil }
+        route.model = route.resolvedModel(defaultModel: runDefaultModel(for:))
+        return route
+    }
+
+    /// Takes a written pick of a conversation's thread. Not for Titio's. Reads nothing from the database.
     func adoptThreadPick(
-        from before: AgentThread, to after: AgentThread, naming: (inout BotDeskRouting, BotDeskRouting) -> Void
+        of conversation: BotConversation, from before: AgentThread, to after: AgentThread,
+        naming: (inout BotDeskRouting) -> Void
     ) {
-        guard let adopted = adoptComposerChoice(from: before, to: after, naming: naming) else { return }
-        do { try writeDeskRoute(adopted.route, toThreadOf: adopted.conversation) } catch { errorMessage = String(describing: error) }
+        var route = deskRoutingByConversation[conversation.id] ?? BotDeskRouting(thread: before)
+        guard runsAsThread(after, route) else { return }
+        route.takeChanges(from: BotDeskRouting(thread: before), to: BotDeskRouting(thread: after))
+        naming(&route)
+        setDeskRoute(route, of: conversation)
     }
 
     /// The runs that a paired device asks Titio for have Full access, whatever is picked (`prepareSupervisedRun`).

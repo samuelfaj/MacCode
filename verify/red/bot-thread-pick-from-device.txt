@@ -1,5 +1,5 @@
 # bot-thread-pick-from-device - seeded defect, typed by hand from a real run
-# command: scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_aPickOn'
+# command: scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_aPick'
 # defect: AppCommandRouter.configureAgentThreadRouting of main 027781735 writes the thread of a Bot's conversation only.
 Tests/AppShellTests/BotsWindowTests.swift:21154: error: -[AppShellTests.BotsWindowTests test_aPickOnTheThreadOfAConversationFromTheiPhoneIsTheConversations] : XCTAssertEqual failed: ("Optional("main-a")") is not equal to ("Optional("main-b")")
 Tests/AppShellTests/BotsWindowTests.swift:21155: error: -[AppShellTests.BotsWindowTests test_aPickOnTheThreadOfAConversationFromTheiPhoneIsTheConversations] : XCTAssertEqual failed: ("Optional(CoreModel.AgentPermissionMode.fullAccess)") is not equal to ("Optional(CoreModel.AgentPermissionMode.supervised)")
@@ -13,3 +13,7 @@ FAIL AppShellTests.BotsWindowTests (test_aPickOnTheThreadOfAConversationFromThei
 # second defect, same command: head 27c4450fb compared the thread before and after only
 'AppShellTests.xctest'  Executed 3 tests, with 7 failures (0 unexpected) (one of them in test_aPickInAThreadLooksForItsConversationOffTheMainActor)
 FAIL AppShellTests.BotsWindowTests (test_aPickOnTheThreadOfAConversationFromTheiPhoneIsTheConversations)
+
+# third defect, same command: head e38120664 wrote the thread twice and never took a Full access the thread had
+	 Executed 6 tests, with 7 failures (0 unexpected) in 7.514 (7.516) seconds
+FAIL AppShellTests.BotsWindowTests (test_aPickOnTheThreadOfAConversationFromTheiPhoneIsTheConversations, test_aPickInABotThreadThatCannotBeStoredIsNotReportedAsDone)
