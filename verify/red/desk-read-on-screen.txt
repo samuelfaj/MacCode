@@ -1,0 +1,17 @@
+# desk-read-on-screen - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_anAnswerBehindAWorkspace'
+# defect: BotsWindow.swift and MainWindowController.swift of main, where the open desk counts as viewed behind a workspace.
+Tests/AppShellTests/BotsWindowTests.swift:478: error: -[AppShellTests.BotsWindowTests test_anAnswerBehindAWorkspaceIsNotRead] : XCTAssertTrue failed - nobody has seen the answer
+Tests/AppShellTests/BotsWindowTests.swift:487: error: -[AppShellTests.BotsWindowTests test_anAnswerBehindAWorkspaceIsNotRead] : XCTAssertTrue failed - nor at the next launch
+Tests/AppShellTests/BotsWindowTests.swift:493: error: -[AppShellTests.BotsWindowTests test_anAnswerBehindAWorkspaceIsNotRead] : XCTAssertTrue failed - precondition: the list of the open desk shows the mark
+Tests/AppShellTests/BotsWindowTests.swift:506: error: -[AppShellTests.BotsWindowTests test_anAnswerBehindAWorkspaceIsNotRead] : XCTAssertTrue failed - precondition
+Tests/AppShellTests/BotsWindowTests.swift:510: error: -[AppShellTests.BotsWindowTests test_anAnswerBehindAWorkspaceIsNotRead] : XCTAssertTrue failed - nobody has seen that desk
+Tests/AppShellTests/BotsWindowTests.swift:519: error: -[AppShellTests.BotsWindowTests test_anAnswerBehindAWorkspaceIsNotRead] : XCTAssertTrue failed - no window shows the desk
+'AppShellTests.xctest' 	 Executed 1 test, with 6 failures (0 unexpected) in 8.397 (8.397) seconds
+# second defect: the delayed read is not tied to its visit, and the return loads the desk again.
+Tests/AppShellTests/BotsWindowTests.swift:505: error: -[AppShellTests.BotsWindowTests test_anAnswerBehindAWorkspaceIsNotRead] : XCTAssertGreaterThanOrEqual failed: ("0.23945105075836182") is less than ("0.45") - the read of the glance must not count
+
+Tests/AppShellTests/BotsWindowTests.swift:507: error: -[AppShellTests.BotsWindowTests test_anAnswerBehindAWorkspaceIsNotRead] : XCTAssertEqual failed: ("4") is not equal to ("3") - the page's own refresh loads the desk; the read does not
+
+'AppShellTests.xctest'  Executed 1 test, with 2 failures (0 unexpected) in 8.910 (8.910) seconds
+FAIL AppShellTests.BotsWindowTests (the test of the command)
