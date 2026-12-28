@@ -15,6 +15,8 @@ struct DistillBackgroundWork: Sendable {
         "parent-agent-message-", "parent-message-", "notifications-",
         "goal-summary-", "goal-classifier-nudge-", "scheduler-fired-", "plan-resume-",
     ]
+    /// The families of a turn that follows finished background work: a command, a subagent, a workflow, or several.
+    static let finishedWorkPromptPrefixes = ["task-completed-", "subagent-completed-", "workflow-completed-", "notifications-"]
     /// Completed agent turns remembered so a stale `_meta.promptId` cannot reopen them.
     static let completedAgentTurnMemory = 64
 
@@ -42,6 +44,10 @@ struct DistillBackgroundWork: Sendable {
 
     static func isAgentTurnPromptID(_ promptId: String) -> Bool {
         agentTurnPromptPrefixes.contains { promptId.hasPrefix($0) }
+    }
+
+    static func isFinishedWorkPromptID(_ promptId: String) -> Bool {
+        finishedWorkPromptPrefixes.contains { promptId.hasPrefix($0) }
     }
 
     func isRunning(subagent id: String) -> Bool {
