@@ -1,0 +1,12 @@
+# files-close-question-file - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'FilesEditorPersistenceTests/test_closeQuestionActsOnItsOwnFile'
+# defect: main saves or discards whichever file is open when the question is answered
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:751: error: -[AppShellTests.FilesEditorPersistenceTests test_closeQuestionActsOnItsOwnFileAfterAnotherOneOpens] : XCTAssertEqual failed: ("["a.txt"]") is not equal to ("["b.txt"]") - Don't Save drops the asked file's text in the host, and only that
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:741: error: -[AppShellTests.FilesEditorPersistenceTests test_closeQuestionActsOnItsOwnFileAfterAnotherOneOpens] : XCTAssertEqual failed: ("b.txt") is not equal to ("edited b") - Don't Save: the other file keeps its draft
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:742: error: -[AppShellTests.FilesEditorPersistenceTests test_closeQuestionActsOnItsOwnFileAfterAnotherOneOpens] : XCTAssertTrue failed - Don't Save: the other file stays unsaved
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:758: error: -[AppShellTests.FilesEditorPersistenceTests test_closeQuestionActsOnItsOwnFileAfterAnotherOneOpens] : XCTAssertEqual failed: ("c.txt") is not equal to ("edited c.txt") - Save writes the file it asked about
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:759: error: -[AppShellTests.FilesEditorPersistenceTests test_closeQuestionActsOnItsOwnFileAfterAnotherOneOpens] : XCTAssertEqual failed: ("["b.txt", "c.txt"]") is not equal to ("["b.txt"]") - and closes it
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:741: error: -[AppShellTests.FilesEditorPersistenceTests test_closeQuestionActsOnItsOwnFileAfterAnotherOneOpens] : XCTAssertEqual failed: ("b.txt") is not equal to ("edited b") - Save: the other file keeps its draft
+Tests/AppShellTests/FilesEditorPersistenceTests.swift:742: error: -[AppShellTests.FilesEditorPersistenceTests test_closeQuestionActsOnItsOwnFileAfterAnotherOneOpens] : XCTAssertTrue failed - Save: the other file stays unsaved
+	 Executed 1 test, with 7 failures (0 unexpected) in 2.940 (2.941) seconds
+FAIL AppShellTests.FilesEditorPersistenceTests (test_closeQuestionActsOnItsOwnFileAfterAnotherOneOpens)

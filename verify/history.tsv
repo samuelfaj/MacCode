@@ -1966,3 +1966,17 @@ ts	id	event	commit	hash	note	result
 2026-12-28T06:46:58Z	git-discard-rename	run	c104560cf	f2a5bc69eec7aff5	exit 0, 84.3 s	holds
 2026-12-28T06:48:22Z	git-real-file-names	run	c104560cf	a395a21b62da1eb9	exit 0, 15.1 s	holds
 2026-12-28T06:48:47Z	git-real-file-names	sync	c104560cf	a395a21b62da1eb9	Reran the check after adding discardChanges; summary and combined-diff parsing are unchanged.	holds
+2026-12-28T06:56:04Z	files-close-question-file	add	3ca8f535c	da62c1c6204cfbb5	Answering Save or Don't Save to the Files editor's close question saves or drops the text of the file the question names, also when a paired device opened another file while it was up, and leaves the other file's unsaved text as it is	unchecked
+2026-12-28T06:56:04Z	files-close-question-file	run	3ca8f535c	da62c1c6204cfbb5	exit 0, 7.4 s	holds
+2026-12-28T06:56:22Z	files-remote-conflict	run	3ca8f535c	da62c1c6204cfbb5	exit 0, 21.8 s	holds
+2026-12-28T06:56:44Z	files-pane-close-question	run	3ca8f535c	ffe74bc9fe6a9d45	exit 0, 7.1 s	holds
+2026-12-28T06:56:51Z	files-open-file-not-row	run	3ca8f535c	da62c1c6204cfbb5	exit 0, 6.6 s	holds
+2026-12-28T06:56:58Z	files-window-own-echo	run	3ca8f535c	2406deed1558b93d	exit 0, 9.3 s	holds
+2026-12-28T06:57:08Z	files-deleted-file-tab	run	3ca8f535c	01d42e6d550d8aac	exit 0, 6.1 s	holds
+2026-12-28T06:57:14Z	files-tab-kind	run	3ca8f535c	da62c1c6204cfbb5	exit 0, 9.2 s	holds
+2026-12-28T06:57:29Z	files-remote-conflict	sync	3ca8f535c	da62c1c6204cfbb5	Read the diff: saveThenClose and closeWithoutSaving now bring the asked file to the front with select() when another file is open; when it is already open nothing changes, and select() caches the other draft, so this property is unaffected. Row command passed.	holds
+2026-12-28T06:57:29Z	files-pane-close-question	sync	3ca8f535c	ffe74bc9fe6a9d45	Read the diff: saveThenClose and closeWithoutSaving now bring the asked file to the front with select() when another file is open; when it is already open nothing changes, and select() caches the other draft, so this property is unaffected. Row command passed.	holds
+2026-12-28T06:57:29Z	files-open-file-not-row	sync	3ca8f535c	da62c1c6204cfbb5	Read the diff: saveThenClose and closeWithoutSaving now bring the asked file to the front with select() when another file is open; when it is already open nothing changes, and select() caches the other draft, so this property is unaffected. Row command passed.	holds
+2026-12-28T06:57:29Z	files-window-own-echo	sync	3ca8f535c	2406deed1558b93d	Read the diff: saveThenClose and closeWithoutSaving now bring the asked file to the front with select() when another file is open; when it is already open nothing changes, and select() caches the other draft, so this property is unaffected. Row command passed.	holds
+2026-12-28T06:57:29Z	files-deleted-file-tab	sync	3ca8f535c	01d42e6d550d8aac	Read the diff: saveThenClose and closeWithoutSaving now bring the asked file to the front with select() when another file is open; when it is already open nothing changes, and select() caches the other draft, so this property is unaffected. Row command passed.	holds
+2026-12-28T06:57:30Z	files-tab-kind	sync	3ca8f535c	da62c1c6204cfbb5	Read the diff: saveThenClose and closeWithoutSaving now bring the asked file to the front with select() when another file is open; when it is already open nothing changes, and select() caches the other draft, so this property is unaffected. Row command passed.	holds
