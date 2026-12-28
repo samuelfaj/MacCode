@@ -13428,6 +13428,29 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertEqual(receipt.lifecycleStatus, .accepted)
         XCTAssertNil(try context.runRepo.get(id: peerRunID))
 
+        // WHY: a routed peer run also has a newer routing receipt, and the user
+        // keeps working after the crash. The delegation row must still stop
+        // claiming Working however many receipts were written since.
+        let routingReceiptID = UUID()
+        try context.db.transaction {
+            try context.db.execute("""
+                INSERT INTO audit_log(ts, actor, action, detail)
+                SELECT ts, actor, action, json_set(detail,
+                    '$.id', '\(routingReceiptID.uuidString)',
+                    '$.decisionReason', 'routing-admission',
+                    '$.lifecycleUpdatedAt', strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+60 seconds'))
+                FROM audit_log WHERE json_extract(detail, '$.id') = '\(receipt.id.uuidString)';
+                """)
+            try context.db.execute("""
+                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40000)
+                INSERT INTO audit_log(ts, actor, action, detail)
+                SELECT ts, actor, action, json_set(detail,
+                    '$.id', printf('%08X-0000-4000-8000-000000000001', i),
+                    '$.runId.value', printf('%08X-0000-4000-8000-000000000002', i))
+                FROM n, audit_log WHERE json_extract(detail, '$.id') = '\(receipt.id.uuidString)';
+                """)
+        }
+
         let reopened = BotsViewModel(context: context)
         reopened.reconcilePeerHandoffsForTesting()
         XCTAssertEqual(
@@ -13437,12 +13460,18 @@ final class BotsWindowTests: XCTestCase {
             ).first?.phase,
             .needsAttention
         )
-        let reconciledReceipt = try XCTUnwrap(
-            context.orchestrationRuntime.recentReceipts(limit: 64).first {
-                $0.id == receipt.id
-                    && $0.runId == peerRunID
-                    && $0.decisionReason == AgentOrchestrationRuntime.botDelegationDecisionReason
-            }
+        let rows = try context.orchestrationRuntime.activityReceipts(
+            threadIds: [originThread.id],
+            limit: 50_000,
+            persistLifecycleReconciliation: false
+        )
+        let reconciledReceipt = try XCTUnwrap(rows.first {
+            $0.id == receipt.id && $0.runId == peerRunID
+        })
+        XCTAssertEqual(
+            rows.first { $0.id == routingReceiptID }?.lifecycleStatus,
+            .accepted,
+            "only Bot delegation telemetry may be finalized here"
         )
         XCTAssertEqual(reconciledReceipt.lifecycleStatus, .finalized)
         XCTAssertEqual(reconciledReceipt.finalRunStatus, .failed)

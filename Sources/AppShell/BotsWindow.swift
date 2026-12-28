@@ -3072,11 +3072,10 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
 
     private func finalizeRestoredMissingPeerRunTelemetry(runID: AgentRunID) {
         guard let orchestrationRuntime,
-              let receipts = try? orchestrationRuntime.recentReceipts(limit: 10_000) else {
+              let receipts = try? orchestrationRuntime.receipts(runId: runID) else {
             return
         }
-        for receipt in receipts where receipt.runId == runID
-            && receipt.decisionReason == AgentOrchestrationRuntime.botDelegationDecisionReason
+        for receipt in receipts where receipt.decisionReason == AgentOrchestrationRuntime.botDelegationDecisionReason
             && receipt.lifecycleStatus == .accepted {
             try? orchestrationRuntime.finalizeBotDelegationReceipt(
                 id: receipt.id,
