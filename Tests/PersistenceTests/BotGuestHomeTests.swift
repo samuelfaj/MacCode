@@ -3,6 +3,27 @@ import CoreModel
 @testable import Persistence
 
 final class BotGuestHomeTests: XCTestCase {
+    func test_newInstallHidesGuestHomesFromSpotlightAndExistingInstallKeepsItsPath() throws {
+        // WHY: Spotlight indexed every guest node_modules. Existing containers
+        // bind `bot-guests`, so moving that folder would detach their homes.
+        let support = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rc-guest-root-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+        func rootName() -> String { BotComputerGuestSpec.guestHomeRoot(appSupport: support).lastPathComponent }
+
+        XCTAssertEqual(rootName(), "bot-guests.noindex")
+
+        let legacy = support.appendingPathComponent("bot-guests", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        XCTAssertEqual(rootName(), "bot-guests")
+
+        // An older app version run once after this one leaves an empty legacy folder.
+        try FileManager.default.createDirectory(
+            at: support.appendingPathComponent("bot-guests.noindex"), withIntermediateDirectories: true
+        )
+        XCTAssertEqual(rootName(), "bot-guests.noindex")
+    }
+
     func test_ensureCreatesMode700HomeOutsideBotHome() throws {
         // WHY: BotHome can move to another folder (its epoch). Guest Chromium
         // profile must not move with it and stay out of SOUL.md.

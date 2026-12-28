@@ -171,8 +171,8 @@ enum BotContextReceiptRepair {
     }
 
     private static func verifyNativeHome(_ candidate: Candidate, support: PrivateDirectory, requireNoConfig: Bool) throws {
-        guard try PrivateDirectoryTree.childNames(support).contains("bot-guests") else { return }
-        let guests = try support.child("bot-guests", create: false)
+        guard try PrivateDirectoryTree.childNames(support).contains(support.guestHomeRootName) else { return }
+        let guests = try support.child(support.guestHomeRootName, create: false)
         defer { guests.close() }
         guard try PrivateDirectoryTree.childNames(guests).contains(candidate.scope) else { return }
         let guest = try guests.child(candidate.scope, create: false)

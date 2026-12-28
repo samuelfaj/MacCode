@@ -1,0 +1,11 @@
+# fork-keeps-route - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotDeskGuestThreadTests/test_aForkFromTheiPhone'
+# defect: BotsWindow.swift of main f74293e58, where the fork has the route of the conversation that is open on the desk.
+Tests/AppShellTests/BotDeskGuestThreadTests.swift:537: error: -[AppShellTests.BotDeskGuestThreadTests test_aForkFromTheiPhoneGoesOnWithTheModelAndPermissionOfItsConversation] : XCTAssertEqual failed: ("Optional(SocketServer.JSONValue.string("main-a"))") is not equal to ("Optional(SocketServer.JSONValue.string("main-b")
+Tests/AppShellTests/BotDeskGuestThreadTests.swift:538: error: -[AppShellTests.BotDeskGuestThreadTests test_aForkFromTheiPhoneGoesOnWithTheModelAndPermissionOfItsConversation] : XCTAssertEqual failed: ("Optional(SocketServer.JSONValue.string("full_access"))") is not equal to ("Optional(SocketServer.JSONValue.string("sup
+Tests/AppShellTests/BotDeskGuestThreadTests.swift:545: error: -[AppShellTests.BotDeskGuestThreadTests test_aForkFromTheiPhoneGoesOnWithTheModelAndPermissionOfItsConversation] : XCTAssertEqual failed: ("main-a") is not equal to ("main-b") - another Bot is open
+Tests/AppShellTests/BotDeskGuestThreadTests.swift:545: error: -[AppShellTests.BotDeskGuestThreadTests test_aForkFromTheiPhoneGoesOnWithTheModelAndPermissionOfItsConversation] : XCTAssertEqual failed: ("main-a") is not equal to ("main-b") - another conversation of the Bot is open
+Tests/AppShellTests/BotDeskGuestThreadTests.swift:546: error: -[AppShellTests.BotDeskGuestThreadTests test_aForkFromTheiPhoneGoesOnWithTheModelAndPermissionOfItsConversation] : XCTAssertEqual failed: ("fullAccess") is not equal to ("supervised") - another Bot is open
+Tests/AppShellTests/BotDeskGuestThreadTests.swift:546: error: -[AppShellTests.BotDeskGuestThreadTests test_aForkFromTheiPhoneGoesOnWithTheModelAndPermissionOfItsConversation] : XCTAssertEqual failed: ("fullAccess") is not equal to ("supervised") - another conversation of the Bot is open
+'AppShellTests.xctest' 	 Executed 1 test, with 8 failures (0 unexpected) in 2.791 (2.791) seconds
+FAIL AppShellTests.BotDeskGuestThreadTests (the test of the command)

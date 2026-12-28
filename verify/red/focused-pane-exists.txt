@@ -1,0 +1,9 @@
+# focused-pane-exists - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'PaneActionTests/test_aNewTabOpensAfterTheLastTab'
+# defect: Reducer.swift of main ebae5e492, which keeps the id of the pane that went with its last tab.
+Tests/AppShellTests/PaneActionTests.swift:217: error: -[AppShellTests.PaneActionTests test_aNewTabOpensAfterTheLastTabOfTheFocusedPaneWasMoved] : XCTAssertEqual failed: ("Optional(D373C2D7-E5F5-461B-AD03-6F6267E13DA3)") is not equal to ("Optional(5EC22F5F-B3D1-4F3F-B0BD-F094DCFB0DF4)")
+Tests/AppShellTests/PaneActionTests.swift:217: error: -[AppShellTests.PaneActionTests test_aNewTabOpensAfterTheLastTabOfTheFocusedPaneWasMoved] : XCTAssertEqual failed: ("Optional(E1125E56-73B5-4940-BC2A-D5AE306CDC7E)") is not equal to ("Optional(DDD4AD2B-2C77-4779-BDC9-B33BFA0E866E)")
+Tests/AppShellTests/PaneActionTests.swift:219: error: -[AppShellTests.PaneActionTests test_aNewTabOpensAfterTheLastTabOfTheFocusedPaneWasMoved] : XCTAssertNoThrow failed: threw error "paneNotFound"
+Tests/AppShellTests/PaneActionTests.swift:220: error: -[AppShellTests.PaneActionTests test_aNewTabOpensAfterTheLastTabOfTheFocusedPaneWasMoved] : XCTAssertEqual failed: ("Optional(3)") is not equal to ("Optional(4)")
+'AppShellTests.xctest' 	 Executed 1 test, with 6 failures (0 unexpected) in 4.941 (4.941) seconds
+FAIL AppShellTests.PaneActionTests (the test of the command)

@@ -343,11 +343,9 @@ public final class CommandPalette: NSObject, NSWindowDelegate, NSTableViewDataSo
                 _ = try? router.projectOpenInEditor(workspace: wid)
             })
 
-            // Agent App commands - reach the live VM of the agent surface
+            // Agent App commands - reach the live VM of the agent surface in front
             // in the selected workspace (t3code palette parity).
-            if let agent = SurfaceRegistry.shared.all()
-                .compactMap({ $0 as? AgentAppSurface })
-                .first(where: { $0.descriptor.metadata["workspace"] == wid.value.uuidString }) {
+            if let agent = router.preferredAgentAppSurface(in: wid) {
                 let vm = agent.viewModel
                 // UX-IMP-010: mark the row matching the live selection so the
                 // user sees what provider/model/thread is already active.
@@ -367,9 +365,13 @@ public final class CommandPalette: NSObject, NSWindowDelegate, NSTableViewDataSo
                 }
                 // UX-006: add the full catalog; cap only the default view.
                 let modelCap = 12
+                let running = vm.selectedThreadRunIsStartingOrRunning
                 for (i, m) in vm.availableModels.enumerated() {
-                    cmds.append(PaletteCommand(id: "agent.model.\(m.id)", title: L("Agent: Model → %1$@", m.label), subtitle: Self.currentSubtitle(m.provider.rawValue, isCurrent: m.id == currentModel), keywords: ["model", "switch", m.id, m.label.lowercased()], defaultHidden: i >= modelCap, category: .agent, iconName: "cube") {
-                        vm.model = m.id
+                    cmds.append(PaletteCommand(id: "agent.model.\(m.id)", title: L("Agent: Model → %1$@", m.label), subtitle: Self.currentSubtitle(running ? L("Read-only while running") : m.provider.rawValue, isCurrent: m.id == currentModel), keywords: ["model", "switch", m.id, m.label.lowercased()], defaultHidden: i >= modelCap, category: .agent, iconName: "cube") {
+                        // Only when the composer takes one too, which can have changed since the palette was opened.
+                        guard !vm.selectedThreadRunIsStartingOrRunning, vm.selectedProviderCanRun,
+                              !vm.isLegacyProviderThread, !vm.selectedThreadBotUnavailable else { return NSSound.beep() }
+                        vm.setModel(m.id)
                     })
                 }
                 appendOverflowRow(&cmds, hiddenCount: vm.availableModels.count - modelCap, id: "agent.model.more", noun: L("models"), category: .agent)

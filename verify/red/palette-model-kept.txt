@@ -1,0 +1,10 @@
+# palette-model-kept - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'CommandPaletteAgentCommandTests/test_aModelPickedInThePalette'
+# defect: CommandPalette.swift of main 0467ad1e0, which sets only what the composer shows.
+Tests/AppShellTests/CommandPaletteAgentCommandTests.swift:100: error: -[AppShellTests.CommandPaletteAgentCommandTests test_aModelPickedInThePaletteBelongsToTheThread] : XCTAssertEqual failed: ("main-a") is not equal to ("main-b")
+Tests/AppShellTests/CommandPaletteAgentCommandTests.swift:106: error: -[AppShellTests.CommandPaletteAgentCommandTests test_aModelPickedInThePaletteBelongsToTheThread] : XCTAssertEqual failed: ("main-a") is not equal to ("main-b")
+Tests/AppShellTests/CommandPaletteAgentCommandTests.swift:108: error: -[AppShellTests.CommandPaletteAgentCommandTests test_aModelPickedInThePaletteBelongsToTheThread] : XCTAssertTrue failed - ["Agent: Model → main-b", "distill", ""]
+Tests/AppShellTests/CommandPaletteAgentCommandTests.swift:96: error: -[AppShellTests.CommandPaletteAgentCommandTests test_aModelPickedInThePaletteBelongsToTheThread] : XCTAssertEqual failed: ("Optional("main-a")") is not equal to ("Optional("main-b")")
+Tests/AppShellTests/CommandPaletteAgentCommandTests.swift:98: error: -[AppShellTests.CommandPaletteAgentCommandTests test_aModelPickedInThePaletteBelongsToTheThread] : XCTAssertEqual failed: ("main-a") is not equal to ("main-b") - new threads start with it
+'AppShellTests.xctest' 	 Executed 1 test, with 5 failures (0 unexpected) in 2.320 (2.321) seconds
+FAIL AppShellTests.CommandPaletteAgentCommandTests (the test of the command)

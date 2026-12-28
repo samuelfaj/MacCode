@@ -243,6 +243,7 @@ public struct LayoutReducer {
             // drop the surface. Refuse instead of losing data.
             guard ws.layout.find(paneID: toPane) != nil else { throw LayoutError.paneNotFound }
             ws.layout = try insertSurface(in: ws.layout, paneID: toPane, descriptor: desc, position: position)
+            focusPaneOfMovedTab(toPane, in: &ws)
             next.workspaces[wid] = ws
             return next
         case .moveSurfaceToPane(let wid, let sid, let target):
@@ -256,6 +257,7 @@ public struct LayoutReducer {
             // drop the surface. Refuse instead of losing it.
             guard ws.layout.find(paneID: target) != nil else { throw LayoutError.paneNotFound }
             ws.layout = try addSurface(in: ws.layout, paneID: target, descriptor: desc)
+            focusPaneOfMovedTab(target, in: &ws)
             next.workspaces[wid] = ws
             return next
         case .splitSurface(let wid, let paneID, let sid, let direction):
@@ -523,6 +525,11 @@ public struct LayoutReducer {
     static func adjacentSurfaceID(after removedIndex: Int, in surfaces: [SurfaceDescriptor]) -> SurfaceID? {
         guard !surfaces.isEmpty else { return nil }
         return surfaces[min(removedIndex, surfaces.count - 1)].id
+    }
+
+    /// A move can empty the focused pane, which is gone then. A new tab without a pane of its own needs one that exists.
+    private func focusPaneOfMovedTab(_ paneID: PaneID, in ws: inout Workspace) {
+        if let focused = ws.focusedPaneID, ws.layout.find(paneID: focused) == nil { ws.focusedPaneID = paneID }
     }
 
     private func removeSurface(in node: LayoutNode, surfaceID: SurfaceID) throws -> LayoutNode {

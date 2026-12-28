@@ -1,0 +1,11 @@
+# pane-focus-follows-click - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'PaneFocusFollowsClickTests/test_aClickIntoTheContent'
+# defect: MainWindowController.swift of main d2eae938f, where a click into the content of a pane never reaches the pane.
+Tests/AppShellTests/PaneFocusFollowsClickTests.swift:52: error: -[AppShellTests.PaneFocusFollowsClickTests test_aClickIntoTheContentOfAPaneMakesItTheFocusedOne] : XCTAssertEqual failed: ("Optional(26BF0E1A-0AEC-4DA7-BAA7-192B6E763EDF)") is not equal to ("Optional(176B5629-DFA2-4190-958B-C2296B62C8AC)")
+Tests/AppShellTests/PaneFocusFollowsClickTests.swift:91: error: -[AppShellTests.PaneFocusFollowsClickTests test_aClickIntoTheContentOfAPaneMakesItTheFocusedOne] : XCTAssertEqual failed: ("Optional(9A350311-2309-4B12-A75F-A87FDC1CD874)") is not equal to ("Optional(5525CA63-3FE1-4F42-894F-3C0980886C32)") - a click into t
+Tests/AppShellTests/PaneFocusFollowsClickTests.swift:91: error: -[AppShellTests.PaneFocusFollowsClickTests test_aClickIntoTheContentOfAPaneMakesItTheFocusedOne] : XCTAssertEqual failed: ("Optional(9A350311-2309-4B12-A75F-A87FDC1CD874)") is not equal to ("Optional(5525CA63-3FE1-4F42-894F-3C0980886C32)") - a right click
+Tests/AppShellTests/PaneFocusFollowsClickTests.swift:91: error: -[AppShellTests.PaneFocusFollowsClickTests test_aClickIntoTheContentOfAPaneMakesItTheFocusedOne] : XCTAssertEqual failed: ("Optional(9A350311-2309-4B12-A75F-A87FDC1CD874)") is not equal to ("Optional(5525CA63-3FE1-4F42-894F-3C0980886C32)") - the same on a 
+Tests/AppShellTests/PaneFocusFollowsClickTests.swift:94: error: -[AppShellTests.PaneFocusFollowsClickTests test_aClickIntoTheContentOfAPaneMakesItTheFocusedOne] : XCTAssertEqual failed: ("nil") is not equal to ("Optional([5EA275D8-74FF-4B71-96FC-21FAE84D6673])")
+Tests/AppShellTests/PaneFocusFollowsClickTests.swift:95: error: -[AppShellTests.PaneFocusFollowsClickTests test_aClickIntoTheContentOfAPaneMakesItTheFocusedOne] : XCTAssertEqual failed: ("Optional([26BF0E1A-0AEC-4DA7-BAA7-192B6E763EDF, 176B5629-DFA2-4190-958B-C2296B62C8AC])") is not equal to ("Optional([26BF0E1A-0AEC-4
+'AppShellTests.xctest' 	 Executed 1 test, with 6 failures (0 unexpected) in 5.815 (5.816) seconds
+FAIL AppShellTests.PaneFocusFollowsClickTests (the test of the command)

@@ -289,12 +289,13 @@ public final class AppContext {
             if hostsBotGroupConversations {
                 botGroupOrchestrator.router = router
                 _ = botTeamGroupService // installs the group attention hook
-                botStore.onBotDeleted = { [weak self] botID, cancelledTurnIDs in
+                botStore.onBotDeleted = { [weak self] botID, cancelledTurnIDs, threads in
                     // A bot.delete RPC may be capturing events for its receipt;
                     // these settle later and must publish on their own.
                     EventBus.outsideMutationCapture {
                         Task { @MainActor [weak self] in
                             self?.botTeamGroupService.botWasDeleted(botID, cancelledTurnIDs: cancelledTurnIDs)
+                            self?.router?.endThreads(ofDeletedConversations: threads)
                         }
                     }
                 }
@@ -1357,6 +1358,8 @@ public final class AppContext {
             // Read before the hop: closing a side chat stops its run and deletes
             // the row right after this callback returns.
             let isSideThread = (try? self?.threadRepo.isEphemeral(of: tid)) ?? false
+            // And here: stopping a thread that never ran reports a run id that no run has. That is no news.
+            let endsNoRun = status == .cancelled && (try? self?.runRepo.status(of: rid) == nil) == true
             // Same here: the next start on this thread overwrites the evidence.
             var failedPromptStillWaits = false
             if let self, status == .failed, self.coordinator.isStartFailure(threadId: tid, runId: rid) {
@@ -1493,7 +1496,7 @@ public final class AppContext {
                                     } : nil
                                 )
                             }
-                            if !isSideThread && status != .completed && !pausedForUser {
+                            if !isSideThread && status != .completed && !pausedForUser && !endsNoRun {
                                 Task {
                                     await self.privateNotificationBridge.deliverThreadOutcomeRemote(
                                         content.withSound(notificationSettings.notificationSoundEnabled),

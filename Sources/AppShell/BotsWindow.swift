@@ -211,6 +211,20 @@ public struct BotDeskRouting: Equatable, Codable, Sendable {
         return model
     }
 
+    /// Takes over what a pick changed.
+    mutating func takeChanges(from old: BotDeskRouting, to new: BotDeskRouting) {
+        if new.model != old.model { model = new.model }
+        if new.permissionMode != old.permissionMode { permissionMode = new.permissionMode }
+        if new.reasoningEffort != old.reasoningEffort { reasoningEffort = new.reasoningEffort }
+        if new.reasoningModel != old.reasoningModel { reasoningModel = new.reasoningModel }
+        if new.distillMainEffortSelection != old.distillMainEffortSelection { distillMainEffortSelection = new.distillMainEffortSelection }
+        if new.distillReasoningEffortSelection != old.distillReasoningEffortSelection {
+            distillReasoningEffortSelection = new.distillReasoningEffortSelection
+        }
+        if new.distillExecutionMode != old.distillExecutionMode { distillExecutionMode = new.distillExecutionMode }
+        if new.serviceTier != old.serviceTier { serviceTier = new.serviceTier }
+    }
+
     /// Fits the efforts to what the run model offers; the desk and a routine's filled-in model share it.
     mutating func fitReasoning(to supported: [AgentReasoningEffort], supportsMainEffortAuto: Bool) {
         if !supported.isEmpty, !supported.contains(reasoningEffort) {
@@ -4410,6 +4424,8 @@ public final class BotsViewModel: ObservableObject {
     private var liveObservedEventOverflowThreads: Set<AgentThreadID> = []
     private var settledTerminalRunIDByThread: [AgentThreadID: AgentRunID] = [:]
     private var queuedFollowUpsByBot: [BotID: [BotQueuedFollowUp]] = [:]
+    /// Conversations that are being deleted: what waits for them is not sent when their run stops.
+    private var deletingConversationIDs: Set<BotConversationID> = []
     private var composerDraftsByBot: [BotID: BotComposerDraft] = [:]
     private var composerHydrated = false
     private var isApplyingComposerDraft = false
@@ -6145,6 +6161,8 @@ public final class BotsViewModel: ObservableObject {
         guard id != titioInboxConversationID,
               let conversation = conversations.first(where: { $0.id == id })
                 ?? ((try? botStore.conversation(id: id)) ?? nil) else { return false }
+        deletingConversationIDs.insert(id)
+        defer { deletingConversationIDs.remove(id) }
         do {
             if let threadID = conversation.linkedAgentThreadID {
                 guard let router = resolvedRouter() else { throw JSONRPCError.internalError }
@@ -6157,6 +6175,7 @@ public final class BotsViewModel: ObservableObject {
             errorMessage = L("Could not delete thread: %1$@", error.localizedDescription)
             return false
         }
+        reloadQueuedFollowUpsFromStore(botID: conversation.botID)
         deskRoutingByConversation[id] = nil
         messagesByConversation[id] = nil
         attentionItems.removeAll { $0.conversationID == id }
@@ -6228,31 +6247,50 @@ public final class BotsViewModel: ObservableObject {
 
     public func clearAllDeskThreads() {
         guard let bot = selectedBot else { return }
-        // Titio's Notifications conversation is never cleared (the store keeps it too).
-        let kept = conversations.filter { $0.id == titioInboxConversationID }
-        let cleared = conversations.filter { $0.id != titioInboxConversationID }
-        for threadID in cleared.compactMap(\.linkedAgentThreadID) {
-            clearDeskObservedEvents(threadID: threadID)
-            settledTerminalRunIDByThread[threadID] = nil
-        }
         let handoffDeletion = context.botPeerHandoffAuthority.beginDeletion(originBotID: bot.id)
-        if deskRunIsLive, !kept.contains(where: { $0.id == selectedConversation?.id }) {
-            stopDeskRun()
-        }
         do {
-            try botStore.deleteConversations(botID: bot.id)
+            let cleared = try botStore.deleteConversations(botID: bot.id)
+            _ = context.botPeerHandoffAuthority.commitDeletion(handoffDeletion)
+            endCleared(cleared, bot: bot)
         } catch {
             context.botPeerHandoffAuthority.rollbackDeletion(handoffDeletion)
             errorMessage = String(describing: error)
-            return
         }
-        _ = context.botPeerHandoffAuthority.commitDeletion(handoffDeletion)
+    }
+
+    /// A paired device cleared the Bot's conversations: they end here as with Clear All on the Mac.
+    func pairedDeviceCleared(_ cleared: [(id: BotConversationID, threadID: AgentThreadID?)], botID: BotID) {
+        let handoffs = context.botPeerHandoffAuthority
+        _ = handoffs.commitDeletion(handoffs.beginDeletion(originBotID: botID))
+        guard let bot = (try? botStore.get(id: botID)) ?? nil else { return }
+        endCleared(cleared, bot: bot)
+    }
+
+    /// Stops what works or is still starting in cleared conversations and takes them off the desk.
+    private func endCleared(_ cleared: [(id: BotConversationID, threadID: AgentThreadID?)], bot: BotDefinition) {
+        let threads = cleared.compactMap(\.threadID)
+        for work in deskSendTasks[bot.id] ?? [] where work.threadID.map(threads.contains) == true { work.task.cancel() }
+        resolvedRouter()?.endThreads(ofDeletedConversations: threads)
+        for threadID in threads {
+            clearDeskObservedEvents(threadID: threadID)
+            settledTerminalRunIDByThread[threadID] = nil
+        }
         // The stored routes are deleted with their conversations (cascade).
         for conversation in cleared {
             deskRoutingByConversation[conversation.id] = nil
-        }
-        for conversation in cleared {
             messagesByConversation[conversation.id] = nil
+        }
+        reloadQueuedFollowUpsFromStore(botID: bot.id)
+        // The store keeps Titio's Notifications conversation.
+        let kept = (try? botStore.listConversations(botID: bot.id))
+            ?? destConversations(botID: bot.id).filter { row in !cleared.contains { $0.id == row.id } }
+        guard selectedBotID == bot.id else {
+            // Its desk is read from the store when it is opened again.
+            forgetResidentCaches(for: bot.id, leaving: false)
+            attentionItems.removeAll { item in cleared.contains { $0.id == item.conversationID } }
+            applyAttentionState(for: bot.id, conversations: kept)
+            Self.publishDestAttentionChanged()
+            return
         }
         conversations = kept
         if let selected = selectedConversation, !kept.contains(where: { $0.id == selected.id }) {
@@ -6311,14 +6349,7 @@ public final class BotsViewModel: ObservableObject {
         selectedConversation = conversation
         publishInterestedDeskThreadID()
         selectedConversationByBot[conversation.botID] = conversation.id
-        if routingFromStore {
-            applyDeskRouting(
-                for: conversation,
-                allowStoreLookup: !navigationFirstFrameDeferral
-            )
-        } else {
-            applyAdoptedDeskRouting(for: conversation)
-        }
+        applyDeskRouting(for: conversation, allowStoreLookup: routingFromStore && !navigationFirstFrameDeferral)
         // Only patch a snapshot loaded from the store: a cold Desk has empty
         // placeholders (routines, skills) that must not be cached as truth.
         if studioSupportByBot[conversation.botID] != nil {
@@ -7729,16 +7760,91 @@ public final class BotsViewModel: ObservableObject {
         conversation: BotConversation
     ) -> BotDeskRouting {
         let resolved = resolvingUnlinkedModel(routing, for: conversation)
-        if deskRoutingByConversation[conversation.id] != resolved {
-            deskRoutingByConversation[conversation.id] = resolved
+        setDeskRoute(resolved, of: conversation)
+        do { try writeDeskRoute(resolved, toThreadOf: conversation) } catch { errorMessage = String(describing: error) }
+        return resolved
+    }
+
+    private func setDeskRoute(_ route: BotDeskRouting, of conversation: BotConversation) {
+        if deskRoutingByConversation[conversation.id] != route {
+            deskRoutingByConversation[conversation.id] = route
             persistDeskRouting(for: conversation.id, botID: conversation.botID)
         }
-        if selectedConversation?.id == conversation.id, deskRouting != resolved {
+        if selectedConversation?.id == conversation.id, deskRouting != route {
             isApplyingDeskRouting = true
-            deskRouting = resolved
+            deskRouting = route
             isApplyingDeskRouting = false
         }
-        return resolved
+    }
+
+    /// What the user picks in the composer of a started conversation is the conversation's route: a paired device shows it
+    /// and sends with it. Only what the pick changed: a run that another Bot or an Agent thread asked for leaves its own
+    /// model, permission and Worker on the thread.
+    func adoptComposerChoice(from before: AgentThread, to after: AgentThread) {
+        guard let conversation = (try? botStore.conversationLinked(to: after.id)) ?? nil, conversation.groupID == nil else { return }
+        var route = deskRoutingByConversation[conversation.id] ?? BotDeskRouting(thread: before)
+        guard runsAsThread(after, route) else { return }
+        let permission = route.permissionMode
+        route.takeChanges(from: BotDeskRouting(thread: before), to: BotDeskRouting(thread: after))
+        if isTitio(conversation.botID) { route.permissionMode = permission }
+        setDeskRoute(route, of: conversation)
+    }
+
+    /// The runs that a paired device asks Titio for have Full access, whatever is picked (`prepareSupervisedRun`).
+    private func isTitio(_ id: BotID) -> Bool { (try? botStore.get(id: id))??.handle == TitioBot.handle }
+
+    /// False for a route of another account or macOS user. The next message gets a thread of its own for it; until then
+    /// the thread and its composers stay as they are, and the route stays whole.
+    private func runsAsThread(_ thread: AgentThread, _ route: BotDeskRouting) -> Bool {
+        let user = thread.runAsUser ?? AgentRunAsUser.current()
+        return thread.provider == route.provider
+            && isSameProviderInstance(thread.providerInstanceId, route.providerInstanceID, provider: route.provider)
+            && user.uid == route.runAsUser.uid && user.shortName == route.runAsUser.shortName
+    }
+
+    /// The composer of a started conversation reads and writes its thread.
+    private func writeDeskRoute(_ route: BotDeskRouting, toThreadOf conversation: BotConversation) throws {
+        guard let threadID = conversation.linkedAgentThreadID, let thread = try context.threadRepo.get(id: threadID),
+              runsAsThread(thread, route) else { return }
+        let titio = isTitio(conversation.botID)
+        var route = route
+        route.model = route.resolvedModel(defaultModel: runDefaultModel(for:))
+        if thread.executionTarget == .vm || titio { route.permissionMode = thread.permissionMode }
+        let stored = thread.effectiveRoutingConfiguration
+        guard stored.manualSelection != route.modelSelection || thread.permissionMode != route.permissionMode
+                || thread.reasoningModel != route.reasoningModel else {
+            // A run with a route of its own can have left just this on the thread, while an open composer still shows the
+            // user's earlier pick. Titio's runs leave Full access there, which nobody picked.
+            if !titio { resolvedRouter()?.showStoredConfiguration(of: threadID) }
+            return
+        }
+        // First the write that can be refused, when a composer changed the thread at the same moment.
+        try context.threadRepo.setRoutingConfiguration(
+            stored.replacing(
+                expectedRevision: stored.revision,
+                mode: stored.mode,
+                manualSelection: route.modelSelection,
+                manualProviderInstanceId: stored.manualProviderInstanceId,
+                eligibleProviders: stored.eligibleProviders,
+                policyDigest: stored.policyDigest
+            ),
+            threadId: threadID,
+            expectedRevision: stored.revision
+        )
+        try context.threadRepo.setPickerConfig(
+            of: threadID,
+            provider: thread.provider,
+            providerInstanceId: thread.providerInstanceId ?? thread.provider.rawValue,
+            runAsUser: thread.runAsUser,
+            model: route.model,
+            permissionMode: route.permissionMode,
+            reasoningEffort: route.reasoningEffort,
+            serviceTier: route.serviceTier,
+            modelSelection: route.modelSelection,
+            interactionMode: thread.effectiveInteractionMode,
+            reasoningModel: route.reasoningModel
+        )
+        resolvedRouter()?.showStoredConfiguration(of: threadID)
     }
 
     public func addSkill() {
@@ -9048,7 +9154,7 @@ public final class BotsViewModel: ObservableObject {
         if let selected = selectedConversation, let kept = rail.first(where: { $0.id == selected.id }) {
             selectedConversation = kept
             selectedConversationByBot[botID] = kept.id
-            applyAdoptedDeskRouting(for: kept)
+            applyDeskRouting(for: kept, allowStoreLookup: false)
         } else {
             retireDeskSelection(botID: botID)
             if let next = filteredDeskConversations.first {
@@ -10241,6 +10347,18 @@ public final class BotsViewModel: ObservableObject {
         allowStoreLookup: Bool = true,
         storedThread: AgentThread? = nil
     ) {
+        // Refresh adoption and the first frame run on the MainActor. A linked conversation without a saved route
+        // shows the default route now; its stored route arrives from a detached read that is applied only if the
+        // same conversation is still open. Until then nothing is saved: the default is not this conversation's route.
+        if !allowStoreLookup, let conversation, let threadID = conversation.linkedAgentThreadID,
+           deskRoutingByConversation[conversation.id] == nil {
+            isApplyingDeskRouting = true
+            deskRouting = BotDeskRouting()
+            isApplyingDeskRouting = false
+            deskRoutingHydrated = true
+            loadStoredDeskRouting(conversationID: conversation.id, botID: conversation.botID, threadID: threadID)
+            return
+        }
         if conversation?.id != deskRoutingLoadConversationID {
             cancelDeskRoutingLoad()
         }
@@ -10271,25 +10389,6 @@ public final class BotsViewModel: ObservableObject {
         if routingChanged, let conversationID = conversation?.id {
             captureDeskRouting(for: conversationID)
         }
-    }
-
-    /// Refresh adoption runs on the MainActor. A linked conversation without a
-    /// saved route shows the default route now; its stored route arrives from a
-    /// detached read that is applied only if the same conversation is still open.
-    private func applyAdoptedDeskRouting(for conversation: BotConversation?) {
-        guard let conversation, let threadID = conversation.linkedAgentThreadID,
-              deskRoutingByConversation[conversation.id] == nil else {
-            applyDeskRouting(for: conversation, allowStoreLookup: false)
-            return
-        }
-        isApplyingDeskRouting = true
-        deskRouting = BotDeskRouting()
-        isApplyingDeskRouting = false
-        loadStoredDeskRouting(
-            conversationID: conversation.id,
-            botID: conversation.botID,
-            threadID: threadID
-        )
     }
 
     private func loadStoredDeskRouting(
@@ -11923,6 +12022,8 @@ public final class BotsViewModel: ObservableObject {
         guard source.id != titioInboxConversationID else {
             throw BotStoreError.invalidRow(L("Titio's Notifications can't be forked"))
         }
+        // The fork goes on with it. A paired device and Activity can fork a conversation that is not the open one.
+        let route = frozenDeskRouting(for: source)
         let child = try await router.forkAgentThread(sourceThreadId: sourceThread, messageID: messageID)
         var conversation = BotConversation(
             botID: source.botID,
@@ -11937,6 +12038,7 @@ public final class BotsViewModel: ObservableObject {
         } else {
             patchStudioSupportConversation(conversation, botID: source.botID)
         }
+        setDeskRoute(route, of: conversation)
         EventBus.shared.publish(kind: .botConversationUpdated, payload: .object([
             "bot_id": .string(source.botID.value.uuidString.lowercased()),
             "conversation_id": .string(conversation.id.value.uuidString.lowercased()),
@@ -12070,6 +12172,8 @@ public final class BotsViewModel: ObservableObject {
                 conversations: destConversations(botID: bot.id, patched: next)
             )
             Self.publishDestAttentionChanged()
+        } catch BotStoreError.notFound {
+            // Deleted while its Bot was starting.
         } catch {
             errorMessage = String(describing: error)
         }
@@ -14047,7 +14151,8 @@ public final class BotsViewModel: ObservableObject {
         bot: BotDefinition,
         conversation: BotConversation
     ) {
-        guard let index = queuedFollowUpsByBot[bot.id]?.firstIndex(where: {
+        guard !deletingConversationIDs.contains(conversation.id),
+              let index = queuedFollowUpsByBot[bot.id]?.firstIndex(where: {
             $0.conversationID == conversation.id
         }), let next = queuedFollowUpsByBot[bot.id]?[index] else { return }
         if let threadID = conversation.linkedAgentThreadID,
@@ -14164,6 +14269,8 @@ public final class BotsViewModel: ObservableObject {
                 conversations: destConversations(botID: bot.id, patched: next)
             )
             Self.publishDestAttentionChanged()
+        } catch BotStoreError.notFound {
+            // Deleted while the run was going.
         } catch {
             errorMessage = String(describing: error)
         }
@@ -16890,7 +16997,8 @@ public struct BotsRootView: View {
             }
             Group {
                 if let model = vm.homeFilesModel {
-                    FilesSurfaceRoot(model: model)
+                    // Another location or Bot comes with another model: its list, editor and questions start anew.
+                    FilesSurfaceRoot(model: model).id(ObjectIdentifier(model))
                 } else {
                     studioEmptyState(
                         icon: "folder",

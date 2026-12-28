@@ -1,16 +1,99 @@
+import AppKit
 import XCTest
 import CoreModel
+import Surfaces
 @testable import AppShell
 
 /// Focus-follows-click: clicking a pane's content area must route a
 /// focusPane command so Cmd+W / Cmd+D act on the correct pane.
 ///
-/// All tests exercise the pure `PaneTabsView.focusPaneCommand` seam — no
-/// AppKit window, no MainActor required. The seam is the smallest unit
+/// The tests of the pure `PaneTabsView.focusPaneCommand` seam need no
+/// AppKit window. The seam is the smallest unit
 /// that can be wrong: if it returns nil when it should return a target
 /// (or vice-versa), Cmd+W will close the wrong pane's tab.
 @MainActor
 final class PaneFocusFollowsClickTests: XCTestCase {
+
+    /// Keeps its clicks, as a terminal does.
+    private final class KeepsClicks: NSView {
+        var takesFirstClick = true
+        var clicks = 0
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { takesFirstClick }
+        override func mouseDown(with event: NSEvent) { clicks += 1 }
+        override func rightMouseDown(with event: NSEvent) { clicks += 1 }
+    }
+
+    func test_aClickIntoTheContentOfAPaneMakesItTheFocusedOne() throws {
+        // WHY: the content of a pane keeps the click, so the pane never heard of it, and the one that was focused before
+        // stayed it. Cmd+W then closed its tab, with a running shell, instead of the one in which the user was typing.
+        let support = NSTemporaryDirectory() + "RC2PaneClick-" + UUID().uuidString
+        let context = try AppContext(channel: .debug, appSupportOverride: support)
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let controller = MainWindowController(context: context, router: router)
+        router.windowController = controller
+        controller.window.setFrame(NSRect(x: 0, y: 0, width: 1200, height: 720), display: false)
+        controller.window.animationBehavior = .none
+        controller.window.orderFront(nil)
+        defer {
+            controller.window.orderOut(nil)
+            for surface in SurfaceRegistry.shared.all() { surface.close(); SurfaceRegistry.shared.unregister(surface.descriptor.id) }
+            try? FileManager.default.removeItem(atPath: support)
+        }
+        let ws = try router.createWorkspace(name: "click", cwd: NSTemporaryDirectory())
+        func workspace() throws -> Workspace { try XCTUnwrap(context.state.workspaces[ws.id]) }
+        let left = try XCTUnwrap(workspace().layout.paneIDs().first)
+        let hidden = try XCTUnwrap(workspace().layout.find(paneID: left)?.surfaces.first)
+        let front = try router.createSurface(workspace: ws.id, type: .agentApp, paneID: left, title: nil)
+        let other = try router.splitPane(workspace: ws.id, paneID: left, direction: .right, surfaceType: .files, title: nil)
+        let right = try XCTUnwrap(workspace().focusedPaneID)
+        XCTAssertNotEqual(left, right)
+        // From a pane without an Agent App, the sidebar and the command palette take the tab that is seen.
+        XCTAssertEqual(router.preferredAgentAppSurface(in: ws.id)?.descriptor.id, front.id)
+
+        controller.refreshFromState()
+        controller.flushPendingRefresh()
+        controller.window.contentView?.layoutSubtreeIfNeeded()
+        let view = try XCTUnwrap(SurfaceRegistry.shared.surface(front.id)).view
+        XCTAssertTrue(view.window === controller.window)
+        let content = KeepsClicks(frame: view.frame)
+        try XCTUnwrap(view.superview).addSubview(content)
+        func event(_ kind: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: kind, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: controller.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        // The window of a test is never the key window. Here the test says whether it is one. AppKit asks the system instead,
+        // so in the round with the window in front the content gets no click; in the app it does.
+        var isKey = true
+        let getter = try XCTUnwrap(class_getInstanceMethod(NSWindow.self, #selector(getter: NSWindow.isKeyWindow)))
+        let answer: @convention(block) (AnyObject) -> Bool = { _ in isKey }
+        let original = method_setImplementation(getter, imp_implementationWithBlock(answer))
+        defer { method_setImplementation(getter, original) }
+
+        let middle = content.convert(NSPoint(x: content.bounds.midX, y: content.bounds.midY), to: nil)
+        let edge = NSPoint(x: controller.window.frame.width - 1, y: middle.y)
+        try router.focusPane(workspace: ws.id, pane: left)
+        // Not with `sendEvent`: the resize that the press begins would wait for the mouse.
+        try XCTUnwrap(controller.window as? InteractiveTitlebarWindow).focusPane(under: event(.leftMouseDown, at: edge))
+        XCTAssertEqual(try workspace().focusedPaneID, left, "a press at the edge of the right pane, which resizes the window")
+
+        for (name, kind, inFront, takesFirstClick, clicks, focused) in [
+            ("a click into the window in front", NSEvent.EventType.leftMouseDown, true, false, 0, left),
+            ("a click that only brings the window to the front", .leftMouseDown, false, false, 0, right),
+            ("the same on a view that takes it", .leftMouseDown, false, true, 1, left),
+            ("a right click", .rightMouseDown, false, false, 1, left),
+        ] {
+            try router.focusPane(workspace: ws.id, pane: right)
+            (isKey, content.takesFirstClick, content.clicks) = (inFront, takesFirstClick, 0)
+            controller.window.sendEvent(try event(kind, at: middle))
+            XCTAssertEqual(content.clicks, clicks, name)
+            XCTAssertEqual(try workspace().focusedPaneID, focused, name)
+        }
+        XCTAssertTrue(controller.closeFocusedSurface(in: controller.window))
+        XCTAssertEqual(try workspace().layout.find(paneID: right)?.surfaces.map(\.id), [other.id])
+        XCTAssertEqual(try workspace().layout.find(paneID: left)?.surfaces.map(\.id), [hidden.id])
+    }
 
     // MARK: - focusPaneCommand pure resolver
 

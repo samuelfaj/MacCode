@@ -91,6 +91,32 @@ final class SideThreadSilentWakeTests: XCTestCase {
         XCTAssertTrue(cancelledAlert(), "a Stop with no open request still tells the phone")
     }
 
+    func testDeletingAConversationThatNeverRanSendsThePhoneNoThreadCancelledAlert() async throws {
+        // WHY: a conversation is "pending" from its creation on, and deleting it stops it first. So one without a single
+        // message was reported as a cancelled run, and the phone got "Thread cancelled" for it.
+        let api = SilentWakeRecordingAPI()
+        let ctx = try makeContext(api: api)
+        let router = AppCommandRouter(context: ctx)
+        ctx.router = router
+        try pairPhone(with: ctx, api: api, liveActivityActive: false)
+        let unused = AgentThread(title: "New thread", provider: .codex, model: "fake-model")
+        try ctx.threadRepo.upsert(unused)
+
+        try await router.deleteAgentThread(thread: unused.id)
+        XCTAssertNil(try ctx.threadRepo.get(id: unused.id))
+        let cancelledAlert = { api.requests.contains { !$0.silent && $0.title == "Thread cancelled" } }
+        await wait(seconds: 10, until: cancelledAlert)
+        XCTAssertFalse(cancelledAlert(), "no run was cancelled")
+
+        // A stopped run is told, also when its conversation is deleted right after.
+        let (main, _) = try makeMainAndSideThread(in: ctx)
+        let stopped = try makeFinishedRun(of: main, in: ctx)
+        ctx.coordinator.onRunFinished?(main.id, stopped.id, .cancelled)
+        try ctx.threadRepo.delete(id: main.id)
+        await wait(seconds: 30, until: cancelledAlert)
+        XCTAssertTrue(cancelledAlert())
+    }
+
     func testSideChatFinishEventQueuesNoWakeAndTheNextRealFinishDoes() async throws {
         // WHY: every finished run is published as `agent.run.completed`, and the
         // wake coordinator turns that kind into a progress wake without knowing
