@@ -1,0 +1,8 @@
+# slash-model-read-only-during-run - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'AgentAppViewModelTests/test_slashModel'
+# defect: main applies a /model typed during a run
+Tests/SurfacesTests/AgentAppViewModelTests.swift:5644: error: -[SurfacesTests.AgentAppViewModelTests test_slashModel_isReadOnlyWhileARunWorks] : XCTAssertEqual failed: ("o4") is not equal to ("gpt-5")
+Tests/SurfacesTests/AgentAppViewModelTests.swift:5645: error: -[SurfacesTests.AgentAppViewModelTests test_slashModel_isReadOnlyWhileARunWorks] : XCTAssertEqual failed: ("Optional("o4")") is not equal to ("Optional("gpt-5")")
+Tests/SurfacesTests/AgentAppViewModelTests.swift:5646: error: -[SurfacesTests.AgentAppViewModelTests test_slashModel_isReadOnlyWhileARunWorks] : XCTAssertEqual failed: ("Optional("Model → O4 Mini")") is not equal to ("Optional("Read-only while running")")
+Executed 2 tests, with 3 failures (0 unexpected)
+FAIL SurfacesTests.AgentAppViewModelTests (test_slashModel_isReadOnlyWhileARunWorks)

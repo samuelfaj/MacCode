@@ -8929,6 +8929,11 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             if !arg.isEmpty, let m = availableModels.first(where: {
                 $0.id.localizedCaseInsensitiveContains(arg) || $0.label.localizedCaseInsensitiveContains(arg)
             }) {
+                // Read-only while a run works, as in the composer and the command palette.
+                guard !selectedThreadRunIsStartingOrRunning else {
+                    systemNote(L("Read-only while running"))
+                    return true
+                }
                 setModel(m.id)
                 systemNote(L("Model → %1$@", m.label))
             } else {
