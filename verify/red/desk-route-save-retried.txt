@@ -1,0 +1,7 @@
+# desk-route-save-retried - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotDeskRoutingParityTests/test_deskRouteWhoseSaveFailed'
+# defect: main empties the pending writes and drops a failed save with try?, so the pick is never stored or announced
+Tests/AppShellTests/BotDeskRoutingParityTests.swift:715: error: -[AppShellTests.BotDeskRoutingParityTests test_deskRouteWhoseSaveFailedIsStoredByTheNextPick] : XCTAssertTrue failed - the next pass stores the failed pick too
+Tests/AppShellTests/BotDeskRoutingParityTests.swift:716: error: -[AppShellTests.BotDeskRoutingParityTests test_deskRouteWhoseSaveFailedIsStoredByTheNextPick] : XCTAssertEqual failed: ("[]") is not equal to ("[Optional("main-b")]")
+Executed 1 test, with 2 failures (0 unexpected) in 6.928 (6.929) seconds
+FAIL AppShellTests.BotDeskRoutingParityTests (1 test, 2 failures)

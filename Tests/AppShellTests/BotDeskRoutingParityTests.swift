@@ -657,6 +657,66 @@ final class BotDeskRoutingParityTests: XCTestCase {
         )
     }
 
+    func test_deskRouteWhoseSaveFailedIsStoredByTheNextPick() async throws {
+        // WHY: a model or permission the user picked must not silently revert
+        // at the next start because one save failed.
+        let f = try makeFixture()
+        let bot = try f.vm.create(name: "Piper", title: "Scout")
+        f.vm.openDesk(bot)
+        XCTAssertTrue(f.vm.createDeskThread())
+        let first = try XCTUnwrap(f.vm.selectedConversation)
+        XCTAssertTrue(f.vm.createDeskThread())
+        let second = try XCTUnwrap(f.vm.selectedConversation)
+        f.vm.selectDeskThread(first.id)
+        let drained = await waitUntil {
+            (try? f.context.botStore.listDeskRoutingJSON().count) == 2 && !f.vm.deskRoutingWritesPendingForTesting
+        }
+        XCTAssertTrue(drained)
+        // RAISE(FAIL) keeps the marker row, so only the first write is rejected.
+        try f.context.db.execute("CREATE TABLE rejected_route(x);")
+        try f.context.db.execute("""
+            CREATE TRIGGER reject_route_once BEFORE INSERT ON bot_conversation_routing
+            WHEN NOT EXISTS (SELECT 1 FROM rejected_route)
+            BEGIN
+                INSERT INTO rejected_route VALUES(1);
+                SELECT RAISE(FAIL, 'rejected');
+            END;
+            """)
+        let before = EventBus.shared.snapshot().lastSeq
+        func events(_ conversation: BotConversationID) -> [String?] {
+            EventBus.shared.recentEvents(since: before, maxBytes: nil).events.compactMap {
+                let payload = $0.payload.objectValue
+                guard payload?["reason"]?.stringValue == "desk_routing",
+                      payload?["conversation_id"]?.stringValue == conversation.value.uuidString.lowercased()
+                else { return nil }
+                return .some(payload?["desk_routing"]?.objectValue?["model"]?.stringValue)
+            }
+        }
+        func stored(_ conversation: BotConversationID) -> String? {
+            (try? f.context.botStore.deskRoutingJSON(conversationID: conversation)) ?? nil
+        }
+
+        f.vm.setDeskModel("main-b")
+        let rejected = await waitUntil {
+            (try? f.context.db.performSync { database in
+                let statement = try database.prepare("SELECT 1 FROM rejected_route;")
+                defer { statement.reset() }
+                return try statement.step()
+            }) == true
+        }
+        XCTAssertTrue(rejected)
+        XCTAssertEqual(events(first.id), [], "nothing is announced for a route that was not stored")
+
+        f.vm.selectDeskThread(second.id)
+        f.vm.setDeskModel("main-b")
+        let written = await waitUntil {
+            stored(first.id)?.contains("main-b") == true && stored(second.id)?.contains("main-b") == true
+        }
+        XCTAssertTrue(written, "the next pass stores the failed pick too")
+        XCTAssertEqual(events(first.id), ["main-b"])
+        XCTAssertEqual(events(second.id), ["main-b"])
+    }
+
     func test_deskRouteSurvivesRestartFromTheDB_andTheDefaultsStoreMovesOnce() async throws {
         // WHY: user choices must survive closing RemoteCode; the route now
         // lives in the DB and the old UserDefaults map is moved, then dropped.

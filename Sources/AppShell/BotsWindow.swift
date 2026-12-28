@@ -10614,8 +10614,15 @@ public final class BotsViewModel: ObservableObject {
                   let data = try? Self.encodeJSON(routing),
                   let json = String(data: data, encoding: .utf8) else { continue }
             // A conversation deleted meanwhile has no row and no event.
-            guard (try? botStore.setDeskRoutingJSON(json, conversationID: conversationID)) == true,
-                  let botID else { continue }
+            do {
+                guard try botStore.setDeskRoutingJSON(json, conversationID: conversationID) else { continue }
+            } catch {
+                // Stays pending: the next pass writes the route current then.
+                pendingDeskRoutingWrites.updateValue(botID, forKey: conversationID)
+                botsWindowLog.error("desk route save failed: \(String(describing: error), privacy: .public)")
+                continue
+            }
+            guard let botID else { continue }
             EventBus.shared.publish(kind: .botConversationUpdated, payload: .object([
                 "method": .string("bot.conversation.desk_routing"),
                 "reason": .string("desk_routing"),
