@@ -51,7 +51,7 @@ public struct LiveGitClient: GitClient {
     public func stashAndCheckout(in cwd: String, branch: String) -> GitActionResult { GitDiff.stashAndCheckout(in: cwd, branch: branch) }
     public func createBranch(in cwd: String, name: String) -> GitActionResult { GitDiff.createBranch(in: cwd, name: name) }
     public func commitPaths(in cwd: String, message: String, paths: [String]) -> GitActionResult { GitDiff.commitPaths(in: cwd, message: message, paths: paths) }
-    public func restorePathToHead(in cwd: String, path: String) -> GitActionResult { GitDiff.restorePathToHead(in: cwd, path: path) }
+    public func restorePathToHead(in cwd: String, path: String) -> GitActionResult { GitDiff.discardChanges(in: cwd, path: path) }
     public func suggestCommitMessage(_ summary: GitSummary) -> String { GitDiff.suggestCommitMessage(summary) }
     public func push(in cwd: String) -> GitActionResult { GitDiff.push(in: cwd) }
     public func fetch(in cwd: String) -> GitActionResult { GitDiff.fetch(in: cwd) }

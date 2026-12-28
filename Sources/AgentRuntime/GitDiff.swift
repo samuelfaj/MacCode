@@ -529,6 +529,25 @@ public enum GitDiff {
         return GitActionResult(ok: r.exit == 0, message: actionMessage(r))
     }
 
+    /// The Git panel's discard. A renamed file's HEAD copy lives under its old path,
+    /// so both paths go back to HEAD together.
+    public static func discardChanges(in cwd: String, path: String) -> GitActionResult {
+        guard isGit(cwd) else { return GitActionResult(ok: false, message: "Not a git repository.") }
+        let renames = run(["diff", "HEAD", "--name-status", "-M", "-z", "--diff-filter=R"], cwd: cwd)
+        guard renames.exit == 0 else { return GitActionResult(ok: false, message: actionMessage(renames)) }
+        guard let old = renameSources(ofNameStatusZ: renames.stdout, toNewPaths: [path]).first else {
+            return restorePathToHead(in: cwd, path: path)
+        }
+        // `restore` would overwrite a file created at the old path since the rename.
+        let untracked = run(["--literal-pathspecs", "ls-files", "--others", "-z", "--", old], cwd: cwd)
+        guard untracked.exit == 0 else { return GitActionResult(ok: false, message: actionMessage(untracked)) }
+        guard untracked.stdout.isEmpty else {
+            return GitActionResult(ok: false, message: L("Could not discard the rename, file kept: %1$@", old))
+        }
+        let r = runRetryingIndexLock(["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--", old, path], cwd: cwd)
+        return GitActionResult(ok: r.exit == 0, message: actionMessage(r))
+    }
+
     /// Whether `path` has an entry in HEAD. `nil` when Git cannot answer (index.lock,
     /// missing git, failed probe): a failed restore is not proof the path is absent.
     static func pathExistsInHead(in cwd: String, path: String) -> Bool? {
