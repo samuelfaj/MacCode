@@ -2147,3 +2147,17 @@ ts	id	event	commit	hash	note	result
 2026-12-28T10:02:07Z	queue-start-failure-loop	sync	3ad8838ce	30f813fb410bb7ee	Diff read: the desk now draws its queued Bot messages through an optional composer accessory of the Agent view; other hosts pass none. Property unchanged; its command passed.	holds
 2026-12-28T10:02:07Z	studio-files-page-of-location	run	3ad8838ce	31931ad839140200	exit 0, 5.5 s	holds
 2026-12-28T10:02:13Z	studio-files-page-of-location	sync	3ad8838ce	31931ad839140200	Diff read: the desk now draws its queued Bot messages through an optional composer accessory of the Agent view; other hosts pass none. Property unchanged; its command passed.	holds
+2026-12-28T10:11:15Z	distill-wake-permission-card	add	00e067a3a	562a6bcc7b38196b	A permission question that a turn Distill started by itself asks before MacCode adopts the turn is shown as a card in the run that adopts it.	unchecked
+2026-12-28T10:11:15Z	distill-wake-permission-card	run	00e067a3a	562a6bcc7b38196b	exit 0, 14.6 s	holds
+2026-12-28T10:11:41Z	distill-discovery-shared	run	00e067a3a	562a6bcc7b38196b	exit 0, 12.5 s	holds
+2026-12-28T10:11:53Z	distill-path-same-adapter	run	00e067a3a	fa6c2d8597d1454f	exit 0, 5.5 s	holds
+2026-12-28T10:11:59Z	device-stream-only-read-kinds	run	00e067a3a	5d20eb8d3abb56c2	exit 0, 4 s	holds
+2026-12-28T10:12:03Z	plan-mode-kept	run	00e067a3a	6eb13becbc300bc9	exit 0, 5.4 s	holds
+2026-12-28T10:12:09Z	retry-waits-for-agents	run	00e067a3a	506924d52cfa57e4	exit 0, 12 s	holds
+2026-12-28T10:12:21Z	distill-own-turns	run	00e067a3a	d8b8b9f46ea6d0c1	exit 0, 25.3 s	holds
+2026-12-28T10:12:51Z	distill-discovery-shared	sync	00e067a3a	562a6bcc7b38196b	Read diff: only permission requests with no live turn are marked and shown by the adopting run, and unadopted ones are resumed on process exit; property unaffected, check passed.	holds
+2026-12-28T10:12:51Z	distill-path-same-adapter	sync	00e067a3a	fa6c2d8597d1454f	Read diff: only permission requests with no live turn are marked and shown by the adopting run, and unadopted ones are resumed on process exit; property unaffected, check passed.	holds
+2026-12-28T10:12:51Z	device-stream-only-read-kinds	sync	00e067a3a	5d20eb8d3abb56c2	Read diff: only permission requests with no live turn are marked and shown by the adopting run, and unadopted ones are resumed on process exit; property unaffected, check passed.	holds
+2026-12-28T10:12:51Z	plan-mode-kept	sync	00e067a3a	6eb13becbc300bc9	Read diff: only permission requests with no live turn are marked and shown by the adopting run, and unadopted ones are resumed on process exit; property unaffected, check passed.	holds
+2026-12-28T10:12:51Z	retry-waits-for-agents	sync	00e067a3a	506924d52cfa57e4	Read diff: only permission requests with no live turn are marked and shown by the adopting run, and unadopted ones are resumed on process exit; property unaffected, check passed.	holds
+2026-12-28T10:12:51Z	distill-own-turns	sync	00e067a3a	d8b8b9f46ea6d0c1	Read diff: only permission requests with no live turn are marked and shown by the adopting run, and unadopted ones are resumed on process exit; property unaffected, check passed.	holds

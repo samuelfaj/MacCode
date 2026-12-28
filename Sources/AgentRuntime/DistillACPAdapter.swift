@@ -327,6 +327,8 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         }
         let kind: Kind
         let continuation: CheckedContinuation<Any?, Error>
+        /// Arrived with no live turn to show its card; the adopting run emits it.
+        var unshown = false
     }
 
     public let provider: AgentProvider = .distill
@@ -426,6 +428,10 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         synchronized { promptWriteAcceptanceCountForTestingStorage }
     }
     private var turnWatchdogTimersScheduledForTestingStorage = 0
+    func pendingPermissionCountForTesting(threadId: AgentThreadID) -> Int {
+        synchronized { sessions[threadId]?.pendingPermissions.count ?? 0 }
+    }
+
     /// Inactivity timers the turn watchdog has created (one per prompt turn).
     var turnWatchdogTimersScheduledForTesting: Int {
         synchronized { turnWatchdogTimersScheduledForTestingStorage }
@@ -2492,6 +2498,17 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                 break
             }
         }
+        let unshown = synchronized {
+            session.pendingPermissions.keys.sorted().compactMap { key -> (String, DistillACPPermissionRequest)? in
+                guard session.pendingPermissions[key]?.unshown == true,
+                      case .tool(let request) = session.pendingPermissions[key]?.kind else { return nil }
+                session.pendingPermissions[key]?.unshown = false
+                return (key, request)
+            }
+        }
+        for (key, request) in unshown {
+            emit(Self.permissionCard(key: key, request: request, turnId: session.mapper.activeTurnId), session: session)
+        }
         if let terminal {
             completeWakeTurn(session: session, stopReason: terminal.stopReason, usage: terminal.usage)
         }
@@ -2610,20 +2627,25 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         }
         return try await withCheckedThrowingContinuation { continuation in
             let key = id.stringValue
-            let turnId = synchronized { () -> String? in
-                session.pendingPermissions[key] = PendingPermission(kind: .tool(request), continuation: continuation)
-                return session.mapper.activeTurnId
+            let (live, turnId) = synchronized { () -> (Bool, String?) in
+                let live = !session.turnTerminalEmitted
+                session.pendingPermissions[key] = PendingPermission(kind: .tool(request), continuation: continuation, unshown: !live)
+                return (live, session.mapper.activeTurnId)
             }
-            emit(.requestOpened(AssistantPendingRequest(
-                id: key,
-                turnId: turnId,
-                kind: .dynamic,
-                title: request.title,
-                detail: request.detail,
-                createdAtMs: Int64(Date().timeIntervalSince1970 * 1000),
-                supportsSessionApproval: request.options.contains { $0.kind == "allow_always" }
-            )), session: session)
+            if live { emit(Self.permissionCard(key: key, request: request, turnId: turnId), session: session) }
         }
+    }
+
+    private static func permissionCard(key: String, request: DistillACPPermissionRequest, turnId: String?) -> AssistantEvent {
+        .requestOpened(AssistantPendingRequest(
+            id: key,
+            turnId: turnId,
+            kind: .dynamic,
+            title: request.title,
+            detail: request.detail,
+            createdAtMs: Int64(Date().timeIntervalSince1970 * 1000),
+            supportsSessionApproval: request.options.contains { $0.kind == "allow_always" }
+        ))
     }
 
     /// Distill asks the client before leaving the plan mode the agent entered with
@@ -2752,7 +2774,10 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         session.promptWritePermit.invalidate()
         session.forceKillWorkItem?.cancel()
         session.forceKillWorkItem = nil
+        let orphaned = session.inFlight ? [:] : session.pendingPermissions
+        if !session.inFlight { session.pendingPermissions.removeAll() }
         lock.unlock()
+        for pending in orphaned.values { pending.continuation.resume(throwing: error) }
         guard active else {
             distillAcpLog.info(
                 "grok.turn.termination.stale thread=\(session.threadId.value.uuidString, privacy: .public) generation=\(generation, privacy: .public)"
