@@ -1029,6 +1029,7 @@ public final class ScheduledTaskScheduler {
                         errorSummary: errorSummary,
                         at: chrome.finishedAt ?? now
                     )
+                    notifyFailure(for: run)
                 case .cancelled:
                     let errorSummary = try? context.runRepo.errorMessage(of: agentRunID)
                     try store.finish(
@@ -1044,6 +1045,7 @@ public final class ScheduledTaskScheduler {
                         errorSummary: L("Scheduled run did not survive app restart."),
                         at: now
                     )
+                    notifyFailure(for: run)
                 }
             } else if run.status == .queued {
                 try store.finish(
@@ -1059,6 +1061,7 @@ public final class ScheduledTaskScheduler {
                     errorSummary: L("Scheduled run did not survive app restart."),
                     at: now
                 )
+                notifyFailure(for: run)
             }
             ScheduledTaskCrossProcess.notifyStoreChanged(reason: "orphan_reclaimed")
         }

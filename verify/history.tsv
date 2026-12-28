@@ -2012,3 +2012,12 @@ ts	id	event	commit	hash	note	result
 2026-12-28T07:20:15Z	files-tab-kind	sync	3d3b62d35	0c167c76f2e38665	Added diff only drops the failed-save message of a file that is no longer open; conflict, draft, tab, session and disk behaviour are unchanged; check reran and passed	holds
 2026-12-28T07:20:15Z	files-close-question-file	run	3d3b62d35	0c167c76f2e38665	exit 0, 6.2 s	holds
 2026-12-28T07:20:21Z	files-close-question-file	sync	3d3b62d35	0c167c76f2e38665	Added diff only drops the failed-save message of a file that is no longer open; conflict, draft, tab, session and disk behaviour are unchanged; check reran and passed	holds
+2026-12-28T08:35:17Z	scheduled-orphan-failure-notice	add	027781735	6aed65731a698d4c	A scheduled run that MacCode closes as failed at the next start, after a quit or crash cut it, posts the failure notice of the scheduled task; one closed as completed or cancelled posts none	unchecked
+2026-12-28T08:35:17Z	scheduled-orphan-failure-notice	run	027781735	6aed65731a698d4c	exit 0, 6.1 s	holds
+2026-12-28T08:35:34Z	schedule-conversation-deleted	run	027781735	6aed65731a698d4c	exit 0, 13.9 s	holds
+2026-12-28T08:35:48Z	auto-retry-pending	run	027781735	e474768621651a8f	exit 0, 27.4 s	holds
+2026-12-28T08:36:16Z	schedule-worker-live-list	run	027781735	6aed65731a698d4c	exit 0, 4.5 s	holds
+2026-12-28T08:36:20Z	scheduled-orphan-failure-notice	run	027781735	6aed65731a698d4c	exit 0, 4.2 s	holds
+2026-12-28T08:36:40Z	schedule-conversation-deleted	sync	027781735	6aed65731a698d4c	Diff only adds notifyFailure calls in reclaimOrphanedActiveRuns for runs closed as failed; observeRunning, which cancels a run whose conversation is deleted, is unchanged	holds
+2026-12-28T08:36:40Z	auto-retry-pending	sync	027781735	e474768621651a8f	Diff only adds notifyFailure calls in the launch reclaim; retry wait in observeRunning and the coordinator is unchanged	holds
+2026-12-28T08:36:40Z	schedule-worker-live-list	sync	027781735	6aed65731a698d4c	Diff only adds notifyFailure calls in the launch reclaim; model list check in preflight is unchanged	holds

@@ -78,6 +78,69 @@ final class ScheduledReclaimOrphanTerminalProbeTests: XCTestCase {
         XCTAssertEqual(runRepo.durableGetCountForTesting, getsBefore)
     }
 
+    /// WHY: a run cut by quitting or a crash is the failure the user cannot have
+    /// seen happen; closing it silently leaves them believing the task ran.
+    @MainActor
+    func test_reclaimOrphans_postsFailureNoticeOnlyForRunsClosedAsFailed() async throws {
+        let tmp = NSTemporaryDirectory() + "rc2-sched-reclaim-notice-" + UUID().uuidString
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+        let ctx = try AppContext(channel: .debug, appSupportOverride: tmp)
+        ctx.titioNoticeCenter.start(subscribeToEvents: false)
+        let store = ScheduledTaskStore(db: ctx.db)
+        let threads = AgentThreadRepository(db: ctx.db)
+        let runs = AgentRunRepository(db: ctx.db)
+
+        /// An occurrence left active by the previous process. `agent` nil with
+        /// `started` is a run whose agent run row is gone.
+        func orphan(agent: AgentRunStatus?, started: Bool = true) throws -> (run: UUID, agentRun: AgentRunID?) {
+            let task = ScheduledTask(
+                title: "Nightly", prompt: "Run tests", workspaceID: WorkspaceID(), workspacePathSnapshot: "/tmp",
+                runAsUser: NSUserName(), runAsUID: 501, provider: .distill, providerInstanceID: "distill",
+                model: "grok-4.6", reasoningEffort: .high,
+                recurrence: .daily(at: ScheduledLocalTime(hour: 9, minute: 0)!), timeZoneIdentifier: "UTC",
+                nextRunAt: Date().addingTimeInterval(24 * 60 * 60)
+            )
+            try store.save(task)
+            let claim = try store.claimManual(taskID: task.id, owner: "previous-process")
+            guard started else { return (claim.run.id, nil) }
+            let thread = AgentThread(title: "orphan", provider: .codex, model: "fake-model")
+            try threads.upsert(thread)
+            var agentRunID = AgentRunID()
+            if let agent {
+                let run = AgentRun(threadId: thread.id, provider: .codex, model: "fake-model", status: agent)
+                try runs.upsert(run)
+                agentRunID = run.id
+            }
+            try store.markStarted(runID: claim.run.id, threadID: thread.id, agentRunID: agentRunID)
+            return (claim.run.id, agentRunID)
+        }
+        let interrupted = try orphan(agent: .interrupted)
+        let stillRunning = try orphan(agent: .running)
+        let runRowGone = try orphan(agent: nil)
+        let completed = try orphan(agent: .completed)
+        let cancelled = try orphan(agent: .cancelled)
+        let queued = try orphan(agent: nil, started: false)
+
+        let scheduler = ScheduledTaskScheduler(context: ctx, router: AppCommandRouter(context: ctx))
+        scheduler.tick()
+        await scheduler.tickTaskForTesting?.value
+
+        let notices = TitioNoticeRepository(db: ctx.db)
+        func notice(_ orphan: (run: UUID, agentRun: AgentRunID?)) throws -> TitioNoticeRecord? {
+            try notices.get(key: TitioNoticeIDs.scheduledFailure(
+                scheduledRunId: orphan.run.uuidString, agentRunId: orphan.agentRun?.value.uuidString))
+        }
+        for failed in [interrupted, stillRunning, runRowGone] {
+            XCTAssertEqual(try store.run(id: failed.run)?.status, .failed)
+            XCTAssertEqual(try notice(failed)?.kind, .scheduledFailed)
+        }
+        for other in [completed, cancelled, queued] {
+            XCTAssertNotEqual(try store.run(id: other.run)?.status, .failed)
+            XCTAssertNil(try notice(other))
+        }
+        await ctx.titioNoticeCenter.idle()
+    }
+
     func test_terminalProbe_fasterThanDurableGet() throws {
         let (threadRepo, runRepo) = try makeRepos("sched-reclaim-bench")
         let thread = AgentThread(title: "bench", provider: .codex, model: "fake-model")
