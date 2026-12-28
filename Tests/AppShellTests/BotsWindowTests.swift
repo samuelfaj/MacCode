@@ -492,9 +492,19 @@ final class BotsWindowTests: XCTestCase {
 
         router.windowController = controller
         XCTAssertTrue(vm.conversations.contains(where: \.unread), "precondition: the list of the open desk shows the mark")
+        // A glance at Bots, away, and back again: only the last visit may read, after its own half second.
         controller.presentBotsInMainContent()
-        try await Task.sleep(nanoseconds: 800_000_000)
-        XCTAssertFalse(vm.conversations.contains(where: \.unread), "the list of the open desk is read too, not only the database")
+        try await Task.sleep(nanoseconds: 250_000_000)
+        controller.presentWorkspaceContent()
+        XCTAssertTrue(vm.conversations.contains(where: \.unread), "precondition: the glance was too short to read")
+        let reloads = vm.reloadSelectedBotCountForTesting
+        let back = Date()
+        controller.presentBotsInMainContent()
+        let listRead = await waitUntil(timeout: 5) { !vm.conversations.contains(where: \.unread) }
+        XCTAssertTrue(listRead, "the list of the open desk is read too, not only the database")
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(back), 0.45, "the read of the glance must not count")
+        // Loading the desk again looks up its run on the main thread and can hold the window while a run is written.
+        XCTAssertEqual(vm.reloadSelectedBotCountForTesting, reloads + 1, "the page's own refresh loads the desk; the read does not")
         try await answer("While the desk is on screen")
         XCTAssertFalse(try unread(), "read as it lands")
 

@@ -5165,7 +5165,9 @@ public final class BotsViewModel: ObservableObject {
     func readOpenDesk() {
         guard let selectedBotID, isViewing(selectedBotID), isDeskOnScreen(selectedBotID) else { return }
         markOpenedConversationRead(botID: selectedBotID)
-        reloadSelectedBot(id: selectedBotID)
+        // Only the marks changed. Loading the desk again looks up its run on the main thread.
+        conversations = destConversations(botID: selectedBotID)
+        selectedConversation = conversations.first { $0.id == selectedConversation?.id } ?? selectedConversation
     }
 
     public func rosterPreview(for bot: BotDefinition) -> String {

@@ -391,6 +391,7 @@ public final class MainWindowController: NSObject, NSWindowDelegate, PaneKeyboar
             }
         }
     }
+    private var botsVisit = 0
     /// The main content shows the Bots destination (Titio inbox "viewing", hub spec §8).
     var isShowingBotsContent: Bool { shellContentMode == .bots }
 
@@ -1428,7 +1429,10 @@ public final class MainWindowController: NSObject, NSWindowDelegate, PaneKeyboar
         installBotsContent()
         botsViewModel?.reportOpenTitioInbox()
         // The same click may open another Bot: only a desk or a room that is still there a moment later was seen.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+        // A read planned on an earlier visit must not count for this one.
+        botsVisit += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self, visit = botsVisit] in
+            guard self?.botsVisit == visit else { return }
             self?.botsViewModel?.readOpenDesk()
             self?.botsViewModel?.teamsGroups.readOpenGroup()
         }
