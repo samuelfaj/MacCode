@@ -719,6 +719,47 @@ final class FilesEditorPersistenceTests: XCTestCase {
         XCTAssertEqual(model.draftText, "second")
     }
 
+    func test_closeQuestionActsOnItsOwnFileAfterAnotherOneOpens() async throws {
+        // WHY: a paired iPhone can open another file while "Save Changes Before Closing?" is up. The answer
+        // belongs to the file the question names, never to the unsaved text of the file that came to the front.
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            try name.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        let model = makeModel()
+        defer { model.close() }
+        model.loadDirectory("")
+        func typeInAskedThenOpenB(_ name: String) throws -> FileEntry {
+            let asked = try XCTUnwrap(model.entries.first { $0.relativePath == name })
+            model.select(asked)
+            model.editorChanged("edited \(name)")
+            model.reveal(relativePath: "b.txt")
+            return asked
+        }
+        func assertBKeepsItsDraft(_ answer: String) throws {
+            let b = try XCTUnwrap(model.openTabs.first { $0.relativePath == "b.txt" }, answer)
+            model.activateTab(b)
+            XCTAssertEqual(model.draftText, "edited b", "\(answer): the other file keeps its draft")
+            XCTAssertTrue(model.isDirty, "\(answer): the other file stays unsaved")
+            XCTAssertEqual(try textOnDisk("b.txt"), "b.txt", "\(answer): the other file is not written")
+        }
+        model.select(try XCTUnwrap(model.entries.first { $0.relativePath == "b.txt" }))
+        model.editorChanged("edited b")
+
+        let dropped = try typeInAskedThenOpenB("a.txt")
+        model.closeWithoutSaving(dropped)
+        XCTAssertEqual(model.openTabs.map(\.relativePath), ["b.txt"], "Don't Save closes the file it asked about")
+        XCTAssertEqual(FileEditSessionStore.shared.unsavedFiles(surfaceID: model.surfaceID), ["b.txt"],
+                       "Don't Save drops the asked file's text in the host, and only that")
+        XCTAssertEqual(try textOnDisk("a.txt"), "a.txt")
+        try assertBKeepsItsDraft("Don't Save")
+
+        let saved = try typeInAskedThenOpenB("c.txt")
+        await model.saveThenClose(saved)
+        XCTAssertEqual(try textOnDisk("c.txt"), "edited c.txt", "Save writes the file it asked about")
+        XCTAssertEqual(model.openTabs.map(\.relativePath), ["b.txt"], "and closes it")
+        try assertBKeepsItsDraft("Save")
+    }
+
     private func waitUntil(_ what: String, _ condition: () -> Bool) async {
         let deadline = Date().addingTimeInterval(5)
         while !condition(), Date() < deadline { try? await Task.sleep(nanoseconds: 5_000_000) }

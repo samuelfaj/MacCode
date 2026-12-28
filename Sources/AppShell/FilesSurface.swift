@@ -1692,6 +1692,7 @@ final class FilesViewModel: ObservableObject {
     /// Save before closing: closes the tab only if that file is clean afterwards,
     /// even when another tab became active while the save ran.
     func saveThenClose(_ entry: FileEntry) async {
+        showInEditor(entry)
         await save()
         if !isTabDirty(entry) { closeTab(entry) }
     }
@@ -1699,12 +1700,18 @@ final class FilesViewModel: ObservableObject {
     /// "Don't Save": closes the tab also when there is no saved text to go back to, because its file was deleted
     /// or cannot be read any more.
     func closeWithoutSaving(_ entry: FileEntry) {
+        showInEditor(entry)
         discard()
         if isDirty {
             errorText = nil
             applyEditPayload(["path": .string(entry.relativePath), "dirty": .bool(false)], remote: false)
         }
         closeTab(entry)
+    }
+
+    /// Save and Discard act on the open file, and a paired device can open another one while the question is up.
+    private func showInEditor(_ entry: FileEntry) {
+        if openPath != entry.relativePath { select(entry) }
     }
 
     func dismissSaveError() { saveError = nil }
