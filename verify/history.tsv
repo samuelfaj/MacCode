@@ -2191,3 +2191,5 @@ ts	id	event	commit	hash	note	result
 2026-12-28T10:33:59Z	built-in-list-is-announced	sync	e4bf39b4f	caa71f74982801c2	Diff only guards the /model slash case during a run; nothing this property reads.	holds
 2026-12-28T10:33:59Z	group-room-every-row	sync	e4bf39b4f	0ebdb92c984abeae	Diff only guards the /model slash case during a run; nothing this property reads.	holds
 2026-12-28T10:33:59Z	bot-conversation-one-model	sync	e4bf39b4f	e30da7b2d1f90697	Diff only guards the /model slash case during a run; nothing this property reads.	holds
+2026-12-28T10:44:44Z	browser-automation-text	add	0a9341c0a	c79af76d4e512b30	Browser automation writes the given value, ref, kind and wait selector into the page as plain text, never as JavaScript.	unchecked
+2026-12-28T10:44:44Z	browser-automation-text	run	0a9341c0a	c79af76d4e512b30	exit 0, 5.6 s	holds

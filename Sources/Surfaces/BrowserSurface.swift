@@ -81,10 +81,10 @@ public enum FindResultFormatter {
 /// Builds JavaScript snippets used by BrowserSurface automation.
 /// Pure logic — no AppKit/WebKit/MainActor dependency — fully unit-testable.
 public enum BrowserWaitForJS {
-    private static func escapedTemplateLiteral(_ value: String) -> String {
-        value
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "`", with: "\\`")
+    /// A quoted JavaScript string literal for caller text pasted into a script.
+    static func stringLiteral(_ value: String) -> String {
+        // Encoding a String cannot fail.
+        String(decoding: try! JSONEncoder().encode(value), as: UTF8.self)
     }
 
     public static func boolValue(_ value: Any?) -> Bool {
@@ -94,7 +94,7 @@ public enum BrowserWaitForJS {
     }
 
     public static func presenceCheckScript(selector: String) -> String {
-        "Boolean(document.querySelector(`\(escapedTemplateLiteral(selector))`))"
+        "Boolean(document.querySelector(\(stringLiteral(selector))))"
     }
 
     /// Returns a self-executing JS expression that resolves to `true` once
@@ -904,16 +904,17 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
     }
 
     public func performAction(_ kind: String, ref: String, value: String?, completion: @escaping (String) -> Void) {
-        let val = (value ?? "").replacingOccurrences(of: "`", with: "\\`")
+        // CRLF becomes one LF, so `type` does not enter two line breaks.
+        let val = BrowserWaitForJS.stringLiteral((value ?? "").replacingOccurrences(of: "\r\n", with: "\n"))
         let js = """
         (function(){
-          const ref = "\(ref)";
+          const ref = \(BrowserWaitForJS.stringLiteral(ref));
           if (!window.__rc2 || !window.__rc2.refs.has(ref)) {
             return JSON.stringify({ ok: false, error: 'ref not found; call snapshot first' });
           }
           const el = window.__rc2.refs.get(ref);
           try {
-            switch ("\(kind)") {
+            switch (\(BrowserWaitForJS.stringLiteral(kind))) {
               case 'click':
                 el.click();
                 break;
@@ -923,16 +924,16 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
               case 'fill':
                 el.focus();
                 if ('value' in el) {
-                  el.value = `\(val)`;
+                  el.value = \(val);
                   el.dispatchEvent(new Event('input', { bubbles: true }));
                   el.dispatchEvent(new Event('change', { bubbles: true }));
                 } else if (el.isContentEditable) {
-                  el.textContent = `\(val)`;
+                  el.textContent = \(val);
                 }
                 break;
               case 'type':
                 el.focus();
-                const txt = `\(val)`;
+                const txt = \(val);
                 for (const ch of txt) {
                   el.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true }));
                   if ('value' in el) el.value += ch;
@@ -951,7 +952,7 @@ public final class BrowserSurface: NSObject, Surface, WKNavigationDelegate, WKUI
                 break;
               case 'select':
                 if (el.tagName === 'SELECT') {
-                  el.value = `\(val)`;
+                  el.value = \(val);
                   el.dispatchEvent(new Event('change', { bubbles: true }));
                 }
                 break;
