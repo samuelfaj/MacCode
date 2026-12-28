@@ -341,6 +341,20 @@ final class EventLogRepositoryTests: XCTestCase {
                        "cursor pagination must return the first matching page in reducer order")
     }
 
+    // The startup reload must give resuming clients the latest events, in the
+    // order they happened.
+    func test_readNewestReturnsLastEventsInAscendingSequenceOrder() throws {
+        let db = try makeDB()
+        let repo = EventLogRepository(db: db)
+        XCTAssertEqual(try repo.readNewest(limit: 3), [])
+        for sequence in 1...8 {
+            try repo.append(seq: Int64(sequence), kind: "event.\(sequence)", payloadJSON: "{}")
+        }
+
+        XCTAssertEqual(try repo.readNewest(limit: 3).map(\.seq), [6, 7, 8])
+        XCTAssertEqual(try repo.readNewest(limit: 20).map(\.seq), Array(1...8))
+    }
+
     func test_append_skipsEventCountSelectWhileUnderCap() throws {
         // WHY: every EventLog.append used to SELECT COUNT(*) FROM events even
         // when the table was far under the 5000-row cap (lifecycle persist

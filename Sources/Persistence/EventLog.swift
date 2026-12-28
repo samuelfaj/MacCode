@@ -175,6 +175,25 @@ public final class EventLogRepository {
         return rows
     }
 
+    /// The newest `limit` rows, oldest first.
+    public func readNewest(limit: Int) throws -> [Row] {
+        let st = try db.prepare("""
+            SELECT seq, kind, payload_json, created_at FROM events
+            ORDER BY seq DESC LIMIT ?;
+        """)
+        try st.bind(1, Int64(max(0, limit)))
+        var rows: [Row] = []
+        while try st.step() {
+            rows.append(Row(
+                seq: st.columnInt64(0),
+                kind: st.columnText(1) ?? "",
+                payloadJSON: st.columnText(2) ?? "",
+                createdAt: st.columnText(3) ?? ""
+            ))
+        }
+        return rows.reversed()
+    }
+
     public struct ReplayPage: Equatable {
         /// Rows with seq in `(after, through]`, oldest first.
         public let rows: [Row]
