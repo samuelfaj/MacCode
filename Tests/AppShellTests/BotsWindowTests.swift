@@ -21253,6 +21253,239 @@ final class BotsWindowTests: XCTestCase {
         }
     }
 
+    func test_aPickOnTheThreadOfAConversationFromTheiPhoneIsTheConversations() async throws {
+        // WHY: the iPhone can also pick in the thread behind a Bot's conversation (`agent.thread.configure`). Only the
+        // thread took it, so the Mac showed and sent the old model and permission, for example Full access after the
+        // user had taken it away.
+        AgentProvider.selectableForTesting = nil
+        defer { AgentProvider.selectableForTesting = AgentProvider.allCases }
+        let desk = try await makePickDesk { _, vm in try vm.create(name: "Piper", title: "Scout") }
+        let threadID = try XCTUnwrap(desk.conversation.linkedAgentThreadID)
+        desk.composer.setPermissionMode(.fullAccess)
+
+        func pickInTheThread(_ model: String, _ permission: AgentPermissionMode) async throws {
+            let revision = try XCTUnwrap(try desk.context.threadRepo.routingConfiguration(of: threadID)).revision
+            _ = try await desk.router.configureAgentThreadRouting(
+                thread: threadID, provider: .distill, model: model, permissionMode: permission,
+                reasoningEffort: nil, serviceTier: nil, modelSelection: nil, providerInstanceId: nil, runAsUser: nil,
+                routing: AgentRoutingRequest(
+                    mode: .manual, expectedRevision: revision,
+                    manualSelection: AgentModelSelection(provider: .distill, modelId: model)
+                )
+            )
+            XCTAssertEqual(desk.vm.effectiveDeskRouting(for: desk.conversation)?.model, model)
+            XCTAssertEqual(desk.vm.effectiveDeskRouting(for: desk.conversation)?.permissionMode, permission)
+            XCTAssertEqual(desk.composer.model, model)
+            XCTAssertEqual(desk.composer.permissionMode, permission)
+        }
+        // A run that an Agent thread asked for has left the model and permission that the user then picks.
+        try desk.run("for an Agent thread", model: "main-b", .supervised, picked: false)
+        _ = try await finishRun(2, desk.runner, desk.vm, desk.context)
+        try await pickInTheThread("main-b", .supervised)
+
+        desk.composer.prompt = "from the Mac"
+        await desk.composer.send()
+        var request = try await finishRun(3, desk.runner, desk.vm, desk.context)
+        XCTAssertEqual(request.model, "main-b")
+        XCTAssertEqual(request.permissionMode, .supervised)
+
+        // The iPhone sends every value it shows. A Full access that a run left is not picked by changing the model.
+        try desk.run("for an Agent thread again", model: "main-b", .fullAccess, picked: false)
+        _ = try await finishRun(4, desk.runner, desk.vm, desk.context)
+        let revision = try XCTUnwrap(try desk.context.threadRepo.routingConfiguration(of: threadID)).revision
+        let answer = try await desk.router.configureAgentThreadRouting(
+            thread: threadID, provider: .distill, model: "main-a", permissionMode: .fullAccess,
+            reasoningEffort: nil, serviceTier: nil, modelSelection: nil, providerInstanceId: nil, runAsUser: nil,
+            routing: AgentRoutingRequest(
+                mode: .manual, expectedRevision: revision,
+                manualSelection: AgentModelSelection(provider: .distill, modelId: "main-a")
+            )
+        )
+        XCTAssertEqual(answer.permissionMode, .supervised, "the iPhone is answered with what the conversation has")
+        XCTAssertEqual(try desk.context.threadRepo.get(id: threadID)?.permissionMode, .supervised)
+        XCTAssertEqual(desk.composer.permissionMode, .supervised)
+        desk.composer.prompt = "from the Mac again"
+        await desk.composer.send()
+        request = try await finishRun(5, desk.runner, desk.vm, desk.context)
+        XCTAssertEqual(request.model, "main-a")
+        XCTAssertEqual(request.permissionMode, .supervised)
+
+        // A request that names the permission alone is a pick, also when a run has already left that on the thread.
+        try desk.run("for an Agent thread once more", model: "main-a", .fullAccess, picked: false)
+        _ = try await finishRun(6, desk.runner, desk.vm, desk.context)
+        let route = try XCTUnwrap(try desk.context.threadRepo.routingConfiguration(of: threadID))
+        let onlyPermission = try await desk.router.configureAgentThreadRouting(
+            thread: threadID, provider: nil, model: nil, permissionMode: .fullAccess, reasoningEffort: nil,
+            serviceTier: nil, modelSelection: nil, providerInstanceId: nil, runAsUser: nil,
+            routing: AgentRoutingRequest(mode: .manual, expectedRevision: route.revision, manualSelection: route.manualSelection)
+        )
+        XCTAssertEqual(onlyPermission.permissionMode, .fullAccess)
+        XCTAssertEqual(desk.vm.effectiveDeskRouting(for: desk.conversation)?.permissionMode, .fullAccess)
+        XCTAssertEqual(desk.composer.permissionMode, .fullAccess)
+        desk.composer.prompt = "from the Mac with Full access"
+        await desk.composer.send()
+        request = try await finishRun(7, desk.runner, desk.vm, desk.context)
+        XCTAssertEqual(request.permissionMode, .fullAccess)
+    }
+
+    func test_aPickInABotThreadThatCannotBeStoredIsNotReportedAsDone() async throws {
+        // WHY: the iPhone was told that its pick was saved while the thread could not take the conversation's permission,
+        // so phone, thread and composer disagreed without anyone knowing.
+        AgentProvider.selectableForTesting = nil
+        defer { AgentProvider.selectableForTesting = AgentProvider.allCases }
+        let desk = try await makePickDesk { _, vm in try vm.create(name: "Piper", title: "Scout") }
+        let threadID = try XCTUnwrap(desk.conversation.linkedAgentThreadID)
+        desk.composer.setPermissionMode(.supervised)
+        try desk.run("for an Agent thread", model: "main-a", .fullAccess, picked: false)
+        _ = try await finishRun(2, desk.runner, desk.vm, desk.context)
+        try desk.context.db.execute("""
+            CREATE TRIGGER fail_supervised BEFORE UPDATE OF permission_mode ON agent_threads
+            WHEN NEW.permission_mode = 'supervised' BEGIN SELECT RAISE(ABORT, 'disk full'); END;
+            """)
+        let revision = try XCTUnwrap(try desk.context.threadRepo.routingConfiguration(of: threadID)).revision
+        do {
+            _ = try await desk.router.configureAgentThreadRouting(
+                thread: threadID, provider: .distill, model: "main-b", permissionMode: .fullAccess,
+                reasoningEffort: nil, serviceTier: nil, modelSelection: nil, providerInstanceId: nil, runAsUser: nil,
+                routing: AgentRoutingRequest(
+                    mode: .manual, expectedRevision: revision,
+                    manualSelection: AgentModelSelection(provider: .distill, modelId: "main-b")
+                )
+            )
+            XCTFail("a pick that was not stored must be an error")
+        } catch {}
+        XCTAssertEqual(desk.vm.effectiveDeskRouting(for: desk.conversation)?.model, "main-a")
+        XCTAssertEqual(desk.vm.effectiveDeskRouting(for: desk.conversation)?.permissionMode, .supervised)
+    }
+
+    func test_aPickWhoseConversationCannotBeSavedIsAnErrorAndIsStoredByTheNextOne() async throws {
+        // WHY: the iPhone was told that its pick was saved while only the thread had it. After a restart the
+        // conversation was back on the old model and permission.
+        AgentProvider.selectableForTesting = nil
+        defer { AgentProvider.selectableForTesting = AgentProvider.allCases }
+        let desk = try await makePickDesk { _, vm in try vm.create(name: "Piper", title: "Scout") }
+        let threadID = try XCTUnwrap(desk.conversation.linkedAgentThreadID)
+        // The thread has a stored route once its composer was used.
+        desk.composer.setModel("main-b")
+        desk.composer.setModel("main-a")
+        let settled = await waitUntil(timeout: 5) { !desk.vm.deskRoutingWritesPendingForTesting }
+        XCTAssertTrue(settled)
+        func pick() async throws {
+            let revision = try XCTUnwrap(try desk.context.threadRepo.routingConfiguration(of: threadID)).revision
+            _ = try await desk.router.configureAgentThreadRouting(
+                thread: threadID, provider: .distill, model: "main-b", permissionMode: .supervised,
+                reasoningEffort: nil, serviceTier: nil, modelSelection: nil, providerInstanceId: nil, runAsUser: nil,
+                routing: AgentRoutingRequest(
+                    mode: .manual, expectedRevision: revision,
+                    manualSelection: AgentModelSelection(provider: .distill, modelId: "main-b")
+                )
+            )
+        }
+        func stored() throws -> String {
+            try desk.context.botStore.deskRoutingJSON(conversationID: desk.conversation.id) ?? ""
+        }
+        try desk.context.db.execute("""
+            CREATE TRIGGER fail_route BEFORE INSERT ON bot_conversation_routing
+            BEGIN SELECT RAISE(ABORT, 'disk full'); END;
+            """)
+        do {
+            try await pick()
+            XCTFail("a pick that the conversation did not keep must be an error")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("disk full"), "\(error)")
+        }
+        XCTAssertFalse(try stored().contains("main-b"))
+        XCTAssertTrue(desk.vm.deskRoutingWritesPendingForTesting, "the save is not given up")
+
+        try desk.context.db.execute("DROP TRIGGER fail_route;")
+        try await pick()
+        XCTAssertTrue(try stored().contains("main-b"), "the same pick again stores it, although nothing changed in memory")
+        XCTAssertTrue(try stored().contains("supervised"))
+    }
+
+    func test_aPickInABotThreadDoesNotAskForItsConversationOnTheMainActor() async throws {
+        // WHY: a database that is busy while the iPhone picks a model must not freeze the Mac's windows.
+        AgentProvider.selectableForTesting = nil
+        defer { AgentProvider.selectableForTesting = AgentProvider.allCases }
+        let desk = try await makePickDesk { _, vm in try vm.create(name: "Piper", title: "Scout") }
+        let threadID = try XCTUnwrap(desk.conversation.linkedAgentThreadID)
+        desk.composer.setModel("main-b")
+        desk.composer.setModel("main-a")
+        let revision = try XCTUnwrap(try desk.context.threadRepo.routingConfiguration(of: threadID)).revision
+        let queries = desk.context.botStore.conversationLinkedQueryCountForTesting
+        _ = try await desk.router.configureAgentThreadRouting(
+            thread: threadID, provider: .distill, model: "main-b", permissionMode: nil,
+            reasoningEffort: nil, serviceTier: nil, modelSelection: nil, providerInstanceId: nil, runAsUser: nil,
+            routing: AgentRoutingRequest(
+                mode: .manual, expectedRevision: revision,
+                manualSelection: AgentModelSelection(provider: .distill, modelId: "main-b")
+            )
+        )
+        XCTAssertEqual(desk.context.botStore.conversationLinkedQueryCountForTesting, queries)
+        XCTAssertEqual(desk.composer.model, "main-b")
+    }
+
+    func test_aPickInAThreadLooksForItsConversationOffTheMainActor() async throws {
+        // WHY: every model pick of a paired device asks whether the thread is a Bot's. Asked on the MainActor, the Mac's
+        // windows freeze for as long as the database is busy.
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let thread = AgentThread(title: "t", provider: .codex, model: "fake-model")
+        try context.threadRepo.upsert(thread)
+        let queries = context.botStore.conversationLinkedQueryCountForTesting
+
+        let held = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let reader = context.readDB
+        DispatchQueue.global().async {
+            reader.performSync { _ in
+                held.signal()
+                _ = release.wait(timeout: .now() + 3)
+            }
+        }
+        XCTAssertEqual(held.wait(timeout: .now() + 3), .success)
+        let start = Date()
+        let pick = Task { @MainActor in
+            try await router.configureAgentThreadRouting(
+                thread: thread.id, provider: nil, model: "other-model", permissionMode: nil, reasoningEffort: nil,
+                serviceTier: nil, modelSelection: nil, providerInstanceId: nil, runAsUser: nil, routing: nil
+            )
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1.5, "the MainActor waited for the database")
+        release.signal()
+        _ = try await pick.value
+        XCTAssertEqual(context.botStore.conversationLinkedQueryCountForTesting, queries,
+                       "the lookup must not use the store of the MainActor")
+    }
+
+    func test_aPickOnTitiosThreadFromTheiPhoneDoesNotGiveHisComposerFullAccess() async throws {
+        // WHY: the runs a paired device asks Titio for leave Full access on his thread. A model picked there must not
+        // bring that permission into the composer that the user left on Supervised.
+        AgentProvider.selectableForTesting = nil
+        defer { AgentProvider.selectableForTesting = AgentProvider.allCases }
+        let desk = try await makePickDesk { context, vm in
+            let titio = try TitioBot.ensure(store: context.botStore, appSupportDirectory: context.appSupportDirectory)
+            vm.reload()
+            return titio
+        }
+        let threadID = try XCTUnwrap(desk.conversation.linkedAgentThreadID)
+        desk.composer.setPermissionMode(.supervised)
+        try desk.run("from the iPhone", model: "main-a", .fullAccess, picked: true)
+        _ = try await finishRun(2, desk.runner, desk.vm, desk.context)
+        let revision = try XCTUnwrap(try desk.context.threadRepo.routingConfiguration(of: threadID)).revision
+        _ = try await desk.router.configureAgentThreadRouting(
+            thread: threadID, provider: .distill, model: "main-b", permissionMode: nil,
+            reasoningEffort: nil, serviceTier: nil, modelSelection: nil, providerInstanceId: nil, runAsUser: nil,
+            routing: AgentRoutingRequest(
+                mode: .manual, expectedRevision: revision,
+                manualSelection: AgentModelSelection(provider: .distill, modelId: "main-b")
+            )
+        )
+        XCTAssertEqual(desk.composer.permissionMode, .supervised)
+    }
+
     func test_aChoiceInATabOfTheAgentAppIsTheOneOfTheBotsConversation() throws {
         // WHY: a Bot's conversation in a workspace is also a thread of the Agent App. A choice in its tab was unknown to the
         // iPhone's chat with the Bot, as one on the desk was.

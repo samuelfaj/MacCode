@@ -4397,6 +4397,21 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         others.forEach { $0.reloadThreadConfiguration() }
     }
 
+    /// The thread and its conversation, when it is a Bot's. Not Titio's, whose thread can hold the Full access of a run.
+    /// Read off the MainActor; other threads are not read, so their routing changes skip the full row.
+    private func botThreadThatTakesPicks(_ id: AgentThreadID) async throws -> (conversation: BotConversation, thread: AgentThread)? {
+        guard let context else { return nil }
+        let reader = context.readDB
+        let threads = context.threadRepo
+        return try await Task.detached(priority: .userInitiated) { () -> (conversation: BotConversation, thread: AgentThread)? in
+            let store = BotStore(db: reader)
+            guard let conversation = try store.conversationLinked(to: id), conversation.groupID == nil,
+                  try store.get(id: conversation.botID)?.handle != TitioBot.handle,
+                  let thread = try threads.get(id: id) else { return nil }
+            return (conversation, thread)
+        }.value
+    }
+
     private struct BotWorkspaceRunUnavailable: LocalizedError {
         var errorDescription: String? { L("Bot unavailable.") }
     }
@@ -6636,6 +6651,11 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     }
 
     public func configureAgentThread(thread: AgentThreadID, provider: AgentProvider?, model: String?, permissionMode: AgentPermissionMode?, reasoningEffort: AgentReasoningEffort?, serviceTier: AgentServiceTier? = nil, modelSelection: AgentModelSelection? = nil, providerInstanceId: String? = nil, runAsUser: AgentRunAsUser? = nil) throws -> AgentThread {
+        try writeAgentThread(thread: thread, provider: provider, model: model, permissionMode: permissionMode, reasoningEffort: reasoningEffort, serviceTier: serviceTier, modelSelection: modelSelection, providerInstanceId: providerInstanceId, runAsUser: runAsUser, reasoningModel: nil)
+    }
+
+    /// `reasoningModel` nil keeps the thread's Worker.
+    private func writeAgentThread(thread: AgentThreadID, provider: AgentProvider?, model: String?, permissionMode: AgentPermissionMode?, reasoningEffort: AgentReasoningEffort?, serviceTier: AgentServiceTier?, modelSelection: AgentModelSelection?, providerInstanceId: String?, runAsUser: AgentRunAsUser?, reasoningModel: String??) throws -> AgentThread {
         guard let ctx = context else { throw LayoutError.workspaceNotFound }
         guard var t = try ctx.threadRepo.threadWithoutRouting(of: thread) else { throw LayoutError.workspaceNotFound }
         let before = t
@@ -6702,6 +6722,9 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         }
         if let serviceTier {
             t.serviceTier = serviceTier
+        }
+        if let reasoningModel {
+            t.reasoningModel = reasoningModel
         }
         let persistedCustomModel = t.modelSelection.customModelId == t.model ? t.modelSelection.customModelId : nil
         t.modelSelection = modelSelection ?? AgentModelSelection(
@@ -6782,10 +6805,57 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             && before.reasoningEffort == after.reasoningEffort
             && before.serviceTier == after.serviceTier
             && before.modelSelection == after.modelSelection
+            && before.reasoningModel == after.reasoningModel
             && before.runAsUser == after.runAsUser
     }
 
+    /// What is picked here for the thread of a Bot's conversation is the conversation's choice too, as a pick in a
+    /// composer on the Mac. Titio's conversation is left as it is: his thread can hold the Full access of a run.
     public func configureAgentThreadRouting(thread: AgentThreadID, provider: AgentProvider?, model: String?, permissionMode: AgentPermissionMode?, reasoningEffort: AgentReasoningEffort?, serviceTier: AgentServiceTier?, modelSelection: AgentModelSelection?, providerInstanceId: String?, runAsUser: AgentRunAsUser?, routing: AgentRoutingRequest?) async throws -> AgentThread {
+        let bot: (conversation: BotConversation, thread: AgentThread)?
+        do { bot = try await botThreadThatTakesPicks(thread) } catch { throw DefiniteMutationRejection(error) }
+        guard let bot, let botsViewModel, var route = botsViewModel.threadPickRoute(of: bot.conversation, on: bot.thread) else {
+            return try await writeAgentThreadRouting(thread: thread, provider: provider, model: model, permissionMode: permissionMode, reasoningEffort: reasoningEffort, serviceTier: serviceTier, modelSelection: modelSelection, providerInstanceId: providerInstanceId, runAsUser: runAsUser, routing: routing)
+        }
+        // A paired device sends every value it shows with a pick, so a Full access that the thread already had is not
+        // one: a run can have left it. A request for the permission alone is a pick whatever the thread has.
+        let permissionAlone = model == nil && reasoningEffort == nil && serviceTier == nil && modelSelection == nil
+        let permissionPick = permissionMode.flatMap {
+            $0 != .fullAccess || bot.thread.permissionMode != .fullAccess || permissionAlone ? $0 : nil
+        }
+        // What the request names counts also when the thread already had it.
+        func name(_ route: inout BotDeskRouting) {
+            if let model { route.model = model }
+            if let permissionPick { route.permissionMode = permissionPick }
+            if let reasoningEffort { route.reasoningEffort = reasoningEffort }
+            if let serviceTier { route.serviceTier = serviceTier }
+            if let modelSelection {
+                route.distillMainEffortSelection = modelSelection.distillMainEffortSelection
+                route.distillReasoningEffortSelection = modelSelection.distillReasoningEffortSelection
+                route.distillExecutionMode = modelSelection.distillExecutionMode
+            }
+        }
+        name(&route)
+        // One write: the thread takes the request and, for the rest, the conversation's route, so that no composer shows
+        // and sends what a run of another caller had left there. A VM thread keeps its own permission rules.
+        let updated = try await writeAgentThreadRouting(
+            thread: thread, provider: provider, model: model ?? route.model,
+            permissionMode: bot.thread.executionTarget == .vm ? permissionMode : route.permissionMode,
+            reasoningEffort: reasoningEffort ?? route.reasoningEffort, serviceTier: serviceTier ?? route.serviceTier,
+            modelSelection: modelSelection ?? (routing == nil ? route.modelSelection : nil),
+            providerInstanceId: providerInstanceId, runAsUser: runAsUser, routing: routing,
+            reasoningModel: .some(route.reasoningModel)
+        )
+        botsViewModel.adoptThreadPick(of: bot.conversation, from: bot.thread, to: updated, naming: name)
+        for composer in composers.allObjects where composer.selectedThreadId == thread {
+            composer.reloadThreadConfiguration(updated)
+        }
+        // A pick that would be gone at the next start is not reported as done.
+        try await botsViewModel.saveDeskRoute(of: bot.conversation.id)
+        return updated
+    }
+
+    private func writeAgentThreadRouting(thread: AgentThreadID, provider: AgentProvider?, model: String?, permissionMode: AgentPermissionMode?, reasoningEffort: AgentReasoningEffort?, serviceTier: AgentServiceTier?, modelSelection: AgentModelSelection?, providerInstanceId: String?, runAsUser: AgentRunAsUser?, routing: AgentRoutingRequest?, reasoningModel: String?? = nil) async throws -> AgentThread {
         // Every refusal before the first write is a definite rejection: the
         // remote request ledger then returns the real error and frees the id.
         // Left unmarked, a refusal (stale routing revision, Auto with no
@@ -6803,7 +6873,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 ))
             }
             do {
-                return try configureAgentThread(thread: thread, provider: provider, model: model, permissionMode: permissionMode, reasoningEffort: reasoningEffort, serviceTier: serviceTier, modelSelection: modelSelection, providerInstanceId: providerInstanceId, runAsUser: runAsUser)
+                return try writeAgentThread(thread: thread, provider: provider, model: model, permissionMode: permissionMode, reasoningEffort: reasoningEffort, serviceTier: serviceTier, modelSelection: modelSelection, providerInstanceId: providerInstanceId, runAsUser: runAsUser, reasoningModel: reasoningModel)
             } catch let refusal as JSONRPCError {
                 // The provider, instance and run-as-user locks refuse before any write.
                 throw DefiniteMutationRejection(refusal)
@@ -6838,7 +6908,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         }
         var updated: AgentThread
         do {
-            updated = try configureAgentThread(
+            updated = try writeAgentThread(
                 thread: thread,
                 provider: manualSelection.provider,
                 model: manualSelection.effectiveModel,
@@ -6847,7 +6917,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 serviceTier: manualSelection.serviceTier,
                 modelSelection: manualSelection,
                 providerInstanceId: manualInstance,
-                runAsUser: runAsUser
+                runAsUser: runAsUser,
+                reasoningModel: reasoningModel
             )
         } catch let refusal as JSONRPCError {
             // Provider, instance and run-as-user locks refuse before any write:

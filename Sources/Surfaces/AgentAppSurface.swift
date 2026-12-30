@@ -7579,9 +7579,9 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     }
 
     /// The host wrote another configuration into the open thread: the composer shows it and sends with it.
-    public func reloadThreadConfiguration() {
+    public func reloadThreadConfiguration(_ written: AgentThread? = nil) {
         guard let index = threads.firstIndex(where: { $0.id == selectedThreadId }),
-              let stored = try? threadRepo.get(id: threads[index].id) else { return }
+              let stored = written ?? (try? threadRepo.get(id: threads[index].id)) else { return }
         threads[index] = stored
         let manual = stored.effectiveRoutingConfiguration.manualSelection
         model = manual.effectiveModel
