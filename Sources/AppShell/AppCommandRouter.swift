@@ -6850,6 +6850,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         for composer in composers.allObjects where composer.selectedThreadId == thread {
             composer.reloadThreadConfiguration(updated)
         }
+        // A pick that would be gone at the next start is not reported as done.
+        try await botsViewModel.saveDeskRoute(of: bot.conversation.id)
         return updated
     }
 

@@ -21358,6 +21358,51 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertEqual(desk.vm.effectiveDeskRouting(for: desk.conversation)?.permissionMode, .supervised)
     }
 
+    func test_aPickWhoseConversationCannotBeSavedIsAnErrorAndIsStoredByTheNextOne() async throws {
+        // WHY: the iPhone was told that its pick was saved while only the thread had it. After a restart the
+        // conversation was back on the old model and permission.
+        AgentProvider.selectableForTesting = nil
+        defer { AgentProvider.selectableForTesting = AgentProvider.allCases }
+        let desk = try await makePickDesk { _, vm in try vm.create(name: "Piper", title: "Scout") }
+        let threadID = try XCTUnwrap(desk.conversation.linkedAgentThreadID)
+        // The thread has a stored route once its composer was used.
+        desk.composer.setModel("main-b")
+        desk.composer.setModel("main-a")
+        let settled = await waitUntil(timeout: 5) { !desk.vm.deskRoutingWritesPendingForTesting }
+        XCTAssertTrue(settled)
+        func pick() async throws {
+            let revision = try XCTUnwrap(try desk.context.threadRepo.routingConfiguration(of: threadID)).revision
+            _ = try await desk.router.configureAgentThreadRouting(
+                thread: threadID, provider: .distill, model: "main-b", permissionMode: .supervised,
+                reasoningEffort: nil, serviceTier: nil, modelSelection: nil, providerInstanceId: nil, runAsUser: nil,
+                routing: AgentRoutingRequest(
+                    mode: .manual, expectedRevision: revision,
+                    manualSelection: AgentModelSelection(provider: .distill, modelId: "main-b")
+                )
+            )
+        }
+        func stored() throws -> String {
+            try desk.context.botStore.deskRoutingJSON(conversationID: desk.conversation.id) ?? ""
+        }
+        try desk.context.db.execute("""
+            CREATE TRIGGER fail_route BEFORE INSERT ON bot_conversation_routing
+            BEGIN SELECT RAISE(ABORT, 'disk full'); END;
+            """)
+        do {
+            try await pick()
+            XCTFail("a pick that the conversation did not keep must be an error")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("disk full"), "\(error)")
+        }
+        XCTAssertFalse(try stored().contains("main-b"))
+        XCTAssertTrue(desk.vm.deskRoutingWritesPendingForTesting, "the save is not given up")
+
+        try desk.context.db.execute("DROP TRIGGER fail_route;")
+        try await pick()
+        XCTAssertTrue(try stored().contains("main-b"), "the same pick again stores it, although nothing changed in memory")
+        XCTAssertTrue(try stored().contains("supervised"))
+    }
+
     func test_aPickInABotThreadDoesNotAskForItsConversationOnTheMainActor() async throws {
         // WHY: a database that is busy while the iPhone picks a model must not freeze the Mac's windows.
         AgentProvider.selectableForTesting = nil

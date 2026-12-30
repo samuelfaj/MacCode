@@ -4444,7 +4444,8 @@ public final class BotsViewModel: ObservableObject {
     private var isApplyingDeskRouting = false
     private var deskRoutingByConversation: [BotConversationID: BotDeskRouting] = [:]
     private var pendingDeskRoutingWrites: [BotConversationID: BotID?] = [:]
-    private var deskRoutingWriteTask: Task<Void, Never>?
+    /// Its value is what this pass could not save.
+    private var deskRoutingWriteTask: Task<[BotConversationID: Error], Never>?
     var deskRoutingWritesPendingForTesting: Bool { deskRoutingWriteTask != nil || !pendingDeskRoutingWrites.isEmpty }
     private var peerHandoffs: [UUID: PersistedBotPeerHandoff] = [:] {
         didSet { refreshActiveBotCount() }
@@ -10621,32 +10622,46 @@ public final class BotsViewModel: ObservableObject {
         } else if pendingDeskRoutingWrites[conversationID] == nil {
             pendingDeskRoutingWrites[conversationID] = .some(nil)
         }
+        startDeskRoutingWrites()
+    }
+
+    /// Waits until the route that a conversation has now is stored. A save that fails is thrown and stays pending.
+    func saveDeskRoute(of conversationID: BotConversationID) async throws {
+        if pendingDeskRoutingWrites[conversationID] != nil { startDeskRoutingWrites() }
+        if let error = await deskRoutingWriteTask?.value[conversationID] { throw error }
+    }
+
+    /// One pass at a time, so that the latest route is also the last one written.
+    private func startDeskRoutingWrites() {
         guard deskRoutingWriteTask == nil else { return }
         // Strong: a desk closed on this turn still stores the user's route.
         deskRoutingWriteTask = Task { @MainActor in
             await Task.yield()
-            self.flushDeskRoutingWrites()
+            return await self.flushDeskRoutingWrites()
         }
     }
 
     /// Latest wins: each pending conversation writes the route it has now; a
-    /// conversation deleted since then has no route and writes nothing.
-    private func flushDeskRoutingWrites() {
-        deskRoutingWriteTask = nil
-        let pending = pendingDeskRoutingWrites
-        pendingDeskRoutingWrites = [:]
-        for (conversationID, botID) in pending {
+    /// conversation deleted since then has no route and writes nothing. The
+    /// writes run off the MainActor: a busy database must not freeze the UI.
+    private func flushDeskRoutingWrites() async -> [BotConversationID: Error] {
+        var failures: [BotConversationID: (botID: BotID?, error: Error)] = [:]
+        while let (conversationID, botID) = pendingDeskRoutingWrites.popFirst() {
+            failures[conversationID] = nil
             guard let routing = deskRoutingByConversation[conversationID],
                   let data = try? Self.encodeJSON(routing),
                   let json = String(data: data, encoding: .utf8) else { continue }
-            // A conversation deleted meanwhile has no row and no event.
-            do {
-                guard try botStore.setDeskRoutingJSON(json, conversationID: conversationID) else { continue }
-            } catch {
-                // Stays pending: the next pass writes the route current then.
-                pendingDeskRoutingWrites.updateValue(botID, forKey: conversationID)
+            let saved = await Task.detached(priority: .userInitiated) { [botStore] in
+                Result { try botStore.setDeskRoutingJSON(json, conversationID: conversationID) }
+            }.value
+            switch saved {
+            case .failure(let error):
+                failures[conversationID] = (botID, error)
                 botsWindowLog.error("desk route save failed: \(String(describing: error), privacy: .public)")
                 continue
+            case .success(let exists):
+                // A conversation deleted meanwhile has no row and no event.
+                guard exists else { continue }
             }
             guard let botID else { continue }
             EventBus.shared.publish(kind: .botConversationUpdated, payload: .object([
@@ -10657,6 +10672,12 @@ public final class BotsViewModel: ObservableObject {
                 "desk_routing": .object(routing.remoteWireObject),
             ]))
         }
+        // They stay pending: the next pass writes the route current then.
+        for (conversationID, failure) in failures {
+            pendingDeskRoutingWrites.updateValue(failure.botID, forKey: conversationID)
+        }
+        deskRoutingWriteTask = nil
+        return failures.mapValues(\.error)
     }
 
     private func restoreDeskRoutingIfNeeded() {

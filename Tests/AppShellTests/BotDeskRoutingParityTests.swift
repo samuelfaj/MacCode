@@ -657,6 +657,44 @@ final class BotDeskRoutingParityTests: XCTestCase {
         )
     }
 
+    func test_savingAPickedRouteLeavesTheMainActorFree_latestWins() async throws {
+        // WHY: a pick, here or on a paired device, saves the conversation's route. While the database is busy the
+        // Mac's windows must go on, and a pick made during the save must be the one that stays.
+        let f = try makeFixture()
+        let bot = try f.vm.create(name: "Piper", title: "Scout")
+        f.vm.openDesk(bot)
+        XCTAssertTrue(f.vm.createDeskThread())
+        let conversation = try XCTUnwrap(f.vm.selectedConversation)
+        let drained = await waitUntil { !f.vm.deskRoutingWritesPendingForTesting }
+        XCTAssertTrue(drained)
+
+        let held = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let db = f.context.db
+        DispatchQueue.global().async {
+            db.performSync { _ in
+                held.signal()
+                _ = release.wait(timeout: .now() + 4)
+            }
+        }
+        XCTAssertEqual(held.wait(timeout: .now() + 3), .success)
+        var longestPause: TimeInterval = 0
+        var last = Date()
+        f.vm.setDeskModel("main-a")
+        for beat in 0..<20 {
+            try await Task.sleep(nanoseconds: 20_000_000)
+            longestPause = max(longestPause, Date().timeIntervalSince(last))
+            last = Date()
+            if beat == 10 { f.vm.setDeskModel("main-b") }
+        }
+        XCTAssertLessThan(longestPause, 1.5, "the MainActor waited for the database")
+        XCTAssertTrue(f.vm.deskRoutingWritesPendingForTesting, "the save really was waiting")
+        release.signal()
+        let saved = await waitUntil { !f.vm.deskRoutingWritesPendingForTesting }
+        XCTAssertTrue(saved)
+        XCTAssertTrue(try XCTUnwrap(f.context.botStore.deskRoutingJSON(conversationID: conversation.id)).contains("main-b"))
+    }
+
     func test_deskRouteWhoseSaveFailedIsStoredByTheNextPick() async throws {
         // WHY: a model or permission the user picked must not silently revert
         // at the next start because one save failed.
