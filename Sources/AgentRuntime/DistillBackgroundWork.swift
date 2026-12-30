@@ -93,6 +93,8 @@ struct DistillBackgroundWork: Sendable {
         case "background_tasks":
             var running: [String: String] = [:]
             for row in update["tasks"] as? [[String: Any]] ?? [] {
+                // Distill keeps finished tasks in the list, marked `completed` or `failed`.
+                guard Self.string(row["status"]) ?? "running" == "running" else { continue }
                 guard let id = Self.string(row["task_id"]), live || tasks[id] != nil else { continue }
                 running[id] = (live ? Self.taskLabel(row) : nil) ?? tasks[id] ?? ""
             }
