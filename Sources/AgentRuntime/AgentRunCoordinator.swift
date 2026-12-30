@@ -4621,7 +4621,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             throw AgentProviderAdapterError.unsupported("fork child provider identity must be assigned by the durable fork operation")
         }
         let adapter = try adapterForThread(sourceThreadId)
-        guard (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: sourceThreadId) }).supportsDurableFork else {
+        guard (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: sourceThreadId, isSide: childThread.isEphemeral) }).supportsDurableFork else {
             throw AgentProviderAdapterError.unsupported(
                 "provider fork is not crash-safe: keyed idempotency and idempotent compensation are required"
             )
@@ -4647,7 +4647,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         }
         defer { endExclusiveThreadMutation(sourceThreadId) }
         try await recoverAdapterSessionIfNeeded(threadId: sourceThreadId, adapter: adapter)
-        guard (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: sourceThreadId) }).supportsDurableFork else {
+        guard (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: sourceThreadId, isSide: childThread.isEphemeral) }).supportsDurableFork else {
             throw AgentProviderAdapterError.unsupported(
                 "provider fork schema changed after session recovery; keyed reconciliation is unavailable"
             )
@@ -4680,7 +4680,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
                 continue
             }
             let adapter = providerAdapterSnapshot(for: intent.provider)
-            guard let adapter, (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: intent.sourceThreadId) }).supportsDurableFork else {
+            guard let adapter, (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: intent.sourceThreadId, isSide: intent.childThread.isEphemeral) }).supportsDurableFork else {
                 recordForkLaunchRecoveryError(
                     childThreadId: intent.childThread.id,
                     error: "Provider no longer exposes crash-safe fork recovery."
@@ -4721,7 +4721,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
                try threadRepo.status(of: intent.sourceThreadId) != nil {
                 try await recoverAdapterSessionIfNeeded(threadId: intent.sourceThreadId, adapter: adapter)
             }
-            guard (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: intent.sourceThreadId) }).supportsDurableFork else {
+            guard (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: intent.sourceThreadId, isSide: intent.childThread.isEphemeral) }).supportsDurableFork else {
                 throw AgentProviderAdapterError.unsupported(
                     "provider fork recovery schema is no longer compatible"
                 )
@@ -4818,7 +4818,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         for row in rows {
             guard let providerThreadId = row.providerThreadId,
                   let adapter = providerAdapterSnapshot(for: row.provider) else { continue }
-            guard (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: row.parentThreadId ?? row.id) }).supportsDurableFork else {
+            guard (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: row.parentThreadId ?? row.id, isSide: true) }).supportsDurableFork else {
                 continue
             }
             let request = AgentProviderForkRequest(

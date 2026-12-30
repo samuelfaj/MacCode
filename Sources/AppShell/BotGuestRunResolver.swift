@@ -397,6 +397,9 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
             let guestCwd = Self.guestResumeCwd(
                 request, guestHome: guestHome, computed: computedGuestCwd, mounted: vm.mountedWorkspaces
             )
+            let sideFork = try pendingSideFork(
+                thread, childSessionID: request.providerThreadId, guestHome: guestHome, fallbackCwd: guestCwd
+            )
 
             progress(.preparingAgent)
             let binaryPath = try await deps.binaryGuestPath(await latestGuestVersion.value, vm.dockerArch)
@@ -528,7 +531,8 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
                     mirror.end(runID: runID)
                     gateway.revoke(runID: runID)
                 },
-                onTerminationConfirmed: onTerminationConfirmed
+                onTerminationConfirmed: onTerminationConfirmed,
+                sideFork: sideFork
             )
             lock.withLock { livePlans[runID] = (plan, delegated) }
             return plan
@@ -544,6 +548,61 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
                 )
             }
             throw Self.launchError(error)
+        }
+    }
+
+    // MARK: - Side chats
+
+    /// What a side chat still has to copy: nil once its session is complete in
+    /// the guest (Distill publishes `summary.json` last). Forking again after
+    /// the parent moved to another session would be refused.
+    private func pendingSideFork(
+        _ thread: AgentThread, childSessionID: String?, guestHome: URL, fallbackCwd: String
+    ) throws -> DistillGuestSideFork? {
+        guard thread.isEphemeral, let parent = thread.parentThreadId,
+              let childSessionID, !childSessionID.isEmpty else { return nil }
+        if Self.guestSessionGroups(guestHome: guestHome, sessionID: childSessionID, { session, _ in
+            session.entries().contains("summary.json")
+        }).contains(true) { return nil }
+        guard let source = try deps.threadRepo.providerThreadId(of: parent), !source.isEmpty else {
+            throw DistillGuestLaunchError.unavailable(L("the conversation no longer exists."))
+        }
+        let sessionsRoot = DistillGuestCredentials.distillHome(guestHome: guestHome)
+            .appendingPathComponent("sessions", isDirectory: true)
+        let stored = DistillACPAdapter.storedSessionCwd(sessionsRoot: sessionsRoot, sessionId: source)
+        return DistillGuestSideFork(sourceSessionId: source, sourceCwd: stored ?? fallbackCwd)
+    }
+
+    func deleteGuestSession(_ sessionId: String, of threadId: AgentThreadID) throws {
+        // The name comes from a stored row and is removed recursively.
+        guard UUID(uuidString: sessionId) != nil else {
+            throw DistillGuestLaunchError.unavailable("not a session id")
+        }
+        guard let thread = try deps.threadRepo.get(id: threadId) else { return }
+        let resourceID = try deps.botStore.guestResourceID(botID: try dockerBot(of: thread), threadID: threadId)
+        let guestHome = BotComputerGuestSpec.guestHomeURL(appSupport: deps.appSupport, botID: resourceID)
+        _ = Self.guestSessionGroups(guestHome: guestHome, sessionID: sessionId) { _, group in
+            group.removeTree(sessionId)
+        }
+    }
+
+    /// Runs `body` on each `.distill/sessions/<folder>/<sessionID>`. The guest
+    /// owns these folders, so none is reached through a symlink.
+    private static func guestSessionGroups<T>(
+        guestHome: URL, sessionID: String, _ body: (PrivateDirectory, PrivateDirectory) -> T
+    ) -> [T] {
+        guard let home = try? PrivateDirectory(guestHome, create: false) else { return [] }
+        defer { home.close() }
+        guard let distill = try? home.child(".distill", create: false) else { return [] }
+        defer { distill.close() }
+        guard let sessions = try? distill.child("sessions", create: false) else { return [] }
+        defer { sessions.close() }
+        return sessions.entries().compactMap { name in
+            guard let group = try? sessions.child(name, create: false) else { return nil }
+            defer { group.close() }
+            guard let session = try? group.child(sessionID, create: false) else { return nil }
+            defer { session.close() }
+            return body(session, group)
         }
     }
 
