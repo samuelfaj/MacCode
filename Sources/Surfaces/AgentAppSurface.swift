@@ -1540,6 +1540,18 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     var hiddenTimelinePublishIntervalForTesting: TimeInterval = 1
     var nowForTesting: () -> Date = { Date() }
     public var isHiddenFromSurface: Bool { surfaceVisibility == .hidden }
+    /// The mounted chat, set by `AgentAppView`.
+    weak var screenProbe: NSView?
+    /// The user can see this chat: it is not behind another tab or page, and its window is not covered, minimized
+    /// or on another Space.
+    public var isOnScreen: Bool {
+        guard let screenProbe, let window = screenProbe.window else { return false }
+        return !screenProbe.isHiddenOrHasHiddenAncestor && window.occlusionState.contains(.visible)
+    }
+    /// The user can see this conversation here, also when it is the one beside the selected one.
+    public func shows(_ threadID: AgentThreadID) -> Bool {
+        (selectedThreadId == threadID && isOnScreen) || parallelTaskPreview?.shows(threadID) == true
+    }
 
     func setVisibility(_ visibility: AgentVisibilityState) {
         guard !isDisposed else { return }
@@ -16277,6 +16289,7 @@ public struct AgentAppView: View {
         }
         .background(DS.Palette.bg)
         .background(newThreadShortcut)
+        .background(AgentAppScreenProbe(vm: vm))
         .sheet(isPresented: $vm.showingAutoRoutingSetup) {
             AgentChoiceSheet(
                 icon: "sparkles", tint: DS.Palette.ultracode,
@@ -21456,6 +21469,24 @@ public enum AgentAppSurfaceMessageRevealError: LocalizedError {
         case .historyLoadFailed(let message): return message
         case .selectionChanged: return L("Message reveal superseded by a newer thread selection or request")
         }
+    }
+}
+
+private struct AgentAppScreenProbe: NSViewRepresentable {
+    let vm: AgentAppViewModel
+
+    func makeNSView(context: Context) -> ProbeView { ProbeView() }
+    /// The Bot desk shows another view model in the same view.
+    func updateNSView(_ nsView: ProbeView, context: Context) {
+        guard nsView.vm !== vm else { return }
+        nsView.vm?.screenProbe = nil
+        nsView.vm = vm
+        vm.screenProbe = nsView
+    }
+
+    final class ProbeView: NSView {
+        weak var vm: AgentAppViewModel?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
 

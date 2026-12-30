@@ -360,6 +360,75 @@ final class AccountUsageAppContextTests: XCTestCase {
                       "provider limit commands must not run before a RemoteCode private account is signed in")
     }
 
+    private actor Accounts: DistillAccountManaging {
+        nonisolated func statuses() -> [DistillAccountStatus] { [] }
+        private(set) var loads = 0
+        func loadState() async throws -> DistillAccountsState {
+            loads += 1
+            return .init(accounts: [.init(provider: .claude, connected: true, id: "a")], routing: DistillAutoRouting())
+        }
+        private(set) var usageQueries = 0
+        func refreshUsage(id: String) async throws -> DistillAccountQuota {
+            usageQueries += 1
+            throw DistillAccountError.failed("Quota unavailable")
+        }
+        func add(id: String, provider: DistillAccountProvider, label: String) async throws {}
+        func rename(id: String, label: String) async throws {}
+        func remove(id: String) async throws {}
+        func login(id: String, onURL: @escaping @Sendable (URL) -> Void) async throws {}
+        func logout(id: String) async throws {}
+        func saveRouting(_ routing: DistillAutoRouting) async throws {}
+    }
+
+    /// Fires the one-minute timer for `minutes` minutes and answers how often each kind of query ran.
+    private func queries(in minutes: Int, savesPower: @escaping (Int) -> Bool) async throws -> (claude: Int, distill: Int, codex: Int) {
+        let refresher = FakeAccountUsageRefresher(response: [])
+        let accounts = Accounts()
+        let context = try AppContext(
+            channel: .debug,
+            appSupportOverride: NSTemporaryDirectory() + "RC2AccountUsagePower-" + UUID().uuidString,
+            accountUsageRefresher: refresher
+        )
+        savePrivateSession(in: context)
+        context.distillAccountsController = DistillAccountsController(accounts: accounts)
+        let start = Date()
+        var minute = 0
+        context.accountUsageNow = { start.addingTimeInterval(Double(minute) * 60) }
+        context.isPowerSaving = { savesPower(minute) }
+        for next in 0..<minutes {
+            minute = next
+            let before = context.accountUsageRefreshCount
+            await context.periodicAccountUsageTick()
+            if context.accountUsageRefreshCount > before {
+                let expected = context.accountUsageRefreshCount
+                for _ in 0..<200 {
+                    if await refresher.requests.count >= expected { break }
+                    try await Task.sleep(nanoseconds: 2_000_000)
+                }
+                await Task.yield()
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+        }
+        let requests = await refresher.requests
+        return (requests.filter(\.allowClaudeCLIProbe).count, await accounts.usageQueries, requests.count)
+    }
+
+    func test_whileTheMacSavesPowerThePeriodicQueriesRunEvery15Minutes() async throws {
+        // WHY: one pass starts several Distill processes and `claude -p /usage`, about 5 CPU-seconds.
+        let saving = try await queries(in: 60) { _ in true }
+        XCTAssertEqual(saving.codex, 4)
+        XCTAssertEqual(saving.distill, 4)
+        XCTAssertLessThanOrEqual(saving.claude, 4)
+        let normal = try await queries(in: 60) { _ in false }
+        XCTAssertEqual(normal.codex, 60, "plugged in, the timer keeps its minute")
+        XCTAssertEqual(normal.distill, 12, "and Distill its five minutes")
+    }
+
+    func test_pluggingInReturnsThePeriodicQueriesToNormalAtTheNextTick() async throws {
+        let queries = try await queries(in: 10) { $0 < 5 }
+        XCTAssertEqual(queries.codex, 6, "one at the start on battery, then every minute from the fifth on")
+    }
+
     func test_accountUsageRefreshIntervalIsOneMinute() {
         XCTAssertEqual(AppDelegate.accountUsageRefreshInterval, 60)
     }

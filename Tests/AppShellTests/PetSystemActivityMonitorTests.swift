@@ -46,6 +46,37 @@ final class PetSystemActivityMonitorTests: XCTestCase {
         XCTAssertEqual(accessibilityChanges, 1)
     }
 
+    private final class Power: ExternalPowerMonitoring {
+        var currentPowerState: ExternalPowerState = .externalPower
+        var onPowerStateChanged: (@MainActor (ExternalPowerState) -> Void)?
+        var isStarted = false
+        func start() { isStarted = true }
+        func stop() { isStarted = false }
+    }
+
+    func test_reportsThePlugAndLowPowerMode() async {
+        let applicationCenter = NotificationCenter()
+        let power = Power()
+        let monitor = PetSystemActivityMonitor(
+            workspaceNotificationCenter: NotificationCenter(),
+            applicationNotificationCenter: applicationCenter,
+            powerMonitor: power
+        )
+        var changes = 0
+        let lowPowerMode = expectation(description: "Low Power Mode")
+        monitor.onPowerChanged = { changes += 1; if changes == 2 { lowPowerMode.fulfill() } }
+        monitor.start()
+        XCTAssertTrue(power.isStarted)
+
+        power.onPowerStateChanged?(.battery)
+        XCTAssertEqual(changes, 1)
+        applicationCenter.post(name: .NSProcessInfoPowerStateDidChange, object: nil)
+        await fulfillment(of: [lowPowerMode], timeout: 1)
+
+        monitor.stop()
+        XCTAssertFalse(power.isStarted)
+    }
+
     func test_startIsIdempotentAndStopRemovesEveryObserver() async {
         let workspaceCenter = NotificationCenter()
         let applicationCenter = NotificationCenter()

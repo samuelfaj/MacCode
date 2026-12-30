@@ -159,6 +159,35 @@ final class PetCompanionControllerTests: XCTestCase {
             "the cancelled deadline must not survive as a ghost reaction after motion is re-enabled")
     }
 
+    func test_thePetHoldsStillWhileTheMacSavesPowerAndMovesAgainAfterwards() async throws {
+        // WHY: each frame is a screen update; the pet is on every Space all day, also with no agent at work.
+        var savesPower = true
+        var requestedRanges: [ClosedRange<Int>] = []
+        let (controller, _) = try makeControllerWithContext(
+            prefix: "PowerSaving",
+            companionDelayProvider: { requestedRanges.append($0); return $0.upperBound },
+            isPowerSaving: { savesPower }
+        )
+        defer { controller.stop() }
+        controller.start()
+        XCTAssertTrue(controller.visualRuntimeIsLoadedForTests, "the pet itself stays")
+        XCTAssertFalse(controller.animationTimerIsRunningForTests)
+        XCTAssertTrue(requestedRanges.isEmpty, "no pose of its own is planned either")
+
+        func powerChanges(to saving: Bool) async throws {
+            savesPower = saving
+            NotificationCenter.default.post(name: .NSProcessInfoPowerStateDidChange, object: nil)
+            for _ in 0..<100 where controller.animationTimerIsRunningForTests == saving {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+        }
+        try await powerChanges(to: false)
+        XCTAssertTrue(controller.animationTimerIsRunningForTests)
+        XCTAssertEqual(requestedRanges.count, 1)
+        try await powerChanges(to: true)
+        XCTAssertFalse(controller.animationTimerIsRunningForTests)
+    }
+
     func test_activeWorkUsesTheCompanionDelayAndDurationProviders() async throws {
         var requestedRanges: [ClosedRange<Int>] = []
         var durationRequestCount = 0
@@ -298,7 +327,8 @@ final class PetCompanionControllerTests: XCTestCase {
         animationsEnabled: Bool = true,
         reduceMotion: Bool = false,
         extendedReactionDurationProvider: @escaping () -> Int64 = { 100 },
-        companionDelayProvider: @escaping (ClosedRange<Int>) -> Int = { _ in 60 }
+        companionDelayProvider: @escaping (ClosedRange<Int>) -> Int = { _ in 60 },
+        isPowerSaving: @escaping () -> Bool = { false }
     ) throws -> (controller: PetController, context: AppContext) {
         let directory = NSTemporaryDirectory() + "RC2PetCompanion\(prefix)-\(UUID().uuidString)"
         let context = try AppContext(channel: .debug, appSupportOverride: directory)
@@ -315,7 +345,8 @@ final class PetCompanionControllerTests: XCTestCase {
                 router: router,
                 openSettings: { _ in false },
                 extendedReactionDurationProvider: extendedReactionDurationProvider,
-                companionDelayProvider: companionDelayProvider
+                companionDelayProvider: companionDelayProvider,
+                isPowerSaving: isPowerSaving
             ),
             context
         )

@@ -1106,7 +1106,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     /// H3: throttles terminal OSC title commits (persist + surface.renamed) per surface.
     let terminalTitleCoalescer = TerminalTitleCoalescer()
     public weak var botsViewModel: BotsViewModel?
-    /// The composers that can hold a Bot's conversation: tabs, the desk, Activity and windows of a Bot.
+    /// Every open chat, because each can hold a Bot's conversation: tabs, the desk, Activity and windows of a Bot.
     private let composers = NSHashTable<AgentAppViewModel>.weakObjects()
     private let botComputerReconciliationQueue = DispatchQueue(
         label: "io.remotecode.bot-computer-reconciliation",
@@ -4388,6 +4388,11 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         }
         viewModel.botVMProvision = { [weak self] botID in await self?.provisionBotVM(botID) }
         viewModel.pendingMacExecutionByThread = pendingMacExecution
+    }
+
+    /// Somebody has this conversation on screen, on this Mac or on a connected paired device.
+    func isThreadViewed(_ id: AgentThreadID) -> Bool {
+        RemoteViewedThreads.shared.contains(id) || composers.allObjects.contains { $0.shows(id) }
     }
 
     /// The configuration of a Bot's conversation was changed: the other open composers of its thread show it.
