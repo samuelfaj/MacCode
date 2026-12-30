@@ -786,6 +786,13 @@ private enum ScheduledTasksScreen: Equatable {
 }
 
 public struct ScheduledTasksRootView: View {
+    /// Only an error written after the screen appeared; older ones stay with the Bot desk.
+    static func presentsBotError(_ message: String?, revision: Int, shownSince: Int?) -> Bool {
+        message != nil && shownSince.map { revision > $0 } == true
+    }
+
+    @State private var botErrorRevisionOnAppear: Int?
+
     @ObservedObject private var vm: ScheduledTasksViewModel
     /// Bot schedules share this screen when the shell provides the Bots model.
     private let botsVM: BotsViewModel?
@@ -850,7 +857,11 @@ public struct ScheduledTasksRootView: View {
             }
             }
         }
-        .onAppear { syncBotSchedules() }
+        .onAppear {
+            botErrorRevisionOnAppear = botsVM?.errorMessageRevision
+            syncBotSchedules()
+        }
+        .onDisappear { botErrorRevisionOnAppear = nil }
         .onChange(of: vm.searchText) { _ in syncBotSchedules() }
         .onChange(of: vm.statusFilter) { _ in syncBotSchedules() }
         .frame(minWidth: 360, minHeight: 480)
@@ -864,7 +875,10 @@ public struct ScheduledTasksRootView: View {
             Text(vm.errorMessage ?? "")
         }
         .alert(L("Bot schedules"), isPresented: Binding(
-            get: { botsVM?.errorMessage != nil },
+            get: {
+                Self.presentsBotError(botsVM?.errorMessage, revision: botsVM?.errorMessageRevision ?? 0,
+                                      shownSince: botErrorRevisionOnAppear)
+            },
             set: { if !$0 { botsVM?.errorMessage = nil } }
         )) {
             Button(L("OK")) { botsVM?.errorMessage = nil }

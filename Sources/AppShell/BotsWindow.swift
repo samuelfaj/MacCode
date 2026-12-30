@@ -13855,7 +13855,10 @@ public final class BotsViewModel: ObservableObject {
                     self.forgetDeskSend(work, botID: bot.id)
                     self.clearDeskSendInFlight(for: bot.id)
                     self.deskSendInFlightStartedAt = nil
-                    self.recordNeedsAttention(bot: bot, conversation: prepared.conversation, runID: prepared.runID)
+                    // A retried start is no news yet; the run's follow-through reports one that stays.
+                    if !self.isStartRetried(threadID: prepared.thread.id, runID: prepared.runID) {
+                        self.recordNeedsAttention(bot: bot, conversation: prepared.conversation, runID: prepared.runID)
+                    }
                 }
             }
         }
@@ -14009,9 +14012,17 @@ public final class BotsViewModel: ObservableObject {
             return prepared
         } catch {
             cancelExactRunWait(prepared.runID)
-            errorMessage = String(describing: error)
+            if !isStartRetried(threadID: prepared.thread.id, runID: prepared.runID) {
+                errorMessage = String(describing: error)
+            }
             return nil
         }
+    }
+
+    /// MacCode will start this failed run again by itself.
+    private func isStartRetried(threadID: AgentThreadID, runID: AgentRunID) -> Bool {
+        context.coordinator.isAutoRetryPending(threadId: threadID)
+            && context.coordinator.isStartFailure(threadId: threadID, runId: runID)
     }
 
     private func followLinkedRun(

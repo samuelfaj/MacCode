@@ -128,7 +128,7 @@ public extension BotStore {
     }
 
     /// The conversation a thread speaks for: its own, or its parent's for a side chat.
-    public func conversation(speakingFor threadID: AgentThreadID) throws -> BotConversation? {
+    func conversation(speakingFor threadID: AgentThreadID) throws -> BotConversation? {
         try conversationLinked(to: sideParentThreadID(threadID) ?? threadID)
     }
 
