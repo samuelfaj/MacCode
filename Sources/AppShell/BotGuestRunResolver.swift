@@ -948,8 +948,36 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
         workspace: String?,
         registeredWorkspaces: Set<String>
     ) throws -> BotGuestVM {
-        _ = try resolveExecutable?()
-        let arch = try dockerArchitecture()
+        var reused: String?
+        do {
+            return try prepare(botID: botID, threadID: threadID, workspace: workspace,
+                               registeredWorkspaces: registeredWorkspaces, reused: &reused)
+        } catch BotComputerDockerError.provisioningFailed where reused != nil {
+            // A running VM accepted without proof did not work: prove it, once.
+            guestResolverLog.error("bot.guest.recover.reprepare container=\(reused ?? "", privacy: .public)")
+            service.markUnproven(botID: botID)
+            runFailed(container: reused ?? "")
+            return try prepare(botID: botID, threadID: threadID, workspace: workspace,
+                               registeredWorkspaces: registeredWorkspaces, reused: &reused)
+        }
+    }
+
+    private func prepare(
+        botID: BotID,
+        threadID: AgentThreadID,
+        workspace: String?,
+        registeredWorkspaces: Set<String>,
+        reused: inout String?
+    ) throws -> BotGuestVM {
+        let arch: String
+        do {
+            _ = try resolveExecutable?()
+            arch = try dockerArchitecture()
+        } catch BotComputerDockerError.daemonUnavailable {
+            try service.startEngineIfDown()
+            _ = try resolveExecutable?()
+            arch = try dockerArchitecture()
+        }
         var container: String
         var image: String
         var recreated: Bool
@@ -959,6 +987,7 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
             registered: registeredWorkspaces, requestingThreadID: threadID, contextualNetworkPolicy: false
         ) {
             container = BotComputerGuestSpec.containerName(botID: botID)
+            reused = container
             image = running.imageID
             recreated = false
             startedAt = running.startedAt
@@ -966,15 +995,10 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
             // Anything but running and current takes the path every send took
             // before. It starts with `docker info`, which is what names a
             // daemon that is down.
-            let ready = try BotVMProvisionRetry.run {
-                if let workspace {
-                    try service.ensureWorkspaceMounted(
-                        botID: botID, workspace: workspace,
-                        registered: registeredWorkspaces, requestingThreadID: threadID
-                    )
-                }
-                return try service.provision(botID: botID, requestingThreadID: threadID)
-            }
+            let ready = try service.provisionEscalating(
+                botID: botID, requestingThreadID: threadID,
+                workspace: workspace, registered: registeredWorkspaces
+            )
             container = ready.containerID
             image = ready.imageReference
             recreated = !ready.resumed

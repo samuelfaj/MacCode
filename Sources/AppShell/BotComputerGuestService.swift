@@ -68,6 +68,10 @@ public final class BotComputerGuestService: @unchecked Sendable {
     /// screenshot failed. Static: a send's preflight and its guest prepare
     /// use different service instances.
     private static var unprovenContainers: Set<String> = []
+    private static let engineStartLock = NSLock()
+    private static let resumeLocksLock = NSLock()
+    private static var resumeLocks: [String: NSLock] = [:]
+    static let engineStartTimeout: TimeInterval = 90
     private static let activityLock = NSLock()
     /// Last time this app used each VM (provision, screen, input, exec);
     /// the idle sweep never stops a VM used more recently than its limit.
@@ -122,6 +126,7 @@ public final class BotComputerGuestService: @unchecked Sendable {
     private let vmRuns: BotVMRunRegistry
     private let gitRun: @Sendable ([String]) -> String?
     private let workspacesWriter: @Sendable (Data, URL) throws -> Void
+    private let startEngine: @Sendable (String) throws -> Void
     private let stateLock = NSLock()
     private var _lastReady: BotComputerGuestReady?
     private var _lastReason = L("Guest is proving the screen…")
@@ -141,8 +146,10 @@ public final class BotComputerGuestService: @unchecked Sendable {
         notificationCenter: NotificationCenter = .default,
         vmRuns: BotVMRunRegistry = .shared,
         gitRun: @escaping @Sendable ([String]) -> String? = BotComputerGuestService.runGit,
-        workspacesWriter: @escaping @Sendable (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }
+        workspacesWriter: @escaping @Sendable (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) },
+        startEngine: @escaping @Sendable (String) throws -> Void = { try BotComputerDockerCLI.startEngine(context: $0) }
     ) {
+        self.startEngine = startEngine
         self.workspacesWriter = workspacesWriter
         self.vmRuns = vmRuns
         self.gitRun = gitRun
@@ -218,6 +225,102 @@ public final class BotComputerGuestService: @unchecked Sendable {
         }
     }
 
+    /// Starts the engine of the current Docker context when `docker info` says
+    /// none is running. Any other context or answer changes nothing here.
+    /// False when the engine was answering all along.
+    @discardableResult
+    func startEngineIfDown() throws -> Bool {
+        func down() -> Bool {
+            do { _ = try docker.info() } catch BotComputerDockerError.daemonUnavailable { return true } catch {}
+            return false
+        }
+        guard down() else { return false }
+        Self.engineStartLock.lock()
+        defer { Self.engineStartLock.unlock() }
+        // Another caller may have started it while this one waited.
+        guard down() else { return true }
+        guard let context = try? docker.currentContext(),
+              BotComputerDockerCLI.startableContexts.contains(context)
+        else { throw BotComputerDockerError.daemonUnavailable }
+        guestServiceLog.info("bot.guest.engine.start context=\(context, privacy: .public)")
+        try startEngine(context)
+        let deadline = Date().addingTimeInterval(Self.engineStartTimeout)
+        for _ in 0..<Int(Self.engineStartTimeout / 2) {
+            if (try? docker.info()) != nil { return true }
+            guard Date() < deadline else { break }
+            sleep(2)
+        }
+        guestServiceLog.error("bot.guest.engine.start_timed_out context=\(context, privacy: .public)")
+        throw BotComputerDockerError.daemonUnavailable
+    }
+
+    /// Runs `body` again after starting the engine, when a stopped engine is
+    /// why it failed. A healthy call costs no extra Docker command.
+    private func startingEngineIfDown<T>(_ body: () throws -> T) throws -> T {
+        do { return try body() } catch {
+            guard try startEngineIfDown() else { throw error }
+            return try body()
+        }
+    }
+
+    /// Wakes a paused VM that something needs. One a run holds is unpaused; a
+    /// free one is restarted, so nothing frozen inside carries on.
+    func resumeIfPaused(botID: BotID, requestingThreadID: AgentThreadID?, forRunToolCall: Bool = false) throws {
+        let name = BotComputerGuestSpec.containerName(botID: botID)
+        let lock = Self.resumeLocksLock.withLock { () -> NSLock in
+            let lock = Self.resumeLocks[name] ?? NSLock()
+            Self.resumeLocks[name] = lock
+            return lock
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        // Read under the lock: another caller may already have resumed it.
+        guard try docker.inspect(name: name).paused else { return }
+        if forRunToolCall || heldByAnotherRun(botID: botID, requestingThreadID: requestingThreadID) {
+            guestServiceLog.info("bot.guest.resume.unpause container=\(name, privacy: .public)")
+            do { try docker.unpause(name: name) } catch {
+                if try docker.inspect(name: name).paused { throw error }
+            }
+        } else {
+            guestServiceLog.info("bot.guest.resume.restart container=\(name, privacy: .public)")
+            Self.unprovenLock.withLock { _ = Self.unprovenContainers.insert(name) }
+            try docker.stop(name: name)
+            try docker.start(name: name)
+        }
+    }
+
+    func markUnproven(botID: BotID) {
+        let name = BotComputerGuestSpec.containerName(botID: botID)
+        Self.unprovenLock.withLock { _ = Self.unprovenContainers.insert(name) }
+    }
+
+    /// Three attempts that escalate: as is, after a stop and start, then in a
+    /// new container. A VM another run holds or the user controls is only
+    /// retried. The home is a bind mount, so it survives.
+    func provisionEscalating(
+        botID: BotID, requestingThreadID: AgentThreadID? = nil,
+        workspace: String? = nil, registered: Set<String> = []
+    ) throws -> BotComputerGuestReady {
+        let name = BotComputerGuestSpec.containerName(botID: botID)
+        var attempt = 0
+        return try BotVMProvisionRetry.run(sleep: sleep) {
+            attempt += 1
+            let escalate = attempt > 1
+                && !heldByAnotherRun(botID: botID, requestingThreadID: requestingThreadID)
+                && !control.isControlledByUser(botID, resourceID: botID)
+            if escalate {
+                guestServiceLog.info("bot.guest.recover.\(attempt == 2 ? "restart" : "recreate", privacy: .public) container=\(name, privacy: .public)")
+            }
+            if escalate, attempt == 2 { try? docker.stop(name: name) }
+            if let workspace {
+                try ensureWorkspaceMounted(botID: botID, workspace: workspace,
+                                           registered: registered, requestingThreadID: requestingThreadID)
+            }
+            return try provision(botID: botID, requestingThreadID: requestingThreadID,
+                                 replacing: escalate && attempt > 2)
+        }
+    }
+
     /// `requestingThreadID` is the thread whose own run provisions the guest
     /// before starting in it; that run holding the bot does not keep an
     /// outdated container. nil treats any run holding the bot as another's.
@@ -227,8 +330,10 @@ public final class BotComputerGuestService: @unchecked Sendable {
     public func provision(
         botID: BotID, requestingThreadID: AgentThreadID? = nil, replacing: Bool = false
     ) throws -> BotComputerGuestReady {
-        try provision(botID: botID, keeping: [], requestingThreadID: requestingThreadID,
-                      contextualNetworkPolicy: false, replacing: replacing)
+        try startingEngineIfDown {
+            try provision(botID: botID, keeping: [], requestingThreadID: requestingThreadID,
+                          contextualNetworkPolicy: false, replacing: replacing)
+        }
     }
 
     public func provision(
@@ -320,7 +425,9 @@ public final class BotComputerGuestService: @unchecked Sendable {
                 || (!replacing && imageMatches(existing, tag: image) && runtimeIsCurrent(existing)) {
                 // Containers made by older builds may restart with the engine.
                 enforceNoAutoRestart(name: name, inspect: existing)
-                if existing.running == false {
+                if existing.paused {
+                    try resumeIfPaused(botID: botID, requestingThreadID: requestingThreadID)
+                } else if existing.running == false {
                     // Unproven until `readyState` has its screenshot.
                     Self.unprovenLock.withLock { _ = Self.unprovenContainers.insert(name) }
                     try docker.start(name: name)
@@ -402,7 +509,7 @@ public final class BotComputerGuestService: @unchecked Sendable {
         // Read, not pruned: dropping a removed folder from the manifest is
         // `provision`'s, after `ensureWorkspaceMounted` has read it.
         let workspaces = loadWorkspaces(botID: botID).filter { FileManager.default.fileExists(atPath: $0) }
-        guard let existing = try? docker.inspect(name: name), existing.running,
+        guard let existing = try? docker.inspect(name: name), existing.running, !existing.paused,
               existing.networkNames == [BotComputerGuestSpec.networkName(botID: botID)]
         else { return nil }
         enforceNoAutoRestart(name: name, inspect: existing)
@@ -431,6 +538,21 @@ public final class BotComputerGuestService: @unchecked Sendable {
         sharedVirtualMachine: Bool = false
     ) throws {
         try BotComputerGuestSpec.assertWorkspaceMountPath(workspace, registeredWorkspaces: registered)
+        try startingEngineIfDown {
+            try mountWorkspace(botID: botID, workspace: workspace, registered: registered,
+                               requestingThreadID: requestingThreadID,
+                               contextualNetworkPolicy: contextualNetworkPolicy, sharedVirtualMachine: sharedVirtualMachine)
+        }
+    }
+
+    private func mountWorkspace(
+        botID: BotID,
+        workspace: String,
+        registered: Set<String>,
+        requestingThreadID: AgentThreadID?,
+        contextualNetworkPolicy: Bool,
+        sharedVirtualMachine: Bool
+    ) throws {
         let canonical = BotComputerGuestSpec.containerName(botID: botID)
         let existing = try? docker.inspect(name: canonical)
         if let existing {
@@ -460,13 +582,14 @@ public final class BotComputerGuestService: @unchecked Sendable {
         if stored.contains(workspace),
            existing.labels[BotComputerGuestSpec.workspacesLabelKey] == BotComputerGuestSpec.workspacesLabel(wanted),
            runtimeIsCurrent(existing) || heldByAnotherRun(botID: botID, requestingThreadID: requestingThreadID) {
+            if existing.paused { try resumeIfPaused(botID: botID, requestingThreadID: requestingThreadID) }
             return
         }
         guard !heldByAnotherRun(botID: botID, requestingThreadID: requestingThreadID) else {
             throw BotStoreError.invalidInput(L("The VM is busy. Wait for the current conversation before changing its workspace."))
         }
-        if !existing.running {
-            // A stopped VM is recreated like Start does; the live swap only protects a running one.
+        if !existing.running || existing.paused {
+            // A stopped or frozen VM is recreated like Start does; the live swap only protects a running one.
             try saveWorkspaces(wanted, botID: botID)
             _ = try provision(botID: botID, keeping: [workspace], requestingThreadID: requestingThreadID,
                               contextualNetworkPolicy: contextualNetworkPolicy,
@@ -741,7 +864,10 @@ public final class BotComputerGuestService: @unchecked Sendable {
     /// Tool calls must use that runtime without replacing its container.
     private func ensureToolRuntime(botID: BotID) throws {
         Self.noteActivity(botID: botID)
-        if vmRuns.active(botID: botID) != nil, isContainerRunning(botID: botID) { return }
+        if vmRuns.active(botID: botID) != nil, isContainerRunning(botID: botID) {
+            try resumeIfPaused(botID: botID, requestingThreadID: nil, forRunToolCall: true)
+            return
+        }
         _ = try provision(botID: botID)
     }
 
@@ -1399,7 +1525,7 @@ public final class BotComputerGuestService: @unchecked Sendable {
         Self.noteActivity(botID: botID)
         let name = BotComputerGuestSpec.containerName(botID: botID)
         let inspect = try docker.inspect(name: name)
-        guard inspect.running else { throw BotComputerGuestError.notReady }
+        guard inspect.running, !inspect.paused else { throw BotComputerGuestError.notReady }
         let png: Data
         if let ready {
             guard ready.containerID == name,
@@ -1524,7 +1650,7 @@ public final class BotComputerGuestService: @unchecked Sendable {
         for botID in running {
             let name = BotComputerGuestSpec.containerName(botID: botID)
             // Another app build's or a test's VM shares the daemon: leave it alone.
-            guard let inspect = try? docker.inspect(name: name), inspect.running,
+            guard let inspect = try? docker.inspect(name: name), inspect.running, !inspect.paused,
                   let home = inspect.homeSource,
                   URL(fileURLWithPath: home).resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(homeRoot),
                   let output = try? docker.exec(name: name, command: GuestActivity.probeCommand, user: nil, detach: false),

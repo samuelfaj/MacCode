@@ -1026,7 +1026,12 @@ final class BotComputerDockerClientTests: XCTestCase {
         XCTAssertEqual(inspect.startedAt, "2026-12-02T20:00:27.009259000Z")
         XCTAssertEqual(inspect.restartPolicy, "unless-stopped")
         XCTAssertEqual(inspect.homeSource, "/h")
-        XCTAssertTrue(formats.first?.hasSuffix("\n{{.HostConfig.RestartPolicy.Name}}") == true)
+        XCTAssertTrue(formats.first?.hasSuffix("\n{{.HostConfig.RestartPolicy.Name}}\n{{.State.Paused}}") == true)
+        // No fifth line reads as not paused; a frozen container still says running.
+        XCTAssertFalse(inspect.paused)
+        let frozen = try BotComputerDockerCLI { _ in Data("true sha256:abc 1 net-a, {}\n\n\n\ntrue\n".utf8) }
+            .inspect(name: "remotecode-bot-b")
+        XCTAssertTrue(frozen.paused && frozen.running)
     }
 }
 

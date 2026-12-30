@@ -1,0 +1,11 @@
+# bot-vm-frozen-resume - typed by hand from real runs
+# command: scripts/isolated-sandbox.sh test --filter 'BotGuestPrepareCallCountTests/test_[A-Za-z_]*(FrozenFree|FrozenVMAnother|ToolCallOnItsRuns|twoCallersResuming|passivePathsNever)'
+# defect: new tests run against the unfixed code (origin/main 3b8c6d5ee plus the new API only)
+Tests/AppShellTests/BotGuestPrepareCallCountTests.swift:73: error: -[AppShellTests.BotGuestPrepareCallCountTests test_aFrozenFreeVMIsStoppedStartedAndProvenBeforeTheRun] : failed: caught error: "Could not start the Linux desktop. Try again after Docker is ready."
+Tests/AppShellTests/BotGuestPrepareCallCountTests.swift:73: error: -[AppShellTests.BotGuestPrepareCallCountTests test_aFrozenVMAnotherRunHoldsIsOnlyUnpaused] : failed: caught error: "Could not start the Linux desktop. Try again after Docker is ready."
+Sources/AppShell/BotComputerGuestService.swift:1102: error: -[AppShellTests.BotGuestPrepareCallCountTests test_aToolCallOnItsRunsFrozenVMOnlyUnpauses] : failed: caught error: "Could not start the Linux desktop. Try again after Docker is ready."
+Tests/AppShellTests/BotGuestPrepareCallCountTests.swift:496: error: -[AppShellTests.BotGuestPrepareCallCountTests test_passivePathsNeverResumeAFrozenVM] : XCTAssertEqual failed: ("nil") is not equal to ("Optional(Docker desktop is not ready.)")
+Tests/AppShellTests/BotGuestPrepareCallCountTests.swift:513: error: -[AppShellTests.BotGuestPrepareCallCountTests test_twoCallersResumingOneFrozenVMStopAndStartItOnce] : XCTAssertEqual failed: ("["Could not start the Linux desktop. Try again after Docker is ready.", "Could not start the Linux deskto
+Tests/AppShellTests/BotGuestPrepareCallCountTests.swift:514: error: -[AppShellTests.BotGuestPrepareCallCountTests test_twoCallersResumingOneFrozenVMStopAndStartItOnce] : XCTAssertEqual failed: ("0") is not equal to ("1")
+Tests/AppShellTests/BotGuestPrepareCallCountTests.swift:515: error: -[AppShellTests.BotGuestPrepareCallCountTests test_twoCallersResumingOneFrozenVMStopAndStartItOnce] : XCTAssertEqual failed: ("0") is not equal to ("1")
+FAIL AppShellTests.BotGuestPrepareCallCountTests

@@ -14497,7 +14497,7 @@ public final class BotsViewModel: ObservableObject {
         guestLaunchStateByBot[resourceID.value] = .starting
         Task.detached {
             do {
-                let ready = try await BotsViewModel.runDockerBlocking { try service.provision(botID: resourceID) }
+                let ready = try await BotsViewModel.runDockerBlocking { try service.provisionEscalating(botID: resourceID) }
                 let url = try BotComputerGuestSpec.viewerURL(ready.screenURL)
                 await MainActor.run {
                     self.rememberGuestScreen(url: url, botID: botID, running: true, resourceID: resourceID)
