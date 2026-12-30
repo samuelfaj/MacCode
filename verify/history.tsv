@@ -2560,3 +2560,71 @@ ts	id	event	commit	hash	note	result
 2026-12-30T05:31:58Z	bot-vm-engine-start	run	4f1d2dca1	251441558fba280d	exit 0, 3.5 s	holds
 2026-12-30T05:32:02Z	bot-vm-engine-start	sync	4f1d2dca1	251441558fba280d	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
 2026-12-30T05:32:06Z	waived-tests-appshelltests-botguestrunresolvertests-swift	waive	4f1d2dca1		Test code: these XCTest cases are the check for bot-vm-side-chat, not product logic.	waived
+2026-12-30T06:55:11Z	accounts-distill-path	run	ac00ec8a2	c6334f51fde5e269	exit 0, 13.6 s	holds
+2026-12-30T06:55:25Z	accounts-distill-path	sync	ac00ec8a2	c6334f51fde5e269	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:55:25Z	auto-retry-pending	run	ac00ec8a2	d3b58a90d7664cfa	exit 0, 33.3 s	holds
+2026-12-30T06:55:58Z	auto-retry-pending	sync	ac00ec8a2	d3b58a90d7664cfa	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:55:58Z	bot-conversation-one-model	run	ac00ec8a2	1f343aea701f559e	exit 0, 14.1 s	holds
+2026-12-30T06:56:12Z	bot-conversation-one-model	sync	ac00ec8a2	1f343aea701f559e	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:56:13Z	bot-files-unsaved-draft	run	ac00ec8a2	d33880f8c72c5f44	exit 0, 8.8 s	holds
+2026-12-30T06:56:21Z	bot-files-unsaved-draft	sync	ac00ec8a2	d33880f8c72c5f44	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:56:21Z	bot-send-router-list	run	ac00ec8a2	bc3387bff8eb48b5	exit 0, 4.9 s	holds
+2026-12-30T06:56:26Z	bot-send-router-list	sync	ac00ec8a2	bc3387bff8eb48b5	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:56:26Z	bot-send-while-starting	run	ac00ec8a2	61d0f9982293a38e	exit 0, 14.8 s	holds
+2026-12-30T06:56:41Z	bot-send-while-starting	sync	ac00ec8a2	61d0f9982293a38e	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:56:41Z	bot-vm-engine-start	run	ac00ec8a2	0ca8d00d0f75ce3b	exit 0, 12.5 s	holds
+2026-12-30T06:56:54Z	bot-vm-engine-start	sync	ac00ec8a2	0ca8d00d0f75ce3b	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:56:54Z	bot-vm-frozen-resume	run	ac00ec8a2	906b7cf922f8f42f	exit 0, 12.5 s	holds
+2026-12-30T06:57:06Z	bot-vm-frozen-resume	sync	ac00ec8a2	906b7cf922f8f42f	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:57:06Z	bot-vm-recovery-escalates	run	ac00ec8a2	9d3de232550ddc97	exit 0, 12.5 s	holds
+2026-12-30T06:57:19Z	bot-vm-recovery-escalates	sync	ac00ec8a2	9d3de232550ddc97	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:57:19Z	cleanup-spares-agents-at-work	run	ac00ec8a2	e033e9ad7ff7f858	exit 0, 13.9 s	holds
+2026-12-30T06:57:33Z	cleanup-spares-agents-at-work	sync	ac00ec8a2	e033e9ad7ff7f858	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:57:33Z	cleared-conversation-stays-deleted	run	ac00ec8a2	3d342feee4d47ce3	exit 0, 18.2 s	holds
+2026-12-30T06:57:51Z	cleared-conversation-stays-deleted	sync	ac00ec8a2	3d342feee4d47ce3	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:57:51Z	deleted-conversation-threads	run	ac00ec8a2	d66ff8e6605831b7	exit 0, 15.4 s	holds
+2026-12-30T06:58:07Z	deleted-conversation-threads	sync	ac00ec8a2	d66ff8e6605831b7	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:58:07Z	distill-own-turns	run	ac00ec8a2	d61f6e7de67df3c7	exit 0, 37.9 s	holds
+2026-12-30T06:58:45Z	distill-own-turns	sync	ac00ec8a2	d61f6e7de67df3c7	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:58:45Z	failure-news-after-retry	run	ac00ec8a2	843f59e445c473aa	exit 1, 20.9 s	broken
+2026-12-30T06:59:06Z	files-unsaved-list	run	ac00ec8a2	0764ff6e8271a3f6	exit 0, 9.7 s	holds
+2026-12-30T06:59:15Z	files-unsaved-list	sync	ac00ec8a2	0764ff6e8271a3f6	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:59:15Z	files-window-own-echo	run	ac00ec8a2	93631d5cac1e6d8e	exit 0, 9.8 s	holds
+2026-12-30T06:59:25Z	files-window-own-echo	sync	ac00ec8a2	93631d5cac1e6d8e	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:59:25Z	group-stop-stops-one-start	run	ac00ec8a2	03cc30eac926323f	exit 0, 13.3 s	holds
+2026-12-30T06:59:39Z	group-stop-stops-one-start	sync	ac00ec8a2	03cc30eac926323f	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:59:39Z	group-turn-follows-retry	run	ac00ec8a2	03cc30eac926323f	exit 0, 17.5 s	holds
+2026-12-30T06:59:56Z	group-turn-follows-retry	sync	ac00ec8a2	03cc30eac926323f	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:59:56Z	inbox-marks-new-once	run	ac00ec8a2	cdff27f9f4513e39	exit 0, 13.8 s	holds
+2026-12-30T07:00:10Z	inbox-marks-new-once	sync	ac00ec8a2	cdff27f9f4513e39	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:00:10Z	network-retry-default-schedule	run	ac00ec8a2	b8f78bbddcac0485	exit 0, 15.2 s	holds
+2026-12-30T07:00:25Z	network-retry-default-schedule	sync	ac00ec8a2	b8f78bbddcac0485	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:00:26Z	pane-focus-follows-click	run	ac00ec8a2	d54dde55a3d0e1cd	exit 0, 5.2 s	holds
+2026-12-30T07:00:31Z	pane-focus-follows-click	sync	ac00ec8a2	d54dde55a3d0e1cd	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:00:31Z	planned-start-follows-user	run	ac00ec8a2	6937b59d42dbf0d8	exit 0, 14 s	holds
+2026-12-30T07:00:45Z	planned-start-follows-user	sync	ac00ec8a2	6937b59d42dbf0d8	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:00:45Z	provider-list-newest-wins	run	ac00ec8a2	5a42bf66a96c35fc	exit 0, 13.5 s	holds
+2026-12-30T07:00:58Z	provider-list-newest-wins	sync	ac00ec8a2	5a42bf66a96c35fc	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:00:58Z	queue-start-failure-loop	run	ac00ec8a2	27fee008a46c2beb	exit 0, 15.8 s	holds
+2026-12-30T07:01:14Z	queue-start-failure-loop	sync	ac00ec8a2	27fee008a46c2beb	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:01:14Z	reaper-race	run	ac00ec8a2	6937b59d42dbf0d8	exit 0, 6.3 s	holds
+2026-12-30T07:01:21Z	reaper-race	sync	ac00ec8a2	6937b59d42dbf0d8	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:01:21Z	recovery-beside-start	run	ac00ec8a2	6937b59d42dbf0d8	exit 0, 15.4 s	holds
+2026-12-30T07:01:36Z	recovery-beside-start	sync	ac00ec8a2	6937b59d42dbf0d8	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:01:36Z	remote-names-stay-in-folder	run	ac00ec8a2	57c21b1580072ee7	exit 0, 7.6 s	holds
+2026-12-30T07:01:44Z	remote-names-stay-in-folder	sync	ac00ec8a2	57c21b1580072ee7	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:01:44Z	retry-waits-for-agents	run	ac00ec8a2	8c397d1059e3e21c	exit 0, 21.9 s	holds
+2026-12-30T07:02:06Z	retry-waits-for-agents	sync	ac00ec8a2	8c397d1059e3e21c	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:02:06Z	side-chat-bot-identity	run	ac00ec8a2	020b3b01ec2bbe39	exit 0, 13.5 s	holds
+2026-12-30T07:02:19Z	side-chat-bot-identity	sync	ac00ec8a2	020b3b01ec2bbe39	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:02:19Z	side-chat-pin-authority	run	ac00ec8a2	9da1f0c848bc03ff	exit 1, 43.9 s	broken
+2026-12-30T07:03:03Z	ssh-transfer-host	run	ac00ec8a2	a5104bd6ac9daafb	exit 0, 8.9 s	holds
+2026-12-30T07:03:12Z	ssh-transfer-host	sync	ac00ec8a2	a5104bd6ac9daafb	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:03:12Z	undone-deletion-stays-undone	run	ac00ec8a2	57c21b1580072ee7	exit 0, 15.1 s	holds
+2026-12-30T07:03:28Z	undone-deletion-stays-undone	sync	ac00ec8a2	57c21b1580072ee7	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:03:28Z	waiting-agent-is-checked	run	ac00ec8a2	6937b59d42dbf0d8	exit 0, 19.2 s	holds
+2026-12-30T07:03:47Z	waiting-agent-is-checked	sync	ac00ec8a2	6937b59d42dbf0d8	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:21:04Z	failure-news-after-retry	run	ac00ec8a2	843f59e445c473aa	exit 0, 14.7 s	holds
+2026-12-30T07:21:18Z	failure-news-after-retry	sync	ac00ec8a2	843f59e445c473aa	Rerun after the merge; passes. The earlier red run came from app_language=pt-BR left in the xctest defaults by a killed test run.	holds
+2026-12-30T07:21:18Z	side-chat-pin-authority	run	ac00ec8a2	9da1f0c848bc03ff	exit 0, 24.2 s	holds
+2026-12-30T07:21:43Z	side-chat-pin-authority	sync	ac00ec8a2	9da1f0c848bc03ff	Rerun after the merge; passes. The earlier red run came from app_language=pt-BR left in the xctest defaults by a killed test run.	holds
