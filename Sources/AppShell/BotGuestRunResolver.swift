@@ -111,7 +111,7 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
     /// The latest prepare's binary and environment per host home, read by the mirror's renewals.
     private var renewalInputs: [String: (binary: String?, environment: [String: String])] = [:]
     /// Plans handed out and not yet torn down, by run id.
-    private var livePlans: [String: (plan: DistillGuestLaunchPlan, retainsVMClaim: Bool)] = [:]
+    private var livePlans: [String: (plan: DistillGuestLaunchPlan, threadID: AgentThreadID, retainsVMClaim: Bool)] = [:]
 
     init(_ dependencies: Dependencies) {
         self.deps = dependencies
@@ -286,7 +286,7 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
                 },
                 onSessionOpened: admission.recordOpened
             )
-            lock.withLock { livePlans[runID] = (plan, false) }
+            lock.withLock { livePlans[runID] = (plan, request.threadId, false) }
             return plan
         } catch {
             heartbeat?.stop()
@@ -396,6 +396,9 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
             )
             let guestCwd = Self.guestResumeCwd(
                 request, guestHome: guestHome, computed: computedGuestCwd, mounted: vm.mountedWorkspaces
+            )
+            let sideFork = try await pendingSideFork(
+                thread, childSessionID: request.providerThreadId, guestHome: guestHome, fallbackCwd: guestCwd
             )
 
             progress(.preparingAgent)
@@ -528,9 +531,10 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
                     mirror.end(runID: runID)
                     gateway.revoke(runID: runID)
                 },
-                onTerminationConfirmed: onTerminationConfirmed
+                onTerminationConfirmed: onTerminationConfirmed,
+                sideFork: sideFork
             )
-            lock.withLock { livePlans[runID] = (plan, delegated) }
+            lock.withLock { livePlans[runID] = (plan, request.threadId, delegated) }
             return plan
         } catch {
             undo.reversed().forEach { $0() }
@@ -544,6 +548,67 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
                 )
             }
             throw Self.launchError(error)
+        }
+    }
+
+    // MARK: - Side chats
+
+    /// What a side chat still has to copy: nil once its session is complete in
+    /// the guest (Distill publishes `summary.json` last). Forking again after
+    /// the parent moved to another session would be refused.
+    private func pendingSideFork(
+        _ thread: AgentThread, childSessionID: String?, guestHome: URL, fallbackCwd: String
+    ) async throws -> DistillGuestSideFork? {
+        guard thread.isEphemeral, let parent = thread.parentThreadId,
+              let childSessionID, !childSessionID.isEmpty else { return nil }
+        if Self.guestSessionGroups(guestHome: guestHome, sessionID: childSessionID, { session, _ in
+            session.entries().contains("summary.json")
+        }).contains(true) { return nil }
+        // Stop does not wait for the guest's kill: end this thread's earlier runs before removing what they wrote.
+        for plan in lock.withLock({ livePlans.values.filter { $0.threadID == thread.id }.map(\.plan) }) {
+            await plan.finish(.cancelled).value
+        }
+        // Distill will not continue a partial copy once the parent has moved to another session.
+        try deleteGuestSession(childSessionID, of: thread.id)
+        guard let source = try deps.threadRepo.providerThreadId(of: parent), !source.isEmpty else {
+            throw DistillGuestLaunchError.unavailable(L("the conversation no longer exists."))
+        }
+        let sessionsRoot = DistillGuestCredentials.distillHome(guestHome: guestHome)
+            .appendingPathComponent("sessions", isDirectory: true)
+        let stored = DistillACPAdapter.storedSessionCwd(sessionsRoot: sessionsRoot, sessionId: source)
+        return DistillGuestSideFork(sourceSessionId: source, sourceCwd: stored ?? fallbackCwd)
+    }
+
+    func deleteGuestSession(_ sessionId: String, of threadId: AgentThreadID) throws {
+        // The name comes from a stored row and is removed recursively.
+        guard UUID(uuidString: sessionId) != nil else {
+            throw DistillGuestLaunchError.unavailable("not a session id")
+        }
+        guard let thread = try deps.threadRepo.get(id: threadId) else { return }
+        let resourceID = try deps.botStore.guestResourceID(botID: try dockerBot(of: thread), threadID: threadId)
+        let guestHome = BotComputerGuestSpec.guestHomeURL(appSupport: deps.appSupport, botID: resourceID)
+        _ = Self.guestSessionGroups(guestHome: guestHome, sessionID: sessionId) { _, group in
+            group.removeTree(sessionId)
+        }
+    }
+
+    /// Runs `body` on each `.distill/sessions/<folder>/<sessionID>`. The guest
+    /// owns these folders, so none is reached through a symlink.
+    private static func guestSessionGroups<T>(
+        guestHome: URL, sessionID: String, _ body: (PrivateDirectory, PrivateDirectory) -> T
+    ) -> [T] {
+        guard let home = try? PrivateDirectory(guestHome, create: false) else { return [] }
+        defer { home.close() }
+        guard let distill = try? home.child(".distill", create: false) else { return [] }
+        defer { distill.close() }
+        guard let sessions = try? distill.child("sessions", create: false) else { return [] }
+        defer { sessions.close() }
+        return sessions.entries().compactMap { name in
+            guard let group = try? sessions.child(name, create: false) else { return nil }
+            defer { group.close() }
+            guard let session = try? group.child(sessionID, create: false) else { return nil }
+            defer { session.close() }
+            return body(session, group)
         }
     }
 
@@ -948,8 +1013,36 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
         workspace: String?,
         registeredWorkspaces: Set<String>
     ) throws -> BotGuestVM {
-        _ = try resolveExecutable?()
-        let arch = try dockerArchitecture()
+        var reused: String?
+        do {
+            return try prepare(botID: botID, threadID: threadID, workspace: workspace,
+                               registeredWorkspaces: registeredWorkspaces, reused: &reused)
+        } catch BotComputerDockerError.provisioningFailed where reused != nil {
+            // A running VM accepted without proof did not work: prove it, once.
+            guestResolverLog.error("bot.guest.recover.reprepare container=\(reused ?? "", privacy: .public)")
+            service.markUnproven(botID: botID)
+            runFailed(container: reused ?? "")
+            return try prepare(botID: botID, threadID: threadID, workspace: workspace,
+                               registeredWorkspaces: registeredWorkspaces, reused: &reused)
+        }
+    }
+
+    private func prepare(
+        botID: BotID,
+        threadID: AgentThreadID,
+        workspace: String?,
+        registeredWorkspaces: Set<String>,
+        reused: inout String?
+    ) throws -> BotGuestVM {
+        let arch: String
+        do {
+            _ = try resolveExecutable?()
+            arch = try dockerArchitecture()
+        } catch BotComputerDockerError.daemonUnavailable {
+            try service.startEngineIfDown()
+            _ = try resolveExecutable?()
+            arch = try dockerArchitecture()
+        }
         var container: String
         var image: String
         var recreated: Bool
@@ -959,6 +1052,7 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
             registered: registeredWorkspaces, requestingThreadID: threadID, contextualNetworkPolicy: false
         ) {
             container = BotComputerGuestSpec.containerName(botID: botID)
+            reused = container
             image = running.imageID
             recreated = false
             startedAt = running.startedAt
@@ -966,15 +1060,10 @@ final class BotGuestDockerVM: BotGuestVMPreparing, @unchecked Sendable {
             // Anything but running and current takes the path every send took
             // before. It starts with `docker info`, which is what names a
             // daemon that is down.
-            let ready = try BotVMProvisionRetry.run {
-                if let workspace {
-                    try service.ensureWorkspaceMounted(
-                        botID: botID, workspace: workspace,
-                        registered: registeredWorkspaces, requestingThreadID: threadID
-                    )
-                }
-                return try service.provision(botID: botID, requestingThreadID: threadID)
-            }
+            let ready = try service.provisionEscalating(
+                botID: botID, requestingThreadID: threadID,
+                workspace: workspace, registered: registeredWorkspaces
+            )
             container = ready.containerID
             image = ready.imageReference
             recreated = !ready.resumed

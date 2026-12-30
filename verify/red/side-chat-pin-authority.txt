@@ -1,0 +1,19 @@
+# side-chat-pin-authority - typed by hand from real runs
+# command: RC_CONTEXT_PROBE_ROOT=/tmp/titio-ctx-probe scripts/isolated-sandbox.sh test --filter 'BotContextForkAuthorityTests|BotDeskGuestThreadTests'
+# defect: new tests run against the unfixed code (4f1d2dca1 plus the admission check as a function)
+Sources/Persistence/SQLite.swift:287: error: -[AppShellTests.BotContextForkAuthorityTests test_recoveryFinishesASideIntentOnlyWhileThePinAuthorizesIt] : failed: caught error: "contextualSourceUnsupported"
+Tests/AppShellTests/BotDeskGuestThreadTests.swift:502: error: -[AppShellTests.BotDeskGuestThreadTests test_aDeskSideChatAfterARevokeShowsAReadableRefusal] : XCTAssertFalse failed - Could not open side chat: JSONRPCError(code: -32602, messag
+Sources/AppShell/AppCommandRouter.swift:3790: error: -[AppShellTests.BotDeskGuestThreadTests test_aPinnedSideChatCannotConsultAnotherBotAndLeavesNothing] : failed: caught error: "JSONRPCError(code: -32602, message: "Contextual conversations
+Sources/AppShell/AppCommandRouter.swift:3790: error: -[AppShellTests.BotDeskGuestThreadTests test_aRevokedPinRefusesTheSideChatEverywhere] : failed: caught error: "JSONRPCError(code: -32602, message: "Contextual conversations cannot be fork
+Sources/AppShell/AppCommandRouter.swift:3790: error: -[AppShellTests.BotDeskGuestThreadTests test_aSideChatOfARunningPinnedConversationSendsInTheSamePlaceAndRecordsNothing] : failed: caught error: "JSONRPCError(code: -32602, message: "Conte
+Tests/AppShellTests/BotDeskGuestThreadTests.swift:466: error: -[AppShellTests.BotDeskGuestThreadTests test_thePinnedDeskSideButtonSendsAsTheSameBot] : XCTAssertTrue failed - Could not open side chat: JSONRPCError(code: -32602, message: "Con
+Tests/AppShellTests/BotDeskGuestThreadTests.swift:467: error: -[AppShellTests.BotDeskGuestThreadTests test_thePinnedDeskSideButtonSendsAsTheSameBot] : XCTUnwrap failed: expected non-nil value of type "AgentAppViewModel"
+# also: the review tests run against ac00ec8a2
+Tests/AppShellTests/BotDeskGuestThreadTests.swift:659: error: -[AppShellTests.BotDeskGuestThreadTests test_aRevokedPinGetsNoMoreAnswersFromALiveSideSession] : XCTAssertTrue failed - agent.thread.btw: nil
+Tests/AppShellTests/BotDeskGuestThreadTests.swift:659: error: -[AppShellTests.BotDeskGuestThreadTests test_aRevokedPinGetsNoMoreAnswersFromALiveSideSession] : XCTAssertTrue failed - agent.request.respond: Optional(SocketServer.JSONRPCError(
+Tests/AppShellTests/BotDeskGuestThreadTests.swift:659: error: -[AppShellTests.BotDeskGuestThreadTests test_aRevokedPinGetsNoMoreAnswersFromALiveSideSession] : XCTAssertTrue failed - agent.user_input.respond: Optional(SocketServer.JSONRPCErr
+Tests/AppShellTests/BotDeskGuestThreadTests.swift:659: error: -[AppShellTests.BotDeskGuestThreadTests test_aRevokedPinGetsNoMoreAnswersFromALiveSideSession] : XCTAssertTrue failed - agent.thread.btw: nil
+Tests/AppShellTests/BotDeskGuestThreadTests.swift:659: error: -[AppShellTests.BotDeskGuestThreadTests test_aRevokedPinGetsNoMoreAnswersFromALiveSideSession] : XCTAssertTrue failed - agent.request.respond: Optional(SocketServer.JSONRPCError(
+Tests/AppShellTests/BotDeskGuestThreadTests.swift:659: error: -[AppShellTests.BotDeskGuestThreadTests test_aRevokedPinGetsNoMoreAnswersFromALiveSideSession] : XCTAssertTrue failed - agent.user_input.respond: Optional(SocketServer.JSONRPCErr
+Tests/AppShellTests/BotDeskGuestThreadTests.swift:663: error: -[AppShellTests.BotDeskGuestThreadTests test_aRevokedPinGetsNoMoreAnswersFromALiveSideSession] : XCTAssertEqual failed: ("["granted", "revoked", "revoked"]") is not equal to ("["
+FAIL AppShellTests

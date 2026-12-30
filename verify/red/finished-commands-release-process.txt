@@ -1,0 +1,8 @@
+# finished-commands-release-process - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'DistillBackgroundWorkTests'
+# defect: DistillBackgroundWork.swift of main 952851cce, where every row of the background_tasks snapshot counts as running, also one Distill marks completed or failed.
+Tests/AgentRuntimeTests/DistillBackgroundWorkTests.swift:70: error: -[AgentRuntimeTests.DistillBackgroundWorkTests testFinishedRowsOfTheSnapshotDoNotKeepTheProcess] : XCTAssertEqual failed: ("["build-1", "server-3", "tests-2"]") is not equal to ("["server-3"]") - only a command that still runs can be cut by a restart
+Tests/AgentRuntimeTests/DistillBackgroundWorkTests.swift:73: error: -[AgentRuntimeTests.DistillBackgroundWorkTests testFinishedRowsOfTheSnapshotDoNotKeepTheProcess] : XCTAssertTrue failed
+Tests/AgentRuntimeTests/DistillBackgroundWorkTests.swift:74: error: -[AgentRuntimeTests.DistillBackgroundWorkTests testFinishedRowsOfTheSnapshotDoNotKeepTheProcess] : XCTAssertFalse failed - the idle release waits only for the quiet period
+'AgentRuntimeTests.xctest'  Executed 7 tests, with 3 failures (0 unexpected) in 1.704 (1.705) seconds
+FAIL AgentRuntimeTests.DistillBackgroundWorkTests/testFinishedRowsOfTheSnapshotDoNotKeepTheProcess

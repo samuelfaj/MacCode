@@ -1,0 +1,8 @@
+# distill-wake-permission-card - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'DistillLoopAdapterTests/test_permissionAskedBeforeTheWakeTurnIsAdoptedShowsOneCardInThatRun'
+# defect: main drops the .requestOpened event of a request that arrives before the wake turn is attached
+Tests/AgentRuntimeTests/DistillLoopAdapterTests.swift:173: error: -[AgentRuntimeTests.DistillLoopAdapterTests test_permissionAskedBeforeTheWakeTurnIsAdoptedShowsOneCardInThatRun_becauseTheTurnWaitsForTheAnswer] : XCTAssertEqual failed: ("[]") is not equal to ("["900"]")
+Tests/AgentRuntimeTests/DistillLoopAdapterTests.swift:174: error: -[AgentRuntimeTests.DistillLoopAdapterTests test_permissionAskedBeforeTheWakeTurnIsAdoptedShowsOneCardInThatRun_becauseTheTurnWaitsForTheAnswer] : XCTAssertNotNil failed - the card belongs to the adopted turn
+	 Executed 1 test, with 2 failures (0 unexpected) in 1.649 (1.649) seconds
+	 Executed 1 test, with 2 failures (0 unexpected) in 1.649 (1.649) seconds
+FAIL AgentRuntimeTests.DistillLoopAdapterTests (test_permissionAskedBeforeTheWakeTurnIsAdoptedShowsOneCardInThatRun_becauseTheTurnWaitsForTheAnswer)

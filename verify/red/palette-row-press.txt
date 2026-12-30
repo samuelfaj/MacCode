@@ -1,0 +1,6 @@
+# palette-row-press - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'CommandPaletteAccessibilityLabelTests/test_press'
+# defect: CommandPalette.swift of main 20ae35839, whose row has no pressable button.
+Tests/AppShellTests/CommandPaletteAccessibilityLabelTests.swift:96: error: -[AppShellTests.CommandPaletteAccessibilityLabelTests test_pressOnRow_runsThatRow] : XCTUnwrap failed: expected non-nil value of type "NSView"
+'AppShellTests.xctest'  Executed 8 tests, with 1 failure (0 unexpected) in 1.695 (1.695) seconds
+FAIL AppShellTests.CommandPaletteAccessibilityLabelTests (the press tests)

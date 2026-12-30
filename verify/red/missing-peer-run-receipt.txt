@@ -1,0 +1,10 @@
+# missing-peer-run-receipt - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotsWindowTests/test_relaunchMissingPreparedPeerRunFinalizesExactAcceptedBotDelegationReceipt'
+# defect: main scans only the newest 40000 audit rows, so an older delegation receipt stays accepted
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+	 Executed 1 test, with 2 failures (0 unexpected) in 3.271 (3.272) seconds
+	 Executed 1 test, with 2 failures (0 unexpected) in 3.271 (3.273) seconds
+Tests/AppShellTests/BotsWindowTests.swift:13476: error: -[AppShellTests.BotsWindowTests test_relaunchMissingPreparedPeerRunFinalizesExactAcceptedBotDelegationReceipt] : XCTAssertEqual failed: ("accepted") is not equal to ("finalized")
+Tests/AppShellTests/BotsWindowTests.swift:13477: error: -[AppShellTests.BotsWindowTests test_relaunchMissingPreparedPeerRunFinalizesExactAcceptedBotDelegationReceipt] : XCTAssertEqual failed: ("nil") is not equal to ("Optional(CoreModel.AgentRunStatus.failed)")
+FAIL AppShellTests.BotsWindowTests (test_relaunchMissingPreparedPeerRunFinalizesExactAcceptedBotDelegationReceipt)

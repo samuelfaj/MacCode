@@ -1,0 +1,6 @@
+# bot-vm-engine-start - typed by hand from real runs
+# command: scripts/isolated-sandbox.sh test --filter 'BotGuestPrepareCallCountTests/test_[A-Za-z_]*(aStoppedEngineOfAKnown|anUnknownContextOrARunning)'
+# defect: new tests run against the unfixed code (origin/main 3b8c6d5ee plus the new API only)
+Tests/AppShellTests/BotGuestPrepareCallCountTests.swift:481: error: -[AppShellTests.BotGuestPrepareCallCountTests test_anUnknownContextOrARunningEngineGetsNoEngineCommand] : XCTAssertEqual failed: ("nil") is not equal to ("Optional(Docker is not running. Start Docker Desktop or OrbStack, then try ag
+Tests/AppShellTests/BotGuestPrepareCallCountTests.swift:67: error: -[AppShellTests.BotGuestPrepareCallCountTests test_aStoppedEngineOfAKnownContextIsStarted] : failed: caught error: "Docker is not running. Start Docker Desktop or OrbStack, then try again."
+FAIL AppShellTests.BotGuestPrepareCallCountTests

@@ -106,6 +106,133 @@ final class BotDeskRoutingParityTests: XCTestCase {
         f.runner.finish(runID: request.runId, status: .completed, reply: "ok")
     }
 
+    /// The second call comes before the first start's task has run: the window a phone hits while the provider starts.
+    private func sendTwiceWhileStarting(_ f: Fixture) throws -> (BotDefinition, [String: JSONValue], [String: JSONValue]) {
+        let bot = try f.vm.create(name: "Piper", title: "Scout")
+        let first = try XCTUnwrap(f.vm.enqueueHostMessage(botID: bot.id, text: "message first", conversationID: nil).objectValue)
+        let conversation = try XCTUnwrap(first["conversation_id"]?.stringValue.flatMap(UUID.init))
+        let second = try XCTUnwrap(f.vm.enqueueHostMessage(
+            botID: bot.id, text: "message second", conversationID: BotConversationID(conversation)).objectValue)
+        return (bot, first, second)
+    }
+
+    func test_aSecondSendWhileTheFirstStartsWaitsInTheBotsQueueAndThenRuns() async throws {
+        // WHY: it went to the thread's queue instead: the Mac composer listed it with the Bot's whole
+        // internal prompt as its text and the phone was told that it was running.
+        let f = try makeFixture()
+        let (bot, first, second) = try sendTwiceWhileStarting(f)
+
+        XCTAssertEqual(second["queued_follow_up"], .bool(true))
+        XCTAssertEqual(second["run_id"], first["run_id"], "paired clients need the run that the message waits for")
+        XCTAssertEqual(f.vm.queuedFollowUpsForTesting(botID: bot.id).map(\.text), ["message second"])
+        let firstStarted = await waitUntil { !f.runner.requests.isEmpty }
+        XCTAssertTrue(firstStarted)
+        let thread = try XCTUnwrap(first["thread_id"]?.stringValue.flatMap(UUID.init))
+        XCTAssertEqual(try f.context.queuedMessageRepo.list(threadId: AgentThreadID(thread)).map(\.text), [])
+
+        f.runner.finish(runID: try XCTUnwrap(f.runner.requests.first).runId, status: .completed, reply: "ok")
+        let secondStarted = await waitUntil { f.runner.requests.count == 2 }
+        XCTAssertTrue(secondStarted)
+        XCTAssertTrue(f.runner.requests.last?.prompt.contains("message second") == true)
+        if let request = f.runner.requests.last { f.runner.finish(runID: request.runId, status: .completed, reply: "ok") }
+    }
+
+    func test_theMessageQueuedBehindAStartThatFailsIsStillSent() async throws {
+        // WHY: a failed start has no terminal run to drain the queue, so the message would wait forever.
+        let f = try makeFixture()
+        f.runner.startFailure = NSError(domain: "test", code: 1)
+        f.runner.onStartFailure = { [runner = f.runner] in runner.startFailure = nil }
+        let (bot, _, _) = try sendTwiceWhileStarting(f)
+
+        let started = await waitUntil { !f.runner.requests.isEmpty }
+        XCTAssertTrue(started)
+        XCTAssertTrue(f.runner.requests.first?.prompt.contains("message second") == true)
+        let dequeued = await waitUntil { f.vm.queuedFollowUpsForTesting(botID: bot.id).isEmpty }
+        XCTAssertTrue(dequeued)
+        if let request = f.runner.requests.first { f.runner.finish(runID: request.runId, status: .completed, reply: "ok") }
+    }
+
+    func test_theMessageQueuedBehindAStoppedStartIsStillSent() async throws {
+        // WHY: Stop on a running reply sends what is queued next; stopping it while it starts must too.
+        let f = try makeFixture()
+        let (bot, _, _) = try sendTwiceWhileStarting(f)
+        f.vm.stopLiveRuns(for: bot.id, force: false)
+
+        let started = await waitUntil { f.runner.requests.contains { $0.prompt.contains("message second") } }
+        XCTAssertTrue(started)
+        let dequeued = await waitUntil { f.vm.queuedFollowUpsForTesting(botID: bot.id).isEmpty }
+        XCTAssertTrue(dequeued)
+        for request in f.runner.requests { f.runner.finish(runID: request.runId, status: .completed, reply: "ok") }
+    }
+
+    func test_theMessageQueuedBehindAStartThatThePhoneStopsIsStillSent() async throws {
+        // WHY: the phone stops one exact run, on a path of its own.
+        let f = try makeFixture()
+        let (bot, first, _) = try sendTwiceWhileStarting(f)
+        f.vm.stopLiveRun(
+            for: bot.id, conversationID: first["conversation_id"]?.stringValue,
+            runID: first["run_id"]?.stringValue, runRequestID: nil, force: false)
+
+        let started = await waitUntil { f.runner.requests.contains { $0.prompt.contains("message second") } }
+        XCTAssertTrue(started, f.vm.errorMessage ?? "")
+        let dequeued = await waitUntil { f.vm.queuedFollowUpsForTesting(botID: bot.id).isEmpty }
+        XCTAssertTrue(dequeued)
+        for request in f.runner.requests { f.runner.finish(runID: request.runId, status: .completed, reply: "ok") }
+    }
+
+    func test_aSecondStopOfTheSameRunKeepsTheQueuedMessageWaiting() async throws {
+        // WHY: the first Stop to finish released the queued message while the other still ran and could end it.
+        let f = try makeFixture()
+        let (bot, first, _) = try sendTwiceWhileStarting(f)
+        var stops = 0
+        var secondStopReleased = false
+        f.vm.holdRunStopForTesting = {
+            stops += 1
+            if stops == 2 { _ = await self.waitUntil { secondStopReleased } }
+        }
+        var settled = 0
+        for _ in 0..<2 {
+            f.vm.stopLiveRun(
+                for: bot.id, conversationID: first["conversation_id"]?.stringValue,
+                runID: first["run_id"]?.stringValue, runRequestID: nil, force: false) { _ in settled += 1 }
+        }
+        let oneSettled = await waitUntil { settled == 1 }
+        XCTAssertTrue(oneSettled)
+
+        let item = try XCTUnwrap(f.vm.queuedFollowUpsForTesting(botID: bot.id).first)
+        let forced = try f.vm.forceQueuedFollowUpFromStore(botID: bot.id, id: item.id.uuidString)
+        XCTAssertEqual(forced["force_status"] as? String, "queued")
+        XCTAssertEqual(f.vm.queuedFollowUpsForTesting(botID: bot.id).map(\.text), ["message second"])
+
+        secondStopReleased = true
+        let started = await waitUntil { f.runner.requests.contains { $0.prompt.contains("message second") } }
+        XCTAssertTrue(started, f.vm.errorMessage ?? "")
+        for request in f.runner.requests { f.runner.finish(runID: request.runId, status: .completed, reply: "ok") }
+    }
+
+    func test_theOpenConversationListsItsWaitingMessageUntilItIsSent() async throws {
+        // WHY: a message waiting in the Bot's queue must be visible on the Mac, with only the typed words.
+        let f = try makeFixture()
+        let bot = try f.vm.create(name: "Piper", title: "Scout")
+        XCTAssertTrue(f.vm.createDeskThread())
+        let conversation = try XCTUnwrap(f.vm.selectedConversation).id
+        for text in ["message first", "message second"] {
+            _ = try f.vm.enqueueHostMessage(botID: bot.id, text: text, conversationID: conversation)
+        }
+        XCTAssertEqual(f.vm.deskQueuedFollowUps.map(\.text), ["message second"])
+
+        XCTAssertTrue(f.vm.createDeskThread())
+        XCTAssertTrue(f.vm.deskQueuedFollowUps.isEmpty, "another conversation must not list it")
+
+        let started = await waitUntil { !f.runner.requests.isEmpty }
+        XCTAssertTrue(started)
+        if let request = f.runner.requests.first { f.runner.finish(runID: request.runId, status: .completed, reply: "ok") }
+        let sent = await waitUntil { f.vm.queuedFollowUpsForTesting(botID: bot.id).isEmpty }
+        XCTAssertTrue(sent)
+        XCTAssertTrue(f.vm.queuedFollowUps.isEmpty)
+        for request in f.runner.requests.dropFirst() { f.runner.finish(runID: request.runId, status: .completed, reply: "ok") }
+    }
+
     func test_aBotSendUsesTheRoutersProviderList_becauseTheDesksCopyMissesALaterSignIn() async throws {
         // WHY: the desk reads the list when Bots loads. An account connected later reached the router
         // only, and each Bot send put the desk's old list back in its place: the send was refused as
@@ -528,6 +655,66 @@ final class BotDeskRoutingParityTests: XCTestCase {
             events.first?.payload.objectValue?["desk_routing"]?.objectValue?["model"]?.stringValue, "main-a",
             "latest wins"
         )
+    }
+
+    func test_deskRouteWhoseSaveFailedIsStoredByTheNextPick() async throws {
+        // WHY: a model or permission the user picked must not silently revert
+        // at the next start because one save failed.
+        let f = try makeFixture()
+        let bot = try f.vm.create(name: "Piper", title: "Scout")
+        f.vm.openDesk(bot)
+        XCTAssertTrue(f.vm.createDeskThread())
+        let first = try XCTUnwrap(f.vm.selectedConversation)
+        XCTAssertTrue(f.vm.createDeskThread())
+        let second = try XCTUnwrap(f.vm.selectedConversation)
+        f.vm.selectDeskThread(first.id)
+        let drained = await waitUntil {
+            (try? f.context.botStore.listDeskRoutingJSON().count) == 2 && !f.vm.deskRoutingWritesPendingForTesting
+        }
+        XCTAssertTrue(drained)
+        // RAISE(FAIL) keeps the marker row, so only the first write is rejected.
+        try f.context.db.execute("CREATE TABLE rejected_route(x);")
+        try f.context.db.execute("""
+            CREATE TRIGGER reject_route_once BEFORE INSERT ON bot_conversation_routing
+            WHEN NOT EXISTS (SELECT 1 FROM rejected_route)
+            BEGIN
+                INSERT INTO rejected_route VALUES(1);
+                SELECT RAISE(FAIL, 'rejected');
+            END;
+            """)
+        let before = EventBus.shared.snapshot().lastSeq
+        func events(_ conversation: BotConversationID) -> [String?] {
+            EventBus.shared.recentEvents(since: before, maxBytes: nil).events.compactMap {
+                let payload = $0.payload.objectValue
+                guard payload?["reason"]?.stringValue == "desk_routing",
+                      payload?["conversation_id"]?.stringValue == conversation.value.uuidString.lowercased()
+                else { return nil }
+                return .some(payload?["desk_routing"]?.objectValue?["model"]?.stringValue)
+            }
+        }
+        func stored(_ conversation: BotConversationID) -> String? {
+            (try? f.context.botStore.deskRoutingJSON(conversationID: conversation)) ?? nil
+        }
+
+        f.vm.setDeskModel("main-b")
+        let rejected = await waitUntil {
+            (try? f.context.db.performSync { database in
+                let statement = try database.prepare("SELECT 1 FROM rejected_route;")
+                defer { statement.reset() }
+                return try statement.step()
+            }) == true
+        }
+        XCTAssertTrue(rejected)
+        XCTAssertEqual(events(first.id), [], "nothing is announced for a route that was not stored")
+
+        f.vm.selectDeskThread(second.id)
+        f.vm.setDeskModel("main-b")
+        let written = await waitUntil {
+            stored(first.id)?.contains("main-b") == true && stored(second.id)?.contains("main-b") == true
+        }
+        XCTAssertTrue(written, "the next pass stores the failed pick too")
+        XCTAssertEqual(events(first.id), ["main-b"])
+        XCTAssertEqual(events(second.id), ["main-b"])
     }
 
     func test_deskRouteSurvivesRestartFromTheDB_andTheDefaultsStoreMovesOnce() async throws {

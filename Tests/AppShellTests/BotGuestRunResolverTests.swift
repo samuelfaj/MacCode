@@ -1,4 +1,5 @@
 import XCTest
+import Surfaces
 import os
 import AgentRuntime
 import CoreModel
@@ -1677,6 +1678,517 @@ final class BotGuestRunResolverTests: XCTestCase {
     private func fakeDistillLog() -> [String] {
         let text = try? String(contentsOf: root.appendingPathComponent("fake-distill.log"), encoding: .utf8)
         return (text ?? "").split(whereSeparator: \.isNewline).map(String.init)
+    }
+
+    // MARK: - Side chats of a VM conversation
+
+    func test_sideChatOfAnOwnVMConversation_copiesTheSessionInTheGuestOnItsFirstSendOnly() async throws {
+        try await assertSideChatRunsInTheGuest(sharedWorkspaceVM: false)
+    }
+
+    func test_sideChatOfASharedWorkspaceVMConversation_copiesTheSessionInTheGuestOnItsFirstSendOnly() async throws {
+        try await assertSideChatRunsInTheGuest(sharedWorkspaceVM: true)
+    }
+
+    /// WHY: the Bots used most run in a VM, where their sessions live. A side
+    /// chat must be copied and run there, never by the Mac's Distill, which
+    /// would read a guest-writable home (config, hooks, MCP servers).
+    private func assertSideChatRunsInTheGuest(sharedWorkspaceVM: Bool) async throws {
+        ProviderProcessOwnership.shared.configure(fileURL: root.appendingPathComponent("provider-processes.json"))
+        let g = try await makeSideFixture(sharedWorkspaceVM: sharedWorkspaceVM)
+        let f = g.f
+        defer { f.ctx.coordinator.stopAllProviderSessions() }
+
+        do {
+            _ = try await f.ctx.coordinator.forkThread(sourceThreadId: g.parent.id, childThread: AgentThread(
+                title: "Fork", provider: .distill, model: g.parent.model, parentThreadId: g.parent.id
+            ))
+            XCTFail("/fork of a VM conversation stays refused")
+        } catch {}
+        XCTAssertTrue(try f.ctx.threadRepo.listRecoverableForkIntents().isEmpty)
+
+        let side = try await openSide(g)
+        let child = try XCTUnwrap(side.providerThreadId)
+        XCTAssertNotNil(UUID(uuidString: child))
+        XCTAssertEqual(f.vm.calls.count, 0, "opening a side chat must not touch Docker")
+        XCTAssertEqual(g.requests(), [])
+
+        // The parent holds the VM while the side chat sends.
+        XCTAssertNil(f.registry.tryBegin(
+            botID: f.bot.id,
+            entry: .init(threadID: g.parent.id, runID: AgentRunID(), title: "parent", workspace: g.cwd),
+            resourceID: g.resourceID, allowsSameThreadExclusive: false, parentRunID: nil
+        ))
+
+        try await send(g, side, child)
+        XCTAssertEqual(f.vm.calls.map(\.botID), [g.resourceID])
+        XCTAssertEqual(f.vm.calls.first?.workspace, sharedWorkspaceVM ? f.workspace.cwd : nil)
+        XCTAssertEqual(g.requests(), [
+            "session/fork sess-parent \(g.guestCwd) \(g.guestCwd) \(child) side",
+            "session/load \(child) \(g.guestCwd)",
+        ])
+
+        // A second fork with another parent session is an error in Distill.
+        try f.ctx.threadRepo.updateProviderThreadId(id: g.parent.id, providerThreadId: "sess-parent-2")
+        try g.writeSession("sess-parent-2")
+        g.clearRequests()
+        try await send(g, side, child)
+        XCTAssertEqual(g.requests(), ["session/load \(child) \(g.guestCwd)"])
+
+        // A copy cut halfway has no summary.json: it is made again.
+        try FileManager.default.removeItem(at: g.sessions.appendingPathComponent("group/\(child)/summary.json"))
+        g.clearRequests()
+        try await send(g, side, child)
+        XCTAssertEqual(g.requests().map { $0.split(separator: " ").prefix(2).joined(separator: " ") },
+                       ["session/fork sess-parent-2", "session/load \(child)"])
+
+        try await f.router.closeSideThread(threadId: side.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: g.sessions.appendingPathComponent("group/\(child)").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: g.sessions.appendingPathComponent("group/sess-parent").path))
+        XCTAssertNil(try f.ctx.threadRepo.get(id: side.id))
+        XCTAssertEqual(fakeDistillLog(), [], "the Mac's Distill was started")
+    }
+
+    func test_aCopyCutHalfwayIsRemovedBeforeItIsMadeAgain() async throws {
+        // WHY: Distill refuses to continue a partial copy holding a file the
+        // parent's new session does not have, so the side chat could never send.
+        ProviderProcessOwnership.shared.configure(fileURL: root.appendingPathComponent("provider-processes.json"))
+        let g = try await makeSideFixture(sharedWorkspaceVM: false)
+        defer { g.f.ctx.coordinator.stopAllProviderSessions() }
+        let side = try await openSide(g)
+        let child = try XCTUnwrap(side.providerThreadId)
+        let partial = g.sessions.appendingPathComponent("group/\(child)", isDirectory: true)
+        try FileManager.default.createDirectory(at: partial, withIntermediateDirectories: true)
+        try Data("stale".utf8).write(to: partial.appendingPathComponent("plan.json"))
+        try g.f.ctx.threadRepo.updateProviderThreadId(id: g.parent.id, providerThreadId: "sess-parent-2")
+        try g.writeSession("sess-parent-2")
+        try await send(g, side, child)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: partial.appendingPathComponent("plan.json").path))
+        XCTAssertEqual(g.requests().first?.hasPrefix("session/fork sess-parent-2 "), true, "\(g.requests())")
+    }
+
+    func test_launchSweepStaysInTheVMWhenTheConversationMovedToTheMac() async throws {
+        // WHY: the copy lives where the side chat ran. Asking the parent would
+        // start the Mac's Distill and leave the copy in the VM for good.
+        ProviderProcessOwnership.shared.configure(fileURL: root.appendingPathComponent("provider-processes.json"))
+        let g = try await makeSideFixture(sharedWorkspaceVM: false)
+        let side = try await openSide(g)
+        let child = try XCTUnwrap(side.providerThreadId)
+        try g.writeSession(child)
+        let move = try g.f.ctx.db.prepare("UPDATE agent_threads SET execution_target='mac', guest_runtime=NULL, execution_destination=NULL WHERE id=?;")
+        try move.bind(1, g.parent.id.value.uuidString)
+        _ = try move.step()
+        move.reset()
+        XCTAssertNotEqual(try g.f.ctx.threadRepo.guestPlacement(of: g.parent.id)?.runsInGuest, true)
+        await g.f.ctx.coordinator.sweepEphemeralThreadsOnLaunch()
+        XCTAssertNil(try g.f.ctx.threadRepo.get(id: side.id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: g.sessions.appendingPathComponent("group/\(child)").path))
+        XCTAssertEqual(fakeDistillLog(), [], "the Mac's Distill was started")
+    }
+
+    func test_closingASideChatCleansTheVMItRanInAfterTheConversationMovedToAnother() async throws {
+        // WHY: the parent's new VM never held the copy.
+        ProviderProcessOwnership.shared.configure(fileURL: root.appendingPathComponent("provider-processes.json"))
+        let g = try await makeSideFixture(sharedWorkspaceVM: false)
+        let side = try await openSide(g)
+        let child = try XCTUnwrap(side.providerThreadId)
+        try g.writeSession(child)
+        let other = try g.f.ctx.botStore.saveVirtualMachine(name: "Other", workspaceID: g.f.workspace.id).id
+        try g.f.ctx.botStore.pinExecutionDestination(
+            threadID: g.parent.id, botID: g.f.bot.id, destination: .virtualMachine(other), replace: true)
+        try await g.f.router.closeSideThread(threadId: side.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: g.sessions.appendingPathComponent("group/\(child)").path))
+    }
+
+    func test_aSideChatWhoseVMIsUnavailableFailsAndNothingRunsOnTheMac() async throws {
+        // WHY: a Mac fallback would run a full-access Bot on the user's machine.
+        ProviderProcessOwnership.shared.configure(fileURL: root.appendingPathComponent("provider-processes.json"))
+        let g = try await makeSideFixture(sharedWorkspaceVM: false)
+        defer { g.f.ctx.coordinator.stopAllProviderSessions() }
+        let side = try await openSide(g)
+        g.f.vm.error = DistillGuestLaunchError.unavailable("docker is down")
+        do {
+            _ = try await g.f.ctx.coordinator.startRun(request(side, providerThreadId: side.providerThreadId))
+            XCTFail("the send must fail")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("docker is down"), "\(error)")
+        }
+        XCTAssertEqual(g.f.vm.calls.count, 1)
+        XCTAssertEqual(g.requests(), [])
+        XCTAssertEqual(fakeDistillLog(), [])
+    }
+
+    func test_removingAGuestCopy_staysInsideTheGuestHome() async throws {
+        // WHY: the guest owns these folders and the delete is recursive, so a
+        // symlink or a crafted name must not reach anything on the Mac.
+        let g = try await makeSideFixture(sharedWorkspaceVM: false)
+        let child = UUID().uuidString.lowercased()
+        let victim = root.appendingPathComponent("victim/group/\(child)/keep")
+        try FileManager.default.createDirectory(at: victim, withIntermediateDirectories: true)
+        func delete(_ name: String) async throws {
+            try await g.f.ctx.distillAdapter.compensateFork(AgentProviderForkRequest(
+                sourceThreadId: g.parent.id, childThreadId: AgentThreadID(), idempotencyKey: "k", isSide: true
+            ), providerChildThreadId: name)
+        }
+        for name in ["..", "sess-parent", "."] {
+            do { try await delete(name); XCTFail("\(name) is not a session id") } catch {}
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: g.sessions.appendingPathComponent("group/sess-parent").path))
+
+        try FileManager.default.createSymbolicLink(
+            at: g.sessions.appendingPathComponent("linked"),
+            withDestinationURL: root.appendingPathComponent("victim/group")
+        )
+        try g.writeSession(child)
+        try await delete(child)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: g.sessions.appendingPathComponent("group/\(child)").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: victim.path))
+
+        try FileManager.default.removeItem(at: g.sessions)
+        try FileManager.default.createSymbolicLink(at: g.sessions, withDestinationURL: root.appendingPathComponent("victim"))
+        try await delete(child)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: victim.path))
+    }
+
+    func test_launchSweepRemovesASideChatsGuestCopyWithoutDockerOrAProcess() async throws {
+        // WHY: a side chat left by a quit would otherwise stay in the guest home
+        // for good; its row is already gone when the copy is removed.
+        ProviderProcessOwnership.shared.configure(fileURL: root.appendingPathComponent("provider-processes.json"))
+        let g = try await makeSideFixture(sharedWorkspaceVM: false)
+        let side = try await openSide(g)
+        let child = try XCTUnwrap(side.providerThreadId)
+        try g.writeSession(child)
+        await g.f.ctx.coordinator.sweepEphemeralThreadsOnLaunch()
+        XCTAssertNil(try g.f.ctx.threadRepo.get(id: side.id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: g.sessions.appendingPathComponent("group/\(child)").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: g.sessions.appendingPathComponent("group/sess-parent").path))
+        XCTAssertEqual(g.f.vm.calls.count, 0)
+        XCTAssertEqual(g.requests(), [])
+        XCTAssertEqual(fakeDistillLog(), [])
+    }
+
+    private struct SideFixture {
+        let f: Fixture
+        let parent: AgentThread
+        let resourceID: BotID
+        let cwd: String
+        let guestCwd: String
+        let sessions: URL
+        let log: URL
+
+        func requests() -> [String] {
+            ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline).map(String.init)
+        }
+        func clearRequests() { try? FileManager.default.removeItem(at: log) }
+        func writeSession(_ id: String) throws {
+            let folder = sessions.appendingPathComponent("group/\(id)", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: ["info": ["cwd": guestCwd]])
+                .write(to: folder.appendingPathComponent("summary.json"))
+        }
+    }
+
+    /// A VM conversation with a saved session, and a Docker CLI that answers
+    /// `exec -i` as the guest's Distill.
+    private func makeSideFixture(sharedWorkspaceVM: Bool) async throws -> SideFixture {
+        let f = try await makeFixture()
+        try await f.ctx.botGuestLaunchBarrier.wait()
+        SettingsViewModel(context: f.ctx).setDistillPath(try makeFakeDistill("mac-distill").path, committed: true)
+        let parent = try makeThread(f, workspace: sharedWorkspaceVM)
+        let destination: BotExecutionDestination = sharedWorkspaceVM
+            ? .virtualMachine(try f.ctx.botStore.saveVirtualMachine(name: "Build", workspaceID: f.workspace.id).id)
+            : .ownVM
+        try f.ctx.botStore.pinExecutionDestination(threadID: parent.id, botID: f.bot.id, destination: destination)
+        try f.ctx.threadRepo.updateProviderThreadId(id: parent.id, providerThreadId: "sess-parent")
+        let resourceID = try f.ctx.botStore.guestResourceID(botID: f.bot.id, threadID: parent.id)
+        let guestHome = BotComputerGuestSpec.guestHomeURL(appSupport: f.appSupport, botID: resourceID)
+        try FileManager.default.createDirectory(at: guestHome, withIntermediateDirectories: true)
+        let sessions = DistillGuestCredentials.distillHome(guestHome: guestHome)
+            .appendingPathComponent("sessions", isDirectory: true)
+        let log = root.appendingPathComponent("guest-distill.log")
+        let docker = root.appendingPathComponent("fake-guest-docker")
+        try """
+            #!/usr/bin/env python3
+            import json, os, sys
+            if "-i" not in sys.argv: sys.exit(0)
+            def send(value): print(json.dumps(value), flush=True)
+            def log(*words):
+                with open(\(String(reflecting: log.path)), "a") as out: out.write(" ".join(words) + "\\n")
+            for line in sys.stdin:
+                message = json.loads(line)
+                method, params = message.get("method"), message.get("params") or {}
+                result = {}
+                if method == "initialize":
+                    result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
+                elif method == "_x.ai/session/fork":
+                    child = params["newSessionId"]
+                    log("session/fork", params["sourceSessionId"], params["sourceCwd"], params["newCwd"], child, params["sessionKind"])
+                    folder = os.path.join(\(String(reflecting: sessions.path)), "group", child)
+                    os.makedirs(folder, exist_ok=True)
+                    with open(os.path.join(folder, "summary.json"), "w") as out:
+                        json.dump({"info": {"cwd": params["newCwd"]}}, out)
+                    result = {"newSessionId": child}
+                elif method in ("session/new", "session/load"):
+                    log(method, params.get("sessionId", "new"), params["cwd"])
+                    result = {"sessionId": params.get("sessionId", "new"), "models": {"availableModels": [], "currentModelId": "m"}}
+                elif method == "session/set_model":
+                    result = {"_meta": {"model": params["modelId"]}}
+                elif method == "_x.ai/session/execution_mode/set":
+                    result = {"mode": params["mode"]}
+                elif method == "session/prompt":
+                    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": params["sessionId"],
+                        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "done"}}}})
+                    result = {"stopReason": "end_turn"}
+                if "id" in message: send({"jsonrpc": "2.0", "id": message["id"], "result": result})
+            """.write(to: docker, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: docker.path)
+        var deps = f.deps
+        deps.dockerExecutable = { docker.path }
+        f.ctx.distillAdapter.setGuestLaunchResolver(BotGuestRunResolver(deps))
+        let g = SideFixture(
+            f: f, parent: parent, resourceID: resourceID,
+            cwd: sharedWorkspaceVM ? f.workspace.cwd : root.appendingPathComponent("BotHome").path,
+            guestCwd: sharedWorkspaceVM ? f.workspace.cwd : BotComputerGuestSpec.guestUserHome,
+            sessions: sessions, log: log
+        )
+        try g.writeSession("sess-parent")
+        return g
+    }
+
+    /// The side child with its parent's actor, target, guest marker and destination.
+    private func openSide(_ g: SideFixture) async throws -> AgentThread {
+        let side = try await g.f.router.sideAgentThread(sourceThreadId: g.parent.id, text: nil)
+        XCTAssertTrue(try g.f.ctx.threadRepo.setActor(
+            id: side.id, actor: .bot(g.f.bot.id), lockedAt: Date(), executionTarget: .vm
+        ))
+        XCTAssertTrue(try g.f.ctx.threadRepo.setGuestRuntime(id: side.id, BotGuestRuntime.distillV1))
+        let destination = try XCTUnwrap(g.f.ctx.botStore.threadExecutionDestination(g.parent.id))
+        try g.f.ctx.botStore.pinExecutionDestination(
+            threadID: side.id, botID: g.f.bot.id, destination: destination, replace: true
+        )
+        return side
+    }
+
+    private func send(_ g: SideFixture, _ side: AgentThread, _ child: String) async throws {
+        let run = request(side, cwd: g.cwd, providerThreadId: child)
+        _ = try await g.f.ctx.coordinator.startRun(run)
+        try await waitUntil { (try? g.f.ctx.runRepo.status(of: run.runId)) == .completed }
+    }
+
+    // MARK: - Side chats through the router and the desk
+
+    /// WHY: the two halves (authority of a pinned conversation, the copy made in
+    /// the VM) must meet on the path the owner takes, with no row built by hand.
+    func test_sideChatOfAPinnedSharedVMConversation_runsInThatVMUntilTheGrantIsRevoked() async throws {
+        let s = try await makeSideStack(shared: true)
+        let f = s.f
+        defer { f.ctx.coordinator.stopAllProviderSessions() }
+        let context = BotContext.workspace(f.workspace.id)
+        let host = f.ctx.liveActivityHostIdentity.serverId
+        let grant = try f.ctx.botStore.grantContext(
+            hostID: host, botID: f.bot.id, context: context, actions: [.read, .send], expectedRevision: 0)
+        s.desk.openDesk(f.bot)
+        s.desk.setDeskProvider(.distill)
+        var route = s.desk.deskRouting
+        route.model = "claude/claude-sonnet-4-5"
+        let conversation = try s.desk.makeContextualConversation(
+            bot: f.bot, context: context, route: route, snapshot: nil, title: "Pinned"
+        ).conversation
+        let parentID = try XCTUnwrap(conversation.linkedAgentThreadID)
+        _ = try await f.router.sendAgentMessage(thread: parentID, text: "hold on", provider: nil, model: nil,
+                                                permissionMode: nil, reasoningEffort: nil)
+        try await waitUntil { s.log().contains("prompt sess-parent") }
+
+        let side = try await f.router.sideAgentThread(sourceThreadId: parentID, text: nil)
+        let child = try XCTUnwrap(side.providerThreadId)
+        XCTAssertNotNil(f.ctx.coordinator.activeRunId(threadId: parentID))
+        XCTAssertEqual(f.vm.calls.count, 1, "opening must not touch Docker")
+
+        func send(_ text: String) async throws {
+            let prompts = s.log().filter { $0 == "prompt \(child)" }.count
+            _ = try await f.router.sendAgentMessage(thread: side.id, text: text, provider: nil, model: nil,
+                                                    permissionMode: nil, reasoningEffort: nil)
+            try await waitUntil {
+                s.log().filter { $0 == "prompt \(child)" }.count > prompts
+                    && f.ctx.coordinator.activeRunId(threadId: side.id) == nil
+            }
+        }
+        s.clearLog()
+        try await send("side one")
+        XCTAssertEqual(f.vm.calls.count, 2)
+        XCTAssertEqual(f.vm.calls.last?.botID, s.resourceID)
+        XCTAssertEqual(f.vm.calls.last?.workspace, f.workspace.cwd)
+        XCTAssertEqual(s.log(), [
+            "session/fork sess-parent \(child) side", "session/load \(child) \(f.workspace.cwd)", "prompt \(child)",
+        ])
+        s.clearLog()
+        try await send("side two")
+        XCTAssertEqual(s.log().filter { $0.hasPrefix("session/fork") }, [])
+        XCTAssertTrue(s.log().contains("prompt \(child)"))
+
+        _ = try f.ctx.botStore.revokeContext(
+            hostID: host, botID: f.bot.id, context: context, expectedRevision: grant.policyRevision)
+        let prepared = f.vm.calls.count
+        s.clearLog()
+        do {
+            _ = try await f.router.sendAgentMessage(thread: side.id, text: "side three", provider: nil, model: nil,
+                                                    permissionMode: nil, reasoningEffort: nil)
+            XCTFail("a revoked grant must refuse the send")
+        } catch {}
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(f.vm.calls.count, prepared)
+        XCTAssertEqual(s.log(), [])
+
+        try await f.router.closeSideThread(threadId: side.id)
+        XCTAssertFalse(s.hasSession(child))
+        XCTAssertTrue(s.hasSession("sess-parent"))
+        XCTAssertEqual(fakeDistillLog(), [], "the Mac's Distill was started")
+    }
+
+    func test_deskSideChatOfAnUnpinnedOwnVMConversation_runsInTheSameVM() async throws {
+        let s = try await makeSideStack(shared: false)
+        let f = s.f
+        defer { f.ctx.coordinator.stopAllProviderSessions() }
+        s.desk.openDesk(f.bot)
+        XCTAssertTrue(s.desk.createDeskThread())
+        s.desk.setDeskProvider(.distill)
+        XCTAssertTrue(s.desk.send("hold on"), s.desk.errorMessage ?? "")
+        try await waitUntil { s.log().contains("prompt sess-parent") }
+        let parentID = try XCTUnwrap(s.desk.selectedConversation?.linkedAgentThreadID)
+        let agent = try XCTUnwrap(s.desk.deskAgentVM)
+
+        agent.onRequestSideChat?("")
+        try await waitUntil { s.desk.deskSideAgentVM != nil }
+        let side = try XCTUnwrap(s.desk.deskSideAgentVM, agent.statusMessage)
+        let sideID = try XCTUnwrap(side.selectedThreadId)
+        let child = try XCTUnwrap(try f.ctx.threadRepo.get(id: sideID)?.providerThreadId)
+        XCTAssertNotNil(f.ctx.coordinator.activeRunId(threadId: parentID))
+        XCTAssertEqual(f.vm.calls.count, 1, "opening must not touch Docker")
+        side.providerSnapshots = s.snapshots
+        side.providerLaunchConfig = { _, _ in ("/usr/bin/true", [:]) }
+
+        func send(_ text: String) async throws {
+            let prompts = s.log().filter { $0 == "prompt \(child)" }.count
+            side.prompt = text
+            await side.send()
+            try await waitUntil {
+                s.log().filter { $0 == "prompt \(child)" }.count > prompts
+                    && f.ctx.coordinator.activeRunId(threadId: sideID) == nil
+            }
+        }
+        s.clearLog()
+        try await send("side one")
+        XCTAssertEqual(f.vm.calls.last?.botID, f.bot.id)
+        XCTAssertNil(f.vm.calls.last?.workspace)
+        XCTAssertEqual(s.log(), [
+            "session/fork sess-parent \(child) side",
+            "session/load \(child) \(BotComputerGuestSpec.guestUserHome)", "prompt \(child)",
+        ])
+        s.clearLog()
+        try await send("side two")
+        XCTAssertEqual(s.log().filter { $0.hasPrefix("session/fork") }, [])
+        XCTAssertTrue(s.log().contains("prompt \(child)"), side.statusMessage)
+
+        try await f.router.closeSideThread(threadId: sideID)
+        XCTAssertFalse(s.hasSession(child))
+        XCTAssertTrue(s.hasSession("sess-parent"))
+        XCTAssertEqual(fakeDistillLog(), [], "the Mac's Distill was started")
+    }
+
+    private struct SideStack {
+        let f: Fixture
+        let desk: BotsViewModel
+        let snapshots: [AgentProviderSnapshot]
+        let resourceID: BotID
+        let sessions: URL
+        let logURL: URL
+
+        func log() -> [String] {
+            ((try? String(contentsOf: logURL, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline).map(String.init)
+        }
+        func clearLog() { try? FileManager.default.removeItem(at: logURL) }
+        func hasSession(_ id: String) -> Bool {
+            FileManager.default.fileExists(atPath: sessions.appendingPathComponent("group/\(id)/summary.json").path)
+        }
+    }
+
+    /// Router, desk, real resolver and adapter; a Docker CLI that answers
+    /// `exec -i` as the guest's Distill. A prompt saying "hold" never finishes.
+    private func makeSideStack(shared: Bool) async throws -> SideStack {
+        ProviderProcessOwnership.shared.configure(fileURL: root.appendingPathComponent("provider-processes.json"))
+        let f = try await makeFixture()
+        try await f.ctx.botGuestLaunchBarrier.wait()
+        SettingsViewModel(context: f.ctx).setDistillPath(try makeFakeDistill("mac-distill").path, committed: true)
+        let destination: BotExecutionDestination = shared
+            ? .virtualMachine(try f.ctx.botStore.saveVirtualMachine(name: "Build", workspaceID: f.workspace.id).id)
+            : .ownVM
+        try f.ctx.botStore.setExecutionDestination(destination, botID: f.bot.id)
+        let resourceID = destination.virtualMachineID.map(BotID.init) ?? f.bot.id
+        let guestHome = BotComputerGuestSpec.guestHomeURL(appSupport: f.appSupport, botID: resourceID)
+        try FileManager.default.createDirectory(at: guestHome, withIntermediateDirectories: true)
+        let sessions = DistillGuestCredentials.distillHome(guestHome: guestHome)
+            .appendingPathComponent("sessions", isDirectory: true)
+        let log = root.appendingPathComponent("guest-distill.log")
+        let docker = root.appendingPathComponent("fake-guest-docker")
+        try """
+            #!/usr/bin/env python3
+            import json, os, sys
+            if "-i" not in sys.argv: sys.exit(0)
+            def send(value): print(json.dumps(value), flush=True)
+            def log(*words):
+                with open(\(String(reflecting: log.path)), "a") as out: out.write(" ".join(words) + "\\n")
+            def save(session, cwd):
+                folder = os.path.join(\(String(reflecting: sessions.path)), "group", session)
+                os.makedirs(folder, exist_ok=True)
+                with open(os.path.join(folder, "summary.json"), "w") as out: json.dump({"info": {"cwd": cwd}}, out)
+            for line in sys.stdin:
+                message = json.loads(line)
+                method, params = message.get("method"), message.get("params") or {}
+                result = {}
+                if method == "initialize":
+                    result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
+                elif method == "_x.ai/session/fork":
+                    log("session/fork", params["sourceSessionId"], params["newSessionId"], params["sessionKind"])
+                    save(params["newSessionId"], params["newCwd"])
+                    result = {"newSessionId": params["newSessionId"]}
+                elif method in ("session/new", "session/load"):
+                    session = params.get("sessionId", "sess-parent")
+                    log(method, session, params["cwd"])
+                    if method == "session/new": save(session, params["cwd"])
+                    result = {"sessionId": session, "models": {"availableModels": [], "currentModelId": "m"}}
+                elif method == "session/set_model":
+                    result = {"_meta": {"model": params["modelId"]}}
+                elif method == "_x.ai/session/execution_mode/set":
+                    result = {"mode": params["mode"]}
+                elif method == "session/prompt":
+                    log("prompt", params["sessionId"])
+                    if "hold on" in json.dumps(params["prompt"]) and params["sessionId"] == "sess-parent": continue
+                    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": params["sessionId"],
+                        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "done"}}}})
+                    result = {"stopReason": "end_turn"}
+                if "id" in message: send({"jsonrpc": "2.0", "id": message["id"], "result": result})
+            """.write(to: docker, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: docker.path)
+        var deps = f.deps
+        deps.dockerExecutable = { docker.path }
+        f.ctx.distillAdapter.setGuestLaunchResolver(BotGuestRunResolver(deps))
+        let snapshots = [AgentProviderSnapshotFactory.snapshot(
+            provider: .distill,
+            models: [AgentModelDescriptor(id: "claude/claude-sonnet-4-5", label: "Sonnet", provider: .distill)],
+            binaryPath: "/usr/bin/true", authenticated: true, id: "distill",
+            capabilitiesOverride: AgentProviderCapabilities(supportsDistillMainEffortAuto: true)
+        )]
+        f.router.rememberProviderSnapshotsForSend(snapshots)
+        f.router.preflightListedProviderSnapshotsForTesting = false
+        let desk = BotsViewModel(context: f.ctx, router: f.router)
+        f.router.botsViewModel = desk
+        desk.replaceProvidersForTests(snapshots)
+        let suiteName = "rc2-side-stack-" + UUID().uuidString
+        let suite = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        addTeardownBlock { suite.removePersistentDomain(forName: suiteName) }
+        desk.lastModelStore = AgentLastModelStore(defaults: suite)
+        desk.dockerGuestReadyOverrideForTesting = true
+        return SideStack(f: f, desk: desk, snapshots: snapshots, resourceID: resourceID, sessions: sessions, logURL: log)
     }
 
     // MARK: - cwd rules

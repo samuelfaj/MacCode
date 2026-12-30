@@ -2646,6 +2646,11 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         return pendingProviderStarts[threadId] != nil
     }
 
+    public func pendingProviderStartRunId(threadId: AgentThreadID) -> AgentRunID? {
+        lock.lock(); defer { lock.unlock() }
+        return pendingProviderStarts[threadId]?.runId
+    }
+
     /// S5: true while accept→spawn preparation is live (preparing/providerStarting).
     public func isPreparingProviderStart(threadId: AgentThreadID) -> Bool {
         lock.lock(); defer { lock.unlock() }
@@ -4602,7 +4607,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         sourceThreadId: AgentThreadID,
         childThread: AgentThread
     ) async throws -> AgentThreadForkResult {
-        try threadRepo.requireUnscopedForkSource(sourceThreadId)
+        try threadRepo.requireUnscopedForkSource(sourceThreadId, child: childThread)
         guard sourceThreadId != childThread.id else {
             throw AgentProviderAdapterError.unsupported("fork child must have a distinct local thread identity")
         }
@@ -4616,7 +4621,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             throw AgentProviderAdapterError.unsupported("fork child provider identity must be assigned by the durable fork operation")
         }
         let adapter = try adapterForThread(sourceThreadId)
-        guard (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: sourceThreadId) }).supportsDurableFork else {
+        guard (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: sourceThreadId, isSide: childThread.isEphemeral) }).supportsDurableFork else {
             throw AgentProviderAdapterError.unsupported(
                 "provider fork is not crash-safe: keyed idempotency and idempotent compensation are required"
             )
@@ -4642,7 +4647,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         }
         defer { endExclusiveThreadMutation(sourceThreadId) }
         try await recoverAdapterSessionIfNeeded(threadId: sourceThreadId, adapter: adapter)
-        guard (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: sourceThreadId) }).supportsDurableFork else {
+        guard (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: sourceThreadId, isSide: childThread.isEphemeral) }).supportsDurableFork else {
             throw AgentProviderAdapterError.unsupported(
                 "provider fork schema changed after session recovery; keyed reconciliation is unavailable"
             )
@@ -4669,13 +4674,13 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             return
         }
         for intent in intents {
-            do { try threadRepo.requireUnscopedForkSource(intent.sourceThreadId) }
+            do { try threadRepo.requireUnscopedForkSource(intent.sourceThreadId, child: intent.childThread) }
             catch {
                 recordForkLaunchRecoveryError(childThreadId: intent.childThread.id, error: String(describing: error))
                 continue
             }
             let adapter = providerAdapterSnapshot(for: intent.provider)
-            guard let adapter, (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: intent.sourceThreadId) }).supportsDurableFork else {
+            guard let adapter, (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: intent.sourceThreadId, isSide: intent.childThread.isEphemeral) }).supportsDurableFork else {
                 recordForkLaunchRecoveryError(
                     childThreadId: intent.childThread.id,
                     error: "Provider no longer exposes crash-safe fork recovery."
@@ -4716,7 +4721,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
                try threadRepo.status(of: intent.sourceThreadId) != nil {
                 try await recoverAdapterSessionIfNeeded(threadId: intent.sourceThreadId, adapter: adapter)
             }
-            guard (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: intent.sourceThreadId) }).supportsDurableFork else {
+            guard (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: intent.sourceThreadId, isSide: intent.childThread.isEphemeral) }).supportsDurableFork else {
                 throw AgentProviderAdapterError.unsupported(
                     "provider fork recovery schema is no longer compatible"
                 )
@@ -4803,17 +4808,17 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         }
     }
 
-    /// Deletes ephemeral side threads left by a previous launch and compensates
-    /// their provider children. Runs once at launch, before any new side thread
-    /// can exist, so it never deletes live work.
+    /// Compensates the provider children of ephemeral side threads left by a
+    /// previous launch, then deletes each row, which the cleanup reads for the
+    /// child's place. Only the rows found at the start are touched, so a side
+    /// chat opened meanwhile is left alone.
     public func sweepEphemeralThreadsOnLaunch() async {
         let rows = (try? threadRepo.ephemeralThreadSweepRows()) ?? []
-        guard !rows.isEmpty else { return }
-        _ = try? threadRepo.deleteEphemeralThreads()
         for row in rows {
+            defer { try? threadRepo.delete(id: row.id) }
             guard let providerThreadId = row.providerThreadId,
                   let adapter = providerAdapterSnapshot(for: row.provider) else { continue }
-            guard (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: row.parentThreadId ?? row.id) }).supportsDurableFork else {
+            guard (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: row.parentThreadId ?? row.id, isSide: true) }).supportsDurableFork else {
                 continue
             }
             let request = AgentProviderForkRequest(
@@ -4886,7 +4891,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         _ initialIntent: AgentThreadForkIntent,
         adapter: AgentProviderAdapter
     ) async throws -> AgentThreadForkResult {
-        try threadRepo.requireUnscopedForkSource(initialIntent.sourceThreadId)
+        try threadRepo.requireUnscopedForkSource(initialIntent.sourceThreadId, child: initialIntent.childThread)
         var intent = try threadRepo.getForkIntent(childThreadId: initialIntent.childThread.id) ?? initialIntent
         // Cheap existence + cursor. First-time fork misses the child; a 26-column
         // + routing get would only compile nil. Load the full row only to return

@@ -156,6 +156,11 @@ public final class BotVMRunRegistry: @unchecked Sendable {
         lock.withLock { claims[resourceID ?? botID]?.first { $0.threadID != threadID } }
     }
 
+    /// The thread of every claim on the VM.
+    public func claimedThreads(botID: BotID) -> [AgentThreadID] {
+        lock.withLock { claims[botID]?.map(\.threadID) ?? [] }
+    }
+
     /// The exclusive claim keeping `threadID` off the VM.
     public func blocker(botID: BotID, threadID: AgentThreadID?, resourceID: BotID? = nil) -> Entry? {
         lock.withLock { claims[resourceID ?? botID]?.first { $0.exclusive && $0.threadID != threadID } }

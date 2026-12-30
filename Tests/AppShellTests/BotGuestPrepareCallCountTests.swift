@@ -8,7 +8,7 @@ import SocketServer
 
 /// A Docker daemon scripted at the command line. Every element of `launches`
 /// is one `docker` process the app would have spawned.
-private final class ScriptedDockerDaemon: @unchecked Sendable {
+final class ScriptedDockerDaemon: @unchecked Sendable {
     struct Image {
         var id: String
         var labels: [String: String]
@@ -23,6 +23,7 @@ private final class ScriptedDockerDaemon: @unchecked Sendable {
         var startedAt = "start-0"
         /// `--restart` the container was created with; empty for an old build.
         var restartPolicy = ""
+        var paused = false
     }
 
     static let png = BotComputerGuestObserve.pngSignature + Data(repeating: 1, count: 16)
@@ -35,6 +36,11 @@ private final class ScriptedDockerDaemon: @unchecked Sendable {
     var networks: Set<String> = []
     /// The daemon stopped answering: every command fails as the real CLI's does.
     var down = false
+    var context = "default"
+    /// Screenshots that fail before the desktop answers.
+    var screenFailures = 0
+    /// Commands run in a container whose processes were frozen fail this often.
+    var toolsProbeFailures = 0
     var architecture = "aarch64"
     /// No desktop comes up: every screenshot fails.
     var screenDown = false
@@ -57,13 +63,22 @@ private final class ScriptedDockerDaemon: @unchecked Sendable {
 
     func run(_ args: [String]) throws -> Data {
         lock.withLock { recorded.append(args) }
-        if down {
+        if down, args.first != "context" {
             throw args.first == "info"
                 ? BotComputerDockerError.daemonUnavailable
                 : BotComputerDockerError.provisioningFailed
         }
         let last = args.last ?? ""
+        if args.first == "exec", args.contains(where: { containers[$0]?.paused == true }) {
+            throw BotComputerDockerError.provisioningFailed
+        }
         switch args.first {
+        case "context":
+            return Data("\(context)\n".utf8)
+        case "unpause":
+            guard containers[last]?.paused == true else { throw BotComputerDockerError.provisioningFailed }
+            containers[last]?.paused = false
+            return Data()
         case "info":
             return Data("Server Version: 29.4.0\n Architecture: \(architecture)\n".utf8)
         case "image":
@@ -105,6 +120,7 @@ private final class ScriptedDockerDaemon: @unchecked Sendable {
             )
             return Data(name.utf8)
         case "start":
+            if containers[last]?.paused == true { throw BotComputerDockerError.provisioningFailed }
             starts += 1
             containers[last]?.running = true
             containers[last]?.startedAt = "start-\(starts)"
@@ -112,6 +128,7 @@ private final class ScriptedDockerDaemon: @unchecked Sendable {
         case "stop":
             try beforeStop?()
             containers[last]?.running = false
+            containers[last]?.paused = false
             return Data()
         case "rename":
             containers[last] = containers.removeValue(forKey: args[1])
@@ -127,7 +144,11 @@ private final class ScriptedDockerDaemon: @unchecked Sendable {
             // The name-resolution probe prints `ok` when the guest resolves.
             if last == BotGuestDockerVM.resolutionProbeScript { return Data((dnsBroken ? "" : "ok").utf8) }
             // The screenshot; any other exec (the tools probe) prints nothing.
-            guard args.contains("import") else { return Data() }
+            guard args.contains("import") else {
+                if toolsProbeFailures > 0 { toolsProbeFailures -= 1; throw BotComputerDockerError.provisioningFailed }
+                return Data()
+            }
+            if screenFailures > 0 { screenFailures -= 1; throw BotComputerDockerError.provisioningFailed }
             if screenDown { throw BotComputerDockerError.provisioningFailed }
             return Self.png
         default:
@@ -168,7 +189,7 @@ private final class ScriptedDockerDaemon: @unchecked Sendable {
         guard let container = containers[name] else { throw BotComputerDockerError.provisioningFailed }
         let labels = String(decoding: try JSONEncoder().encode(container.labels), as: UTF8.self)
         let networks = container.networks.map { $0 + "," }.joined()
-        return Data("\(container.running) \(container.imageID) 49152 \(networks) \(labels)\n\n\(container.startedAt)\n\(container.restartPolicy)".utf8)
+        return Data("\(container.running) \(container.imageID) 49152 \(networks) \(labels)\n\n\(container.startedAt)\n\(container.restartPolicy)\n\(container.paused)".utf8)
     }
 
     private func value(after flag: String, in args: [String]) -> String? {
@@ -333,6 +354,247 @@ final class BotGuestPrepareCallCountTests: XCTestCase {
             default: return launch.first ?? ""
             }
         }
+    }
+
+    // MARK: self-healing
+
+    private func service(
+        _ guest: Guest, control: BotComputerControl = BotComputerControl(), runs: BotVMRunRegistry,
+        startEngine: @escaping @Sendable (String) throws -> Void = { _ in }
+    ) -> BotComputerGuestService {
+        BotComputerGuestService(
+            appSupport: guest.support, docker: guest.docker, observeAttempts: 1, sleep: { _ in },
+            control: control, notificationCenter: NotificationCenter(), vmRuns: runs, startEngine: startEngine
+        )
+    }
+
+    private func claim(_ runs: BotVMRunRegistry, _ botID: BotID, thread: AgentThreadID = AgentThreadID()) {
+        _ = runs.tryBegin(botID: botID, entry: .init(threadID: thread, runID: AgentRunID(), title: "other", workspace: ""))
+    }
+
+    private func healing(_ guest: Guest, _ service: BotComputerGuestService) -> BotGuestDockerVM {
+        BotGuestDockerVM(
+            appSupport: guest.support, docker: guest.docker, service: service,
+            resolveExecutable: nil, hostResolves: { _ in true }, hostResolvConf: { "" },
+            engineName: { "Kiri" }, useDNSStrategy: { _, _ in },
+            restartEngine: { _ in }, otherBotsRun: { _ in false }, pause: { _ in }
+        )
+    }
+
+    private func freeze(_ guest: Guest) -> String {
+        let name = BotComputerGuestSpec.containerName(botID: guest.botID)
+        guest.daemon.containers[name]?.paused = true
+        guest.daemon.forgetLaunches()
+        return name
+    }
+
+    private func count(_ verb: String, _ guest: Guest) -> Int { verbs(guest).filter { $0 == verb }.count }
+
+    func test_aFrozenFreeVMIsStoppedStartedAndProvenBeforeTheRun() throws {
+        // WHY: every exec into a paused container fails, and waking it would
+        // let whatever was frozen inside carry on.
+        let guest = try makeRunningGuest()
+        let name = freeze(guest)
+        try prepare(healing(guest, service(guest, runs: BotVMRunRegistry())), guest)
+        XCTAssertEqual(verbs(guest).filter { ["stop", "start", "unpause", "rm", "create"].contains($0) }, ["stop", "start"])
+        XCTAssertGreaterThan(count("screenshot", guest), 0)
+        XCTAssertEqual(guest.daemon.containers[name]?.paused, false)
+    }
+
+    func test_aFrozenVMAnotherRunHoldsIsOnlyUnpaused() throws {
+        // WHY: a stop would kill the other conversation's run.
+        let guest = try makeRunningGuest()
+        _ = freeze(guest)
+        let runs = BotVMRunRegistry()
+        claim(runs, guest.botID)
+        try prepare(healing(guest, service(guest, runs: runs)), guest)
+        XCTAssertEqual(count("unpause", guest), 1)
+        XCTAssertEqual(count("stop", guest) + count("rm", guest), 0)
+    }
+
+    func test_aFrozenVMTheUserControlsIsOnlyUnpaused() throws {
+        // WHY: a stop would throw away what the user is doing in that desktop.
+        let guest = try makeRunningGuest()
+        let name = freeze(guest)
+        let control = BotComputerControl()
+        control.take(guest.botID)
+        try service(guest, control: control, runs: BotVMRunRegistry())
+            .resumeIfPaused(botID: guest.botID, requestingThreadID: nil)
+        XCTAssertEqual(count("unpause", guest), 1)
+        XCTAssertEqual(count("stop", guest) + count("start", guest) + count("rm", guest), 0)
+        XCTAssertEqual(guest.daemon.containers[name]?.paused, false)
+    }
+
+    func test_aToolCallOnItsRunsFrozenVMOnlyUnpauses() throws {
+        // WHY: the caller is a run inside that VM; a restart would kill it.
+        let guest = try makeRunningGuest()
+        _ = freeze(guest)
+        let runs = BotVMRunRegistry()
+        claim(runs, guest.botID)
+        _ = try service(guest, runs: runs).observe(botID: guest.botID)
+        XCTAssertEqual(count("unpause", guest), 1)
+        XCTAssertEqual(count("stop", guest) + count("rm", guest), 0)
+        // A healthy tool call costs one inspect.
+        guest.daemon.forgetLaunches()
+        _ = try service(guest, runs: runs).observe(botID: guest.botID)
+        XCTAssertEqual(count("inspect", guest), 1)
+    }
+
+    func test_claimedSendsPreparingABrokenVMTogetherRepairItOnce() throws {
+        // WHY: routines fire together on a shared VM; if each counts the other
+        // waiting ones as running in it, nobody ever repairs it.
+        let guest = try makeRunningGuest()
+        guest.daemon.screenDown = true
+        guest.daemon.beforeStop = { guest.daemon.screenDown = false }
+        XCTAssertEqual(try prepareTogether(guest, runs: BotVMRunRegistry()), [])
+        XCTAssertEqual(count("stop", guest), 1)
+        XCTAssertEqual(count("rm", guest), 0)
+    }
+
+    func test_claimedSendsMeetingAFrozenUnusedVMRestartItOnce() throws {
+        // WHY: none of them is inside yet, so what was frozen must not wake up.
+        let guest = try makeRunningGuest()
+        _ = freeze(guest)
+        XCTAssertEqual(try prepareTogether(guest, runs: BotVMRunRegistry()), [])
+        XCTAssertEqual(count("stop", guest), 1)
+        XCTAssertEqual(count("start", guest), 1)
+        XCTAssertEqual(count("unpause", guest), 0)
+    }
+
+    func test_claimedSendsNeverRestartAFrozenVMARunIsUsing() throws {
+        // WHY: the fourth claim is a run already inside; a stop would kill it.
+        let guest = try makeRunningGuest()
+        _ = freeze(guest)
+        let runs = BotVMRunRegistry()
+        claim(runs, guest.botID)
+        XCTAssertEqual(try prepareTogether(guest, runs: runs), [])
+        XCTAssertEqual(count("unpause", guest), 1)
+        XCTAssertEqual(count("stop", guest) + count("rm", guest), 0)
+    }
+
+    /// Three claimed threads preparing the guest at once; returns their errors.
+    private func prepareTogether(_ guest: Guest, runs: BotVMRunRegistry) throws -> [String] {
+        let threads = (0..<3).map { _ in AgentThreadID() }
+        for thread in threads {
+            _ = runs.tryBegin(botID: guest.botID, entry: .init(threadID: thread, runID: AgentRunID(), title: "r", workspace: ""))
+        }
+        let daemon = guest.daemon
+        let serial = NSLock()
+        let first = Recorder<Bool>()
+        let docker = BotComputerDockerCLI { args in
+            // Holds the first inspect so every thread has arrived before it answers.
+            if args.first == "inspect", first.values.isEmpty {
+                first.append(true)
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+            return try serial.withLock { try daemon.run(args) }
+        }
+        let service = BotComputerGuestService(
+            appSupport: guest.support, docker: docker, observeAttempts: 1, observeDelay: 0, sleep: { _ in },
+            notificationCenter: NotificationCenter(), vmRuns: runs
+        )
+        let failures = Recorder<String>()
+        let group = DispatchGroup()
+        for thread in threads {
+            DispatchQueue.global().async(group: group) {
+                do { _ = try service.provisionEscalating(botID: guest.botID, requestingThreadID: thread) }
+                catch { failures.append("\(error)") }
+            }
+        }
+        group.wait()
+        return failures.values
+    }
+
+    func test_aBrokenVMIsRestartedThenRecreated() throws {
+        // WHY: repeating the same failing step never repairs a wedged desktop.
+        let guest = try makeRunningGuest()
+        guest.daemon.screenDown = true
+        guest.daemon.containers[BotComputerGuestSpec.containerName(botID: guest.botID)]?.running = false
+        XCTAssertThrowsError(try prepare(healing(guest, service(guest, runs: BotVMRunRegistry())), guest))
+        XCTAssertEqual(verbs(guest).filter { ["stop", "start", "rm", "create"].contains($0) },
+                       ["start", "stop", "start", "rm", "create", "start"])
+    }
+
+    func test_aBrokenVMThatAnotherRunHoldsOrTheUserDrivesIsNeverRestarted() throws {
+        // WHY: the restart would kill that run or pull the desktop from the user.
+        for userDrives in [false, true] {
+            let guest = try makeRunningGuest()
+            guest.daemon.screenDown = true
+            guest.daemon.containers[BotComputerGuestSpec.containerName(botID: guest.botID)]?.running = false
+            let runs = BotVMRunRegistry()
+            let control = BotComputerControl()
+            if userDrives { control.take(guest.botID) } else { claim(runs, guest.botID) }
+            XCTAssertThrowsError(try prepare(healing(guest, service(guest, control: control, runs: runs)), guest))
+            XCTAssertEqual(count("stop", guest) + count("rm", guest), 0, "userDrives=\(userDrives)")
+        }
+    }
+
+    func test_aReusedVMThatFailsPreparationIsPreparedAgain() throws {
+        // WHY: a send reuses a running VM without proving it; a broken one
+        // would otherwise fail every run.
+        let guest = try makeRunningGuest()
+        guest.daemon.toolsProbeFailures = 1
+        try prepare(healing(guest, service(guest, runs: BotVMRunRegistry())), guest)
+        XCTAssertGreaterThan(count("screenshot", guest), 0)
+    }
+
+    func test_aStoppedEngineOfAKnownContextIsStarted() throws {
+        // WHY: the run should not fail only because the engine app is closed.
+        for context in ["kiri", "orbstack", "desktop-linux"] {
+            let guest = try makeRunningGuest()
+            let daemon = guest.daemon
+            daemon.down = true
+            daemon.context = context
+            let started = Recorder<String>()
+            try prepare(healing(guest, service(guest, runs: BotVMRunRegistry(), startEngine: {
+                started.append($0); daemon.down = false
+            })), guest)
+            XCTAssertEqual(started.values, [context])
+        }
+    }
+
+    func test_anUnknownContextOrARunningEngineGetsNoEngineCommand() throws {
+        // WHY: starting the wrong engine, or cycling a live one, stops the
+        // owner's other containers.
+        let started = Recorder<String>()
+        let unknown = try makeRunningGuest()
+        unknown.daemon.down = true
+        XCTAssertThrowsError(try service(unknown, runs: BotVMRunRegistry(), startEngine: { started.append($0) })
+            .provision(botID: unknown.botID)) { XCTAssertEqual($0 as? BotComputerDockerError, .daemonUnavailable) }
+        let running = try makeRunningGuest()
+        running.daemon.context = "kiri"
+        running.daemon.screenDown = true
+        XCTAssertThrowsError(try service(running, runs: BotVMRunRegistry(), startEngine: { started.append($0) })
+            .provision(botID: running.botID))
+        XCTAssertEqual(started.values, [])
+    }
+
+    func test_passivePathsNeverResumeAFrozenVM() throws {
+        // WHY: a paired viewer or the idle timer is not a request to use it.
+        let guest = try makeRunningGuest()
+        let name = freeze(guest)
+        let service = service(guest, runs: BotVMRunRegistry())
+        XCTAssertThrowsError(try service.remoteFrame(botID: guest.botID)) {
+            XCTAssertEqual($0 as? BotComputerGuestError, .notReady)
+        }
+        _ = service.sweepIdleGuests(idleAfter: 0)
+        XCTAssertEqual(count("unpause", guest) + count("stop", guest) + count("start", guest) + count("exec", guest), 0)
+        XCTAssertEqual(guest.daemon.containers[name]?.paused, true)
+    }
+
+    func test_twoCallersResumingOneFrozenVMStopAndStartItOnce() throws {
+        // WHY: several sends arrive at once; a second stop would kill the
+        // desktop the first one just brought back.
+        let guest = try makeRunningGuest()
+        _ = freeze(guest)
+        let service = service(guest, runs: BotVMRunRegistry())
+        let failures = Recorder<String>()
+        DispatchQueue.concurrentPerform(iterations: 2) { _ in
+            do { _ = try service.provision(botID: guest.botID) } catch { failures.append("\(error)") }
+        }
+        XCTAssertEqual(failures.values, [])
+        XCTAssertEqual(count("stop", guest), 1)
+        XCTAssertEqual(count("start", guest), 1)
     }
 
     func test_aSendToARunningCurrentGuest_spawnsAtMostThreeDockerProcesses_andTakesNoScreenshot() throws {
@@ -888,7 +1150,7 @@ final class BotGuestPrepareCallCountTests: XCTestCase {
         XCTAssertThrowsError(try prepare(vm, guest)) { error in
             XCTAssertEqual(error as? BotComputerDockerError, .daemonUnavailable)
         }
-        XCTAssertEqual(verbs(guest), ["info"])
+        XCTAssertEqual(verbs(guest), ["info", "info", "info", "context"])
     }
 
     func test_aWorkspaceThreadWithItsFolderMountedIsAsShort_andAnUnmountedFolderIsNotWavedThrough() throws {

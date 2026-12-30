@@ -2058,7 +2058,7 @@ enum SSHRemoteManagementCommand {
         [ -z "$p" ] && p=.
         cd "$p" 2>/dev/null || exit 2
         pwd
-        for f in .. .* *; do
+        for f in .. .[!.]* ..?* *; do
           [ "$f" = "." ] && continue
           [ -e "$f" ] || continue
           if [ -d "$f" ]; then

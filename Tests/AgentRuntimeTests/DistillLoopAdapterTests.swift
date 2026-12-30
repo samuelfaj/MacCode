@@ -152,6 +152,59 @@ final class DistillLoopAdapterTests: ProviderProcessTestCase {
         XCTAssertEqual(fixture.recordedMethods().filter { $0 == "session/set_mode" }.count, 2)
     }
 
+    func test_permissionAskedBeforeTheWakeTurnIsAdoptedShowsOneCardInThatRun_becauseTheTurnWaitsForTheAnswer() async throws {
+        // WHY: without the card the user cannot answer, and the turn waits for ever.
+        let fixture = try Fixture(name: "loop-permission")
+        defer { fixture.cleanup() }
+        let first = LoopEventBox(log: fixture.log)
+        _ = try await fixture.adapter.startSession(fixture.request("PERMWAKE")) { first.append($0) }
+        _ = try await first.waitForFinish()
+        let wake = try await fixture.waitForCallback()
+        let deadline = Date().addingTimeInterval(5)
+        while fixture.adapter.pendingPermissionCountForTesting(threadId: fixture.threadId) == 0, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(fixture.adapter.pendingPermissionCountForTesting(threadId: fixture.threadId), 1)
+
+        let run = LoopEventBox(log: fixture.log)
+        var attach = fixture.request("")
+        attach.attachToProviderPromptId = wake.promptId
+        _ = try await fixture.adapter.sendTurn(attach) { run.append($0) }
+        XCTAssertEqual(run.openedRequests.map(\.id), ["900"])
+        XCTAssertNotNil(run.openedRequests.first?.turnId, "the card belongs to the adopted turn")
+        XCTAssertTrue(first.openedRequests.isEmpty)
+
+        try await fixture.adapter.respondToRequest(threadId: fixture.threadId, requestId: "900", response: .approve)
+        let finished = try await run.waitForFinish()
+        XCTAssertEqual(finished.status, .completed)
+    }
+
+    func test_requestOfADistillThatExitedFailsInsteadOfWaiting_whetherItRegisteredBeforeOrAfterTheExit() async throws {
+        // WHY: nothing can answer a question of a process that is gone; its task must not wait for ever.
+        for (prompt, registersAfterExit) in [("PERMWAKE EXITS", false), ("PERMWAKE EXITS", true), ("PLANEXIT", true)] {
+            let fixture = try Fixture(name: "loop-permission-exit")
+            defer { fixture.cleanup() }
+            let failed = OrderLog()
+            let (gate, release) = AsyncStream<Void>.makeStream()
+            fixture.adapter.serverRequestFailedForTesting = { _ in failed.append("failed") }
+            if registersAfterExit {
+                fixture.adapter.beforePermissionRegistrationForTesting = { for await _ in gate {} }
+            }
+            let first = LoopEventBox(log: fixture.log)
+            var request = fixture.request(prompt)
+            request.permissionMode = .supervised
+            _ = try await fixture.adapter.startSession(request) { first.append($0) }
+            let deadline = Date().addingTimeInterval(5)
+            while fixture.adapter.hasLiveSession(threadId: fixture.threadId), Date() < deadline {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertFalse(fixture.adapter.hasLiveSession(threadId: fixture.threadId), prompt)
+            release.finish()
+            while failed.entries.isEmpty, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+            XCTAssertEqual(failed.entries, ["failed"], "\(prompt), registered after the exit: \(registersAfterExit)")
+        }
+    }
+
     func test_hasLiveSessionIsFalseWithoutASession_becauseGuestRecoveryOpensNothing() async throws {
         let fixture = try Fixture(name: "loop-wake")
         defer { fixture.cleanup() }
@@ -326,6 +379,9 @@ private final class Fixture: @unchecked Sendable {
                 continue
             if "id" not in message:
                 continue
+            if method is None:
+                wake_done(WAKE)
+                continue
             record(method)
             if method == "initialize":
                 send({"jsonrpc": "2.0", "id": message["id"], "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "promptCapabilities": {}}}})
@@ -361,6 +417,18 @@ private final class Fixture: @unchecked Sendable {
                     count = int(text.split("WAKES")[1].split()[0].strip('"\\'))
                     for i in range(count):
                         wake_chunks("subagent-completed-w%d" % i, ["w%d" % i])
+                elif "PERMWAKE" in text:
+                    send({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "end_turn"}})
+                    time.sleep(0.3)
+                    wake_chunks(WAKE, ["W"])
+                    send({"jsonrpc": "2.0", "id": 900, "method": "session/request_permission", "params": {"sessionId": SID, "toolCall": {"toolCallId": "t-1", "title": "rm"}, "options": [{"optionId": "once", "name": "Allow", "kind": "allow_once"}]}})
+                    if "EXITS" in text:
+                        time.sleep(0.5)
+                        sys.exit(0)
+                elif "PLANEXIT" in text:
+                    send({"jsonrpc": "2.0", "id": 901, "method": "x.ai/exit_plan_mode", "params": {"sessionId": SID, "planContent": "P"}})
+                    time.sleep(0.5)
+                    sys.exit(0)
                 elif "OWNTURNS" in text:
                     send({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "end_turn"}})
                     # Folded into another turn: it ends without a word, and a later update still carries its id.
@@ -423,6 +491,14 @@ private final class LoopEventBox: @unchecked Sendable {
     var finishedCount: Int {
         lock.lock(); defer { lock.unlock() }
         return values.filter { if case .finished = $0 { return true } else { return false } }.count
+    }
+
+    var openedRequests: [AssistantPendingRequest] {
+        lock.lock(); defer { lock.unlock() }
+        return values.compactMap { event in
+            guard case .event(.requestOpened(let request)) = event else { return nil }
+            return request
+        }
     }
 
     private func finishResult() -> (AgentRunStatus, String?)? {

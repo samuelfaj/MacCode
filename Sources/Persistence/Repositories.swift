@@ -1953,7 +1953,7 @@ public final class AgentThreadRepository {
                 guard try get(id: sourceThreadId) != nil else {
                     throw AgentThreadForkPersistenceError.sourceThreadNotFound
                 }
-                try requireUnscopedForkSource(sourceThreadId)
+                try requireUnscopedForkSource(sourceThreadId, child: childThread)
                 let sourceMessages: [AgentMessage]
                 if let forkIntentChildThreadId {
                     guard forkIntentChildThreadId == childThread.id,
@@ -1990,7 +1990,17 @@ public final class AgentThreadRepository {
                     excludedVictimIDs: [sourceThreadId]
                 )
 
-                if !childThread.isEphemeral {
+                if childThread.isEphemeral {
+                    // A side chat runs where its parent runs, not where the Bot runs by default.
+                    let place = try database.prepare("""
+                        UPDATE agent_threads SET (guest_runtime, execution_destination) =
+                            (SELECT guest_runtime, execution_destination FROM agent_threads WHERE id = ?)
+                        WHERE id = ?;
+                    """)
+                    try place.bind(1, sourceThreadId.value.uuidString)
+                    try place.bind(2, childThread.id.value.uuidString)
+                    _ = try place.step()
+                } else {
                     let copyBaseDate = Date()
                     for (index, message) in sourceMessages.enumerated() {
                         try messageRepo.append(AgentMessage(
@@ -2021,9 +2031,14 @@ public final class AgentThreadRepository {
         }
     }
 
-    /// Generic provider forks cannot export a pinned conversation's native history.
-    public func requireUnscopedForkSource(_ threadID: AgentThreadID) throws {
-        guard try BotStore(db: db).conversationContextPin(linkedTo: threadID) == nil else {
+    /// Durable forks cannot export a pinned conversation's native history. A side
+    /// chat of the conversation itself passes while its pin authorizes a send.
+    public func requireUnscopedForkSource(_ threadID: AgentThreadID, child: AgentThread) throws {
+        let store = BotStore(db: db)
+        guard let pin = try store.conversationContextPin(linkedTo: threadID) else { return }
+        guard child.isEphemeral, child.parentThreadId == threadID,
+              try store.sideParentThreadID(threadID) == nil,
+              try store.authorizesPinnedSend(pin, hostID: pin.hostID) else {
             throw AgentThreadForkPersistenceError.contextualSourceUnsupported
         }
     }
@@ -2047,7 +2062,7 @@ public final class AgentThreadRepository {
                 guard try get(id: sourceThreadId) != nil else {
                     throw AgentThreadForkPersistenceError.sourceThreadNotFound
                 }
-                try requireUnscopedForkSource(sourceThreadId)
+                try requireUnscopedForkSource(sourceThreadId, child: childThread)
 
                 // Same durable child/key is a retry, not a second snapshot. Any
                 // mismatch is a conflict rather than an unsafe best-effort merge.
@@ -2571,6 +2586,8 @@ public final class AgentThreadRepository {
     /// internal contextual admissions retain their explicitly isolated runtime.
     public func reconcileBotExecutionTarget(_ thread: AgentThread, forUserSend: Bool = false) throws -> AgentThread {
         guard thread.executionTarget == .vm else { return thread }
+        // A side chat stays where its parent ran when it was opened.
+        if thread.isEphemeral, thread.parentThreadId != nil { return thread }
         if try BotStore(db: db).threadExecutionDestination(thread.id) == .ownVM, forUserSend,
            let pin = try BotStore(db: db).conversationContextPin(linkedTo: thread.id),
            try BotStore(db: db).authorizes(hostID: pin.hostID, botID: pin.botID, context: pin.context,

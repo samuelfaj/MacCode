@@ -252,14 +252,21 @@ extension AppCommandRouter {
                 if BotComputerControl.shared.isControlledByUser(botID, resourceID: resourceID) {
                     return L("You are controlling this VM. Return control before starting a conversation.")
                 }
-                prefetch(try docker.info())
+                do { prefetch(try docker.info()) } catch BotComputerDockerError.daemonUnavailable {
+                    try service.startEngineIfDown()
+                    prefetch(try docker.info())
+                }
                 if machine != nil { return nil }
                 if let threadID, try store.conversationContextPin(linkedTo: threadID) != nil { return nil }
                 if BotVMRunRegistry.shared.active(botID: resourceID) == nil {
                     if let workspace {
-                        try service.ensureWorkspaceMounted(botID: resourceID, workspace: workspace, registered: registered)
+                        do {
+                            try service.ensureWorkspaceMounted(botID: resourceID, workspace: workspace, registered: registered)
+                        } catch let error as BotComputerDockerError where error == .provisioningFailed || error == .probeTimedOut {
+                            _ = try service.provisionEscalating(botID: resourceID, workspace: workspace, registered: registered)
+                        }
                     } else {
-                        _ = try BotVMProvisionRetry.run { try service.provision(botID: resourceID) }
+                        _ = try service.provisionEscalating(botID: resourceID)
                     }
                 }
                 return nil
@@ -315,7 +322,7 @@ extension AppCommandRouter {
         return await Task.detached(priority: .userInitiated) { () -> String? in
             do {
                 let resourceID = try store?.guestResourceID(botID: botID) ?? botID
-                _ = try BotVMProvisionRetry.run { try service.provision(botID: resourceID) }
+                _ = try service.provisionEscalating(botID: resourceID)
                 Task.detached(priority: .utility) {
                     if let info = try? docker.info() { prefetch(info) }
                 }

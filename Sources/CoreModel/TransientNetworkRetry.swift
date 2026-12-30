@@ -48,9 +48,11 @@ public enum TransientNetworkRetry {
             return true
         }
         let normalized = errorMessage.lowercased()
-        // A slow Docker check is the one "VM unavailable" that a later attempt fixes.
+        // The "VM unavailable" causes a later attempt fixes: a slow Docker check,
+        // a desktop that did not start and a stopped engine, which the app starts.
         if normalized.contains("checking docker timed out")
             || normalized.contains("could not start the linux desktop")
+            || normalized.contains("docker is not running")
             || normalized.contains(L(unresolvedGuestNamesKey).lowercased())
             || normalized.contains(unresolvedGuestNamesKey.lowercased()) { return true }
         return !permanentFailureMarkers.contains(where: normalized.contains)

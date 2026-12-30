@@ -544,6 +544,27 @@ final class BotVMFailureHandlingTests: XCTestCase {
         XCTAssertFalse(create.contains { $0.contains(f.workspaceDir.path) }, "nothing is mounted: \(create)")
     }
 
+    /// WHY: a send into a frozen VM must wake it at preflight, not fail on every exec.
+    func test_preflightRestartsAFrozenVM() async throws {
+        let f = try makeFixture()
+        let daemon = ScriptedDockerDaemon()
+        daemon.images[BotComputerGuestSpec.imageTag] = .init(id: "sha256:base", labels: [:])
+        let docker = BotComputerDockerCLI(run: { try daemon.run($0) })
+        f.router.botVMDocker = docker
+        f.router.botVMProvisionServiceForTesting = BotComputerGuestService(
+            appSupport: f.ctx.appSupportDirectory, docker: docker, observeAttempts: 1, observeDelay: 0
+        )
+        let first = await f.router.botVMPreflight(f.bot.id, workspace: nil)
+        XCTAssertNil(first)
+        let name = BotComputerGuestSpec.containerName(botID: f.bot.id)
+        daemon.containers[name]?.paused = true
+        daemon.forgetLaunches()
+        let failure = await f.router.botVMPreflight(f.bot.id, workspace: nil)
+        XCTAssertNil(failure)
+        XCTAssertEqual(daemon.launches.map(\.first).filter { ["stop", "start", "rm"].contains($0) }, ["stop", "start"])
+        XCTAssertEqual(daemon.containers[name]?.paused, false)
+    }
+
     /// WHY: an unregistered path must block the send instead of mounting arbitrary host directories.
     func test_preflightRefusesUnregisteredWorkspace() async throws {
         let f = try makeFixture()

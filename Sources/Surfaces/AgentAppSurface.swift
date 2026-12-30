@@ -8929,6 +8929,11 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             if !arg.isEmpty, let m = availableModels.first(where: {
                 $0.id.localizedCaseInsensitiveContains(arg) || $0.label.localizedCaseInsensitiveContains(arg)
             }) {
+                // Read-only while a run works, as in the composer and the command palette.
+                guard !selectedThreadRunIsStartingOrRunning else {
+                    systemNote(L("Read-only while running"))
+                    return true
+                }
                 setModel(m.id)
                 systemNote(L("Model → %1$@", m.label))
             } else {
@@ -10917,9 +10922,11 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         // is the only path that then releases that live adapter session.
         if isStopping, let tid {
             Task { @MainActor in
+                var forceStopFailed = false
                 do {
                     try await self.coordinator.stopAndAwaitTermination(threadId: tid)
                 } catch {
+                    forceStopFailed = true
                     self.setStopStatus(L("Force stop: %1$@", error.localizedDescription), for: tid)
                 }
                 // If the coordinator still owns the run after the hard deadline,
@@ -10940,7 +10947,9 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                     // Loud failure: hard timeout still left ownership — drop the
                     // latch so Stop is usable again and surface the error.
                     self.clearStopping(tid)
-                    if self.selectedThreadId == tid ? self.statusMessage.isEmpty : self.pendingStopStatusByThread[tid] == nil {
+                    // Only this Stop's own failure keeps the slot; an older
+                    // status must not hide that the run is still going.
+                    if !forceStopFailed {
                         self.setStopStatus(L("Stop is taking longer than expected. Try again or restart the agent."), for: tid)
                     }
                 }
@@ -13748,6 +13757,8 @@ public struct AgentAppView: View {
     private let layout: AgentAppViewLayout
     /// Host action on the transcript's bottom-trailing corner (Bots Desk +).
     private let timelineAccessory: AnyView?
+    /// Host rows shown with the queue, above the composer (a Bot's waiting sends).
+    private let composerAccessory: AnyView?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Message a reply-quote jump landed on; cleared 1.2s later by the latest jump only.
     @State private var quoteJumpHighlightID: AgentMessageID?
@@ -13819,12 +13830,14 @@ public struct AgentAppView: View {
         vm: AgentAppViewModel,
         openAccountsSettings: (() -> Void)? = nil,
         layout: AgentAppViewLayout = .standard,
-        timelineAccessory: AnyView? = nil
+        timelineAccessory: AnyView? = nil,
+        composerAccessory: AnyView? = nil
     ) {
         self.vm = vm
         self.openAccountsSettings = openAccountsSettings
         self.layout = layout
         self.timelineAccessory = timelineAccessory
+        self.composerAccessory = composerAccessory
     }
 
     static let fullAccessScopeDescription =
@@ -16613,6 +16626,7 @@ public struct AgentAppView: View {
                 )
             }
             queuedMessagesSection
+            composerAccessory
             if vm.selectedThreadIsEphemeral {
                 sideChatParentStatusStrip
                     .padding(.horizontal, 22)

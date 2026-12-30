@@ -1,0 +1,9 @@
+# browser-automation-text - seeded defect, typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BrowserSurfaceTests.test_automationStrings_reachThePageAsText'
+# defect: main pastes value into a template literal escaping only backticks, and ref, kind and wait selector unescaped
+Tests/SurfacesTests/BrowserSurfaceTests.swift:561: error: -[SurfacesTests.BrowserSurfaceTests test_automationStrings_reachThePageAsText] : XCTAssertEqual failed: ("Optional([67, 58, 10, 101, 119, 32, 50, 32, 96, 32, 34, 32, 39, 10, 226, 128, 168])") is not equal to ("Optional([67, 58, 92, 110, 101, 
+Tests/SurfacesTests/BrowserSurfaceTests.swift:565: error: -[SurfacesTests.BrowserSurfaceTests test_automationStrings_reachThePageAsText] : XCTAssertTrue failed - {"ok":false}
+Tests/SurfacesTests/BrowserSurfaceTests.swift:567: error: -[SurfacesTests.BrowserSurfaceTests test_automationStrings_reachThePageAsText] : XCTAssertEqual failed: ("{"ok":false}") is not equal to ("{"ok":true}")
+Tests/SurfacesTests/BrowserSurfaceTests.swift:569: error: -[SurfacesTests.BrowserSurfaceTests test_automationStrings_reachThePageAsText] : XCTAssertEqual failed: ("{"ok":false,"error":"timeout"}") is not equal to ("{"ok":true}")
+Executed 2 tests, with 5 failures (0 unexpected)
+FAIL SurfacesTests.BrowserSurfaceTests (test_automationStrings_reachThePageAsText)

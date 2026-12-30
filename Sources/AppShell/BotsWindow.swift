@@ -1294,10 +1294,15 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
         consultationID: UUID? = nil
     ) throws {
         refreshStorageProjection()
+        // Pinned delegation is bound to the conversation's own thread; refuse before a peer conversation exists.
+        if try botStore.sideParentThreadID(callerThread) != nil,
+           try botStore.conversationContextPin(linkedTo: callerThread) != nil {
+            throw JSONRPCError(code: -32047, message: "A side chat cannot delegate. Ask from the conversation.")
+        }
         var root = callerRun
         var ancestry = Set<AgentRunID>()
         var bots = Set<BotID>()
-        if let conversation = try botStore.conversationLinked(to: callerThread) { bots.insert(conversation.botID) }
+        if let conversation = try botStore.conversation(speakingFor: callerThread) { bots.insert(conversation.botID) }
         while let parent = handoffs.values.first(where: { $0.peerRunID == root }), let host = parent.hostRunID {
             guard ancestry.insert(root).inserted, ancestry.count < 4 else {
                 throw JSONRPCError(code: -32053, message: "Bot delegation depth is exhausted.")
@@ -3072,11 +3077,10 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
 
     private func finalizeRestoredMissingPeerRunTelemetry(runID: AgentRunID) {
         guard let orchestrationRuntime,
-              let receipts = try? orchestrationRuntime.recentReceipts(limit: 10_000) else {
+              let receipts = try? orchestrationRuntime.receipts(runId: runID) else {
             return
         }
-        for receipt in receipts where receipt.runId == runID
-            && receipt.decisionReason == AgentOrchestrationRuntime.botDelegationDecisionReason
+        for receipt in receipts where receipt.decisionReason == AgentOrchestrationRuntime.botDelegationDecisionReason
             && receipt.lifecycleStatus == .accepted {
             try? orchestrationRuntime.finalizeBotDelegationReceipt(
                 id: receipt.id,
@@ -3501,6 +3505,11 @@ private final class DeskSendWork {
 /// One in-flight stop join per bot so concurrent stops share the same await.
 private final class DeskStopJoin {
     var task: Task<Bool, Never>!
+}
+
+/// The newest run-bound stop of a thread; it ends only after the earlier ones.
+private final class DeskRunStop {
+    var task: Task<Void, Never>!
 }
 
 struct BotDraftPersistenceMetrics: Equatable {
@@ -4017,6 +4026,8 @@ public final class BotsViewModel: ObservableObject {
     /// Owner of the in-flight send so roster switch does not paint Loading on the wrong desk.
     private var deskSendInFlightBotID: BotID?
     private var deskSendTasks: [BotID: [DeskSendWork]] = [:]
+    private var deskRunStops: [AgentThreadID: DeskRunStop] = [:]
+    var holdRunStopForTesting: (() async -> Void)?
     private var deskStopEpoch: [BotID: Int] = [:]
     private var deskStopJoins: [BotID: DeskStopJoin] = [:]
     /// Test seam: force `liveThreadIDs` to throw so stop must still await cancelled sends.
@@ -7125,6 +7136,11 @@ public final class BotsViewModel: ObservableObject {
         composerText = DroppedFilePaths.appending(insertion, to: composerText)
     }
 
+    /// Waiting Bot sends of the open conversation.
+    var deskQueuedFollowUps: [BotQueuedFollowUp] {
+        queuedFollowUps.filter { $0.conversationID == nil || $0.conversationID == selectedConversation?.id }
+    }
+
     public func removeQueuedFollowUp(_ item: BotQueuedFollowUp) {
         guard let botID = selectedBotID else { return }
         queuedFollowUpsByBot[botID]?.removeAll { $0.id == item.id }
@@ -7266,8 +7282,12 @@ public final class BotsViewModel: ObservableObject {
         matchingWorks.forEach { $0.task.cancel() }
         context.coordinator.stopRun(threadId: threadID)
         deskStopRunIssuedCountForTesting += 1
-        Task { @MainActor [weak self] in
+        let stop = DeskRunStop()
+        let earlier = deskRunStops[threadID]?.task
+        deskRunStops[threadID] = stop
+        stop.task = Task { @MainActor [weak self] in
             guard let self else { return }
+            await self.holdRunStopForTesting?()
             for work in matchingWorks {
                 await work.task.value
                 self.forgetDeskSend(work, botID: botID)
@@ -7283,6 +7303,8 @@ public final class BotsViewModel: ObservableObject {
                 onSettled?(false)
             }
             _ = runRequestID // receipt identity is validated by the authority.
+            await earlier?.value
+            if self.deskRunStops[threadID] === stop { self.deskRunStops[threadID] = nil }
         }
     }
 
@@ -7407,7 +7429,8 @@ public final class BotsViewModel: ObservableObject {
             ]
         }
         drainHostQueuedFollowUp(bot: bot, conversation: conversation)
-        if context.coordinator.hasPendingProviderStart(threadId: threadID) || ownsQueuedDeskSendReservation() {
+        if context.coordinator.hasPendingProviderStart(threadId: threadID) || ownsQueuedDeskSendReservation()
+            || deskStopJoins[botID] != nil || deskRunStops[threadID] != nil {
             return ["force_status": "queued", "conversation_id": conversationID.value.uuidString.lowercased(), "thread_id": threadID.value.uuidString.lowercased()]
         }
         guard queuedFollowUpsByBot[botID]?.contains(where: { $0.id == itemID }) != true,
@@ -7684,8 +7707,11 @@ public final class BotsViewModel: ObservableObject {
                     return consumed
                 }
             }
+            // A start that the provider has not accepted yet is busy too.
             if let threadID = existing.linkedAgentThreadID,
-               let activeRunID = context.coordinator.activeRunId(threadId: threadID) {
+               let activeRunID = context.coordinator.activeRunId(threadId: threadID)
+                ?? deskSendTasks[bot.id]?.first(where: { $0.threadID == threadID })?.runID
+                ?? context.coordinator.pendingProviderStartRunId(threadId: threadID) {
                 let routing = hostSendRouting(explicitRouting, adopt: adoptAsDeskRoute, conversation: existing)
                 let followUp = BotQueuedFollowUp(
                     text: message,
@@ -10614,8 +10640,15 @@ public final class BotsViewModel: ObservableObject {
                   let data = try? Self.encodeJSON(routing),
                   let json = String(data: data, encoding: .utf8) else { continue }
             // A conversation deleted meanwhile has no row and no event.
-            guard (try? botStore.setDeskRoutingJSON(json, conversationID: conversationID)) == true,
-                  let botID else { continue }
+            do {
+                guard try botStore.setDeskRoutingJSON(json, conversationID: conversationID) else { continue }
+            } catch {
+                // Stays pending: the next pass writes the route current then.
+                pendingDeskRoutingWrites.updateValue(botID, forKey: conversationID)
+                botsWindowLog.error("desk route save failed: \(String(describing: error), privacy: .public)")
+                continue
+            }
+            guard let botID else { continue }
             EventBus.shared.publish(kind: .botConversationUpdated, payload: .object([
                 "method": .string("bot.conversation.desk_routing"),
                 "reason": .string("desk_routing"),
@@ -12644,7 +12677,7 @@ public final class BotsViewModel: ObservableObject {
                         router: router, isTitioInbox: false, isSideChat: true
                     )
                 } catch {
-                    vm.statusMessage = L("Could not open side chat: %1$@", error)
+                    vm.statusMessage = L("Could not open side chat: %1$@", (error as? JSONRPCError)?.message ?? String(describing: error))
                 }
             }
         }
@@ -12758,7 +12791,8 @@ public final class BotsViewModel: ObservableObject {
             promptTransform: { [weak self] botID, text, threadID, runID in
                 guard let self else { throw BotDeskSendRefused(reason: L("Bot unavailable.")) }
                 let bot = try self.liveBotForWorkspaceRun(botID)
-                guard let conversation = try self.botStore.conversationLinked(to: threadID),
+                let isSideChat = try self.botStore.sideParentThreadID(threadID) != nil
+                guard let conversation = try self.botStore.conversation(speakingFor: threadID),
                       conversation.botID == bot.id else {
                     throw BotDeskSendRefused(reason: L("Bot unavailable."))
                 }
@@ -12768,7 +12802,8 @@ public final class BotsViewModel: ObservableObject {
                     conversationID: conversation.id,
                     text: text,
                     threadID: threadID,
-                    runID: runID
+                    runID: runID,
+                    recordsToConversation: !isSideChat
                 )
             },
             runStarted: { [weak self] botID, runID, threadID in
@@ -12781,7 +12816,8 @@ public final class BotsViewModel: ObservableObject {
         router.botThreadPromptTransform = { [weak self] threadID, text, runID in
             guard let self else { return nil }
             let thread = try? self.context.threadRepo.get(id: threadID)
-            let conversation = try? self.botStore.conversationLinked(to: threadID)
+            let isSideChat = (try? self.botStore.sideParentThreadID(threadID)) != nil
+            let conversation = try? self.botStore.conversation(speakingFor: threadID)
             let actorBotID: BotID? = {
                 if case .bot(let id)? = thread?.actor { return id }
                 return nil
@@ -12799,7 +12835,8 @@ public final class BotsViewModel: ObservableObject {
                 conversationID: conversation.id,
                 text: text,
                 threadID: threadID,
-                runID: runID
+                runID: runID,
+                recordsToConversation: !isSideChat
             )
             // Workspace threads keep the workspace cwd; only bot-home threads move.
             if thread?.workspaceId != nil {
@@ -12837,6 +12874,7 @@ public final class BotsViewModel: ObservableObject {
     /// First bot send on a workspace thread: link the existing thread to a new bot
     /// conversation (single thread, no copy). Idempotent for the same bot.
     private func linkWorkspaceThread(_ threadID: AgentThreadID, toBot botID: BotID) throws {
+        guard try botStore.sideParentThreadID(threadID) == nil else { return }
         let bot = try liveBotForWorkspaceRun(botID)
         if let existing = try botStore.conversationLinked(to: threadID) {
             guard existing.botID == bot.id else {
@@ -13749,6 +13787,11 @@ public final class BotsViewModel: ObservableObject {
                             runId: runID
                         )
                     }
+                    // A start that failed or was stopped has no terminal run to drain the queue.
+                    if !work.providerAccepted {
+                        self.forgetDeskSend(work, botID: bot.id)
+                        self.drainQueueAfterUnstartedSend(bot: bot, conversation: prepared.conversation)
+                    }
                 }
                 await Task.yield()
                 guard !Task.isCancelled, (self.deskStopEpoch[bot.id] ?? 0) == epoch else {
@@ -13833,7 +13876,10 @@ public final class BotsViewModel: ObservableObject {
                     self.forgetDeskSend(work, botID: bot.id)
                     self.clearDeskSendInFlight(for: bot.id)
                     self.deskSendInFlightStartedAt = nil
-                    self.recordNeedsAttention(bot: bot, conversation: prepared.conversation, runID: prepared.runID)
+                    // A retried start is no news yet; the run's follow-through reports one that stays.
+                    if !self.isStartRetried(threadID: prepared.thread.id, runID: prepared.runID) {
+                        self.recordNeedsAttention(bot: bot, conversation: prepared.conversation, runID: prepared.runID)
+                    }
                 }
             }
         }
@@ -13987,9 +14033,17 @@ public final class BotsViewModel: ObservableObject {
             return prepared
         } catch {
             cancelExactRunWait(prepared.runID)
-            errorMessage = String(describing: error)
+            if !isStartRetried(threadID: prepared.thread.id, runID: prepared.runID) {
+                errorMessage = String(describing: error)
+            }
             return nil
         }
+    }
+
+    /// MacCode will start this failed run again by itself.
+    private func isStartRetried(threadID: AgentThreadID, runID: AgentRunID) -> Bool {
+        context.coordinator.isAutoRetryPending(threadId: threadID)
+            && context.coordinator.isStartFailure(threadId: threadID, runId: runID)
     }
 
     private func followLinkedRun(
@@ -14181,6 +14235,14 @@ public final class BotsViewModel: ObservableObject {
         syncQueuedFollowUps()
     }
 
+    private func drainQueueAfterUnstartedSend(bot: BotDefinition, conversation: BotConversation) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.drainHostQueuedFollowUp(bot: bot, conversation: conversation)
+            if self.isViewing(bot.id) { self.drainQueuedFollowUp() }
+        }
+    }
+
     /// Host sends are accepted for an exact conversation even when the user is
     /// looking at another Bot. Drain those after that conversation's terminal
     /// transition without borrowing selection/composer state from the UI.
@@ -14192,6 +14254,17 @@ public final class BotsViewModel: ObservableObject {
               let index = queuedFollowUpsByBot[bot.id]?.firstIndex(where: {
             $0.conversationID == conversation.id
         }), let next = queuedFollowUpsByBot[bot.id]?[index] else { return }
+        // A send started during a Stop would be stopped with it, so it waits for the Stop to end.
+        let botStop = deskStopJoins[bot.id]?.task
+        let runStop = conversation.linkedAgentThreadID.flatMap { deskRunStops[$0]?.task }
+        if botStop != nil || runStop != nil {
+            Task { @MainActor [weak self] in
+                _ = await botStop?.value
+                await runStop?.value
+                self?.drainHostQueuedFollowUp(bot: bot, conversation: conversation)
+            }
+            return
+        }
         if let threadID = conversation.linkedAgentThreadID,
            (context.coordinator.activeRunId(threadId: threadID) != nil || context.coordinator.hasPendingProviderStart(threadId: threadID)) {
             return
@@ -14466,7 +14539,7 @@ public final class BotsViewModel: ObservableObject {
         guestLaunchStateByBot[resourceID.value] = .starting
         Task.detached {
             do {
-                let ready = try await BotsViewModel.runDockerBlocking { try service.provision(botID: resourceID) }
+                let ready = try await BotsViewModel.runDockerBlocking { try service.provisionEscalating(botID: resourceID) }
                 let url = try BotComputerGuestSpec.viewerURL(ready.screenURL)
                 await MainActor.run {
                     self.rememberGuestScreen(url: url, botID: botID, running: true, resourceID: resourceID)
@@ -16293,6 +16366,31 @@ public struct BotsRootView: View {
         .accessibilityIdentifier("bots.desk.sideChat")
     }
 
+    @ViewBuilder
+    private var deskQueuedStrip: some View {
+        if !vm.deskQueuedFollowUps.isEmpty {
+            VStack(alignment: .leading, spacing: DS.Space.sm) {
+                AgentQueuedHeader(count: vm.deskQueuedFollowUps.count, identifier: "bots.desk.queued.header")
+                ForEach(vm.deskQueuedFollowUps) { item in
+                    AgentQueuedRow(
+                        text: AgentChatTranscriptChrome.displayUserLine(text: item.text, attachments: item.attachments),
+                        identifier: "bots.desk.queued.row"
+                    ) {
+                        Button(L("Remove")) { vm.removeQueuedFollowUp(item) }
+                            .buttonStyle(.plain)
+                            .font(DS.Font.caption.weight(.medium))
+                            .foregroundColor(DS.Palette.textSecondary)
+                            .accessibilityIdentifier("bots.desk.queued.remove")
+                    }
+                }
+            }
+            .padding(.horizontal, DS.Space.lg)
+            .padding(.vertical, DS.Space.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DS.Palette.bg)
+        }
+    }
+
     private func deskChat(_ bot: BotDefinition) -> some View {
         HStack(spacing: 0) {
             if vm.isDeskThreadRailVisible {
@@ -16311,7 +16409,8 @@ public struct BotsRootView: View {
                             showsThreadRail: false,
                             showsHeader: false
                         ),
-                        timelineAccessory: AnyView(deskNewThreadFAB)
+                        timelineAccessory: AnyView(deskNewThreadFAB),
+                        composerAccessory: AnyView(deskQueuedStrip)
                     )
                     .id(agentVM.selectedThreadId)
                 } else if let conversation = vm.selectedConversation,

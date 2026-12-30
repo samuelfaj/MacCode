@@ -1,0 +1,13 @@
+# bot-vm-side-chat - typed by hand from a real run
+# command: scripts/isolated-sandbox.sh test --filter 'BotGuestRunResolverTests.test_(sideChat|aSideChat|removingAGuest|launchSweep|aCopyCut|closingASide)'
+# defect: new tests run against the unfixed sources (4f1d2dca1)
+Sources/AgentRuntime/AgentRunCoordinator.swift:4625: error: -[AppShellTests.BotGuestRunResolverTests test_aSideChatWhoseVMIsUnavailableFailsAndNothingRunsOnTheMac] : failed: caught error: "Provider adapter operation unsupported: provider fork is not crash-safe: keyed idempotency and idempotent compe
+Sources/AgentRuntime/AgentRunCoordinator.swift:4625: error: -[AppShellTests.BotGuestRunResolverTests test_launchSweepRemovesASideChatsGuestCopyWithoutDockerOrAProcess] : failed: caught error: "Provider adapter operation unsupported: provider fork is not crash-safe: keyed idempotency and idempotent c
+Sources/AgentRuntime/DistillACPClient.swift:832: error: -[AppShellTests.BotGuestRunResolverTests test_removingAGuestCopy_staysInsideTheGuestHome] : failed: caught error: "Failed to spawn Distill ACP: Could not list provider processes: ownership lock open failed"
+Sources/AgentRuntime/AgentRunCoordinator.swift:4625: error: -[AppShellTests.BotGuestRunResolverTests test_sideChatOfAnOwnVMConversation_copiesTheSessionInTheGuestOnItsFirstSendOnly] : failed: caught error: "Provider adapter operation unsupported: provider fork is not crash-safe: keyed idempotency an
+Sources/AgentRuntime/AgentRunCoordinator.swift:4625: error: -[AppShellTests.BotGuestRunResolverTests test_sideChatOfASharedWorkspaceVMConversation_copiesTheSessionInTheGuestOnItsFirstSendOnly] : failed: caught error: "Provider adapter operation unsupported: provider fork is not crash-safe: keyed ide
+# also: the review tests run against ac00ec8a2
+Tests/AppShellTests/BotGuestRunResolverTests.swift:1766: error: -[AppShellTests.BotGuestRunResolverTests test_aCopyCutHalfwayIsRemovedBeforeItIsMadeAgain] : XCTAssertFalse failed
+Tests/AppShellTests/BotGuestRunResolverTests.swift:1800: error: -[AppShellTests.BotGuestRunResolverTests test_closingASideChatCleansTheVMItRanInAfterTheConversationMovedToAnother] : XCTAssertFalse failed
+Tests/AppShellTests/BotGuestRunResolverTests.swift:1785: error: -[AppShellTests.BotGuestRunResolverTests test_launchSweepStaysInTheVMWhenTheConversationMovedToTheMac] : XCTAssertFalse failed
+FAIL AppShellTests.BotGuestRunResolverTests
