@@ -4607,7 +4607,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         sourceThreadId: AgentThreadID,
         childThread: AgentThread
     ) async throws -> AgentThreadForkResult {
-        try threadRepo.requireUnscopedForkSource(sourceThreadId)
+        try threadRepo.requireUnscopedForkSource(sourceThreadId, child: childThread)
         guard sourceThreadId != childThread.id else {
             throw AgentProviderAdapterError.unsupported("fork child must have a distinct local thread identity")
         }
@@ -4674,7 +4674,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             return
         }
         for intent in intents {
-            do { try threadRepo.requireUnscopedForkSource(intent.sourceThreadId) }
+            do { try threadRepo.requireUnscopedForkSource(intent.sourceThreadId, child: intent.childThread) }
             catch {
                 recordForkLaunchRecoveryError(childThreadId: intent.childThread.id, error: String(describing: error))
                 continue
@@ -4891,7 +4891,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         _ initialIntent: AgentThreadForkIntent,
         adapter: AgentProviderAdapter
     ) async throws -> AgentThreadForkResult {
-        try threadRepo.requireUnscopedForkSource(initialIntent.sourceThreadId)
+        try threadRepo.requireUnscopedForkSource(initialIntent.sourceThreadId, child: initialIntent.childThread)
         var intent = try threadRepo.getForkIntent(childThreadId: initialIntent.childThread.id) ?? initialIntent
         // Cheap existence + cursor. First-time fork misses the child; a 26-column
         // + routing get would only compile nil. Load the full row only to return

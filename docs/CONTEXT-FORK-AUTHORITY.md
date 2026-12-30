@@ -49,3 +49,9 @@ Independent source review `01a1496a-896e-7792-8602-d809d73132c9` found no concre
 ## Remaining limits
 
 Positive contextual fork, human-reviewed cross-context summary/export, authenticated provider/child execution, real provider session load after process restart, OAuth refresh, other authority/lifecycle entrypoints, resource calibration, native accessibility/usability and rollout remain pending. The existing 21-skill design ledger and native UI evidence are preserved; no new UI or simulator verification is claimed.
+
+## 2026-12-30: side chats of an authorized conversation
+
+Owner decision 2026-12-30: side chats of an authorized conversation are allowed and follow the parent's pin. Durable forks and plan implementation stay refused.
+
+This replaces the side refusal described above. A side chat is an ephemeral child of a pinned conversation: it resolves to its parent's pin, opens only while that pin authorizes `.send`, and is refused from the next send once the grant is revoked. A side chat of a side chat and a fork of a side chat stay refused.

@@ -118,7 +118,29 @@ public extension BotStore {
         return BotConversationContextPin(conversationID: conversationID, hostID: host, botID: BotID(botUUID), context: context, policyRevision: query.columnInt64(3))
     }
 
+    /// The thread an ephemeral side chat belongs to; nil for every other thread.
+    func sideParentThreadID(_ threadID: AgentThreadID) throws -> AgentThreadID? {
+        let query = try db.prepare("SELECT parent_thread_id FROM agent_threads WHERE id = ? AND is_ephemeral = 1;")
+        defer { query.reset() }
+        try query.bind(1, threadID.value.uuidString)
+        guard try query.step() else { return nil }
+        return query.columnText(0).flatMap(UUID.init(uuidString:)).map(AgentThreadID.init)
+    }
+
+    /// The conversation a thread speaks for: its own, or its parent's for a side chat.
+    public func conversation(speakingFor threadID: AgentThreadID) throws -> BotConversation? {
+        try conversationLinked(to: sideParentThreadID(threadID) ?? threadID)
+    }
+
+    /// The pinned conversation exists and its current grant allows a send.
+    func authorizesPinnedSend(_ pin: BotConversationContextPin, hostID: String) throws -> Bool {
+        guard let conversation = try conversation(id: pin.conversationID) else { return false }
+        return try authorizesConversation(conversation, hostID: hostID, action: .send)
+    }
+
+    /// A side chat follows its parent's pin.
     func conversationContextPin(linkedTo threadID: AgentThreadID) throws -> BotConversationContextPin? {
+        let threadID = try sideParentThreadID(threadID) ?? threadID
         let query = try db.prepare("SELECT conversation_id FROM bot_conversation_contexts WHERE thread_id = ? COLLATE NOCASE LIMIT 1;")
         defer { query.reset() }
         try query.bind(1, threadID.value.uuidString.lowercased())

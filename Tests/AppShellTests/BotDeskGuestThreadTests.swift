@@ -3,7 +3,8 @@ import AgentRuntime
 import CoreModel
 @testable import AppShell
 @testable import Persistence
-import SocketServer
+@testable import SocketServer
+import RemoteCodeTreaty
 @testable import Surfaces
 
 /// WHY (plan A S9): a new Bots Desk conversation of a Docker-desktop bot on
@@ -400,6 +401,231 @@ final class BotDeskGuestThreadTests: XCTestCase {
         XCTAssertEqual(parentMessages.count, parentMessagesBefore, "a side chat send must not record into the Bot conversation")
         XCTAssertFalse(parentMessages.contains { $0.content.contains("side hello") })
         await finishAll(f)
+    }
+
+    // MARK: - Side chats of pinned conversations
+
+    /// A pinned VM conversation whose first run is still going.
+    private func pinnedParent(
+        _ f: Fixture, docker: Bool = true, actions: Set<BotContextAction> = [.read, .send]
+    ) async throws -> (bot: BotDefinition, parent: AgentThread, revision: Int64) {
+        let bot = try makeBot(f, docker: docker)
+        let host = f.ctx.liveActivityHostIdentity.serverId
+        let grant = try f.ctx.botStore.grantContext(
+            hostID: host, botID: bot.id, context: .general, actions: actions, expectedRevision: 0)
+        f.vm.openDesk(bot)
+        f.vm.setDeskProvider(.distill)
+        var route = f.vm.deskRouting
+        route.model = "main-a"
+        let conversation = try f.vm.makeContextualConversation(
+            bot: bot, context: .general, route: route, snapshot: nil, title: "Pinned"
+        ).conversation
+        let id = try XCTUnwrap(conversation.linkedAgentThreadID)
+        f.ctx.coordinator.replaceProviderAdapter(
+            .distill, adapter: ForkingDeskAdapter(inner: OneShotProviderAdapter(runner: f.distill)))
+        _ = try await f.router.sendAgentMessage(thread: id, text: "parent words", provider: nil, model: nil,
+                                                permissionMode: nil, reasoningEffort: nil)
+        let started = await waitUntil { f.distill.requests.contains { $0.prompt.contains("parent words") } }
+        XCTAssertTrue(started)
+        return (bot, try XCTUnwrap(try f.ctx.threadRepo.get(id: id)), grant.policyRevision)
+    }
+
+    private func conversationCount(_ f: Fixture) throws -> Int64 {
+        let query = try f.ctx.db.prepare("SELECT COUNT(*) FROM bot_conversations;")
+        defer { query.reset() }
+        XCTAssertTrue(try query.step())
+        return query.columnInt64(0)
+    }
+
+    private func intentCount(_ f: Fixture) throws -> Int64 {
+        let query = try f.ctx.db.prepare("SELECT COUNT(*) FROM agent_thread_fork_intents;")
+        defer { query.reset() }
+        XCTAssertTrue(try query.step())
+        return query.columnInt64(0)
+    }
+
+    private func deskAgent(_ f: Fixture, _ bot: BotDefinition, _ parent: AgentThread) throws -> AgentAppViewModel {
+        f.vm.openDesk(bot)
+        f.vm.selectDeskThread(try XCTUnwrap(try f.ctx.botStore.conversationLinked(to: parent.id)).id)
+        let agent = try XCTUnwrap(f.vm.deskAgentVM)
+        XCTAssertEqual(agent.selectedThreadId, parent.id)
+        return agent
+    }
+
+    func test_thePinnedDeskSideButtonSendsAsTheSameBot() async throws {
+        // WHY: the owner's path. The desk side button of a pinned conversation on
+        // the Mac failed; the side chat must answer as the same Bot, with its own
+        // tools and memory, and record nothing in the conversation.
+        let f = try makeFixture()
+        let (bot, parent, _) = try await pinnedParent(f, docker: false)
+        let agent = try deskAgent(f, bot, parent)
+        let messages = try f.ctx.messageRepo.list(threadId: parent.id).count
+
+        agent.onRequestSideChat?("")
+        let opened = await waitUntil { f.vm.deskSideAgentVM != nil }
+        XCTAssertTrue(opened, agent.statusMessage)
+        let side = try XCTUnwrap(f.vm.deskSideAgentVM)
+        let sideID = try XCTUnwrap(side.selectedThreadId)
+        side.providerSnapshots = f.snapshots
+        side.providerLaunchConfig = { _, _ in ("/usr/bin/true", [:]) }
+        side.prompt = "side hello"
+        await side.send()
+        let reached = await waitUntil { f.distill.requests.contains { $0.threadId == sideID } }
+        XCTAssertTrue(reached, side.statusMessage)
+        let request = try XCTUnwrap(f.distill.requests.first { $0.threadId == sideID })
+        XCTAssertTrue(request.prompt.contains("side hello"))
+        XCTAssertEqual(request.environment[BotSelfConfigCatalog.callerEnvironmentKey], bot.id.value.uuidString.lowercased())
+        let tools = BotSelfConfigService(callerBotID: bot.id, callerThreadID: sideID, store: f.ctx.botStore)
+        XCTAssertNoThrow(try tools.recall(query: "hello", scope: "both"))
+        XCTAssertThrowsError(try tools.askUser(question: "which one?")) {
+            XCTAssertTrue(String(describing: $0).contains("side chat"), "\($0)")
+        }
+        XCTAssertNotEqual(try f.ctx.botStore.conversationLinked(to: parent.id)?.attentionState, .needsAttention)
+        XCTAssertEqual(try f.ctx.messageRepo.list(threadId: parent.id).count, messages)
+        await finishAll(f)
+    }
+
+    func test_aDeskSideChatAfterARevokeShowsAReadableRefusal() async throws {
+        // WHY: the owner saw a raw JSONRPCError dump; a refusal must read as a
+        // sentence and leave no side thread or fork intent behind.
+        let f = try makeFixture()
+        let (bot, parent, revision) = try await pinnedParent(f, docker: false)
+        let agent = try deskAgent(f, bot, parent)
+        await finishAll(f)
+        _ = try f.ctx.botStore.revokeContext(hostID: f.ctx.liveActivityHostIdentity.serverId,
+            botID: bot.id, context: .general, expectedRevision: revision)
+        let threads = try f.ctx.threadRepo.list().count
+        let intents = try intentCount(f)
+        agent.onRequestSideChat?("")
+        let failed = await waitUntil { agent.statusMessage.hasPrefix("Could not open side chat") }
+        XCTAssertTrue(failed, agent.statusMessage)
+        XCTAssertFalse(agent.statusMessage.contains("JSONRPCError("), agent.statusMessage)
+        XCTAssertNil(f.vm.deskSideAgentVM)
+        XCTAssertEqual(try f.ctx.threadRepo.list().count, threads)
+        XCTAssertEqual(try intentCount(f), intents)
+    }
+
+    func test_aPinnedSideChatCannotConsultAnotherBotAndLeavesNothing() async throws {
+        // WHY: delegation is bound to the pinned conversation's own thread. A side
+        // chat asking a peer must be refused without a peer run or conversation.
+        let f = try makeFixture()
+        let (bot, parent, _) = try await pinnedParent(f, docker: false, actions: [.read, .send, .configure, .delegate])
+        let peer = try f.vm.create(name: "Quinn", title: "Reviewer")
+        _ = try f.ctx.botStore.grantContext(hostID: f.ctx.liveActivityHostIdentity.serverId, botID: peer.id,
+            context: .general, actions: [.read, .send, .configure], expectedRevision: 0)
+        let side = try await f.router.sideAgentThread(sourceThreadId: parent.id, text: nil)
+        _ = try await f.router.sendAgentMessage(thread: side.id, text: "side words", provider: nil, model: nil,
+                                                permissionMode: nil, reasoningEffort: nil)
+        let reached = await waitUntil { f.distill.requests.contains { $0.threadId == side.id } }
+        XCTAssertTrue(reached)
+        let request = try XCTUnwrap(f.distill.requests.first { $0.threadId == side.id })
+        let capability = try XCTUnwrap(request.environment[AgentDelegationCapabilityTransport.environmentKey])
+        let requests = f.distill.requests.count
+        let conversations = try conversationCount(f)
+        let threads = try f.ctx.threadRepo.list().count
+        let ask = Task { @MainActor in
+            try await f.router.askBotPeer(callerThread: side.id, callerRun: request.runId, handle: peer.handle,
+                prompt: "review this", replyMode: .consult, delegationCapability: capability)
+        }
+        // A peer run that starts would keep the ask waiting; end it so the test fails instead of hanging.
+        if await waitUntil(timeout: 3, { f.distill.requests.count > requests }) {
+            for started in f.distill.requests.dropFirst(requests) {
+                f.distill.finish(runID: started.runId, status: .completed, reply: "ok")
+            }
+        }
+        do {
+            _ = try await ask.value
+            XCTFail("a side chat of a pinned conversation must not consult a peer")
+        } catch {}
+        XCTAssertEqual(f.distill.requests.count, requests)
+        XCTAssertEqual(try conversationCount(f), conversations)
+        XCTAssertEqual(try f.ctx.threadRepo.list().count, threads)
+        await finishAll(f)
+    }
+
+    func test_aSideChatOfARunningPinnedConversationSendsInTheSamePlaceAndRecordsNothing() async throws {
+        // WHY: every side chat of a workspace conversation failed. It must open and
+        // answer while the parent runs, as the same Bot in the same place even when
+        // the Bot's default has changed, without writing into the conversation.
+        let f = try makeFixture()
+        let (bot, parent, _) = try await pinnedParent(f)
+        f.vm.openStudio(bot)
+        f.vm.studioExecutionDestination = .mac
+        _ = try f.vm.saveStudio()
+        let messages = try f.ctx.messageRepo.list(threadId: parent.id).count
+        let conversations = try conversationCount(f)
+
+        let side = try await f.router.sideAgentThread(sourceThreadId: parent.id, text: nil)
+        let child = try XCTUnwrap(try f.ctx.threadRepo.get(id: side.id))
+        XCTAssertEqual(child.actor, parent.actor)
+        XCTAssertEqual(child.executionTarget, .vm)
+        XCTAssertEqual(try f.ctx.threadRepo.guestPlacement(of: side.id), try f.ctx.threadRepo.guestPlacement(of: parent.id))
+        XCTAssertEqual(try f.ctx.botStore.threadExecutionDestination(side.id),
+                       try f.ctx.botStore.threadExecutionDestination(parent.id))
+        XCTAssertNotNil(try f.ctx.botStore.threadExecutionDestination(side.id))
+
+        _ = try await f.router.sendAgentMessage(thread: side.id, text: "side words", provider: nil, model: nil,
+                                                permissionMode: nil, reasoningEffort: nil)
+        let reached = await waitUntil { f.distill.requests.contains { $0.threadId == side.id && $0.prompt.contains("side words") } }
+        XCTAssertTrue(reached)
+        XCTAssertNotNil(f.ctx.coordinator.activeRunId(threadId: parent.id), "the parent keeps running")
+        XCTAssertEqual(try f.ctx.threadRepo.get(id: side.id)?.executionTarget, .vm)
+
+        // An Agent App tab sends through these hooks, not the desk.
+        let hooks = try XCTUnwrap(f.router.botWorkspaceRunHooks)
+        try hooks.link(bot.id, side.id)
+        let prompt = try await hooks.promptTransform(bot.id, "tab words", side.id, AgentRunID())
+        XCTAssertTrue(prompt.contains("tab words"))
+        hooks.runStarted(bot.id, AgentRunID(), side.id)
+
+        XCTAssertEqual(try conversationCount(f), conversations, "no conversation row for a side chat")
+        XCTAssertEqual(try f.ctx.messageRepo.list(threadId: parent.id).count, messages)
+
+        // Durable copies stay refused, from the parent and from the side chat.
+        for source in [parent.id, side.id] {
+            do {
+                _ = try await f.router.forkAgentThread(sourceThreadId: source, messageID: nil)
+                XCTFail("fork of a pinned conversation")
+            } catch let error as JSONRPCError { XCTAssertEqual(error.code, -32602) }
+        }
+        do {
+            _ = try await f.router.sideAgentThread(sourceThreadId: side.id, text: nil)
+            XCTFail("side chat of a side chat")
+        } catch let error as AgentThreadForkPersistenceError { XCTAssertEqual(error, .contextualSourceUnsupported) }
+        await finishAll(f)
+    }
+
+    func test_aRevokedPinRefusesTheSideChatEverywhere() async throws {
+        // WHY: a side chat reads the pinned conversation, so revoking the grant must
+        // stop it at every door, including the last one before a provider starts.
+        let f = try makeFixture()
+        let (bot, parent, revision) = try await pinnedParent(f)
+        let side = try await f.router.sideAgentThread(sourceThreadId: parent.id, text: nil)
+        await finishAll(f)
+        let host = f.ctx.liveActivityHostIdentity.serverId
+        XCTAssertNoThrow(try AppDelegate.requireContextPinAdmission(threadID: side.id, botStore: f.ctx.botStore, hostID: host))
+        XCTAssertThrowsError(try AppDelegate.requireContextPinAdmission(threadID: side.id, botStore: f.ctx.botStore, hostID: "foreign"))
+        _ = try f.ctx.botStore.revokeContext(hostID: host, botID: bot.id, context: .general, expectedRevision: revision)
+        XCTAssertThrowsError(try AppDelegate.requireContextPinAdmission(threadID: side.id, botStore: f.ctx.botStore, hostID: host))
+
+        let requests = f.distill.requests.count
+        let threads = try f.ctx.threadRepo.list().count
+        let dispatcher = JSONRPCDispatcher(router: f.router)
+        for (method, params) in [
+            ("agent.thread.side", ["thread_id": parent.id.value.uuidString]),
+            ("agent.message.send", ["thread_id": side.id.value.uuidString, "text": "after revoke"]),
+        ] {
+            let response = await dispatcher.dispatch(JSONRPCRequest(jsonrpc: "2.0", id: .number(1), method: method,
+                                                                      params: params.mapValues { .string($0) }))
+            XCTAssertNotNil(response.error, method)
+        }
+        let hooks = try XCTUnwrap(f.router.botWorkspaceRunHooks)
+        do {
+            _ = try await hooks.promptTransform(bot.id, "after revoke", side.id, AgentRunID())
+            XCTFail("the desk prompt must refuse")
+        } catch {}
+        XCTAssertEqual(f.distill.requests.count, requests)
+        XCTAssertEqual(try f.ctx.threadRepo.list().count, threads)
     }
 
     func test_aSecondDeskSideChatClosesTheFirstSideThread() async throws {

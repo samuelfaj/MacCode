@@ -823,6 +823,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         }
     }
 
+    /// Last check before a provider starts: a pinned thread, or its side chat,
+    /// needs the pinned conversation's current send grant.
+    static func requireContextPinAdmission(threadID: AgentThreadID, botStore: BotStore, hostID: String) throws {
+        guard let pin = try botStore.conversationContextPin(linkedTo: threadID) else { return }
+        guard try botStore.authorizesPinnedSend(pin, hostID: hostID) else {
+            throw NSError(domain: "RemoteCode.BotContext", code: 1, userInfo: [NSLocalizedDescriptionKey: L("Bot conversation context is no longer authorized.")])
+        }
+    }
+
     private func configureManagedProviderAdmission() {
         let requiresResourceAdmission = ManagedProviderAdmissionPolicy.requiresProviderStartPreflight
         let profile = managedProcessMemoryProfile
@@ -830,13 +839,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         // Resource accounting stays best-effort; pin authorization fails closed.
         context.coordinator.providerAdmissionCheck = { [weak self] provider, threadId in
             guard let self else { throw NSError(domain: "RemoteCode.BotContext", code: 2, userInfo: [NSLocalizedDescriptionKey: L("Bot context authority is unavailable.")]) }
-            let pin = try await MainActor.run { try self.context.botStore.conversationContextPin(linkedTo: threadId) }
-            if pin != nil {
-                let authorized = try await MainActor.run {
-                    guard let conversation = try self.context.botStore.conversationLinked(to: threadId) else { return false }
-                    return try self.context.botStore.authorizesConversation(conversation, hostID: self.context.liveActivityHostIdentity.serverId, action: .send)
-                }
-                guard authorized else { throw NSError(domain: "RemoteCode.BotContext", code: 1, userInfo: [NSLocalizedDescriptionKey: L("Bot conversation context is no longer authorized.")]) }
+            try await MainActor.run {
+                try Self.requireContextPinAdmission(threadID: threadId, botStore: self.context.botStore,
+                                                    hostID: self.context.liveActivityHostIdentity.serverId)
             }
             guard requiresResourceAdmission else { return }
             guard let store = ProviderProcessOwnership.shared.store() else { return }

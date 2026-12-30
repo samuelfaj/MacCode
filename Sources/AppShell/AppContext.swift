@@ -2120,7 +2120,7 @@ public final class AppContext {
             "REMOTE_CODE_AGENT_MODEL": identity?.model ?? "unknown",
             "REMOTE_CODE_PROVIDER_INSTANCE_ID": identity?.providerInstanceId ?? provider.rawValue,
         ]) { _, new in new }
-        if let conversation = try? botStore.conversationLinked(to: threadId) {
+        if let conversation = try? botStore.conversation(speakingFor: threadId) {
             environment[BotSelfConfigCatalog.callerEnvironmentKey] =
                 conversation.botID.value.uuidString.lowercased()
             if let bot = try? botStore.get(id: conversation.botID) {
