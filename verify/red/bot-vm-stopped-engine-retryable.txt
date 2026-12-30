@@ -1,0 +1,5 @@
+# bot-vm-stopped-engine-retryable - typed by hand from real runs
+# command: scripts/isolated-sandbox.sh test --filter 'TransientNetworkRetryCoordinatorTests/test_(dockerProbeTimeoutAndStoppedEngine|startFailureThatRepeats)'
+# defect: new assertion run against 527316a92
+Tests/AgentRuntimeTests/TransientNetworkRetryCoordinatorTests.swift:212: error: -[AgentRuntimeTests.TransientNetworkRetryCoordinatorTests test_dockerProbeTimeoutAndStoppedEngineAreRetryableButOtherVMFailuresAreNot] : XCTAssertTrue failed
+FAIL AgentRuntimeTests.TransientNetworkRetryCoordinatorTests
