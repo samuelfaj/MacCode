@@ -1,4 +1,5 @@
 import XCTest
+import Surfaces
 import os
 import AgentRuntime
 import CoreModel
@@ -1921,6 +1922,222 @@ final class BotGuestRunResolverTests: XCTestCase {
         let run = request(side, cwd: g.cwd, providerThreadId: child)
         _ = try await g.f.ctx.coordinator.startRun(run)
         try await waitUntil { (try? g.f.ctx.runRepo.status(of: run.runId)) == .completed }
+    }
+
+    // MARK: - Side chats through the router and the desk
+
+    /// WHY: the two halves (authority of a pinned conversation, the copy made in
+    /// the VM) must meet on the path the owner takes, with no row built by hand.
+    func test_sideChatOfAPinnedSharedVMConversation_runsInThatVMUntilTheGrantIsRevoked() async throws {
+        let s = try await makeSideStack(shared: true)
+        let f = s.f
+        defer { f.ctx.coordinator.stopAllProviderSessions() }
+        let context = BotContext.workspace(f.workspace.id)
+        let host = f.ctx.liveActivityHostIdentity.serverId
+        let grant = try f.ctx.botStore.grantContext(
+            hostID: host, botID: f.bot.id, context: context, actions: [.read, .send], expectedRevision: 0)
+        s.desk.openDesk(f.bot)
+        s.desk.setDeskProvider(.distill)
+        var route = s.desk.deskRouting
+        route.model = "claude/claude-sonnet-4-5"
+        let conversation = try s.desk.makeContextualConversation(
+            bot: f.bot, context: context, route: route, snapshot: nil, title: "Pinned"
+        ).conversation
+        let parentID = try XCTUnwrap(conversation.linkedAgentThreadID)
+        _ = try await f.router.sendAgentMessage(thread: parentID, text: "hold on", provider: nil, model: nil,
+                                                permissionMode: nil, reasoningEffort: nil)
+        try await waitUntil { s.log().contains("prompt sess-parent") }
+
+        let side = try await f.router.sideAgentThread(sourceThreadId: parentID, text: nil)
+        let child = try XCTUnwrap(side.providerThreadId)
+        XCTAssertNotNil(f.ctx.coordinator.activeRunId(threadId: parentID))
+        XCTAssertEqual(f.vm.calls.count, 1, "opening must not touch Docker")
+
+        func send(_ text: String) async throws {
+            let prompts = s.log().filter { $0 == "prompt \(child)" }.count
+            _ = try await f.router.sendAgentMessage(thread: side.id, text: text, provider: nil, model: nil,
+                                                    permissionMode: nil, reasoningEffort: nil)
+            try await waitUntil {
+                s.log().filter { $0 == "prompt \(child)" }.count > prompts
+                    && f.ctx.coordinator.activeRunId(threadId: side.id) == nil
+            }
+        }
+        s.clearLog()
+        try await send("side one")
+        XCTAssertEqual(f.vm.calls.count, 2)
+        XCTAssertEqual(f.vm.calls.last?.botID, s.resourceID)
+        XCTAssertEqual(f.vm.calls.last?.workspace, f.workspace.cwd)
+        XCTAssertEqual(s.log(), [
+            "session/fork sess-parent \(child) side", "session/load \(child) \(f.workspace.cwd)", "prompt \(child)",
+        ])
+        s.clearLog()
+        try await send("side two")
+        XCTAssertEqual(s.log().filter { $0.hasPrefix("session/fork") }, [])
+        XCTAssertTrue(s.log().contains("prompt \(child)"))
+
+        _ = try f.ctx.botStore.revokeContext(
+            hostID: host, botID: f.bot.id, context: context, expectedRevision: grant.policyRevision)
+        let prepared = f.vm.calls.count
+        s.clearLog()
+        do {
+            _ = try await f.router.sendAgentMessage(thread: side.id, text: "side three", provider: nil, model: nil,
+                                                    permissionMode: nil, reasoningEffort: nil)
+            XCTFail("a revoked grant must refuse the send")
+        } catch {}
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(f.vm.calls.count, prepared)
+        XCTAssertEqual(s.log(), [])
+
+        try await f.router.closeSideThread(threadId: side.id)
+        XCTAssertFalse(s.hasSession(child))
+        XCTAssertTrue(s.hasSession("sess-parent"))
+        XCTAssertEqual(fakeDistillLog(), [], "the Mac's Distill was started")
+    }
+
+    func test_deskSideChatOfAnUnpinnedOwnVMConversation_runsInTheSameVM() async throws {
+        let s = try await makeSideStack(shared: false)
+        let f = s.f
+        defer { f.ctx.coordinator.stopAllProviderSessions() }
+        s.desk.openDesk(f.bot)
+        XCTAssertTrue(s.desk.createDeskThread())
+        s.desk.setDeskProvider(.distill)
+        XCTAssertTrue(s.desk.send("hold on"), s.desk.errorMessage ?? "")
+        try await waitUntil { s.log().contains("prompt sess-parent") }
+        let parentID = try XCTUnwrap(s.desk.selectedConversation?.linkedAgentThreadID)
+        let agent = try XCTUnwrap(s.desk.deskAgentVM)
+
+        agent.onRequestSideChat?("")
+        try await waitUntil { s.desk.deskSideAgentVM != nil }
+        let side = try XCTUnwrap(s.desk.deskSideAgentVM, agent.statusMessage)
+        let sideID = try XCTUnwrap(side.selectedThreadId)
+        let child = try XCTUnwrap(try f.ctx.threadRepo.get(id: sideID)?.providerThreadId)
+        XCTAssertNotNil(f.ctx.coordinator.activeRunId(threadId: parentID))
+        XCTAssertEqual(f.vm.calls.count, 1, "opening must not touch Docker")
+        side.providerSnapshots = s.snapshots
+        side.providerLaunchConfig = { _, _ in ("/usr/bin/true", [:]) }
+
+        func send(_ text: String) async throws {
+            let prompts = s.log().filter { $0 == "prompt \(child)" }.count
+            side.prompt = text
+            await side.send()
+            try await waitUntil {
+                s.log().filter { $0 == "prompt \(child)" }.count > prompts
+                    && f.ctx.coordinator.activeRunId(threadId: sideID) == nil
+            }
+        }
+        s.clearLog()
+        try await send("side one")
+        XCTAssertEqual(f.vm.calls.last?.botID, f.bot.id)
+        XCTAssertNil(f.vm.calls.last?.workspace)
+        XCTAssertEqual(s.log(), [
+            "session/fork sess-parent \(child) side",
+            "session/load \(child) \(BotComputerGuestSpec.guestUserHome)", "prompt \(child)",
+        ])
+        s.clearLog()
+        try await send("side two")
+        XCTAssertEqual(s.log().filter { $0.hasPrefix("session/fork") }, [])
+        XCTAssertTrue(s.log().contains("prompt \(child)"), side.statusMessage)
+
+        try await f.router.closeSideThread(threadId: sideID)
+        XCTAssertFalse(s.hasSession(child))
+        XCTAssertTrue(s.hasSession("sess-parent"))
+        XCTAssertEqual(fakeDistillLog(), [], "the Mac's Distill was started")
+    }
+
+    private struct SideStack {
+        let f: Fixture
+        let desk: BotsViewModel
+        let snapshots: [AgentProviderSnapshot]
+        let resourceID: BotID
+        let sessions: URL
+        let logURL: URL
+
+        func log() -> [String] {
+            ((try? String(contentsOf: logURL, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline).map(String.init)
+        }
+        func clearLog() { try? FileManager.default.removeItem(at: logURL) }
+        func hasSession(_ id: String) -> Bool {
+            FileManager.default.fileExists(atPath: sessions.appendingPathComponent("group/\(id)/summary.json").path)
+        }
+    }
+
+    /// Router, desk, real resolver and adapter; a Docker CLI that answers
+    /// `exec -i` as the guest's Distill. A prompt saying "hold" never finishes.
+    private func makeSideStack(shared: Bool) async throws -> SideStack {
+        ProviderProcessOwnership.shared.configure(fileURL: root.appendingPathComponent("provider-processes.json"))
+        let f = try await makeFixture()
+        try await f.ctx.botGuestLaunchBarrier.wait()
+        SettingsViewModel(context: f.ctx).setDistillPath(try makeFakeDistill("mac-distill").path, committed: true)
+        let destination: BotExecutionDestination = shared
+            ? .virtualMachine(try f.ctx.botStore.saveVirtualMachine(name: "Build", workspaceID: f.workspace.id).id)
+            : .ownVM
+        try f.ctx.botStore.setExecutionDestination(destination, botID: f.bot.id)
+        let resourceID = destination.virtualMachineID.map(BotID.init) ?? f.bot.id
+        let guestHome = BotComputerGuestSpec.guestHomeURL(appSupport: f.appSupport, botID: resourceID)
+        try FileManager.default.createDirectory(at: guestHome, withIntermediateDirectories: true)
+        let sessions = DistillGuestCredentials.distillHome(guestHome: guestHome)
+            .appendingPathComponent("sessions", isDirectory: true)
+        let log = root.appendingPathComponent("guest-distill.log")
+        let docker = root.appendingPathComponent("fake-guest-docker")
+        try """
+            #!/usr/bin/env python3
+            import json, os, sys
+            if "-i" not in sys.argv: sys.exit(0)
+            def send(value): print(json.dumps(value), flush=True)
+            def log(*words):
+                with open(\(String(reflecting: log.path)), "a") as out: out.write(" ".join(words) + "\\n")
+            def save(session, cwd):
+                folder = os.path.join(\(String(reflecting: sessions.path)), "group", session)
+                os.makedirs(folder, exist_ok=True)
+                with open(os.path.join(folder, "summary.json"), "w") as out: json.dump({"info": {"cwd": cwd}}, out)
+            for line in sys.stdin:
+                message = json.loads(line)
+                method, params = message.get("method"), message.get("params") or {}
+                result = {}
+                if method == "initialize":
+                    result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}
+                elif method == "_x.ai/session/fork":
+                    log("session/fork", params["sourceSessionId"], params["newSessionId"], params["sessionKind"])
+                    save(params["newSessionId"], params["newCwd"])
+                    result = {"newSessionId": params["newSessionId"]}
+                elif method in ("session/new", "session/load"):
+                    session = params.get("sessionId", "sess-parent")
+                    log(method, session, params["cwd"])
+                    if method == "session/new": save(session, params["cwd"])
+                    result = {"sessionId": session, "models": {"availableModels": [], "currentModelId": "m"}}
+                elif method == "session/set_model":
+                    result = {"_meta": {"model": params["modelId"]}}
+                elif method == "_x.ai/session/execution_mode/set":
+                    result = {"mode": params["mode"]}
+                elif method == "session/prompt":
+                    log("prompt", params["sessionId"])
+                    if "hold on" in json.dumps(params["prompt"]) and params["sessionId"] == "sess-parent": continue
+                    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": params["sessionId"],
+                        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "done"}}}})
+                    result = {"stopReason": "end_turn"}
+                if "id" in message: send({"jsonrpc": "2.0", "id": message["id"], "result": result})
+            """.write(to: docker, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: docker.path)
+        var deps = f.deps
+        deps.dockerExecutable = { docker.path }
+        f.ctx.distillAdapter.setGuestLaunchResolver(BotGuestRunResolver(deps))
+        let snapshots = [AgentProviderSnapshotFactory.snapshot(
+            provider: .distill,
+            models: [AgentModelDescriptor(id: "claude/claude-sonnet-4-5", label: "Sonnet", provider: .distill)],
+            binaryPath: "/usr/bin/true", authenticated: true, id: "distill",
+            capabilitiesOverride: AgentProviderCapabilities(supportsDistillMainEffortAuto: true)
+        )]
+        f.router.rememberProviderSnapshotsForSend(snapshots)
+        f.router.preflightListedProviderSnapshotsForTesting = false
+        let desk = BotsViewModel(context: f.ctx, router: f.router)
+        f.router.botsViewModel = desk
+        desk.replaceProvidersForTests(snapshots)
+        let suiteName = "rc2-side-stack-" + UUID().uuidString
+        let suite = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        addTeardownBlock { suite.removePersistentDomain(forName: suiteName) }
+        desk.lastModelStore = AgentLastModelStore(defaults: suite)
+        desk.dockerGuestReadyOverrideForTesting = true
+        return SideStack(f: f, desk: desk, snapshots: snapshots, resourceID: resourceID, sessions: sessions, logURL: log)
     }
 
     // MARK: - cwd rules
