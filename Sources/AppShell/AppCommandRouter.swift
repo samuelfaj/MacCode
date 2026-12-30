@@ -10959,8 +10959,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 throw BotComputerError.invalid(L("The VM is busy in %1$@", holder.title))
             }
             // Runs share the VM: never recreate the container under them.
-            if BotVMRunRegistry.shared.active(botID: resource) != nil, service.isContainerRunning(botID: resource) {
-                try service.resumeIfPaused(botID: resource, requestingThreadID: threadID, forRunToolCall: true)
+            if BotVMRunRegistry.shared.active(botID: resource) != nil,
+               try service.resumeForToolCall(botID: resource, threadID: threadID) {
                 return
             }
             _ = try service.provision(botID: resource, requestingThreadID: threadID)

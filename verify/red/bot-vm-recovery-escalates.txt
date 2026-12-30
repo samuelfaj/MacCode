@@ -1,8 +1,11 @@
 # bot-vm-recovery-escalates - typed by hand from real runs
-# command: scripts/isolated-sandbox.sh test --filter 'BotGuestPrepareCallCountTests/test_[A-Za-z_]*(aBrokenVM|aReusedVMThatFails)'
+# command: scripts/isolated-sandbox.sh test --filter 'test_[A-Za-z_]*(aBrokenVM|aReusedVMThatFails|PreparingABrokenVMTogether)'
 # defect: new tests run against the unfixed code (origin/main 3b8c6d5ee plus the new API only); the NeverRestarted lines: the held/user-control guard of provisionEscalating removed
 Tests/AppShellTests/BotGuestPrepareCallCountTests.swift:432: error: -[AppShellTests.BotGuestPrepareCallCountTests test_aBrokenVMIsRestartedThenRecreated] : XCTAssertEqual failed: ("["start"]") is not equal to ("["start", "stop", "start", "rm", "create", "start"]")
 Tests/AppShellTests/BotGuestPrepareCallCountTests.swift:148: error: -[AppShellTests.BotGuestPrepareCallCountTests test_aReusedVMThatFailsPreparationIsPreparedAgain] : failed: caught error: "Could not start the Linux desktop. Try again after Docker is ready."
 Tests/AppShellTests/BotGuestPrepareCallCountTests.swift:446: error: -[AppShellTests.BotGuestPrepareCallCountTests test_aBrokenVMThatAnotherRunHoldsOrTheUserDrivesIsNeverRestarted] : XCTAssertEqual failed: ("1") is not equal to ("0") - userDrives=false
 Tests/AppShellTests/BotGuestPrepareCallCountTests.swift:446: error: -[AppShellTests.BotGuestPrepareCallCountTests test_aBrokenVMThatAnotherRunHoldsOrTheUserDrivesIsNeverRestarted] : XCTAssertEqual failed: ("2") is not equal to ("0") - userDrives=true
+# defect: the new tests run against 4f1d2dca1
+Tests/AppShellTests/BotGuestPrepareCallCountTests.swift:436: error: -[AppShellTests.BotGuestPrepareCallCountTests test_claimedSendsPreparingABrokenVMTogetherRepairItOnce] : XCTAssertEqual failed: ("["Could not start the Linux desktop. Try again after Docker is ready.", "Could not start the Linux des
+Tests/AppShellTests/BotGuestPrepareCallCountTests.swift:437: error: -[AppShellTests.BotGuestPrepareCallCountTests test_claimedSendsPreparingABrokenVMTogetherRepairItOnce] : XCTAssertEqual failed: ("0") is not equal to ("1")
 FAIL AppShellTests.BotGuestPrepareCallCountTests

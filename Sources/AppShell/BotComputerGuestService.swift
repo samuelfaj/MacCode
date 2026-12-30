@@ -68,6 +68,9 @@ public final class BotComputerGuestService: @unchecked Sendable {
     /// screenshot failed. Static: a send's preflight and its guest prepare
     /// use different service instances.
     private static var unprovenContainers: Set<String> = []
+    /// Threads inside `provisionEscalating` per container: not in the VM yet.
+    private static let repairingLock = NSLock()
+    private static var repairing: [String: [AgentThreadID]] = [:]
     private static let engineStartLock = NSLock()
     private static let resumeLocksLock = NSLock()
     private static var resumeLocks: [String: NSLock] = [:]
@@ -263,15 +266,28 @@ public final class BotComputerGuestService: @unchecked Sendable {
         }
     }
 
+    private static func containerLock(_ key: String) -> NSLock {
+        resumeLocksLock.withLock {
+            let lock = resumeLocks[key] ?? NSLock()
+            resumeLocks[key] = lock
+            return lock
+        }
+    }
+
+    /// False when the container is not running. A paused one is unpaused for
+    /// the tool call of a run already on it. One inspect when healthy.
+    func resumeForToolCall(botID: BotID, threadID: AgentThreadID?) throws -> Bool {
+        let state = try? docker.inspect(name: BotComputerGuestSpec.containerName(botID: botID))
+        guard state?.running == true else { return false }
+        if state?.paused == true { try resumeIfPaused(botID: botID, requestingThreadID: threadID, forRunToolCall: true) }
+        return true
+    }
+
     /// Wakes a paused VM that something needs. One a run holds is unpaused; a
     /// free one is restarted, so nothing frozen inside carries on.
     func resumeIfPaused(botID: BotID, requestingThreadID: AgentThreadID?, forRunToolCall: Bool = false) throws {
         let name = BotComputerGuestSpec.containerName(botID: botID)
-        let lock = Self.resumeLocksLock.withLock { () -> NSLock in
-            let lock = Self.resumeLocks[name] ?? NSLock()
-            Self.resumeLocks[name] = lock
-            return lock
-        }
+        let lock = Self.containerLock(name)
         lock.lock()
         defer { lock.unlock() }
         // Read under the lock: another caller may already have resumed it.
@@ -302,6 +318,21 @@ public final class BotComputerGuestService: @unchecked Sendable {
         workspace: String? = nil, registered: Set<String> = []
     ) throws -> BotComputerGuestReady {
         let name = BotComputerGuestSpec.containerName(botID: botID)
+        // Callers arriving together repair one at a time, and none of them
+        // holds the VM against the others while waiting here.
+        if let thread = requestingThreadID {
+            Self.repairingLock.withLock { Self.repairing[name, default: []].append(thread) }
+        }
+        let lock = Self.containerLock("repair:" + name)
+        lock.lock()
+        defer {
+            lock.unlock()
+            if let thread = requestingThreadID {
+                Self.repairingLock.withLock {
+                    if let index = Self.repairing[name]?.firstIndex(of: thread) { Self.repairing[name]?.remove(at: index) }
+                }
+            }
+        }
         var attempt = 0
         return try BotVMProvisionRetry.run(sleep: sleep) {
             attempt += 1
@@ -660,7 +691,9 @@ public final class BotComputerGuestService: @unchecked Sendable {
     /// whatever that run has inside. The requesting thread's own run does not
     /// count, so an in-guest agent gets a current container before it starts.
     private func heldByAnotherRun(botID: BotID, requestingThreadID: AgentThreadID?) -> Bool {
-        vmRuns.otherClaim(botID: botID, threadID: requestingThreadID) != nil
+        let name = BotComputerGuestSpec.containerName(botID: botID)
+        let repairing = Self.repairingLock.withLock { Self.repairing[name] ?? [] }
+        return vmRuns.claimedThreads(botID: botID).contains { $0 != requestingThreadID && !repairing.contains($0) }
     }
 
     /// Every container binds the shared agent kit; its host directory must
@@ -864,10 +897,7 @@ public final class BotComputerGuestService: @unchecked Sendable {
     /// Tool calls must use that runtime without replacing its container.
     private func ensureToolRuntime(botID: BotID) throws {
         Self.noteActivity(botID: botID)
-        if vmRuns.active(botID: botID) != nil, isContainerRunning(botID: botID) {
-            try resumeIfPaused(botID: botID, requestingThreadID: nil, forRunToolCall: true)
-            return
-        }
+        if vmRuns.active(botID: botID) != nil, try resumeForToolCall(botID: botID, threadID: nil) { return }
         _ = try provision(botID: botID)
     }
 

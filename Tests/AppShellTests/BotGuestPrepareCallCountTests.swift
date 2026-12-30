@@ -8,7 +8,7 @@ import SocketServer
 
 /// A Docker daemon scripted at the command line. Every element of `launches`
 /// is one `docker` process the app would have spawned.
-private final class ScriptedDockerDaemon: @unchecked Sendable {
+final class ScriptedDockerDaemon: @unchecked Sendable {
     struct Image {
         var id: String
         var labels: [String: String]
@@ -421,6 +421,75 @@ final class BotGuestPrepareCallCountTests: XCTestCase {
         _ = try service(guest, runs: runs).observe(botID: guest.botID)
         XCTAssertEqual(count("unpause", guest), 1)
         XCTAssertEqual(count("stop", guest) + count("rm", guest), 0)
+        // A healthy tool call costs one inspect.
+        guest.daemon.forgetLaunches()
+        _ = try service(guest, runs: runs).observe(botID: guest.botID)
+        XCTAssertEqual(count("inspect", guest), 1)
+    }
+
+    func test_claimedSendsPreparingABrokenVMTogetherRepairItOnce() throws {
+        // WHY: routines fire together on a shared VM; if each counts the other
+        // waiting ones as running in it, nobody ever repairs it.
+        let guest = try makeRunningGuest()
+        guest.daemon.screenDown = true
+        guest.daemon.beforeStop = { guest.daemon.screenDown = false }
+        XCTAssertEqual(try prepareTogether(guest, runs: BotVMRunRegistry()), [])
+        XCTAssertEqual(count("stop", guest), 1)
+        XCTAssertEqual(count("rm", guest), 0)
+    }
+
+    func test_claimedSendsMeetingAFrozenUnusedVMRestartItOnce() throws {
+        // WHY: none of them is inside yet, so what was frozen must not wake up.
+        let guest = try makeRunningGuest()
+        _ = freeze(guest)
+        XCTAssertEqual(try prepareTogether(guest, runs: BotVMRunRegistry()), [])
+        XCTAssertEqual(count("stop", guest), 1)
+        XCTAssertEqual(count("start", guest), 1)
+        XCTAssertEqual(count("unpause", guest), 0)
+    }
+
+    func test_claimedSendsNeverRestartAFrozenVMARunIsUsing() throws {
+        // WHY: the fourth claim is a run already inside; a stop would kill it.
+        let guest = try makeRunningGuest()
+        _ = freeze(guest)
+        let runs = BotVMRunRegistry()
+        claim(runs, guest.botID)
+        XCTAssertEqual(try prepareTogether(guest, runs: runs), [])
+        XCTAssertEqual(count("unpause", guest), 1)
+        XCTAssertEqual(count("stop", guest) + count("rm", guest), 0)
+    }
+
+    /// Three claimed threads preparing the guest at once; returns their errors.
+    private func prepareTogether(_ guest: Guest, runs: BotVMRunRegistry) throws -> [String] {
+        let threads = (0..<3).map { _ in AgentThreadID() }
+        for thread in threads {
+            _ = runs.tryBegin(botID: guest.botID, entry: .init(threadID: thread, runID: AgentRunID(), title: "r", workspace: ""))
+        }
+        let daemon = guest.daemon
+        let serial = NSLock()
+        let first = Recorder<Bool>()
+        let docker = BotComputerDockerCLI { args in
+            // Holds the first inspect so every thread has arrived before it answers.
+            if args.first == "inspect", first.values.isEmpty {
+                first.append(true)
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+            return try serial.withLock { try daemon.run(args) }
+        }
+        let service = BotComputerGuestService(
+            appSupport: guest.support, docker: docker, observeAttempts: 1, observeDelay: 0, sleep: { _ in },
+            notificationCenter: NotificationCenter(), vmRuns: runs
+        )
+        let failures = Recorder<String>()
+        let group = DispatchGroup()
+        for thread in threads {
+            DispatchQueue.global().async(group: group) {
+                do { _ = try service.provisionEscalating(botID: guest.botID, requestingThreadID: thread) }
+                catch { failures.append("\(error)") }
+            }
+        }
+        group.wait()
+        return failures.values
     }
 
     func test_aBrokenVMIsRestartedThenRecreated() throws {

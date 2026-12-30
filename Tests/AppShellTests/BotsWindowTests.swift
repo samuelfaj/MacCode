@@ -14865,6 +14865,31 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertTrue(chrome.contains("public struct AgentChatErrorStrip"))
     }
 
+    func test_startingAFrozenBotComputerRestartsIt() async throws {
+        // WHY: Start and Run Now reuse this path; a frozen computer refuses every exec.
+        let context = try makeContext()
+        let vm = BotsViewModel(context: context)
+        let bot = try vm.create(name: "Piper", title: "Scout", provider: .claude)
+        let daemon = ScriptedDockerDaemon()
+        daemon.images[BotComputerGuestSpec.imageTag] = .init(id: "sha256:base", labels: [:])
+        vm.computerGuestService = BotComputerGuestService(
+            appSupport: context.appSupportDirectory, docker: BotComputerDockerCLI(run: { try daemon.run($0) }),
+            observeAttempts: 1, observeDelay: 0
+        )
+        vm.dockerGuestReadyOverrideForTesting = nil
+        vm.presentGuestDesktop(botID: bot.id)
+        let launched = await waitUntil(timeout: 5) { vm.isGuestRunning(bot.id) }
+        XCTAssertTrue(launched)
+        let name = BotComputerGuestSpec.containerName(botID: bot.id)
+        daemon.containers[name]?.paused = true
+        daemon.forgetLaunches()
+        vm.presentGuestDesktop(botID: bot.id)
+        let settled = await waitUntil(timeout: 5) { vm.guestLaunchState(for: bot.id) != .starting }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(daemon.launches.map(\.first).filter { ["stop", "start", "rm"].contains($0) }, ["stop", "start"])
+        XCTAssertEqual(daemon.containers[name]?.paused, false)
+    }
+
     func test_rebuildDockerGuestPublishesProgressAndRejectsDuplicateWork() async throws {
         // WHY: image builds can take minutes. The first click must acknowledge
         // work immediately and a second click must not start a competing build.
