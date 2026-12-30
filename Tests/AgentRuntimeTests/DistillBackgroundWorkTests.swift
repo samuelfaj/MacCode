@@ -57,6 +57,23 @@ final class DistillBackgroundWorkTests: XCTestCase {
         XCTAssertTrue(work.reportedTasks.isEmpty)
     }
 
+    func testFinishedRowsOfTheSnapshotDoNotKeepTheProcess() {
+        // WHY: Distill keeps finished commands in this list. Counted as running, they
+        // kept every conversation that had used one resident until MacCode quit.
+        var work = DistillBackgroundWork()
+        let rows: [[String: Any]] = [
+            ["task_id": "build-1", "status": "completed", "exit_code": 0],
+            ["task_id": "tests-2", "status": "failed", "exit_code": 1],
+            ["task_id": "server-3", "status": "running", "command": "npm run dev"],
+        ]
+        work.apply(update: ["sessionUpdate": "background_tasks", "tasks": rows], promptId: nil, live: true, at: start)
+        XCTAssertEqual(work.reportedTasks.map(\.id), ["server-3"], "only a command that still runs can be cut by a restart")
+
+        work.apply(update: ["sessionUpdate": "background_tasks", "tasks": Array(rows.prefix(2))], promptId: nil, live: true, at: start)
+        XCTAssertTrue(work.isEmpty)
+        XCTAssertFalse(work.isBusy(now: start.addingTimeInterval(60), quietPeriod: 30), "the idle release waits only for the quiet period")
+    }
+
     func testOnlyAnActiveWorkflowRuns() {
         var work = DistillBackgroundWork()
         work.apply(update: workflow("wf_1", status: "active"), promptId: nil, live: true, at: start)
