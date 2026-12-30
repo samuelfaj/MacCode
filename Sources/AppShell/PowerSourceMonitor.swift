@@ -47,6 +47,13 @@ public func mapPowerSourceStates(_ states: [String]) -> ExternalPowerState {
     return .unknown
 }
 
+/// The Mac runs on battery or in Low Power Mode: the pet holds still and periodic queries wait longer.
+public enum PowerSaving {
+    public static var isOn: Bool {
+        ProcessInfo.processInfo.isLowPowerModeEnabled || mapPowerSourceStates(iokitPowerSourceProvider()) == .battery
+    }
+}
+
 public final class MacOSExternalPowerMonitor: ExternalPowerMonitoring {
     private var runLoopSource: CFRunLoopSource?
     private var started = false

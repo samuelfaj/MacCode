@@ -913,6 +913,32 @@ final class WebSocketIntegrationTests: XCTestCase {
         XCTFail("did not receive the compressed event within the frame budget")
     }
 
+    func testAConversationIsViewedWhileAConnectedDeviceShowsIt() async throws {
+        // WHY: work done only for a reader, as the progress sentence of a model, must stop when the phone leaves the
+        // conversation or disconnects.
+        let (server, port) = try startServer()
+        defer { server.stop() }
+        try await Task.sleep(nanoseconds: 80_000_000)
+        let first = AgentThreadID(), second = AgentThreadID()
+        var request = URLRequest(url: URL(string: "ws://127.0.0.1:\(port)/v1/ws")!)
+        request.setValue("cellular-safe", forHTTPHeaderField: "x-rc2-ws-filter")
+        request.setValue(first.value.uuidString, forHTTPHeaderField: "x-rc2-ws-interest-threads")
+        let task = URLSession.shared.webSocketTask(with: request)
+        task.resume()
+        let connected = await waitUntil { RemoteViewedThreads.shared.contains(first) }
+        XCTAssertTrue(connected)
+
+        let next = #"{"type":"rc2.interest","thread_ids":["\#(second.value.uuidString.lowercased())"]}"#
+        try await task.send(.string(next))
+        let moved = await waitUntil { RemoteViewedThreads.shared.contains(second) }
+        XCTAssertTrue(moved)
+        XCTAssertFalse(RemoteViewedThreads.shared.contains(first))
+
+        task.cancel(with: .normalClosure, reason: nil)
+        let left = await waitUntil { !RemoteViewedThreads.shared.contains(second) }
+        XCTAssertTrue(left)
+    }
+
     func testFilterNegotiationDropsDiagnosticKeepsCritical() async throws {
         let (server, port) = try startServer()
         defer { server.stop() }

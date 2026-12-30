@@ -740,6 +740,9 @@ public final class AgentRunCoordinator: @unchecked Sendable {
 
     /// User preference for `showsAutomaticProgressSummary`; checked on every tick.
     public var isAutomaticProgressSummaryEnabled: @Sendable () -> Bool = { true }
+    /// Somebody has the conversation on screen. Without a reader no summary is written.
+    public var isThreadViewed: @Sendable (AgentThreadID) async -> Bool = { _ in true }
+    var isOnBattery: @Sendable () -> Bool = { AgentResourceReaper.isOnBattery() }
     private let progressSummaryLock = NSLock()
     private var progressSummaryStates: [AgentRunID: AgentProgressRunState] = [:]
     private var progressSummaryTasks: [AgentRunID: Task<Void, Never>] = [:]
@@ -8663,8 +8666,9 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         task?.cancel()
     }
 
-    private func attemptProgressSummary(runId: AgentRunID, threadId: AgentThreadID) async {
+    func attemptProgressSummary(runId: AgentRunID, threadId: AgentThreadID) async {
         guard activeRunId(threadId: threadId) == runId,
+              await isThreadViewed(threadId),
               isAutomaticProgressSummaryEnabled() else { return }
         progressSummaryLock.lock()
         let state = progressSummaryStates[runId]
@@ -8689,8 +8693,9 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             lastUserMessage: snapshot.request.userMessageContent ?? snapshot.request.prompt,
             activeSubagents: snapshot.activeSubagents
         )
+        // Each model sentence starts the provider's CLI (about 10 CPU-seconds and 490 MB with Distill 2.0.97).
         let result = await progressSummarizer.summarize(
-            route: AgentProgressSummarizer.route(for: snapshot.request),
+            route: isOnBattery() ? nil : AgentProgressSummarizer.route(for: snapshot.request),
             prompt: prompt,
             fallback: fallback
         )

@@ -326,6 +326,8 @@ public final class AppContext {
     public var socketServer: UnixSocketServer?
     private let accountUsageRefresher: ProviderAccountUsageRefreshing
     private var accountUsageRefreshTask: Task<Void, Never>?
+    private var lastPeriodicAccountUsageAt: Date?
+    var isPowerSaving: () -> Bool = { PowerSaving.isOn }
     private var periodicGrokAccountUsageRefreshTask: Task<Void, Never>?
     private var grokAccountUsageRefreshGeneration: UInt64 = 0
     private struct PeriodicAccountUsageCycle {
@@ -874,6 +876,9 @@ public final class AppContext {
         let progressSummaryDB = db
         self.coordinator.isAutomaticProgressSummaryEnabled = {
             SettingsStore(db: progressSummaryDB).load().showsAutomaticProgressSummary
+        }
+        self.coordinator.isThreadViewed = { [weak contextReference] threadID in
+            await MainActor.run { contextReference?.value?.router?.isThreadViewed(threadID) == true }
         }
         let contextualBotStore = self.botStore
         let contextualAdmissions = self.contextualRunAdmissions
@@ -2583,6 +2588,23 @@ public final class AppContext {
         }
     }
 
+    /// One tick of the account usage timer. While the Mac saves power, the queries run every 15 minutes.
+    func periodicAccountUsageTick() async {
+        let now = accountUsageNow()
+        if isPowerSaving(), let last = lastPeriodicAccountUsageAt {
+            // Half a tick of slack: the timer never fires to the second.
+            let elapsed = now.timeIntervalSince(last) + AppDelegate.accountUsageRefreshInterval / 2
+            guard elapsed < 0 || elapsed >= Self.powerSavingAccountUsageInterval else { return }
+        }
+        lastPeriodicAccountUsageAt = now
+        // Grok stays independent from slow Claude/Codex probes, but the
+        // combined operation issues only one Grok credits request.
+        refreshPeriodicAccountUsage()
+        await distillAccountsController.refreshAllUsage(
+            minimumInterval: DistillAccountsController.periodicUsageProbeInterval, now: now
+        )
+    }
+
     /// Keep the Grok ring fresh even when Codex/Claude are slow, without
     /// duplicating the Grok credits request inside the full refresh.
     public func refreshPeriodicAccountUsage() {
@@ -2756,6 +2778,7 @@ public final class AppContext {
     /// doubles after each launch that got no answer, up to 4×. Short enough
     /// that Claude used outside RemoteCode shows in the ring within minutes.
     static let claudeUsageCLIProbeInterval: TimeInterval = 5 * 60
+    static let powerSavingAccountUsageInterval: TimeInterval = 15 * 60
 
     static var defaultCodexAuthFileURL: URL {
         FileManager.default.homeDirectoryForCurrentUser

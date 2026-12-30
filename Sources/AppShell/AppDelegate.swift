@@ -901,14 +901,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             repeats: true
         ) { [weak self] _ in
             guard let self else { return }
-            Task { @MainActor in
-                // Grok stays independent from slow Claude/Codex probes, but the
-                // combined operation issues only one Grok credits request.
-                self.context?.refreshPeriodicAccountUsage()
-                await self.context?.distillAccountsController.refreshAllUsage(
-                    minimumInterval: DistillAccountsController.periodicUsageProbeInterval
-                )
-            }
+            Task { @MainActor in await self.context?.periodicAccountUsageTick() }
         }
     }
 

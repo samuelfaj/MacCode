@@ -23,6 +23,7 @@ public final class PetController {
     private let idleTimeoutNanoseconds: UInt64
     private let extendedReactionDurationProvider: () -> Int64
     private let companionDelayProvider: (ClosedRange<Int>) -> Int
+    private let isPowerSaving: () -> Bool
 
     static let projectionWatermarkKey = "pet.event-projection-watermark.v1"
 
@@ -136,7 +137,8 @@ public final class PetController {
         },
         companionDelayProvider: @escaping (ClosedRange<Int>) -> Int = {
             Int.random(in: $0)
-        }
+        },
+        isPowerSaving: @escaping () -> Bool = { PowerSaving.isOn }
     ) throws {
         self.context = context
         self.router = router
@@ -144,6 +146,7 @@ public final class PetController {
         self.idleTimeoutNanoseconds = idleTimeoutNanoseconds
         self.extendedReactionDurationProvider = extendedReactionDurationProvider
         self.companionDelayProvider = companionDelayProvider
+        self.isPowerSaving = isPowerSaving
         self.settingsStore = SettingsStore(db: context.db)
         let settings = settingsStore.load()
         self.model = PetViewModel(settings: settings)
@@ -545,6 +548,14 @@ public final class PetController {
         systemMonitor.onAccessibilityDisplayOptionsChanged = { [weak self] in
             self?.applySettings(self?.settingsStore.load() ?? AppSettings())
         }
+        systemMonitor.onPowerChanged = { [weak self] in
+            self?.applySettings(self?.settingsStore.load() ?? AppSettings())
+        }
+    }
+
+    /// The user or macOS asks for less motion, or the Mac saves power.
+    private func holdsStill(_ settings: AppSettings) -> Bool {
+        settings.petReduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || isPowerSaving()
     }
 
     func handleSystemScreenLockChanged(_ locked: Bool) {
@@ -1604,9 +1615,7 @@ public final class PetController {
         model.apply(settings: settings)
         // Titio's avatars move like the pet and pause with it.
         TitioAvatarAnimator.shared.setMotionAllowed(
-            settings.petAnimationsEnabled
-                && !settings.petReduceMotion
-                && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            settings.petAnimationsEnabled && !holdsStill(settings)
         )
         if settings.petEnabled {
             do {
@@ -1614,9 +1623,7 @@ public final class PetController {
                 try ensureVisualRuntime()
                 animationController?.setVisible(true)
                 animationController?.setAnimationsEnabled(settings.petAnimationsEnabled)
-                animationController?.setReducedMotion(
-                    settings.petReduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-                )
+                animationController?.setReducedMotion(holdsStill(settings))
                 windowController?.applySettings(settings)
                 if !visualRuntimeWasLoaded {
                     let derived: PetAnimationState = model.count > 0 ? .waiting : .idle
@@ -1674,8 +1681,7 @@ public final class PetController {
             activeRunCount: model.activeThreads.count,
             isVisible: windowController?.isVisible == true,
             animationsEnabled: settings.petAnimationsEnabled,
-            reducedMotion: settings.petReduceMotion
-                || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            reducedMotion: holdsStill(settings),
             screenLocked: isScreenLocked
         )
     }
@@ -1735,9 +1741,7 @@ public final class PetController {
         defer { scheduleCompanionBehavior() }
 
         guard model.settings.petEnabled, !isScreenLocked else { return }
-        let motionAllowed = model.settings.petAnimationsEnabled
-            && !model.settings.petReduceMotion
-            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let motionAllowed = model.settings.petAnimationsEnabled && !holdsStill(model.settings)
         guard allowsStaticReaction || motionAllowed else { return }
         guard let animationController else {
             pendingCompanionCue = cue

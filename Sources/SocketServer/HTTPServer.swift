@@ -6433,6 +6433,10 @@ public final class DirectHTTPServer: @unchecked Sendable {
         // Reads that end without a close frame record RFC 6455's 1006. A host
         // terminate recorded earlier wins (first reason is kept).
         defer { closeRecord?.recordClose(reason: "socketReleased", code: 1006) }
+        if case .cellularSafe(let shown) = initialFilter {
+            RemoteViewedThreads.shared.set(shown, connectionId: connectionId)
+        }
+        defer { RemoteViewedThreads.shared.set([], connectionId: connectionId) }
         // PERF-009: keep a contiguous [UInt8] buffer with a read offset
         // instead of Data + removeFirst(consumed). removeFirst is O(n) per
         // frame (shifting the whole buffer), which is quadratic under
@@ -6546,6 +6550,7 @@ public final class DirectHTTPServer: @unchecked Sendable {
                     // tearing down the socket. Unknown to older clients; ignored
                     // when filter is full (fail open).
                     if let interestIds = EventStreamFilter.parseInterestControl(payload) {
+                        RemoteViewedThreads.shared.set(interestIds, connectionId: connectionId)
                         liveFilter = liveFilter.applyingInterestThreadIds(interestIds)
                         if let subId = subscriberIDBox?.value {
                             EventBus.shared.updateSubscriberFilter(subId, filter: liveFilter)
