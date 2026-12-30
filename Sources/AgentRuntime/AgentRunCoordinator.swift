@@ -4808,14 +4808,14 @@ public final class AgentRunCoordinator: @unchecked Sendable {
         }
     }
 
-    /// Deletes ephemeral side threads left by a previous launch and compensates
-    /// their provider children. Runs once at launch, before any new side thread
-    /// can exist, so it never deletes live work.
+    /// Compensates the provider children of ephemeral side threads left by a
+    /// previous launch, then deletes each row, which the cleanup reads for the
+    /// child's place. Only the rows found at the start are touched, so a side
+    /// chat opened meanwhile is left alone.
     public func sweepEphemeralThreadsOnLaunch() async {
         let rows = (try? threadRepo.ephemeralThreadSweepRows()) ?? []
-        guard !rows.isEmpty else { return }
-        _ = try? threadRepo.deleteEphemeralThreads()
         for row in rows {
+            defer { try? threadRepo.delete(id: row.id) }
             guard let providerThreadId = row.providerThreadId,
                   let adapter = providerAdapterSnapshot(for: row.provider) else { continue }
             guard (await ProviderCLIProbe.runOffCooperativePool { adapter.forkSafety(threadId: row.parentThreadId ?? row.id, isSide: true) }).supportsDurableFork else {

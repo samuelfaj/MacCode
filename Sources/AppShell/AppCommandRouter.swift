@@ -6484,6 +6484,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     /// Side question against a live thread session (`agent.thread.btw`).
     public func btwAgentThread(threadId: AgentThreadID, question: String) async throws -> String {
         guard let ctx = context else { throw LayoutError.workspaceNotFound }
+        try Self.requireContextPinnedSendAuthority(threadId, context: ctx)
         return try await ctx.coordinator.btwThread(threadId: threadId, question: question)
     }
 
@@ -8850,6 +8851,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             case .cancel: return .cancelled
             }
         }()
+        // Any answer but cancel lets the turn go on. Checked outside the `do`, so the request stays pending.
+        if case .cancel = response {} else { try Self.requireContextPinnedSendAuthority(thread, context: ctx) }
         do {
             try await ctx.coordinator.respondToRequest(threadId: thread, requestId: requestId, response: response)
             try? ctx.providerPendingCallbackRepo.resolve(threadId: thread, requestId: requestId, kind: .approval, state: state)
@@ -8886,6 +8889,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
 
     public func respondAgentUserInput(thread: AgentThreadID, requestId: String, text: String) async throws {
         guard let ctx = context else { throw LayoutError.workspaceNotFound }
+        try Self.requireContextPinnedSendAuthority(thread, context: ctx)
         do {
             try await ctx.coordinator.respondToUserInput(threadId: thread, requestId: requestId, text: text)
             try? ctx.providerPendingCallbackRepo.resolve(threadId: thread, requestId: requestId, kind: .userInput, state: .resolved)

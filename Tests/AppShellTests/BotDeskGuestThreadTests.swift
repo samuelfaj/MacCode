@@ -628,6 +628,42 @@ final class BotDeskGuestThreadTests: XCTestCase {
         XCTAssertEqual(try f.ctx.threadRepo.list().count, threads)
     }
 
+    func test_aRevokedPinGetsNoMoreAnswersFromALiveSideSession() async throws {
+        // WHY: a side question or an approval keeps a live provider session
+        // working, also from a paired phone, after the user withdrew the grant.
+        let f = try makeFixture()
+        let (bot, parent, revision) = try await pinnedParent(f)
+        let adapter = ForkingDeskAdapter(inner: OneShotProviderAdapter(runner: f.distill))
+        f.ctx.coordinator.replaceProviderAdapter(.distill, adapter: adapter)
+        let side = try await f.router.sideAgentThread(sourceThreadId: parent.id, text: nil)
+        _ = try await f.router.sendAgentMessage(thread: side.id, text: "side words", provider: nil, model: nil,
+                                                permissionMode: nil, reasoningEffort: nil)
+        let live = await waitUntil { f.distill.requests.contains { $0.threadId == side.id } }
+        XCTAssertTrue(live)
+        let dispatcher = JSONRPCDispatcher(router: f.router)
+        func call(_ method: String, _ thread: AgentThreadID, _ extra: [String: JSONValue]) async -> JSONRPCResponse {
+            await dispatcher.dispatch(JSONRPCRequest(jsonrpc: "2.0", id: .number(1), method: method,
+                params: extra.merging(["thread_id": .string(thread.value.uuidString)]) { a, _ in a }))
+        }
+        let before = await call("agent.thread.btw", side.id, ["question": .string("granted")])
+        XCTAssertNil(before.error)
+        _ = try f.ctx.botStore.revokeContext(hostID: f.ctx.liveActivityHostIdentity.serverId,
+            botID: bot.id, context: .general, expectedRevision: revision)
+        for id in [side.id, parent.id] {
+            for (method, extra) in [
+                ("agent.thread.btw", ["question": JSONValue.string("revoked")]),
+                ("agent.request.respond", ["request_id": .string("r"), "decision": .string("approve")]),
+                ("agent.user_input.respond", ["request_id": .string("r"), "text": .string("yes")]),
+            ] {
+                let response = await call(method, id, extra)
+                XCTAssertTrue(response.error?.message.contains("Contextual send") == true,
+                              "\(method): \(String(describing: response.error))")
+            }
+        }
+        XCTAssertEqual(adapter.btwQuestions, ["granted"])
+        await finishAll(f)
+    }
+
     func test_aSecondDeskSideChatClosesTheFirstSideThread() async throws {
         // WHY: a second /side or header tap in a Bot desk put the new side chat
         // over the open one without closing it. The first side run then kept going
@@ -1285,6 +1321,8 @@ final class ForkingDeskAdapter: AgentProviderAdapter, @unchecked Sendable {
     /// Forks whose provider call has returned to the coordinator.
     var returnedForkCount: Int { lock.withLock { returnedForks } }
 
+    private var questions: [String] = []
+    var btwQuestions: [String] { lock.withLock { questions } }
     var provider: AgentProvider { inner.provider }
     var forkSafety: AgentProviderForkSafety { .keyedIdempotent(compensationSupported: true) }
 
@@ -1374,7 +1412,8 @@ final class ForkingDeskAdapter: AgentProviderAdapter, @unchecked Sendable {
         lock.withLock { compensations.append(request.childThreadId) }
     }
     func btw(threadId: AgentThreadID, question: String) async throws -> String {
-        try await inner.btw(threadId: threadId, question: question)
+        lock.withLock { questions.append(question) }
+        return "answer"
     }
     func rollbackThread(threadId: AgentThreadID, toTurnId: String) async throws {
         try await inner.rollbackThread(threadId: threadId, toTurnId: toTurnId)

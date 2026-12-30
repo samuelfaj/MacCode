@@ -283,8 +283,8 @@ public final class BotComputerGuestService: @unchecked Sendable {
         return true
     }
 
-    /// Wakes a paused VM that something needs. One a run holds is unpaused; a
-    /// free one is restarted, so nothing frozen inside carries on.
+    /// Wakes a paused VM that something needs. One a run holds or the user
+    /// controls is unpaused; a free one is restarted, so nothing frozen inside carries on.
     func resumeIfPaused(botID: BotID, requestingThreadID: AgentThreadID?, forRunToolCall: Bool = false) throws {
         let name = BotComputerGuestSpec.containerName(botID: botID)
         let lock = Self.containerLock(name)
@@ -292,7 +292,8 @@ public final class BotComputerGuestService: @unchecked Sendable {
         defer { lock.unlock() }
         // Read under the lock: another caller may already have resumed it.
         guard try docker.inspect(name: name).paused else { return }
-        if forRunToolCall || heldByAnotherRun(botID: botID, requestingThreadID: requestingThreadID) {
+        if forRunToolCall || heldByAnotherRun(botID: botID, requestingThreadID: requestingThreadID)
+            || control.isControlledByUser(botID, resourceID: botID) {
             guestServiceLog.info("bot.guest.resume.unpause container=\(name, privacy: .public)")
             do { try docker.unpause(name: name) } catch {
                 if try docker.inspect(name: name).paused { throw error }

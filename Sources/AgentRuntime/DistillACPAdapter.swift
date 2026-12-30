@@ -1356,9 +1356,9 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
     /// resident; otherwise opens a short-lived Distill process, since `x.ai/session/delete`
     /// does not need the session to be resident.
     public func compensateFork(_ request: AgentProviderForkRequest, providerChildThreadId: String) async throws {
-        // A guest copy is deleted from the host. The child row may be gone, so the source is asked first.
+        // A guest copy is deleted from the host, in the home the child ran in. The source answers when the child row is gone.
         let resolver = synchronized { guestLaunchResolver }
-        if let thread = [request.sourceThreadId, request.childThreadId].first(where: { resolver?.isGuestThread($0) == true }) {
+        if let thread = [request.childThreadId, request.sourceThreadId].first(where: { resolver?.isGuestThread($0) == true }) {
             try resolver?.deleteGuestSession(providerChildThreadId, of: thread)
             return
         }
