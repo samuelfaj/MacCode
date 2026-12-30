@@ -412,6 +412,19 @@ final class BotGuestPrepareCallCountTests: XCTestCase {
         XCTAssertEqual(count("stop", guest) + count("rm", guest), 0)
     }
 
+    func test_aFrozenVMTheUserControlsIsOnlyUnpaused() throws {
+        // WHY: a stop would throw away what the user is doing in that desktop.
+        let guest = try makeRunningGuest()
+        let name = freeze(guest)
+        let control = BotComputerControl()
+        control.take(guest.botID)
+        try service(guest, control: control, runs: BotVMRunRegistry())
+            .resumeIfPaused(botID: guest.botID, requestingThreadID: nil)
+        XCTAssertEqual(count("unpause", guest), 1)
+        XCTAssertEqual(count("stop", guest) + count("start", guest) + count("rm", guest), 0)
+        XCTAssertEqual(guest.daemon.containers[name]?.paused, false)
+    }
+
     func test_aToolCallOnItsRunsFrozenVMOnlyUnpauses() throws {
         // WHY: the caller is a run inside that VM; a restart would kill it.
         let guest = try makeRunningGuest()

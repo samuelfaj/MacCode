@@ -1,5 +1,5 @@
 # bot-vm-frozen-resume - typed by hand from real runs
-# command: scripts/isolated-sandbox.sh test --filter 'test_[A-Za-z_]*(FrozenFree|FrozenVMAnother|ToolCallOnItsRuns|twoCallersResuming|passivePathsNever|FrozenUnusedVM|NeverRestartAFrozenVMARunIsUsing|preflightRestartsAFrozenVM|startingAFrozenBotComputer)'
+# command: scripts/isolated-sandbox.sh test --filter 'BotGuestPrepareCallCountTests/test_[A-Za-z_]*(FrozenFree|FrozenVMAnother|ToolCallOnItsRuns|twoCallersResuming|passivePathsNever|FrozenVMTheUserControls)'
 # defect: new tests run against the unfixed code (origin/main 3b8c6d5ee plus the new API only)
 Tests/AppShellTests/BotGuestPrepareCallCountTests.swift:73: error: -[AppShellTests.BotGuestPrepareCallCountTests test_aFrozenFreeVMIsStoppedStartedAndProvenBeforeTheRun] : failed: caught error: "Could not start the Linux desktop. Try again after Docker is ready."
 Tests/AppShellTests/BotGuestPrepareCallCountTests.swift:73: error: -[AppShellTests.BotGuestPrepareCallCountTests test_aFrozenVMAnotherRunHoldsIsOnlyUnpaused] : failed: caught error: "Could not start the Linux desktop. Try again after Docker is ready."
@@ -20,4 +20,7 @@ Tests/AppShellTests/BotVMFailureHandlingTests.swift:565: error: -[AppShellTests.
 Tests/AppShellTests/BotsWindowTests.swift:14888: error: -[AppShellTests.BotsWindowTests test_startingAFrozenBotComputerRestartsIt] : XCTAssertTrue failed
 Tests/AppShellTests/BotsWindowTests.swift:14889: error: -[AppShellTests.BotsWindowTests test_startingAFrozenBotComputerRestartsIt] : XCTAssertEqual failed: ("[]") is not equal to ("[Optional("stop"), Optional("start")]")
 Tests/AppShellTests/BotsWindowTests.swift:14890: error: -[AppShellTests.BotsWindowTests test_startingAFrozenBotComputerRestartsIt] : XCTAssertEqual failed: ("Optional(true)") is not equal to ("Optional(false)")
+# also: the review tests run against ac00ec8a2
+Tests/AppShellTests/BotGuestPrepareCallCountTests.swift:423: error: -[AppShellTests.BotGuestPrepareCallCountTests test_aFrozenVMTheUserControlsIsOnlyUnpaused] : XCTAssertEqual failed: ("0") is not equal to ("1")
+Tests/AppShellTests/BotGuestPrepareCallCountTests.swift:424: error: -[AppShellTests.BotGuestPrepareCallCountTests test_aFrozenVMTheUserControlsIsOnlyUnpaused] : XCTAssertEqual failed: ("2") is not equal to ("0")
 FAIL AppShellTests.BotGuestPrepareCallCountTests

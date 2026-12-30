@@ -1749,6 +1749,57 @@ final class BotGuestRunResolverTests: XCTestCase {
         XCTAssertEqual(fakeDistillLog(), [], "the Mac's Distill was started")
     }
 
+    func test_aCopyCutHalfwayIsRemovedBeforeItIsMadeAgain() async throws {
+        // WHY: Distill refuses to continue a partial copy holding a file the
+        // parent's new session does not have, so the side chat could never send.
+        ProviderProcessOwnership.shared.configure(fileURL: root.appendingPathComponent("provider-processes.json"))
+        let g = try await makeSideFixture(sharedWorkspaceVM: false)
+        defer { g.f.ctx.coordinator.stopAllProviderSessions() }
+        let side = try await openSide(g)
+        let child = try XCTUnwrap(side.providerThreadId)
+        let partial = g.sessions.appendingPathComponent("group/\(child)", isDirectory: true)
+        try FileManager.default.createDirectory(at: partial, withIntermediateDirectories: true)
+        try Data("stale".utf8).write(to: partial.appendingPathComponent("plan.json"))
+        try g.f.ctx.threadRepo.updateProviderThreadId(id: g.parent.id, providerThreadId: "sess-parent-2")
+        try g.writeSession("sess-parent-2")
+        try await send(g, side, child)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: partial.appendingPathComponent("plan.json").path))
+        XCTAssertEqual(g.requests().first?.hasPrefix("session/fork sess-parent-2 "), true, "\(g.requests())")
+    }
+
+    func test_launchSweepStaysInTheVMWhenTheConversationMovedToTheMac() async throws {
+        // WHY: the copy lives where the side chat ran. Asking the parent would
+        // start the Mac's Distill and leave the copy in the VM for good.
+        ProviderProcessOwnership.shared.configure(fileURL: root.appendingPathComponent("provider-processes.json"))
+        let g = try await makeSideFixture(sharedWorkspaceVM: false)
+        let side = try await openSide(g)
+        let child = try XCTUnwrap(side.providerThreadId)
+        try g.writeSession(child)
+        let move = try g.f.ctx.db.prepare("UPDATE agent_threads SET execution_target='mac', guest_runtime=NULL, execution_destination=NULL WHERE id=?;")
+        try move.bind(1, g.parent.id.value.uuidString)
+        _ = try move.step()
+        move.reset()
+        XCTAssertNotEqual(try g.f.ctx.threadRepo.guestPlacement(of: g.parent.id)?.runsInGuest, true)
+        await g.f.ctx.coordinator.sweepEphemeralThreadsOnLaunch()
+        XCTAssertNil(try g.f.ctx.threadRepo.get(id: side.id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: g.sessions.appendingPathComponent("group/\(child)").path))
+        XCTAssertEqual(fakeDistillLog(), [], "the Mac's Distill was started")
+    }
+
+    func test_closingASideChatCleansTheVMItRanInAfterTheConversationMovedToAnother() async throws {
+        // WHY: the parent's new VM never held the copy.
+        ProviderProcessOwnership.shared.configure(fileURL: root.appendingPathComponent("provider-processes.json"))
+        let g = try await makeSideFixture(sharedWorkspaceVM: false)
+        let side = try await openSide(g)
+        let child = try XCTUnwrap(side.providerThreadId)
+        try g.writeSession(child)
+        let other = try g.f.ctx.botStore.saveVirtualMachine(name: "Other", workspaceID: g.f.workspace.id).id
+        try g.f.ctx.botStore.pinExecutionDestination(
+            threadID: g.parent.id, botID: g.f.bot.id, destination: .virtualMachine(other), replace: true)
+        try await g.f.router.closeSideThread(threadId: side.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: g.sessions.appendingPathComponent("group/\(child)").path))
+    }
+
     func test_aSideChatWhoseVMIsUnavailableFailsAndNothingRunsOnTheMac() async throws {
         // WHY: a Mac fallback would run a full-access Bot on the user's machine.
         ProviderProcessOwnership.shared.configure(fileURL: root.appendingPathComponent("provider-processes.json"))

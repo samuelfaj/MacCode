@@ -111,7 +111,7 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
     /// The latest prepare's binary and environment per host home, read by the mirror's renewals.
     private var renewalInputs: [String: (binary: String?, environment: [String: String])] = [:]
     /// Plans handed out and not yet torn down, by run id.
-    private var livePlans: [String: (plan: DistillGuestLaunchPlan, retainsVMClaim: Bool)] = [:]
+    private var livePlans: [String: (plan: DistillGuestLaunchPlan, threadID: AgentThreadID, retainsVMClaim: Bool)] = [:]
 
     init(_ dependencies: Dependencies) {
         self.deps = dependencies
@@ -286,7 +286,7 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
                 },
                 onSessionOpened: admission.recordOpened
             )
-            lock.withLock { livePlans[runID] = (plan, false) }
+            lock.withLock { livePlans[runID] = (plan, request.threadId, false) }
             return plan
         } catch {
             heartbeat?.stop()
@@ -397,7 +397,7 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
             let guestCwd = Self.guestResumeCwd(
                 request, guestHome: guestHome, computed: computedGuestCwd, mounted: vm.mountedWorkspaces
             )
-            let sideFork = try pendingSideFork(
+            let sideFork = try await pendingSideFork(
                 thread, childSessionID: request.providerThreadId, guestHome: guestHome, fallbackCwd: guestCwd
             )
 
@@ -534,7 +534,7 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
                 onTerminationConfirmed: onTerminationConfirmed,
                 sideFork: sideFork
             )
-            lock.withLock { livePlans[runID] = (plan, delegated) }
+            lock.withLock { livePlans[runID] = (plan, request.threadId, delegated) }
             return plan
         } catch {
             undo.reversed().forEach { $0() }
@@ -558,12 +558,18 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
     /// the parent moved to another session would be refused.
     private func pendingSideFork(
         _ thread: AgentThread, childSessionID: String?, guestHome: URL, fallbackCwd: String
-    ) throws -> DistillGuestSideFork? {
+    ) async throws -> DistillGuestSideFork? {
         guard thread.isEphemeral, let parent = thread.parentThreadId,
               let childSessionID, !childSessionID.isEmpty else { return nil }
         if Self.guestSessionGroups(guestHome: guestHome, sessionID: childSessionID, { session, _ in
             session.entries().contains("summary.json")
         }).contains(true) { return nil }
+        // Stop does not wait for the guest's kill: end this thread's earlier runs before removing what they wrote.
+        for plan in lock.withLock({ livePlans.values.filter { $0.threadID == thread.id }.map(\.plan) }) {
+            await plan.finish(.cancelled).value
+        }
+        // Distill will not continue a partial copy once the parent has moved to another session.
+        try deleteGuestSession(childSessionID, of: thread.id)
         guard let source = try deps.threadRepo.providerThreadId(of: parent), !source.isEmpty else {
             throw DistillGuestLaunchError.unavailable(L("the conversation no longer exists."))
         }
