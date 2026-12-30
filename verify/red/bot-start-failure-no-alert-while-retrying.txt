@@ -1,0 +1,8 @@
+# bot-start-failure-no-alert-while-retrying - typed by hand from real runs
+# command: scripts/isolated-sandbox.sh test --filter 'test_runNowStartFailure(ThatIsRetriedRaisesNoAlert|ThatIsNotRetriedSetsTheError)'
+# defect: new tests run against cd99b56e4
+Tests/AppShellTests/BotsWindowTests.swift:6869: error: -[AppShellTests.BotsWindowTests test_runNowStartFailureThatIsRetriedRaisesNoAlert] : XCTAssertNil failed: "VM unavailable: Could not start the Linux desktop." - a retry is pending
+Tests/AppShellTests/BotsWindowTests.swift:6873: error: -[AppShellTests.BotsWindowTests test_runNowStartFailureThatIsRetriedRaisesNoAlert] : XCTAssertNil failed: "VM unavailable: Could not start the Linux desktop."
+Tests/AppShellTests/BotsWindowTests.swift:6874: error: -[AppShellTests.BotsWindowTests test_runNowStartFailureThatIsRetriedRaisesNoAlert] : XCTAssertEqual failed: ("2") is not equal to ("1")
+Tests/AppShellTests/BotsWindowTests.swift:6875: error: -[AppShellTests.BotsWindowTests test_runNowStartFailureThatIsRetriedRaisesNoAlert] : XCTAssertEqual failed: ("2") is not equal to ("1") - ["Bot run failed|9683E639-6D3F-411F-A216-1CC8B734A4B0|VM unavailable: Could not start the Linux desktop.", 
+FAIL AppShellTests.BotsWindowTests

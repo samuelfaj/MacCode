@@ -1,0 +1,8 @@
+# side-chat-bot-identity - typed by hand from real runs
+# command: scripts/isolated-sandbox.sh test --filter 'BotDeskGuestThreadTests/test_(thePinnedDeskSide|aPinnedSideChatCannot)'
+# defect: a side chat looks up only its own conversation, and the side chat delegation refusal is off
+Tests/AppShellTests/BotDeskGuestThreadTests.swift:541: error: -[AppShellTests.BotDeskGuestThreadTests test_aPinnedSideChatCannotConsultAnotherBotAndLeavesNothing] : XCTAssertEqual failed: ("2") is not equal to ("1")
+Tests/AppShellTests/BotDeskGuestThreadTests.swift:542: error: -[AppShellTests.BotDeskGuestThreadTests test_aPinnedSideChatCannotConsultAnotherBotAndLeavesNothing] : XCTAssertEqual failed: ("2") is not equal to ("1")
+Tests/AppShellTests/BotDeskGuestThreadTests.swift:477: error: -[AppShellTests.BotDeskGuestThreadTests test_thePinnedDeskSideButtonSendsAsTheSameBot] : XCTAssertEqual failed: ("nil") is not equal to ("Optional("c40a2b8a-7951-4fbb-97c4-ed5028
+Tests/AppShellTests/BotDeskGuestThreadTests.swift:479: error: -[AppShellTests.BotDeskGuestThreadTests test_thePinnedDeskSideButtonSendsAsTheSameBot] : XCTAssertNoThrow failed: threw error "The calling conversation does not belong to this Bo
+FAIL AppShellTests

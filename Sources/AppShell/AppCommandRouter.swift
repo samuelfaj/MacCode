@@ -1849,7 +1849,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                                     let child = try await self.sideAgentThread(sourceThreadId: source, text: text.isEmpty ? nil : text)
                                     self.openSideChatSplit(workspace: wid, sourceSurface: agent.descriptor.id, threadId: child.id, seed: text.isEmpty ? nil : text)
                                 } catch {
-                                    agent.viewModel.statusMessage = L("Could not open side chat: %1$@", error)
+                                    agent.viewModel.statusMessage = L("Could not open side chat: %1$@", (error as? JSONRPCError)?.message ?? String(describing: error))
                                 }
                             }
                         }
@@ -3778,15 +3778,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     /// Latest Resume/Pause per scheduled task, from the Mac window or the iPhone.
     var scheduledTaskEnableIntents: [UUID: UInt64] = [:]
 
-    /// Fork, side and plan-implementation branch a pinned thread into another thread, which the pin does not authorize.
+    /// Fork and plan-implementation branch a pinned thread into another thread, which the pin does not authorize.
     private static func refuseContextPinnedGenericExecution(_ threadID: AgentThreadID, context ctx: AppContext) throws {
         guard let pin = try ctx.botStore.conversationContextPin(linkedTo: threadID) else { return }
-        let authorized: Bool
-        if let conversation = try ctx.botStore.conversation(id: pin.conversationID) {
-            authorized = try ctx.botStore.authorizesConversation(conversation, hostID: ctx.liveActivityHostIdentity.serverId, action: .send)
-        } else {
-            authorized = false
-        }
+        let authorized = try ctx.botStore.authorizesPinnedSend(pin, hostID: ctx.liveActivityHostIdentity.serverId)
         throw JSONRPCError(code: -32602, message: authorized
                            ? "Contextual conversations cannot be forked or continued in another thread."
                            : "Contextual send authority is inactive or invalid.")
@@ -3795,8 +3790,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     /// A pinned thread sends like any bot thread; only a revoked or foreign pin refuses.
     private static func requireContextPinnedSendAuthority(_ threadID: AgentThreadID, context ctx: AppContext) throws {
         guard let pin = try ctx.botStore.conversationContextPin(linkedTo: threadID) else { return }
-        guard let conversation = try ctx.botStore.conversation(id: pin.conversationID),
-              try ctx.botStore.authorizesConversation(conversation, hostID: ctx.liveActivityHostIdentity.serverId, action: .send) else {
+        guard try ctx.botStore.authorizesPinnedSend(pin, hostID: ctx.liveActivityHostIdentity.serverId) else {
             throw JSONRPCError(code: -32602, message: "Contextual send authority is inactive or invalid.")
         }
     }
@@ -3806,6 +3800,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         _ threadID: AgentThreadID,
         context ctx: AppContext
     ) throws -> AgentThreadOpenDestination? {
+        // A side chat opens where its parent conversation does.
+        let threadID = try ctx.botStore.sideParentThreadID(threadID) ?? threadID
         guard let pin = try ctx.botStore.conversationContextPin(linkedTo: threadID) else { return nil }
         guard pin.hostID == ctx.liveActivityHostIdentity.serverId,
               let conversation = try ctx.botStore.conversation(id: pin.conversationID),
@@ -4206,7 +4202,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                     let child = try await self.sideAgentThread(sourceThreadId: source, text: text.isEmpty ? nil : text)
                     self.openSideChatSplit(workspace: workspace, sourceSurface: agent.descriptor.id, threadId: child.id, seed: text.isEmpty ? nil : text)
                 } catch {
-                    agent.viewModel.statusMessage = L("Could not open side chat: %1$@", error)
+                    agent.viewModel.statusMessage = L("Could not open side chat: %1$@", (error as? JSONRPCError)?.message ?? String(describing: error))
                 }
             }
         }
@@ -4712,7 +4708,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
 
     public func managedHostCallerIsTitio(threadID: AgentThreadID) throws -> Bool {
         guard let ctx = context,
-              let conversation = try ctx.botStore.conversationLinked(to: threadID),
+              let conversation = try ctx.botStore.conversation(speakingFor: threadID),
               let bot = try ctx.botStore.get(id: conversation.botID), bot.deletedAt == nil else { return false }
         return bot.handle.lowercased() == TitioIdentity.handle
     }
@@ -4869,7 +4865,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw JSONRPCError(code: -32602, message: "The task message cannot be empty.")
         }
-        let isBotCaller = try ctx.botStore.conversationLinked(to: callerThread) != nil
+        let isBotCaller = try ctx.botStore.conversation(speakingFor: callerThread) != nil
         let routing = BotDeskRouting(route: route, policy: policy)
         var destination = conversationID
         if destination == nil,
@@ -6129,7 +6125,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         callerThread: AgentThreadID
     ) throws -> BotID {
         if let context,
-           let conversation = try context.botStore.conversationLinked(to: callerThread),
+           let conversation = try context.botStore.conversation(speakingFor: callerThread),
            conversation.botID == botID {
             return botID
         }
@@ -6414,7 +6410,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     /// Builds a fork/side child from the source thread WITHOUT persisting it: the
     /// coordinator's durable fork persists the child graph atomically.
     private func makeForkChild(source: AgentThread, ephemeral: Bool, title: String) -> AgentThread {
-        AgentThread(
+        var child = AgentThread(
             projectId: source.projectId,
             workspaceId: source.workspaceId,
             title: title,
@@ -6434,6 +6430,13 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             parentThreadId: source.id,
             isEphemeral: ephemeral
         )
+        // A side chat is the same Bot in the same place; a durable fork starts unlocked.
+        if ephemeral {
+            child.actor = source.actor
+            child.actorLockedAt = source.actorLockedAt
+            child.executionTarget = source.executionTarget
+        }
+        return child
     }
 
     /// Durable provider fork of a thread into a persisted child (`agent.thread.fork`).
@@ -6464,7 +6467,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     /// Ephemeral fork of a thread (`agent.thread.side`). Hidden from the rail and swept at launch.
     public func sideAgentThread(sourceThreadId: AgentThreadID, text: String?) async throws -> AgentThread {
         guard let ctx = context else { throw LayoutError.workspaceNotFound }
-        try Self.refuseContextPinnedGenericExecution(sourceThreadId, context: ctx)
+        try Self.requireContextPinnedSendAuthority(sourceThreadId, context: ctx)
         guard let source = try ctx.threadRepo.get(id: sourceThreadId) else {
             throw LayoutError.workspaceNotFound
         }
@@ -6481,6 +6484,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
     /// Side question against a live thread session (`agent.thread.btw`).
     public func btwAgentThread(threadId: AgentThreadID, question: String) async throws -> String {
         guard let ctx = context else { throw LayoutError.workspaceNotFound }
+        try Self.requireContextPinnedSendAuthority(threadId, context: ctx)
         return try await ctx.coordinator.btwThread(threadId: threadId, question: question)
     }
 
@@ -8847,6 +8851,8 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             case .cancel: return .cancelled
             }
         }()
+        // Any answer but cancel lets the turn go on. Checked outside the `do`, so the request stays pending.
+        if case .cancel = response {} else { try Self.requireContextPinnedSendAuthority(thread, context: ctx) }
         do {
             try await ctx.coordinator.respondToRequest(threadId: thread, requestId: requestId, response: response)
             try? ctx.providerPendingCallbackRepo.resolve(threadId: thread, requestId: requestId, kind: .approval, state: state)
@@ -8883,6 +8889,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
 
     public func respondAgentUserInput(thread: AgentThreadID, requestId: String, text: String) async throws {
         guard let ctx = context else { throw LayoutError.workspaceNotFound }
+        try Self.requireContextPinnedSendAuthority(thread, context: ctx)
         do {
             try await ctx.coordinator.respondToUserInput(threadId: thread, requestId: requestId, text: text)
             try? ctx.providerPendingCallbackRepo.resolve(threadId: thread, requestId: requestId, kind: .userInput, state: .resolved)
@@ -10310,7 +10317,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         threadId: AgentThreadID,
         context: AppContext
     ) -> [String: String] {
-        guard let conversation = try? context.botStore.conversationLinked(to: threadId),
+        guard let conversation = try? context.botStore.conversation(speakingFor: threadId),
               let bot = try? context.botStore.get(id: conversation.botID),
               let revisionID = bot.currentRevisionID,
               let revision = try? context.botStore.getRevision(id: revisionID) else {
@@ -10959,7 +10966,10 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
                 throw BotComputerError.invalid(L("The VM is busy in %1$@", holder.title))
             }
             // Runs share the VM: never recreate the container under them.
-            if BotVMRunRegistry.shared.active(botID: resource) != nil, service.isContainerRunning(botID: resource) { return }
+            if BotVMRunRegistry.shared.active(botID: resource) != nil,
+               try service.resumeForToolCall(botID: resource, threadID: threadID) {
+                return
+            }
             _ = try service.provision(botID: resource, requestingThreadID: threadID)
         }
     }

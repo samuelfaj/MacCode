@@ -6825,6 +6825,74 @@ final class BotsWindowTests: XCTestCase {
         XCTAssertEqual(try context.botStore.listConversations(botID: bot.id).count, 0)
     }
 
+    /// Run Now on a Distill Bot whose VM refuses every start with `failure`.
+    private func runNowFailingToStart(_ failure: String) throws -> (AppContext, BotsViewModel, () -> Int) {
+        struct Refusal: Error, CustomStringConvertible { let description: String }
+        let context = try makeContext()
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        let runner = ControlledBotHandoffRunner(provider: .distill)
+        let starts = NSMutableArray()
+        runner.startFailure = Refusal(description: failure)
+        runner.onStartFailure = { starts.add(1) }
+        context.coordinator.replaceProvider(.distill, runner: runner)
+        context.coordinator.networkRetryDelays = [0.4, 0.4]
+        router.rememberProviderSnapshotsForSend([
+            AgentProviderSnapshotFactory.snapshot(
+                provider: .distill,
+                models: [AgentModelDescriptor(id: "auto", label: "Auto", provider: .distill)],
+                binaryPath: "/usr/bin/true", authenticated: true, id: "distill"
+            ),
+        ])
+        let vm = BotsViewModel(context: context, router: router)
+        let bot = try vm.create(name: "Piper", title: "Scout", provider: .distill)
+        vm.beginEdit(bot)
+        vm.routineName = "Morning scan"
+        vm.routinePrompt = "Scan overnight failures"
+        vm.routineSpec.provider = .distill
+        vm.routineSpec.providerInstanceID = "distill"
+        vm.routineSpec.model = "auto"
+        vm.saveRoutine()
+        let routine = try XCTUnwrap(vm.routines.first)
+        vm.openScheduleTasks()
+        vm.errorMessage = nil
+        vm.runRoutineNow(id: routine.definition.id)
+        return (context, vm, { starts.count })
+    }
+
+    func test_runNowStartFailureThatIsRetriedRaisesNoAlert() async throws {
+        // WHY: the alert asked the user to act while MacCode was already retrying.
+        let (context, vm, starts) = try runNowFailingToStart("VM unavailable: Could not start the Linux desktop.")
+        let first = await waitUntil(timeout: 8) { starts() >= 1 }
+        XCTAssertTrue(first)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertNil(vm.errorMessage, "a retry is pending")
+        let exhausted = await waitUntil(timeout: 8) { starts() == 3 }
+        XCTAssertTrue(exhausted)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertNil(vm.errorMessage)
+        let items = try context.botStore.listAttention(includeAcknowledged: true).map { "\($0.title)|\($0.id.value)|\($0.detail)" }
+        XCTAssertEqual(items.count, 1, "\(items)")
+    }
+
+    func test_runNowStartFailureThatIsNotRetriedSetsTheError() async throws {
+        // WHY: nothing else will tell the user that the run never started.
+        let (_, vm, _) = try runNowFailingToStart("VM unavailable: Docker CLI is not installed.")
+        let shown = await waitUntil(timeout: 8) { vm.errorMessage != nil }
+        XCTAssertTrue(shown)
+        XCTAssertTrue(vm.errorMessage?.contains("Docker CLI is not installed") == true)
+    }
+
+    func test_scheduleTasksAlertsOnlyOnErrorsWrittenWhileItIsOnScreen() {
+        // WHY: opening the screen showed an old failure of another conversation.
+        func presents(_ revision: Int, since: Int?) -> Bool {
+            ScheduledTasksRootView.presentsBotError("old", revision: revision, shownSince: since)
+        }
+        XCTAssertFalse(presents(3, since: nil), "before it appears")
+        XCTAssertFalse(presents(3, since: 3), "older than the screen")
+        XCTAssertTrue(presents(4, since: 3))
+    }
+
     func test_inspectorTabSurvivesRelaunch_becauseSelectedTabsAreUserWorkflowState() throws {
         let context = try makeContext()
         let vm = BotsViewModel(context: context)
@@ -14863,6 +14931,31 @@ final class BotsWindowTests: XCTestCase {
         // The strip is the shared chat component, not a Bots lookalike.
         let chrome = try String(contentsOf: sourceURL("Sources/Surfaces/AgentChatSharedChrome.swift"), encoding: .utf8)
         XCTAssertTrue(chrome.contains("public struct AgentChatErrorStrip"))
+    }
+
+    func test_startingAFrozenBotComputerRestartsIt() async throws {
+        // WHY: Start and Run Now reuse this path; a frozen computer refuses every exec.
+        let context = try makeContext()
+        let vm = BotsViewModel(context: context)
+        let bot = try vm.create(name: "Piper", title: "Scout", provider: .claude)
+        let daemon = ScriptedDockerDaemon()
+        daemon.images[BotComputerGuestSpec.imageTag] = .init(id: "sha256:base", labels: [:])
+        vm.computerGuestService = BotComputerGuestService(
+            appSupport: context.appSupportDirectory, docker: BotComputerDockerCLI(run: { try daemon.run($0) }),
+            observeAttempts: 1, observeDelay: 0
+        )
+        vm.dockerGuestReadyOverrideForTesting = nil
+        vm.presentGuestDesktop(botID: bot.id)
+        let launched = await waitUntil(timeout: 5) { vm.isGuestRunning(bot.id) }
+        XCTAssertTrue(launched)
+        let name = BotComputerGuestSpec.containerName(botID: bot.id)
+        daemon.containers[name]?.paused = true
+        daemon.forgetLaunches()
+        vm.presentGuestDesktop(botID: bot.id)
+        let settled = await waitUntil(timeout: 5) { vm.guestLaunchState(for: bot.id) != .starting }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(daemon.launches.map(\.first).filter { ["stop", "start", "rm"].contains($0) }, ["stop", "start"])
+        XCTAssertEqual(daemon.containers[name]?.paused, false)
     }
 
     func test_rebuildDockerGuestPublishesProgressAndRejectsDuplicateWork() async throws {

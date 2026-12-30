@@ -1294,10 +1294,15 @@ final class BotPeerHandoffAuthority: AgentRunObserver {
         consultationID: UUID? = nil
     ) throws {
         refreshStorageProjection()
+        // Pinned delegation is bound to the conversation's own thread; refuse before a peer conversation exists.
+        if try botStore.sideParentThreadID(callerThread) != nil,
+           try botStore.conversationContextPin(linkedTo: callerThread) != nil {
+            throw JSONRPCError(code: -32047, message: "A side chat cannot delegate. Ask from the conversation.")
+        }
         var root = callerRun
         var ancestry = Set<AgentRunID>()
         var bots = Set<BotID>()
-        if let conversation = try botStore.conversationLinked(to: callerThread) { bots.insert(conversation.botID) }
+        if let conversation = try botStore.conversation(speakingFor: callerThread) { bots.insert(conversation.botID) }
         while let parent = handoffs.values.first(where: { $0.peerRunID == root }), let host = parent.hostRunID {
             guard ancestry.insert(root).inserted, ancestry.count < 4 else {
                 throw JSONRPCError(code: -32053, message: "Bot delegation depth is exhausted.")
@@ -12651,7 +12656,7 @@ public final class BotsViewModel: ObservableObject {
                         router: router, isTitioInbox: false, isSideChat: true
                     )
                 } catch {
-                    vm.statusMessage = L("Could not open side chat: %1$@", error)
+                    vm.statusMessage = L("Could not open side chat: %1$@", (error as? JSONRPCError)?.message ?? String(describing: error))
                 }
             }
         }
@@ -12765,7 +12770,8 @@ public final class BotsViewModel: ObservableObject {
             promptTransform: { [weak self] botID, text, threadID, runID in
                 guard let self else { throw BotDeskSendRefused(reason: L("Bot unavailable.")) }
                 let bot = try self.liveBotForWorkspaceRun(botID)
-                guard let conversation = try self.botStore.conversationLinked(to: threadID),
+                let isSideChat = try self.botStore.sideParentThreadID(threadID) != nil
+                guard let conversation = try self.botStore.conversation(speakingFor: threadID),
                       conversation.botID == bot.id else {
                     throw BotDeskSendRefused(reason: L("Bot unavailable."))
                 }
@@ -12775,7 +12781,8 @@ public final class BotsViewModel: ObservableObject {
                     conversationID: conversation.id,
                     text: text,
                     threadID: threadID,
-                    runID: runID
+                    runID: runID,
+                    recordsToConversation: !isSideChat
                 )
             },
             runStarted: { [weak self] botID, runID, threadID in
@@ -12788,7 +12795,8 @@ public final class BotsViewModel: ObservableObject {
         router.botThreadPromptTransform = { [weak self] threadID, text, runID in
             guard let self else { return nil }
             let thread = try? self.context.threadRepo.get(id: threadID)
-            let conversation = try? self.botStore.conversationLinked(to: threadID)
+            let isSideChat = (try? self.botStore.sideParentThreadID(threadID)) != nil
+            let conversation = try? self.botStore.conversation(speakingFor: threadID)
             let actorBotID: BotID? = {
                 if case .bot(let id)? = thread?.actor { return id }
                 return nil
@@ -12806,7 +12814,8 @@ public final class BotsViewModel: ObservableObject {
                 conversationID: conversation.id,
                 text: text,
                 threadID: threadID,
-                runID: runID
+                runID: runID,
+                recordsToConversation: !isSideChat
             )
             // Workspace threads keep the workspace cwd; only bot-home threads move.
             if thread?.workspaceId != nil {
@@ -12844,6 +12853,7 @@ public final class BotsViewModel: ObservableObject {
     /// First bot send on a workspace thread: link the existing thread to a new bot
     /// conversation (single thread, no copy). Idempotent for the same bot.
     private func linkWorkspaceThread(_ threadID: AgentThreadID, toBot botID: BotID) throws {
+        guard try botStore.sideParentThreadID(threadID) == nil else { return }
         let bot = try liveBotForWorkspaceRun(botID)
         if let existing = try botStore.conversationLinked(to: threadID) {
             guard existing.botID == bot.id else {
@@ -13845,7 +13855,10 @@ public final class BotsViewModel: ObservableObject {
                     self.forgetDeskSend(work, botID: bot.id)
                     self.clearDeskSendInFlight(for: bot.id)
                     self.deskSendInFlightStartedAt = nil
-                    self.recordNeedsAttention(bot: bot, conversation: prepared.conversation, runID: prepared.runID)
+                    // A retried start is no news yet; the run's follow-through reports one that stays.
+                    if !self.isStartRetried(threadID: prepared.thread.id, runID: prepared.runID) {
+                        self.recordNeedsAttention(bot: bot, conversation: prepared.conversation, runID: prepared.runID)
+                    }
                 }
             }
         }
@@ -13999,9 +14012,17 @@ public final class BotsViewModel: ObservableObject {
             return prepared
         } catch {
             cancelExactRunWait(prepared.runID)
-            errorMessage = String(describing: error)
+            if !isStartRetried(threadID: prepared.thread.id, runID: prepared.runID) {
+                errorMessage = String(describing: error)
+            }
             return nil
         }
+    }
+
+    /// MacCode will start this failed run again by itself.
+    private func isStartRetried(threadID: AgentThreadID, runID: AgentRunID) -> Bool {
+        context.coordinator.isAutoRetryPending(threadId: threadID)
+            && context.coordinator.isStartFailure(threadId: threadID, runId: runID)
     }
 
     private func followLinkedRun(
@@ -14497,7 +14518,7 @@ public final class BotsViewModel: ObservableObject {
         guestLaunchStateByBot[resourceID.value] = .starting
         Task.detached {
             do {
-                let ready = try await BotsViewModel.runDockerBlocking { try service.provision(botID: resourceID) }
+                let ready = try await BotsViewModel.runDockerBlocking { try service.provisionEscalating(botID: resourceID) }
                 let url = try BotComputerGuestSpec.viewerURL(ready.screenURL)
                 await MainActor.run {
                     self.rememberGuestScreen(url: url, botID: botID, running: true, resourceID: resourceID)

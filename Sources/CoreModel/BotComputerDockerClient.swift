@@ -90,6 +90,9 @@ public protocol BotComputerDockerClienting: Sendable {
     func start(name: String) throws
     func stop(name: String) throws
     func update(name: String, restartPolicy: String) throws
+    func unpause(name: String) throws
+    /// `docker context show`, which answers with the engine down.
+    func currentContext() throws -> String
     func inspect(name: String) throws -> BotComputerContainerInspect
     func containerExists(name: String) throws -> Bool
     func exec(
@@ -115,6 +118,10 @@ public extension BotComputerDockerClienting {
     func removeNetwork(name: String) throws {}
 
     func update(name: String, restartPolicy: String) throws {}
+
+    func unpause(name: String) throws {}
+
+    func currentContext() throws -> String { "" }
 
     func networkExists(name: String) throws -> Bool {
         throw BotComputerDockerError.provisioningFailed
@@ -190,6 +197,8 @@ public struct BotComputerContainerInspect: Equatable, Sendable {
     public var startedAt: String
     /// `.HostConfig.RestartPolicy.Name`; empty when Docker printed none.
     public var restartPolicy: String
+    /// `.State.Paused`. A paused container still reports `running`.
+    public var paused: Bool
     public init(
         running: Bool,
         imageID: String,
@@ -198,7 +207,8 @@ public struct BotComputerContainerInspect: Equatable, Sendable {
         labels: [String: String] = [:],
         homeSource: String? = nil,
         startedAt: String = "",
-        restartPolicy: String = ""
+        restartPolicy: String = "",
+        paused: Bool = false
     ) {
         self.running = running
         self.imageID = imageID
@@ -208,6 +218,7 @@ public struct BotComputerContainerInspect: Equatable, Sendable {
         self.homeSource = homeSource
         self.startedAt = startedAt
         self.restartPolicy = restartPolicy
+        self.paused = paused
     }
 }
 
@@ -482,22 +493,13 @@ public struct BotComputerDockerCLI: BotComputerDockerClienting {
         if isRunningUnderXCTest, ProcessInfo.processInfo.environment["RC_LIVE_DOCKER"] != "1" {
             throw BotComputerDockerError.cliMissing
         }
-        func firstExecutable(_ paths: [String]) throws -> URL {
-            guard let path = paths.first(where: FileManager.default.isExecutableFile(atPath:)) else {
-                throw BotComputerDockerError.cliMissing
-            }
-            return URL(fileURLWithPath: path)
-        }
         let commands: [(URL, [String])]
         switch engine {
         case "Kiri":
-            let kiri = try firstExecutable([(homeDirectory as NSString).appendingPathComponent(".kiri/bin/kiri"),
-                                            "/usr/local/bin/kiri", "/opt/homebrew/bin/kiri"])
+            let kiri = try firstExecutable(kiriPaths(homeDirectory))
             commands = [(kiri, ["engine", "restart"])]
         case "OrbStack":
-            let orbctl = try firstExecutable(["/usr/local/bin/orbctl",
-                                              "/Applications/OrbStack.app/Contents/MacOS/bin/orbctl",
-                                              (homeDirectory as NSString).appendingPathComponent(".orbstack/bin/orbctl")])
+            let orbctl = try firstExecutable(orbctlPaths(homeDirectory))
             commands = [(orbctl, ["stop"]), (orbctl, ["start"])]
         case "Docker Desktop":
             let docker = URL(fileURLWithPath: try BotComputerDockerResolver.shared.resolveHealthyExecutable())
@@ -515,12 +517,67 @@ public struct BotComputerDockerCLI: BotComputerDockerClienting {
         BotComputerDockerResolver.shared.invalidate()
     }
 
+    private static func kiriPaths(_ home: String) -> [String] {
+        [(home as NSString).appendingPathComponent(".kiri/bin/kiri"), "/usr/local/bin/kiri", "/opt/homebrew/bin/kiri"]
+    }
+
+    private static func orbctlPaths(_ home: String) -> [String] {
+        ["/usr/local/bin/orbctl", "/Applications/OrbStack.app/Contents/MacOS/bin/orbctl",
+         (home as NSString).appendingPathComponent(".orbstack/bin/orbctl")]
+    }
+
+    private static func firstExecutable(_ paths: [String]) throws -> URL {
+        guard let path = paths.first(where: FileManager.default.isExecutableFile(atPath:)) else {
+            throw BotComputerDockerError.cliMissing
+        }
+        return URL(fileURLWithPath: path)
+    }
+
+    /// `docker context show` names whose engine can be started.
+    public static let startableContexts: Set<String> = ["kiri", "orbstack", "desktop-linux"]
+
+    /// Starts a stopped engine; never restarts one.
+    public static func startEngine(context: String, homeDirectory: String = NSHomeDirectory()) throws {
+        if isRunningUnderXCTest, ProcessInfo.processInfo.environment["RC_LIVE_DOCKER"] != "1" {
+            throw BotComputerDockerError.cliMissing
+        }
+        let executable: URL
+        let arguments: [String]
+        switch context {
+        case "kiri":
+            executable = try firstExecutable(kiriPaths(homeDirectory))
+            arguments = ["engine", "start"]
+        case "orbstack":
+            executable = try firstExecutable(orbctlPaths(homeDirectory))
+            arguments = ["start"]
+        case "desktop-linux":
+            executable = try firstExecutable(BotComputerDockerResolver.defaultCandidates(homeDirectory: homeDirectory))
+            arguments = ["desktop", "start"]
+        default:
+            throw BotComputerDockerError.daemonUnavailable
+        }
+        let result = try runProcess(executableURL: executable, arguments: arguments, timeout: 90)
+        guard !result.timedOut, result.terminationStatus == 0 else {
+            botComputerDockerLog.error("docker.engine.start.failed context=\(context, privacy: .public) status=\(result.terminationStatus, privacy: .public)")
+            throw BotComputerDockerError.daemonUnavailable
+        }
+        BotComputerDockerResolver.shared.invalidate()
+    }
+
     public func stop(name: String) throws {
         _ = try run(["stop", name])
     }
 
     public func update(name: String, restartPolicy: String) throws {
         _ = try run(["update", "--restart", restartPolicy, name])
+    }
+
+    public func unpause(name: String) throws {
+        _ = try run(["unpause", name])
+    }
+
+    public func currentContext() throws -> String {
+        String(decoding: try run(["context", "show"]), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public func rename(from: String, to: String) throws {
@@ -591,7 +648,8 @@ public struct BotComputerDockerCLI: BotComputerDockerClienting {
             "{{.State.Running}} {{.Image}} {{with (index .NetworkSettings.Ports \"6080/tcp\")}}{{(index . 0).HostPort}}{{else}}0{{end}} {{range $k, $_ := .NetworkSettings.Networks}}{{$k}},{{end}} {{json .Config.Labels}}"
                 + "\n{{range .Mounts}}{{if eq .Destination \"\(BotComputerGuestSpec.guestUserHome)\"}}{{json .Source}}{{end}}{{end}}"
                 + "\n{{.State.StartedAt}}"
-                + "\n{{.HostConfig.RestartPolicy.Name}}",
+                + "\n{{.HostConfig.RestartPolicy.Name}}"
+                + "\n{{.State.Paused}}",
             name,
         ])
         // Line 2: the home bind's source, JSON-quoted (it may hold spaces).
@@ -600,7 +658,7 @@ public struct BotComputerDockerCLI: BotComputerDockerClienting {
             throw BotComputerDockerError.provisioningFailed
         }
         let lines = decoded
-            .split(separator: "\n", maxSplits: 3, omittingEmptySubsequences: false)
+            .split(separator: "\n", maxSplits: 4, omittingEmptySubsequences: false)
         let startedAt = lines.count > 2 ? lines[2].trimmingCharacters(in: .whitespacesAndNewlines) : ""
         let restartPolicy = lines.count > 3
             ? lines[3].trimmingCharacters(in: .whitespacesAndNewlines) : ""
@@ -638,7 +696,8 @@ public struct BotComputerDockerCLI: BotComputerDockerClienting {
             labels: labels,
             homeSource: homeSource,
             startedAt: startedAt,
-            restartPolicy: restartPolicy
+            restartPolicy: restartPolicy,
+            paused: lines.count > 4 && lines[4].trimmingCharacters(in: .whitespacesAndNewlines) == "true"
         )
     }
 
@@ -721,7 +780,9 @@ public struct BotComputerDockerCLI: BotComputerDockerClienting {
         if isRunningUnderXCTest, ProcessInfo.processInfo.environment["RC_LIVE_DOCKER"] != "1" {
             throw BotComputerDockerError.cliMissing
         }
-        let executable = try BotComputerDockerResolver.shared.resolveHealthyExecutable()
+        let executable = args == ["context", "show"]
+            ? try firstExecutable(BotComputerDockerResolver.defaultCandidates()).path
+            : try BotComputerDockerResolver.shared.resolveHealthyExecutable()
         let timeout = timeoutForArguments(args)
         let result: (data: Data, errorData: Data, terminationStatus: Int32, timedOut: Bool)
         let started = ProcessInfo.processInfo.systemUptime

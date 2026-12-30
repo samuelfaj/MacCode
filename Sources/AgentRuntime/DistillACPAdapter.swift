@@ -1255,7 +1255,12 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
     /// A guest thread has no Mac session to fork (`forkThread` refuses it), so it
     /// must not advertise a durable fork: the coordinator would write a fork intent first.
     public func forkSafety(threadId: AgentThreadID) -> AgentProviderForkSafety {
-        isGuestThread(threadId) ? .unsupported : .keyedIdempotent(compensationSupported: true)
+        forkSafety(threadId: threadId, isSide: false)
+    }
+
+    /// A guest side chat records only its child id; its first send makes the copy in the guest.
+    public func forkSafety(threadId: AgentThreadID, isSide: Bool) -> AgentProviderForkSafety {
+        isGuestThread(threadId) && !isSide ? .unsupported : .keyedIdempotent(compensationSupported: true)
     }
 
     /// Namespace for deterministic fork child session ids. Fixed so the same idempotency key
@@ -1280,10 +1285,16 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
 
     /// Forks the source thread's live Distill session into the request's deterministic child id.
     public func forkThread(_ request: AgentProviderForkRequest) async throws -> String {
-        guard !isGuestThread(request.sourceThreadId) else {
-            throw AgentProviderAdapterError.unsupported("Distill guest threads cannot fork a provider session")
-        }
         let childId = Self.deterministicForkChildId(idempotencyKey: request.idempotencyKey)
+        if isGuestThread(request.sourceThreadId) {
+            guard request.isSide else {
+                throw AgentProviderAdapterError.unsupported("Distill guest threads cannot fork a provider session")
+            }
+            guard request.sourceProviderThreadId?.isEmpty == false else {
+                throw AgentProviderAdapterError.forkRejected("this thread has no Distill session to fork yet")
+            }
+            return childId
+        }
         // A live session forks through its own client. Otherwise Distill forks
         // the saved session from disk, so a thread not used since launch can
         // still fork (a short-lived process, like `compensateFork`).
@@ -1345,6 +1356,12 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
     /// resident; otherwise opens a short-lived Distill process, since `x.ai/session/delete`
     /// does not need the session to be resident.
     public func compensateFork(_ request: AgentProviderForkRequest, providerChildThreadId: String) async throws {
+        // A guest copy is deleted from the host, in the home the child ran in. The source answers when the child row is gone.
+        let resolver = synchronized { guestLaunchResolver }
+        if let thread = [request.childThreadId, request.sourceThreadId].first(where: { resolver?.isGuestThread($0) == true }) {
+            try resolver?.deleteGuestSession(providerChildThreadId, of: thread)
+            return
+        }
         let cwd = request.workingDirectory.flatMap { $0.isEmpty ? nil : $0 } ?? discoveryCwd
         if let client = synchronized({
             sessions[request.childThreadId]?.client ?? sessions[request.sourceThreadId]?.client
@@ -1601,6 +1618,15 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
                 }
                 // Warm reattach + prompt: skip gateway replay cost (hydrate is local-only).
                 // Recover without prompt: keep full replay so readThread has history.
+                if let fork = guestPlan?.sideFork {
+                    _ = try await client.forkSession(
+                        sourceSessionId: fork.sourceSessionId,
+                        sourceCwd: fork.sourceCwd,
+                        newCwd: guestPlan?.guestCwd ?? cwd,
+                        newSessionId: providerThreadId,
+                        kind: "side"
+                    )
+                }
                 opened = try await client.loadSession(
                     sessionId: providerThreadId,
                     cwd: cwd,

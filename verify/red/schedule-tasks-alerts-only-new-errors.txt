@@ -1,0 +1,6 @@
+# schedule-tasks-alerts-only-new-errors - typed by hand from real runs
+# command: scripts/isolated-sandbox.sh test --filter 'test_scheduleTasksAlertsOnlyOnErrorsWrittenWhileItIsOnScreen'
+# defect: new tests run against cd99b56e4
+Tests/AppShellTests/BotsWindowTests.swift:6890: error: -[AppShellTests.BotsWindowTests test_scheduleTasksAlertsOnlyOnErrorsWrittenWhileItIsOnScreen] : XCTAssertFalse failed - before it appears
+Tests/AppShellTests/BotsWindowTests.swift:6891: error: -[AppShellTests.BotsWindowTests test_scheduleTasksAlertsOnlyOnErrorsWrittenWhileItIsOnScreen] : XCTAssertFalse failed - older than the screen
+FAIL AppShellTests.BotsWindowTests

@@ -22,12 +22,27 @@ public protocol DistillGuestLaunchResolving: Sendable {
         _ request: AgentRunRequest,
         progress: @escaping @Sendable (DistillGuestStage) -> Void
     ) async throws -> DistillGuestLaunchPlan?
+    /// Deletes a session's files from the guest home of `threadId`, without
+    /// starting anything.
+    func deleteGuestSession(_ sessionId: String, of threadId: AgentThreadID) throws
 }
 
 public extension DistillGuestLaunchResolving {
     func preservesSessionIdentity(_ threadId: AgentThreadID) -> Bool { false }
     var supportsGuestRecovery: Bool { false }
     func resynchronizeGuest(_ request: AgentRunRequest) async throws -> Bool { false }
+    func deleteGuestSession(_ sessionId: String, of threadId: AgentThreadID) throws {}
+}
+
+/// The session a side chat's first run copies before loading its own.
+public struct DistillGuestSideFork: Sendable, Equatable {
+    public let sourceSessionId: String
+    public let sourceCwd: String
+
+    public init(sourceSessionId: String, sourceCwd: String) {
+        self.sourceSessionId = sourceSessionId
+        self.sourceCwd = sourceCwd
+    }
 }
 
 /// Why a guest thread cannot run now. It never runs on the Mac instead.
@@ -156,6 +171,7 @@ public final class DistillGuestLaunchPlan: @unchecked Sendable {
     /// deletes it once `initialize` proves the docker CLI has read it.
     public let envFileURL: URL
     public let lease: DistillGuestLease?
+    public let sideFork: DistillGuestSideFork?
     private let teardown: @Sendable (AgentRunStatus) async -> Void
     private let teardownTimeout: TimeInterval
     private let onSessionOpened: (@Sendable (String) throws -> Void)?
@@ -201,7 +217,8 @@ public final class DistillGuestLaunchPlan: @unchecked Sendable {
         killGuestDetached: (@Sendable () -> Void)? = nil,
         teardownTimeout: TimeInterval = DistillGuestLaunchPlan.teardownTimeout,
         onSessionOpened: (@Sendable (String) throws -> Void)? = nil,
-        onTerminationConfirmed: (@Sendable () -> Void)? = nil
+        onTerminationConfirmed: (@Sendable () -> Void)? = nil,
+        sideFork: DistillGuestSideFork? = nil
     ) {
         self.runID = runID
         self.dockerExecutable = dockerExecutable
@@ -210,6 +227,7 @@ public final class DistillGuestLaunchPlan: @unchecked Sendable {
         self.guestCommand = guestCommand
         self.envFileURL = envFileURL
         self.lease = lease
+        self.sideFork = sideFork
         self.teardown = teardown
         self.teardownTimeout = teardownTimeout
         self.onSessionOpened = onSessionOpened

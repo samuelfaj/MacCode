@@ -420,6 +420,8 @@ public protocol AgentProviderAdapter: AnyObject {
     var provider: AgentProvider { get }
     var forkSafety: AgentProviderForkSafety { get }
     func forkSafety(threadId: AgentThreadID) -> AgentProviderForkSafety
+    /// `isSide`: the child is an ephemeral side chat rather than a kept fork.
+    func forkSafety(threadId: AgentThreadID, isSide: Bool) -> AgentProviderForkSafety
     func listModels() async -> [AgentModelDescriptor]
     func startSession(_ request: AgentRunRequest, onEvent: @escaping @Sendable (AgentRunEvent) -> Void) async throws -> AgentRunHandle
     func sendTurn(_ request: AgentRunRequest, onEvent: @escaping @Sendable (AgentRunEvent) -> Void) async throws -> AgentRunHandle
@@ -451,6 +453,10 @@ public extension AgentProviderAdapter {
 
     func forkSafety(threadId: AgentThreadID) -> AgentProviderForkSafety {
         forkSafety
+    }
+
+    func forkSafety(threadId: AgentThreadID, isSide: Bool) -> AgentProviderForkSafety {
+        forkSafety(threadId: threadId)
     }
 
     func respondToUserInput(threadId: AgentThreadID, requestId: String, verbatimText: String, outboundText: String) throws {

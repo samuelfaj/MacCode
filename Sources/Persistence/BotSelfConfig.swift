@@ -751,6 +751,10 @@ public struct BotSelfConfigService: Sendable {
         guard !text.isEmpty else { throw BotSelfConfigError.invalid("question is required.") }
         let conversation: BotConversation?
         if let callerThreadID {
+            // A side chat is read where it is open; the Bot's conversation must not ask for attention.
+            guard try store.sideParentThreadID(callerThreadID) == nil else {
+                throw BotSelfConfigError.invalid("This is a side chat. Ask the question in your reply.")
+            }
             guard let linked = try store.conversationLinked(to: callerThreadID) else {
                 throw BotSelfConfigError.notFound
             }

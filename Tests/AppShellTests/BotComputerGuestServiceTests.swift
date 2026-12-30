@@ -1642,6 +1642,37 @@ final class BotComputerGuestServiceTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: BotGuestHome.url(appSupport: support, botID: BotID(botUUID)).path))
     }
 
+    func test_liveProvisionOfAPausedGuest_restartsItAndDropsWhatWasFrozen() throws {
+        // WHY: the fakes cannot show what this engine does to a paused
+        // container; a run must get a working desktop with nothing left over.
+        guard ProcessInfo.processInfo.environment["RC_LIVE_DOCKER"] == "1" else {
+            throw XCTSkip("set RC_LIVE_DOCKER=1 to run against the real engine")
+        }
+        let docker = BotComputerDockerCLI()
+        let support = URL(fileURLWithPath: "/tmp/titio-live-\(UUID().uuidString)", isDirectory: true).resolvingSymlinksInPath()
+        let botID = BotID()
+        let name = BotComputerGuestSpec.containerName(botID: botID)
+        let service = BotComputerGuestService(
+            appSupport: support, docker: docker,
+            notificationCenter: NotificationCenter(), vmRuns: BotVMRunRegistry()
+        )
+        defer {
+            try? docker.remove(name: name)
+            try? docker.removeNetwork(name: BotComputerGuestSpec.networkName(botID: botID))
+            try? FileManager.default.removeItem(at: support)
+        }
+        _ = try service.provision(botID: botID)
+        _ = try docker.exec(name: name, command: ["sleep", "4321"], user: nil, detach: true)
+        XCTAssertTrue(try docker.top(name: name).contains("sleep 4321"))
+        _ = try BotComputerDockerCLI.defaultRun(["pause", name])
+        XCTAssertTrue(try docker.inspect(name: name).paused)
+        let ready = try service.provision(botID: botID)
+        XCTAssertFalse(try docker.inspect(name: name).paused)
+        XCTAssertEqual(ready.pngMagic, BotComputerGuestService.pngMagicHex)
+        XCTAssertFalse(try docker.top(name: name).contains("sleep 4321"))
+        print("LIVE paused-resume name=\(name) paused=false png=\(ready.pngMagic) bytes=\(ready.capturedPNG.count) marker=gone")
+    }
+
     func test_liveProveReady_emitsPNGMagicAndLoopback() throws {
         // WHY: skeptic rejected a custom docker wait script. Studio's
         // shipped proveReady() must itself return PNG 89 50 4E 47 on

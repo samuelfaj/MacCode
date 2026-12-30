@@ -2307,3 +2307,452 @@ ts	id	event	commit	hash	note	result
 2026-12-28T12:17:36Z	missing-peer-run-receipt	sync	c690b890f	ad5ef1daa184f439	Diff only changes the catch path of flushDeskRoutingWrites: a save that throws is logged and stays pending. Successful saves, deleted conversations and events are as before; check passed.	holds
 2026-12-28T12:17:36Z	pick-shown-after-agent-run	sync	c690b890f	b8053e19e83309da	Diff only changes the catch path of flushDeskRoutingWrites: a save that throws is logged and stays pending. Successful saves, deleted conversations and events are as before; check passed.	holds
 2026-12-28T12:17:36Z	studio-files-page-of-location	sync	c690b890f	b8053e19e83309da	Diff only changes the catch path of flushDeskRoutingWrites: a save that throws is logged and stays pending. Successful saves, deleted conversations and events are as before; check passed.	holds
+2026-12-30T04:31:42Z	bot-vm-frozen-resume	add	3b8c6d5ee	9b5797b67c3e41b4	A paused Bot VM that a run, start, mount or tool call needs is unpaused when a run holds it, otherwise stopped, started and proven, once however many callers ask; a paired frame and the idle sweep never resume it. Not covered by the command: the router's held-VM tool-call branch.	unchecked
+2026-12-30T04:31:42Z	bot-vm-frozen-resume	run	3b8c6d5ee	9b5797b67c3e41b4	exit 0, 42.4 s	holds
+2026-12-30T04:32:24Z	bot-vm-recovery-escalates	add	3b8c6d5ee	90a45e738d370be8	A Bot VM that does not start or answer is retried as is, then restarted, then recreated, never restarted or recreated while another run holds it or the user controls it, and a reused VM that fails preparation is proven again. Not covered by the command: the preflight, Start button and Run now call sites.	unchecked
+2026-12-30T04:32:24Z	bot-vm-recovery-escalates	run	3b8c6d5ee	90a45e738d370be8	exit 0, 4 s	holds
+2026-12-30T04:32:28Z	bot-vm-engine-start	add	3b8c6d5ee	7993d3a29ac8b116	A stopped engine is started only for the kiri, orbstack and desktop-linux contexts; an unknown context or a running engine gets no engine command. Not covered by the command: the real engine start commands.	unchecked
+2026-12-30T04:32:28Z	bot-vm-engine-start	run	3b8c6d5ee	7993d3a29ac8b116	exit 0, 3.7 s	holds
+2026-12-30T04:32:32Z	accounts-distill-path	run	3b8c6d5ee	3e24439ab6952f11	exit 0, 4.1 s	holds
+2026-12-30T04:32:36Z	accounts-distill-path	sync	3b8c6d5ee	3e24439ab6952f11	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:32:36Z	bot-container-restart	run	3b8c6d5ee	bc8aa8f152a576ea	exit 0, 7.8 s	holds
+2026-12-30T04:32:44Z	bot-container-restart	sync	3b8c6d5ee	bc8aa8f152a576ea	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:32:44Z	bot-conversation-one-model	run	3b8c6d5ee	c221208a21bea3f3	exit 0, 9.9 s	holds
+2026-12-30T04:32:54Z	bot-conversation-one-model	sync	3b8c6d5ee	c221208a21bea3f3	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:32:54Z	bot-failure-once	run	3b8c6d5ee	427f8e5d95f065a2	exit 0, 9.3 s	holds
+2026-12-30T04:33:03Z	bot-failure-once	sync	3b8c6d5ee	427f8e5d95f065a2	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:33:03Z	bot-files-unsaved-draft	run	3b8c6d5ee	6cc26d3ad034af03	exit 0, 4.9 s	holds
+2026-12-30T04:33:08Z	bot-files-unsaved-draft	sync	3b8c6d5ee	6cc26d3ad034af03	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:33:08Z	bot-queue-shown-on-desk	run	3b8c6d5ee	427f8e5d95f065a2	exit 0, 3.9 s	holds
+2026-12-30T04:33:12Z	bot-queue-shown-on-desk	sync	3b8c6d5ee	427f8e5d95f065a2	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:33:12Z	bot-send-router-list	run	3b8c6d5ee	950775acd98d1be5	exit 0, 4.2 s	holds
+2026-12-30T04:33:17Z	bot-send-router-list	sync	3b8c6d5ee	950775acd98d1be5	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:33:17Z	bot-send-while-starting	run	3b8c6d5ee	9568568fa38f48d6	exit 0, 4.5 s	holds
+2026-12-30T04:33:21Z	bot-send-while-starting	sync	3b8c6d5ee	9568568fa38f48d6	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:33:21Z	bots-switches-of-settings	run	3b8c6d5ee	7f24234a1ccca772	exit 0, 4.6 s	holds
+2026-12-30T04:33:26Z	bots-switches-of-settings	sync	3b8c6d5ee	7f24234a1ccca772	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:33:26Z	cleared-conversation-stays-deleted	run	3b8c6d5ee	9978865f29785b30	exit 0, 9.5 s	holds
+2026-12-30T04:33:35Z	cleared-conversation-stays-deleted	sync	3b8c6d5ee	9978865f29785b30	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:33:35Z	deleted-conversation-threads	run	3b8c6d5ee	c73f1e3f7826f835	exit 0, 6.4 s	holds
+2026-12-30T04:33:42Z	deleted-conversation-threads	sync	3b8c6d5ee	c73f1e3f7826f835	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:33:42Z	desk-read-on-screen	run	3b8c6d5ee	06e808436dff91cd	exit 0, 9.6 s	holds
+2026-12-30T04:33:51Z	desk-read-on-screen	sync	3b8c6d5ee	06e808436dff91cd	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:33:51Z	desk-route-of-thread	run	3b8c6d5ee	427f8e5d95f065a2	exit 0, 4.1 s	holds
+2026-12-30T04:33:56Z	desk-route-of-thread	sync	3b8c6d5ee	427f8e5d95f065a2	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:33:56Z	desk-route-save-retried	run	3b8c6d5ee	427f8e5d95f065a2	exit 0, 4.1 s	holds
+2026-12-30T04:34:00Z	desk-route-save-retried	sync	3b8c6d5ee	427f8e5d95f065a2	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:34:00Z	failure-news-after-retry	run	3b8c6d5ee	f0cc651b63a1eea0	exit 0, 13.3 s	holds
+2026-12-30T04:34:13Z	failure-news-after-retry	sync	3b8c6d5ee	f0cc651b63a1eea0	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:34:13Z	files-unsaved-list	run	3b8c6d5ee	3b4c16f7d04997bc	exit 0, 5.6 s	holds
+2026-12-30T04:34:19Z	files-unsaved-list	sync	3b8c6d5ee	3b4c16f7d04997bc	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:34:19Z	files-window-own-echo	run	3b8c6d5ee	deb244589f33716f	exit 0, 6.9 s	holds
+2026-12-30T04:34:26Z	files-window-own-echo	sync	3b8c6d5ee	deb244589f33716f	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:34:26Z	fork-keeps-route	run	3b8c6d5ee	427f8e5d95f065a2	exit 0, 4.7 s	holds
+2026-12-30T04:34:31Z	fork-keeps-route	sync	3b8c6d5ee	427f8e5d95f065a2	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:34:31Z	inbox-marks-new-once	run	3b8c6d5ee	7f172947d62fed3d	exit 0, 6.4 s	holds
+2026-12-30T04:34:37Z	inbox-marks-new-once	sync	3b8c6d5ee	7f172947d62fed3d	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:34:37Z	inbox-read-on-screen	run	3b8c6d5ee	3e8a2eba23083f4e	exit 0, 24.4 s	holds
+2026-12-30T04:35:02Z	inbox-read-on-screen	sync	3b8c6d5ee	3e8a2eba23083f4e	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:35:02Z	missing-peer-run-receipt	run	3b8c6d5ee	84e79e1b0098607a	exit 0, 5.2 s	holds
+2026-12-30T04:35:07Z	missing-peer-run-receipt	sync	3b8c6d5ee	84e79e1b0098607a	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:35:07Z	pane-focus-follows-click	run	3b8c6d5ee	0ac811a91d1dd547	exit 0, 4.2 s	holds
+2026-12-30T04:35:11Z	pane-focus-follows-click	sync	3b8c6d5ee	0ac811a91d1dd547	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:35:11Z	pick-shown-after-agent-run	run	3b8c6d5ee	427f8e5d95f065a2	exit 0, 4.9 s	holds
+2026-12-30T04:35:16Z	pick-shown-after-agent-run	sync	3b8c6d5ee	427f8e5d95f065a2	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:35:16Z	provider-list-newest-wins	run	3b8c6d5ee	3dc2094c5362f91d	exit 0, 4.6 s	holds
+2026-12-30T04:35:21Z	provider-list-newest-wins	sync	3b8c6d5ee	3dc2094c5362f91d	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:35:21Z	queue-start-failure-loop	run	3b8c6d5ee	388651f0afc49824	exit 0, 9.7 s	holds
+2026-12-30T04:35:30Z	queue-start-failure-loop	sync	3b8c6d5ee	388651f0afc49824	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:35:30Z	remote-names-stay-in-folder	run	3b8c6d5ee	783d6ae15e1298eb	exit 0, 3.8 s	holds
+2026-12-30T04:35:34Z	remote-names-stay-in-folder	sync	3b8c6d5ee	783d6ae15e1298eb	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:35:34Z	ssh-transfer-host	run	3b8c6d5ee	6969ea41f8a6672d	exit 0, 4.6 s	holds
+2026-12-30T04:35:39Z	ssh-transfer-host	sync	3b8c6d5ee	6969ea41f8a6672d	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:35:39Z	studio-files-page-of-location	run	3b8c6d5ee	427f8e5d95f065a2	exit 0, 5.2 s	holds
+2026-12-30T04:35:44Z	studio-files-page-of-location	sync	3b8c6d5ee	427f8e5d95f065a2	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:35:44Z	undone-deletion-stays-undone	run	3b8c6d5ee	783d6ae15e1298eb	exit 0, 4.9 s	holds
+2026-12-30T04:35:49Z	undone-deletion-stays-undone	sync	3b8c6d5ee	783d6ae15e1298eb	Read the diff: BotsWindow changes one line (the Start button calls provisionEscalating), AppCommandRouter only the Bot computer tool closure (unpause a held VM), and the guest files add pause recovery, escalation and engine start. None of it is what this row's model describes.	holds
+2026-12-30T04:55:21Z	bot-vm-frozen-resume	amend	4f1d2dca1	17be31c59d4ec7e6	was {"property":"A paused Bot VM that a run, start, mount or tool call needs is unpaused when a run holds it, otherwise stopped, started and proven, once however many callers ask; a paired frame and the idle sweep never resume it. Not covered by the command: the router's held-VM tool-call branch.","covers":"Sources/AppShell/BotComputerGuestService.swift,Sources/AppShell/BotGuestRunResolver.swift,Sources/CoreModel/BotComputerDockerClient.swift,Sources/AppShell/AppCommandRouter.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotGuestPrepareCallCountTests/test_[A-Za-z_]*(FrozenFree|FrozenVMAnother|ToolCallOnItsRuns|twoCallersResuming|passivePathsNever)'","level":"sampled"} evidence: Review of 4f1d2dca1: claims of threads still waiting to prepare the VM blocked every repair, and a tool call inspected twice.	unchecked
+2026-12-30T04:55:21Z	bot-vm-frozen-resume	run	4f1d2dca1	17be31c59d4ec7e6	exit 0, 8 s	holds
+2026-12-30T04:55:29Z	bot-vm-recovery-escalates	amend	4f1d2dca1	16d00358b86e1911	was {"property":"A Bot VM that does not start or answer is retried as is, then restarted, then recreated, never restarted or recreated while another run holds it or the user controls it, and a reused VM that fails preparation is proven again. Not covered by the command: the preflight, Start button and Run now call sites.","covers":"Sources/AppShell/BotComputerGuestService.swift,Sources/AppShell/BotGuestRunResolver.swift,Sources/AppShell/BotVMFailureHandling.swift,Sources/AppShell/BotsWindow.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotGuestPrepareCallCountTests/test_[A-Za-z_]*(aBrokenVM|aReusedVMThatFails)'","level":"sampled"} evidence: Review of 4f1d2dca1: claims of threads still waiting to prepare the VM blocked every repair, and a tool call inspected twice.	unchecked
+2026-12-30T04:55:29Z	bot-vm-recovery-escalates	run	4f1d2dca1	16d00358b86e1911	exit 0, 4.4 s	holds
+2026-12-30T04:55:34Z	bot-container-restart	run	4f1d2dca1	ff1231ad26c55e76	exit 0, 8.1 s	holds
+2026-12-30T04:55:42Z	bot-container-restart	sync	4f1d2dca1	ff1231ad26c55e76	Read the diff: the guest service serialises VM repair and ignores claims still waiting for it, the router tool closure calls one new helper, and the run registry gains a read-only list of claimed threads. Admission rules and this row's model are untouched.	holds
+2026-12-30T04:55:42Z	queue-start-failure-loop	run	4f1d2dca1	c4a242f700e42e91	exit 0, 9.9 s	holds
+2026-12-30T04:55:52Z	queue-start-failure-loop	sync	4f1d2dca1	c4a242f700e42e91	Read the diff: the guest service serialises VM repair and ignores claims still waiting for it, the router tool closure calls one new helper, and the run registry gains a read-only list of claimed threads. Admission rules and this row's model are untouched.	holds
+2026-12-30T04:55:52Z	ssh-transfer-host	run	4f1d2dca1	5b67dcef055befd0	exit 0, 4.6 s	holds
+2026-12-30T04:55:56Z	ssh-transfer-host	sync	4f1d2dca1	5b67dcef055befd0	Read the diff: the guest service serialises VM repair and ignores claims still waiting for it, the router tool closure calls one new helper, and the run registry gains a read-only list of claimed threads. Admission rules and this row's model are untouched.	holds
+2026-12-30T04:55:56Z	bot-files-unsaved-draft	run	4f1d2dca1	ef7c73d3d383359c	exit 0, 4.9 s	holds
+2026-12-30T04:56:01Z	bot-files-unsaved-draft	sync	4f1d2dca1	ef7c73d3d383359c	Read the diff: the guest service serialises VM repair and ignores claims still waiting for it, the router tool closure calls one new helper, and the run registry gains a read-only list of claimed threads. Admission rules and this row's model are untouched.	holds
+2026-12-30T04:56:01Z	files-unsaved-list	run	4f1d2dca1	3bf4c4b727b48c21	exit 0, 5.7 s	holds
+2026-12-30T04:56:07Z	files-unsaved-list	sync	4f1d2dca1	3bf4c4b727b48c21	Read the diff: the guest service serialises VM repair and ignores claims still waiting for it, the router tool closure calls one new helper, and the run registry gains a read-only list of claimed threads. Admission rules and this row's model are untouched.	holds
+2026-12-30T04:56:07Z	files-window-own-echo	run	4f1d2dca1	83cb4e5ec56db6be	exit 0, 6.9 s	holds
+2026-12-30T04:56:14Z	files-window-own-echo	sync	4f1d2dca1	83cb4e5ec56db6be	Read the diff: the guest service serialises VM repair and ignores claims still waiting for it, the router tool closure calls one new helper, and the run registry gains a read-only list of claimed threads. Admission rules and this row's model are untouched.	holds
+2026-12-30T04:56:14Z	bot-send-router-list	run	4f1d2dca1	6b563e4c57384c7b	exit 0, 4.4 s	holds
+2026-12-30T04:56:18Z	bot-send-router-list	sync	4f1d2dca1	6b563e4c57384c7b	Read the diff: the guest service serialises VM repair and ignores claims still waiting for it, the router tool closure calls one new helper, and the run registry gains a read-only list of claimed threads. Admission rules and this row's model are untouched.	holds
+2026-12-30T04:56:18Z	undone-deletion-stays-undone	run	4f1d2dca1	b3a66199c23956c0	exit 0, 4.8 s	holds
+2026-12-30T04:56:23Z	undone-deletion-stays-undone	sync	4f1d2dca1	b3a66199c23956c0	Read the diff: the guest service serialises VM repair and ignores claims still waiting for it, the router tool closure calls one new helper, and the run registry gains a read-only list of claimed threads. Admission rules and this row's model are untouched.	holds
+2026-12-30T04:56:23Z	provider-list-newest-wins	run	4f1d2dca1	64bffa30e81af8c8	exit 0, 4.9 s	holds
+2026-12-30T04:56:28Z	provider-list-newest-wins	sync	4f1d2dca1	64bffa30e81af8c8	Read the diff: the guest service serialises VM repair and ignores claims still waiting for it, the router tool closure calls one new helper, and the run registry gains a read-only list of claimed threads. Admission rules and this row's model are untouched.	holds
+2026-12-30T04:56:28Z	inbox-marks-new-once	run	4f1d2dca1	60098ab5934cd4be	exit 0, 6.1 s	holds
+2026-12-30T04:56:34Z	inbox-marks-new-once	sync	4f1d2dca1	60098ab5934cd4be	Read the diff: the guest service serialises VM repair and ignores claims still waiting for it, the router tool closure calls one new helper, and the run registry gains a read-only list of claimed threads. Admission rules and this row's model are untouched.	holds
+2026-12-30T04:56:34Z	cleared-conversation-stays-deleted	run	4f1d2dca1	3d91f1d6bd0e8e7c	exit 0, 9.5 s	holds
+2026-12-30T04:56:44Z	cleared-conversation-stays-deleted	sync	4f1d2dca1	3d91f1d6bd0e8e7c	Read the diff: the guest service serialises VM repair and ignores claims still waiting for it, the router tool closure calls one new helper, and the run registry gains a read-only list of claimed threads. Admission rules and this row's model are untouched.	holds
+2026-12-30T04:56:44Z	bot-conversation-one-model	run	4f1d2dca1	84f37cda5e0a1204	exit 0, 5.3 s	holds
+2026-12-30T04:56:49Z	bot-conversation-one-model	sync	4f1d2dca1	84f37cda5e0a1204	Read the diff: the guest service serialises VM repair and ignores claims still waiting for it, the router tool closure calls one new helper, and the run registry gains a read-only list of claimed threads. Admission rules and this row's model are untouched.	holds
+2026-12-30T04:56:49Z	deleted-conversation-threads	run	4f1d2dca1	1016185c7832d5e0	exit 0, 6.4 s	holds
+2026-12-30T04:56:56Z	deleted-conversation-threads	sync	4f1d2dca1	1016185c7832d5e0	Read the diff: the guest service serialises VM repair and ignores claims still waiting for it, the router tool closure calls one new helper, and the run registry gains a read-only list of claimed threads. Admission rules and this row's model are untouched.	holds
+2026-12-30T04:56:56Z	pane-focus-follows-click	run	4f1d2dca1	65291e54ebd7ad13	exit 0, 4.4 s	holds
+2026-12-30T04:57:00Z	pane-focus-follows-click	sync	4f1d2dca1	65291e54ebd7ad13	Read the diff: the guest service serialises VM repair and ignores claims still waiting for it, the router tool closure calls one new helper, and the run registry gains a read-only list of claimed threads. Admission rules and this row's model are untouched.	holds
+2026-12-30T04:57:00Z	remote-names-stay-in-folder	run	4f1d2dca1	b3a66199c23956c0	exit 0, 4 s	holds
+2026-12-30T04:57:04Z	remote-names-stay-in-folder	sync	4f1d2dca1	b3a66199c23956c0	Read the diff: the guest service serialises VM repair and ignores claims still waiting for it, the router tool closure calls one new helper, and the run registry gains a read-only list of claimed threads. Admission rules and this row's model are untouched.	holds
+2026-12-30T04:57:04Z	bot-vm-engine-start	run	4f1d2dca1	201655d4b80864d0	exit 0, 3.7 s	holds
+2026-12-30T04:57:08Z	bot-vm-engine-start	sync	4f1d2dca1	201655d4b80864d0	Read the diff: the guest service serialises VM repair and ignores claims still waiting for it, the router tool closure calls one new helper, and the run registry gains a read-only list of claimed threads. Admission rules and this row's model are untouched.	holds
+2026-12-30T04:57:17Z	bot-vm-recovery-escalates	amend	4f1d2dca1	35e1aba095efce8d	was {"property":"A Bot VM that does not start or answer is retried as is, then restarted, then recreated, never restarted or recreated while a run that may be inside it holds it or the user controls it; claimed sends preparing it together repair it once, and a reused VM that fails preparation is proven again. Not covered by the command: the Run now wait and the contextual provision, which does not escalate.","covers":"Sources/AppShell/BotComputerGuestService.swift,Sources/AppShell/BotGuestRunResolver.swift,Sources/AppShell/BotVMFailureHandling.swift,Sources/AppShell/BotsWindow.swift","command":"scripts/isolated-sandbox.sh test --filter 'test_[A-Za-z_]*(aBrokenVM|aReusedVMThatFails|PreparingABrokenVMTogether)'","level":"sampled"} evidence: The rule reads who holds the VM from the run registry.	unchecked
+2026-12-30T04:57:18Z	bot-vm-recovery-escalates	run	4f1d2dca1	35e1aba095efce8d	exit 0, 4.4 s	holds
+2026-12-30T05:03:38Z	bot-vm-stopped-engine-retryable	add	527316a92	838fbc6f0fbfef22	A run that failed because the Docker engine was stopped is retryable, since the app starts the engine; a missing Docker CLI and a start failure that is not retryable stay waiting for the user.	unchecked
+2026-12-30T05:03:38Z	bot-vm-stopped-engine-retryable	run	527316a92	838fbc6f0fbfef22	exit 0, 5.3 s	holds
+2026-12-30T05:03:49Z	network-retry-default-schedule	run	527316a92	ab1056fe324ac824	exit 0, 6.8 s	holds
+2026-12-30T05:03:56Z	network-retry-default-schedule	sync	527316a92	ab1056fe324ac824	Read the diff: one more retryable message text (stopped Docker engine). The retry delays and counts this row describes are untouched.	holds
+2026-12-30T05:11:36Z	side-chat-pin-authority	add	4f1d2dca1	b700b4acfe86ef9b	A side chat of a pinned conversation opens and runs only while the pin authorizes a send, in the parent's place; durable forks and a side chat of a side chat stay refused.	unchecked
+2026-12-30T05:11:36Z	side-chat-bot-identity	add	4f1d2dca1	a1cc4de4ce57f0ee	A side chat runs as its parent conversation's Bot for tools and memory, records nothing in that conversation, and a pinned side chat delegates to no peer.	unchecked
+2026-12-30T05:11:36Z	side-chat-pin-authority	run	4f1d2dca1	b700b4acfe86ef9b	exit 0, 64.6 s	holds
+2026-12-30T05:12:41Z	side-chat-bot-identity	run	4f1d2dca1	a1cc4de4ce57f0ee	exit 0, 7.6 s	holds
+2026-12-30T05:17:13Z	accounts-distill-path	run	4f1d2dca1	619329e119eb0131	exit 0, 5 s	holds
+2026-12-30T05:17:18Z	auto-retry-pending	run	4f1d2dca1	c77328e908a3aefb	exit 0, 24.9 s	holds
+2026-12-30T05:17:43Z	bot-conversation-one-model	run	4f1d2dca1	abbc9815d82a3261	exit 0, 4.8 s	holds
+2026-12-30T05:17:48Z	bot-failure-once	run	4f1d2dca1	718d8e5ae2ca539a	exit 0, 6.9 s	holds
+2026-12-30T05:17:55Z	bot-files-unsaved-draft	run	4f1d2dca1	b90e8012175c1141	exit 0, 5.2 s	holds
+2026-12-30T05:18:00Z	bot-queue-shown-on-desk	run	4f1d2dca1	718d8e5ae2ca539a	exit 0, 4.3 s	holds
+2026-12-30T05:18:05Z	bot-send-router-list	run	4f1d2dca1	f6bfe7a2590cfe17	exit 0, 4.7 s	holds
+2026-12-30T05:18:09Z	bot-send-while-starting	run	4f1d2dca1	e9c27088a22d7b0d	exit 0, 5.2 s	holds
+2026-12-30T05:18:15Z	bot-vm-frozen-resume	run	4f1d2dca1	dba122f3eb908c27	exit 0, 4 s	holds
+2026-12-30T05:18:19Z	bot-vm-recovery-escalates	run	4f1d2dca1	24fc9f470a3b9ba7	exit 0, 3.8 s	holds
+2026-12-30T05:18:22Z	bots-switches-of-settings	run	4f1d2dca1	838ed7e57ba51e7e	exit 0, 4.7 s	holds
+2026-12-30T05:18:27Z	cleanup-spares-agents-at-work	run	4f1d2dca1	0cd7daa90e9fc9e6	exit 0, 5.3 s	holds
+2026-12-30T05:18:32Z	cleared-conversation-stays-deleted	run	4f1d2dca1	bbe151bfe187c8bb	exit 0, 9.5 s	holds
+2026-12-30T05:18:42Z	deleted-conversation-threads	run	4f1d2dca1	5be52b1271275113	exit 0, 6.3 s	holds
+2026-12-30T05:18:48Z	desk-read-on-screen	run	4f1d2dca1	d94d9268fd56b218	exit 0, 9.5 s	holds
+2026-12-30T05:18:58Z	desk-route-of-thread	run	4f1d2dca1	718d8e5ae2ca539a	exit 0, 4 s	holds
+2026-12-30T05:19:02Z	desk-route-save-retried	run	4f1d2dca1	718d8e5ae2ca539a	exit 0, 3.9 s	holds
+2026-12-30T05:19:06Z	distill-own-turns	run	4f1d2dca1	8915ac3fb133938f	exit 0, 24.6 s	holds
+2026-12-30T05:19:31Z	failure-news-after-retry	run	4f1d2dca1	5c1de614b7716828	exit 0, 13.3 s	holds
+2026-12-30T05:19:44Z	files-unsaved-list	run	4f1d2dca1	d06812c176e9ad79	exit 0, 5.7 s	holds
+2026-12-30T05:19:50Z	files-window-own-echo	run	4f1d2dca1	b74991266e546ccb	exit 0, 7 s	holds
+2026-12-30T05:19:57Z	fork-keeps-route	run	4f1d2dca1	718d8e5ae2ca539a	exit 0, 4.4 s	holds
+2026-12-30T05:20:01Z	group-stop-stops-one-start	run	4f1d2dca1	4d8a24842701cbd8	exit 0, 6.1 s	holds
+2026-12-30T05:20:07Z	group-turn-follows-retry	run	4f1d2dca1	4d8a24842701cbd8	exit 0, 8.9 s	holds
+2026-12-30T05:20:16Z	hidden-bot-keeps-home	run	4f1d2dca1	44bdc57dea67f7ea	exit 0, 3.9 s	holds
+2026-12-30T05:20:20Z	inbox-marks-new-once	run	4f1d2dca1	67681f58527c1ec4	exit 0, 6.2 s	holds
+2026-12-30T05:20:26Z	inbox-read-on-screen	run	4f1d2dca1	14715002a30992af	exit 0, 19.5 s	holds
+2026-12-30T05:20:46Z	missing-peer-run-receipt	run	4f1d2dca1	79153f4297f6e590	exit 0, 4.9 s	holds
+2026-12-30T05:20:51Z	network-retry-default-schedule	run	4f1d2dca1	bbd212db1123fee7	exit 0, 6.2 s	holds
+2026-12-30T05:20:57Z	no-alert-without-run	run	4f1d2dca1	64c9072778abd5b5	exit 0, 13.9 s	holds
+2026-12-30T05:21:11Z	pane-focus-follows-click	run	4f1d2dca1	c0394e904e89f369	exit 0, 4.4 s	holds
+2026-12-30T05:21:15Z	pick-shown-after-agent-run	run	4f1d2dca1	718d8e5ae2ca539a	exit 0, 4.9 s	holds
+2026-12-30T05:21:20Z	planned-start-follows-user	run	4f1d2dca1	ad22ee4f79ab37e1	exit 0, 8.2 s	holds
+2026-12-30T05:21:28Z	provider-list-newest-wins	run	4f1d2dca1	b64af825cab9bd64	exit 0, 4.9 s	holds
+2026-12-30T05:21:33Z	queue-start-failure-loop	run	4f1d2dca1	c9ceb0e5ac3990b9	exit 0, 9.8 s	holds
+2026-12-30T05:21:43Z	reaper-race	run	4f1d2dca1	ad22ee4f79ab37e1	exit 0, 6.2 s	holds
+2026-12-30T05:21:49Z	receipt-writer-queue	run	4f1d2dca1	64c9072778abd5b5	exit 0, 4.4 s	holds
+2026-12-30T05:21:54Z	recovery-beside-start	run	4f1d2dca1	ad22ee4f79ab37e1	exit 0, 5.1 s	holds
+2026-12-30T05:21:59Z	remote-names-stay-in-folder	run	4f1d2dca1	993e813e700a3e25	exit 0, 4 s	holds
+2026-12-30T05:22:03Z	retry-waits-for-agents	run	4f1d2dca1	0e12d53a0b81f3b4	exit 0, 11.1 s	holds
+2026-12-30T05:22:14Z	ssh-transfer-host	run	4f1d2dca1	882d558d7637e380	exit 0, 4.7 s	holds
+2026-12-30T05:22:19Z	startup-reload-newest-events	run	4f1d2dca1	c7345c6e81451d72	exit 0, 4.1 s	holds
+2026-12-30T05:22:23Z	studio-files-page-of-location	run	4f1d2dca1	718d8e5ae2ca539a	exit 0, 6.2 s	holds
+2026-12-30T05:22:29Z	undone-deletion-stays-undone	run	4f1d2dca1	993e813e700a3e25	exit 0, 6.2 s	holds
+2026-12-30T05:22:35Z	waiting-agent-is-checked	run	4f1d2dca1	ad22ee4f79ab37e1	exit 0, 8.8 s	holds
+2026-12-30T05:22:54Z	side-chat-pin-authority	amend	4f1d2dca1	b700b4acfe86ef9b	was {"property":"A side chat of a pinned conversation opens and runs only while the pin authorizes a send, in the parent's place; durable forks and a side chat of a side chat stay refused.","covers":"Sources/Persistence/BotStore+ConversationContexts.swift,Sources/Persistence/Repositories.swift,Sources/AgentRuntime/AgentRunCoordinator.swift,Sources/AppShell/AppDelegate.swift,Sources/AppShell/AppCommandRouter.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotContextForkAuthorityTests|BotDeskGuestThreadTests'","level":"sampled"} evidence: BotContextForkAuthorityTests needs RC_CONTEXT_PROBE_ROOT set	unchecked
+2026-12-30T05:22:54Z	side-chat-pin-authority	run	4f1d2dca1	b700b4acfe86ef9b	exit 0, 29.2 s	holds
+2026-12-30T05:23:36Z	accounts-distill-path	sync	4f1d2dca1	619329e119eb0131	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:36Z	auto-retry-pending	sync	4f1d2dca1	c77328e908a3aefb	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	bot-conversation-one-model	sync	4f1d2dca1	abbc9815d82a3261	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	bot-failure-once	sync	4f1d2dca1	718d8e5ae2ca539a	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	bot-files-unsaved-draft	sync	4f1d2dca1	b90e8012175c1141	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	bot-queue-shown-on-desk	sync	4f1d2dca1	718d8e5ae2ca539a	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	bot-send-router-list	sync	4f1d2dca1	f6bfe7a2590cfe17	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	bot-send-while-starting	sync	4f1d2dca1	e9c27088a22d7b0d	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	bot-vm-frozen-resume	sync	4f1d2dca1	dba122f3eb908c27	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	bot-vm-recovery-escalates	sync	4f1d2dca1	24fc9f470a3b9ba7	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	bots-switches-of-settings	sync	4f1d2dca1	838ed7e57ba51e7e	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	cleanup-spares-agents-at-work	sync	4f1d2dca1	0cd7daa90e9fc9e6	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	cleared-conversation-stays-deleted	sync	4f1d2dca1	bbe151bfe187c8bb	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	deleted-conversation-threads	sync	4f1d2dca1	5be52b1271275113	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	desk-read-on-screen	sync	4f1d2dca1	d94d9268fd56b218	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	desk-route-of-thread	sync	4f1d2dca1	718d8e5ae2ca539a	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	desk-route-save-retried	sync	4f1d2dca1	718d8e5ae2ca539a	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	distill-own-turns	sync	4f1d2dca1	8915ac3fb133938f	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	failure-news-after-retry	sync	4f1d2dca1	5c1de614b7716828	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	files-unsaved-list	sync	4f1d2dca1	d06812c176e9ad79	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	files-window-own-echo	sync	4f1d2dca1	b74991266e546ccb	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	fork-keeps-route	sync	4f1d2dca1	718d8e5ae2ca539a	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	group-stop-stops-one-start	sync	4f1d2dca1	4d8a24842701cbd8	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	group-turn-follows-retry	sync	4f1d2dca1	4d8a24842701cbd8	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	hidden-bot-keeps-home	sync	4f1d2dca1	44bdc57dea67f7ea	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	inbox-marks-new-once	sync	4f1d2dca1	67681f58527c1ec4	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	inbox-read-on-screen	sync	4f1d2dca1	14715002a30992af	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	missing-peer-run-receipt	sync	4f1d2dca1	79153f4297f6e590	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	network-retry-default-schedule	sync	4f1d2dca1	bbd212db1123fee7	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	no-alert-without-run	sync	4f1d2dca1	64c9072778abd5b5	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	pane-focus-follows-click	sync	4f1d2dca1	c0394e904e89f369	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	pick-shown-after-agent-run	sync	4f1d2dca1	718d8e5ae2ca539a	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	planned-start-follows-user	sync	4f1d2dca1	ad22ee4f79ab37e1	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	provider-list-newest-wins	sync	4f1d2dca1	b64af825cab9bd64	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	queue-start-failure-loop	sync	4f1d2dca1	c9ceb0e5ac3990b9	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:37Z	reaper-race	sync	4f1d2dca1	ad22ee4f79ab37e1	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:38Z	receipt-writer-queue	sync	4f1d2dca1	64c9072778abd5b5	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:38Z	recovery-beside-start	sync	4f1d2dca1	ad22ee4f79ab37e1	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:38Z	remote-names-stay-in-folder	sync	4f1d2dca1	993e813e700a3e25	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:38Z	retry-waits-for-agents	sync	4f1d2dca1	0e12d53a0b81f3b4	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:38Z	ssh-transfer-host	sync	4f1d2dca1	882d558d7637e380	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:38Z	startup-reload-newest-events	sync	4f1d2dca1	c7345c6e81451d72	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:38Z	studio-files-page-of-location	sync	4f1d2dca1	718d8e5ae2ca539a	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:38Z	undone-deletion-stays-undone	sync	4f1d2dca1	993e813e700a3e25	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:23:38Z	waiting-agent-is-checked	sync	4f1d2dca1	ad22ee4f79ab37e1	Read the side chat diff: it only adds parent-pin and parent-Bot lookup for side chats and the side delegation refusal; this rule's behaviour is unchanged and its check passed after the change.	holds
+2026-12-30T05:27:02Z	bot-vm-side-chat	add	4f1d2dca1	890bdda67933c2c6	A side chat of a Bot conversation that lives in a Linux VM opens without touching Docker, is copied by the guest's Distill on its first send only (again when the copy is incomplete), never starts the Mac's Distill, and closing or sweeping it removes only its own session folder inside the guest home, never through a symlink. /fork of such a conversation stays refused.	unchecked
+2026-12-30T05:27:02Z	bot-vm-side-chat	run	4f1d2dca1	890bdda67933c2c6	exit 0, 95.1 s	holds
+2026-12-30T05:28:52Z	reaper-race	run	4f1d2dca1	34540fb8de92162d	exit 0, 7 s	holds
+2026-12-30T05:28:59Z	reaper-race	sync	4f1d2dca1	34540fb8de92162d	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:28:59Z	recovery-beside-start	run	4f1d2dca1	34540fb8de92162d	exit 0, 5.1 s	holds
+2026-12-30T05:29:05Z	recovery-beside-start	sync	4f1d2dca1	34540fb8de92162d	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:29:05Z	distill-discovery-shared	run	4f1d2dca1	c0fd8095c4c71ecd	exit 0, 8.2 s	holds
+2026-12-30T05:29:13Z	distill-discovery-shared	sync	4f1d2dca1	c0fd8095c4c71ecd	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:29:13Z	distill-path-same-adapter	run	4f1d2dca1	abe12bd2360506ff	exit 0, 5.4 s	holds
+2026-12-30T05:29:18Z	distill-path-same-adapter	sync	4f1d2dca1	abe12bd2360506ff	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:29:18Z	queue-start-failure-loop	run	4f1d2dca1	4969fe29ddd71844	exit 0, 9.9 s	holds
+2026-12-30T05:29:28Z	queue-start-failure-loop	sync	4f1d2dca1	4969fe29ddd71844	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:29:28Z	device-stream-only-read-kinds	run	4f1d2dca1	1e19131a1e3cefd6	exit 0, 4 s	holds
+2026-12-30T05:29:32Z	device-stream-only-read-kinds	sync	4f1d2dca1	1e19131a1e3cefd6	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:29:32Z	auto-retry-pending	run	4f1d2dca1	5b69cc292ab2b1a1	exit 0, 24.5 s	holds
+2026-12-30T05:29:57Z	auto-retry-pending	sync	4f1d2dca1	5b69cc292ab2b1a1	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:29:57Z	plan-mode-kept	run	4f1d2dca1	66968ee536498e51	exit 0, 5.3 s	holds
+2026-12-30T05:30:02Z	plan-mode-kept	sync	4f1d2dca1	66968ee536498e51	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:30:02Z	failure-news-after-retry	run	4f1d2dca1	e1502be064554ffa	exit 0, 13.4 s	holds
+2026-12-30T05:30:16Z	failure-news-after-retry	sync	4f1d2dca1	e1502be064554ffa	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:30:16Z	accounts-distill-path	run	4f1d2dca1	31a1e4f76d20f9c9	exit 0, 4.2 s	holds
+2026-12-30T05:30:20Z	accounts-distill-path	sync	4f1d2dca1	31a1e4f76d20f9c9	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:30:20Z	cleanup-spares-agents-at-work	run	4f1d2dca1	c730a7aa0275580f	exit 0, 5 s	holds
+2026-12-30T05:30:25Z	cleanup-spares-agents-at-work	sync	4f1d2dca1	c730a7aa0275580f	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:30:25Z	retry-waits-for-agents	run	4f1d2dca1	cb73a0e3799830b3	exit 0, 11.1 s	holds
+2026-12-30T05:30:36Z	retry-waits-for-agents	sync	4f1d2dca1	cb73a0e3799830b3	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:30:36Z	planned-start-follows-user	run	4f1d2dca1	34540fb8de92162d	exit 0, 7.7 s	holds
+2026-12-30T05:30:44Z	planned-start-follows-user	sync	4f1d2dca1	34540fb8de92162d	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:30:44Z	waiting-agent-is-checked	run	4f1d2dca1	34540fb8de92162d	exit 0, 6.4 s	holds
+2026-12-30T05:30:51Z	waiting-agent-is-checked	sync	4f1d2dca1	34540fb8de92162d	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:30:51Z	group-turn-follows-retry	run	4f1d2dca1	81c100d8c383435d	exit 0, 8.5 s	holds
+2026-12-30T05:30:59Z	group-turn-follows-retry	sync	4f1d2dca1	81c100d8c383435d	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:30:59Z	group-stop-stops-one-start	run	4f1d2dca1	81c100d8c383435d	exit 0, 5.8 s	holds
+2026-12-30T05:31:05Z	group-stop-stops-one-start	sync	4f1d2dca1	81c100d8c383435d	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:31:05Z	network-retry-default-schedule	run	4f1d2dca1	c032367dccb51ea1	exit 0, 6 s	holds
+2026-12-30T05:31:11Z	network-retry-default-schedule	sync	4f1d2dca1	c032367dccb51ea1	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:31:11Z	distill-own-turns	run	4f1d2dca1	dc19050babeb8f23	exit 0, 25.1 s	holds
+2026-12-30T05:31:36Z	distill-own-turns	sync	4f1d2dca1	dc19050babeb8f23	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:31:36Z	bot-send-while-starting	run	4f1d2dca1	b2ed551d6b94441e	exit 0, 4.2 s	holds
+2026-12-30T05:31:40Z	bot-send-while-starting	sync	4f1d2dca1	b2ed551d6b94441e	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:31:40Z	distill-wake-permission-card	run	4f1d2dca1	c0fd8095c4c71ecd	exit 0, 4.2 s	holds
+2026-12-30T05:31:45Z	distill-wake-permission-card	sync	4f1d2dca1	c0fd8095c4c71ecd	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:31:45Z	distill-permission-after-exit	run	4f1d2dca1	c0fd8095c4c71ecd	exit 0, 6.3 s	holds
+2026-12-30T05:31:51Z	distill-permission-after-exit	sync	4f1d2dca1	c0fd8095c4c71ecd	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:31:51Z	bot-vm-frozen-resume	run	4f1d2dca1	0e9daeeba4d8810b	exit 0, 3.4 s	holds
+2026-12-30T05:31:55Z	bot-vm-frozen-resume	sync	4f1d2dca1	0e9daeeba4d8810b	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:31:55Z	bot-vm-recovery-escalates	run	4f1d2dca1	eda3b481fad85c00	exit 0, 3.7 s	holds
+2026-12-30T05:31:58Z	bot-vm-recovery-escalates	sync	4f1d2dca1	eda3b481fad85c00	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:31:58Z	bot-vm-engine-start	run	4f1d2dca1	251441558fba280d	exit 0, 3.5 s	holds
+2026-12-30T05:32:02Z	bot-vm-engine-start	sync	4f1d2dca1	251441558fba280d	Read the change: adds forkSafety(isSide) and a guest side-chat branch (fork copied on first send, deleted from the guest home). The paths this property describes are unchanged; its check passed.	holds
+2026-12-30T05:32:06Z	waived-tests-appshelltests-botguestrunresolvertests-swift	waive	4f1d2dca1		Test code: these XCTest cases are the check for bot-vm-side-chat, not product logic.	waived
+2026-12-30T06:55:11Z	accounts-distill-path	run	ac00ec8a2	c6334f51fde5e269	exit 0, 13.6 s	holds
+2026-12-30T06:55:25Z	accounts-distill-path	sync	ac00ec8a2	c6334f51fde5e269	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:55:25Z	auto-retry-pending	run	ac00ec8a2	d3b58a90d7664cfa	exit 0, 33.3 s	holds
+2026-12-30T06:55:58Z	auto-retry-pending	sync	ac00ec8a2	d3b58a90d7664cfa	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:55:58Z	bot-conversation-one-model	run	ac00ec8a2	1f343aea701f559e	exit 0, 14.1 s	holds
+2026-12-30T06:56:12Z	bot-conversation-one-model	sync	ac00ec8a2	1f343aea701f559e	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:56:13Z	bot-files-unsaved-draft	run	ac00ec8a2	d33880f8c72c5f44	exit 0, 8.8 s	holds
+2026-12-30T06:56:21Z	bot-files-unsaved-draft	sync	ac00ec8a2	d33880f8c72c5f44	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:56:21Z	bot-send-router-list	run	ac00ec8a2	bc3387bff8eb48b5	exit 0, 4.9 s	holds
+2026-12-30T06:56:26Z	bot-send-router-list	sync	ac00ec8a2	bc3387bff8eb48b5	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:56:26Z	bot-send-while-starting	run	ac00ec8a2	61d0f9982293a38e	exit 0, 14.8 s	holds
+2026-12-30T06:56:41Z	bot-send-while-starting	sync	ac00ec8a2	61d0f9982293a38e	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:56:41Z	bot-vm-engine-start	run	ac00ec8a2	0ca8d00d0f75ce3b	exit 0, 12.5 s	holds
+2026-12-30T06:56:54Z	bot-vm-engine-start	sync	ac00ec8a2	0ca8d00d0f75ce3b	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:56:54Z	bot-vm-frozen-resume	run	ac00ec8a2	906b7cf922f8f42f	exit 0, 12.5 s	holds
+2026-12-30T06:57:06Z	bot-vm-frozen-resume	sync	ac00ec8a2	906b7cf922f8f42f	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:57:06Z	bot-vm-recovery-escalates	run	ac00ec8a2	9d3de232550ddc97	exit 0, 12.5 s	holds
+2026-12-30T06:57:19Z	bot-vm-recovery-escalates	sync	ac00ec8a2	9d3de232550ddc97	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:57:19Z	cleanup-spares-agents-at-work	run	ac00ec8a2	e033e9ad7ff7f858	exit 0, 13.9 s	holds
+2026-12-30T06:57:33Z	cleanup-spares-agents-at-work	sync	ac00ec8a2	e033e9ad7ff7f858	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:57:33Z	cleared-conversation-stays-deleted	run	ac00ec8a2	3d342feee4d47ce3	exit 0, 18.2 s	holds
+2026-12-30T06:57:51Z	cleared-conversation-stays-deleted	sync	ac00ec8a2	3d342feee4d47ce3	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:57:51Z	deleted-conversation-threads	run	ac00ec8a2	d66ff8e6605831b7	exit 0, 15.4 s	holds
+2026-12-30T06:58:07Z	deleted-conversation-threads	sync	ac00ec8a2	d66ff8e6605831b7	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:58:07Z	distill-own-turns	run	ac00ec8a2	d61f6e7de67df3c7	exit 0, 37.9 s	holds
+2026-12-30T06:58:45Z	distill-own-turns	sync	ac00ec8a2	d61f6e7de67df3c7	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:58:45Z	failure-news-after-retry	run	ac00ec8a2	843f59e445c473aa	exit 1, 20.9 s	broken
+2026-12-30T06:59:06Z	files-unsaved-list	run	ac00ec8a2	0764ff6e8271a3f6	exit 0, 9.7 s	holds
+2026-12-30T06:59:15Z	files-unsaved-list	sync	ac00ec8a2	0764ff6e8271a3f6	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:59:15Z	files-window-own-echo	run	ac00ec8a2	93631d5cac1e6d8e	exit 0, 9.8 s	holds
+2026-12-30T06:59:25Z	files-window-own-echo	sync	ac00ec8a2	93631d5cac1e6d8e	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:59:25Z	group-stop-stops-one-start	run	ac00ec8a2	03cc30eac926323f	exit 0, 13.3 s	holds
+2026-12-30T06:59:39Z	group-stop-stops-one-start	sync	ac00ec8a2	03cc30eac926323f	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:59:39Z	group-turn-follows-retry	run	ac00ec8a2	03cc30eac926323f	exit 0, 17.5 s	holds
+2026-12-30T06:59:56Z	group-turn-follows-retry	sync	ac00ec8a2	03cc30eac926323f	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T06:59:56Z	inbox-marks-new-once	run	ac00ec8a2	cdff27f9f4513e39	exit 0, 13.8 s	holds
+2026-12-30T07:00:10Z	inbox-marks-new-once	sync	ac00ec8a2	cdff27f9f4513e39	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:00:10Z	network-retry-default-schedule	run	ac00ec8a2	b8f78bbddcac0485	exit 0, 15.2 s	holds
+2026-12-30T07:00:25Z	network-retry-default-schedule	sync	ac00ec8a2	b8f78bbddcac0485	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:00:26Z	pane-focus-follows-click	run	ac00ec8a2	d54dde55a3d0e1cd	exit 0, 5.2 s	holds
+2026-12-30T07:00:31Z	pane-focus-follows-click	sync	ac00ec8a2	d54dde55a3d0e1cd	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:00:31Z	planned-start-follows-user	run	ac00ec8a2	6937b59d42dbf0d8	exit 0, 14 s	holds
+2026-12-30T07:00:45Z	planned-start-follows-user	sync	ac00ec8a2	6937b59d42dbf0d8	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:00:45Z	provider-list-newest-wins	run	ac00ec8a2	5a42bf66a96c35fc	exit 0, 13.5 s	holds
+2026-12-30T07:00:58Z	provider-list-newest-wins	sync	ac00ec8a2	5a42bf66a96c35fc	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:00:58Z	queue-start-failure-loop	run	ac00ec8a2	27fee008a46c2beb	exit 0, 15.8 s	holds
+2026-12-30T07:01:14Z	queue-start-failure-loop	sync	ac00ec8a2	27fee008a46c2beb	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:01:14Z	reaper-race	run	ac00ec8a2	6937b59d42dbf0d8	exit 0, 6.3 s	holds
+2026-12-30T07:01:21Z	reaper-race	sync	ac00ec8a2	6937b59d42dbf0d8	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:01:21Z	recovery-beside-start	run	ac00ec8a2	6937b59d42dbf0d8	exit 0, 15.4 s	holds
+2026-12-30T07:01:36Z	recovery-beside-start	sync	ac00ec8a2	6937b59d42dbf0d8	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:01:36Z	remote-names-stay-in-folder	run	ac00ec8a2	57c21b1580072ee7	exit 0, 7.6 s	holds
+2026-12-30T07:01:44Z	remote-names-stay-in-folder	sync	ac00ec8a2	57c21b1580072ee7	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:01:44Z	retry-waits-for-agents	run	ac00ec8a2	8c397d1059e3e21c	exit 0, 21.9 s	holds
+2026-12-30T07:02:06Z	retry-waits-for-agents	sync	ac00ec8a2	8c397d1059e3e21c	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:02:06Z	side-chat-bot-identity	run	ac00ec8a2	020b3b01ec2bbe39	exit 0, 13.5 s	holds
+2026-12-30T07:02:19Z	side-chat-bot-identity	sync	ac00ec8a2	020b3b01ec2bbe39	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:02:19Z	side-chat-pin-authority	run	ac00ec8a2	9da1f0c848bc03ff	exit 1, 43.9 s	broken
+2026-12-30T07:03:03Z	ssh-transfer-host	run	ac00ec8a2	a5104bd6ac9daafb	exit 0, 8.9 s	holds
+2026-12-30T07:03:12Z	ssh-transfer-host	sync	ac00ec8a2	a5104bd6ac9daafb	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:03:12Z	undone-deletion-stays-undone	run	ac00ec8a2	57c21b1580072ee7	exit 0, 15.1 s	holds
+2026-12-30T07:03:28Z	undone-deletion-stays-undone	sync	ac00ec8a2	57c21b1580072ee7	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:03:28Z	waiting-agent-is-checked	run	ac00ec8a2	6937b59d42dbf0d8	exit 0, 19.2 s	holds
+2026-12-30T07:03:47Z	waiting-agent-is-checked	sync	ac00ec8a2	6937b59d42dbf0d8	Rerun after merging side chat (authority and VM) with VM recovery; the merged changes are in other paths or covered by this check, which passed.	holds
+2026-12-30T07:21:04Z	failure-news-after-retry	run	ac00ec8a2	843f59e445c473aa	exit 0, 14.7 s	holds
+2026-12-30T07:21:18Z	failure-news-after-retry	sync	ac00ec8a2	843f59e445c473aa	Rerun after the merge; passes. The earlier red run came from app_language=pt-BR left in the xctest defaults by a killed test run.	holds
+2026-12-30T07:21:18Z	side-chat-pin-authority	run	ac00ec8a2	9da1f0c848bc03ff	exit 0, 24.2 s	holds
+2026-12-30T07:21:43Z	side-chat-pin-authority	sync	ac00ec8a2	9da1f0c848bc03ff	Rerun after the merge; passes. The earlier red run came from app_language=pt-BR left in the xctest defaults by a killed test run.	holds
+2026-12-30T05:47:34Z	bot-vm-side-chat	amend	ac00ec8a2	a704c60920e36286	was {"property":"A side chat of a Bot conversation that lives in a Linux VM opens without touching Docker, is copied by the guest's Distill on its first send only (again when the copy is incomplete), never starts the Mac's Distill, and closing or sweeping it removes only its own session folder inside the guest home, never through a symlink. /fork of such a conversation stays refused.","covers":"Sources/AgentRuntime/DistillACPAdapter.swift,Sources/AppShell/BotGuestRunResolver.swift,Sources/AgentRuntime/DistillGuestLaunch.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotGuestRunResolverTests.test_(sideChat|aSideChat|removingAGuest|launchSweepRemovesASide)'","level":"sampled"} evidence: review of the merged side chat: child's own home, partial copy removed, user-controlled VM only unpaused	unchecked
+2026-12-30T05:47:34Z	bot-vm-frozen-resume	amend	ac00ec8a2	9804f67950a5de81	was {"property":"A paused Bot VM that a run, start, mount or tool call needs is unpaused when a run holds it, otherwise stopped, started and proven, once however many callers ask; a paired frame and the idle sweep never resume it. Not covered by the command: the router's held-VM tool-call branch.","covers":"Sources/AppShell/BotComputerGuestService.swift,Sources/AppShell/BotGuestRunResolver.swift,Sources/CoreModel/BotComputerDockerClient.swift,Sources/AppShell/AppCommandRouter.swift","command":"scripts/isolated-sandbox.sh test --filter 'BotGuestPrepareCallCountTests/test_[A-Za-z_]*(FrozenFree|FrozenVMAnother|ToolCallOnItsRuns|twoCallersResuming|passivePathsNever)'","level":"sampled"} evidence: review of the merged side chat: child's own home, partial copy removed, user-controlled VM only unpaused	unchecked
+2026-12-30T05:47:34Z	side-chat-pin-authority	amend	ac00ec8a2	c6ab9aaa32706ab3	was {"property":"A side chat of a pinned conversation opens and runs only while the pin authorizes a send, in the parent's place; durable forks and a side chat of a side chat stay refused.","covers":"Sources/Persistence/BotStore+ConversationContexts.swift,Sources/Persistence/Repositories.swift,Sources/AgentRuntime/AgentRunCoordinator.swift,Sources/AppShell/AppDelegate.swift,Sources/AppShell/AppCommandRouter.swift","command":"RC_CONTEXT_PROBE_ROOT=/tmp/titio-ctx-probe scripts/isolated-sandbox.sh test --filter 'BotContextForkAuthorityTests|BotDeskGuestThreadTests'","level":"sampled"} evidence: review: side questions and request answers also need the grant	unchecked
+2026-12-30T05:47:34Z	side-chat-pin-authority	run	ac00ec8a2	c6ab9aaa32706ab3	exit 0, 27.5 s	holds
+2026-12-30T05:48:01Z	bot-vm-side-chat	run	ac00ec8a2	a704c60920e36286	exit 0, 7.8 s	holds
+2026-12-30T05:48:09Z	bot-vm-frozen-resume	run	ac00ec8a2	9804f67950a5de81	exit 0, 3.8 s	holds
+2026-12-30T05:48:20Z	bot-container-restart	run	ac00ec8a2	edaebdad5d698c89	exit 0, 32.6 s	holds
+2026-12-30T05:48:52Z	bot-container-restart	sync	ac00ec8a2	edaebdad5d698c89	Read the review fix diff: pin check on side questions and answers, child-first cleanup, sweep order, user-controlled unpause, partial copy removal; this rule's behaviour is unchanged and its check passed.	holds
+2026-12-30T05:48:53Z	device-stream-only-read-kinds	run	ac00ec8a2	690784558edead66	exit 0, 3.7 s	holds
+2026-12-30T05:48:56Z	device-stream-only-read-kinds	sync	ac00ec8a2	690784558edead66	Read the review fix diff: pin check on side questions and answers, child-first cleanup, sweep order, user-controlled unpause, partial copy removal; this rule's behaviour is unchanged and its check passed.	holds
+2026-12-30T05:48:56Z	distill-discovery-shared	run	ac00ec8a2	b0b756478d0fbe17	exit 0, 8.8 s	holds
+2026-12-30T05:49:05Z	distill-discovery-shared	sync	ac00ec8a2	b0b756478d0fbe17	Read the review fix diff: pin check on side questions and answers, child-first cleanup, sweep order, user-controlled unpause, partial copy removal; this rule's behaviour is unchanged and its check passed.	holds
+2026-12-30T05:49:05Z	distill-path-same-adapter	run	ac00ec8a2	f5ee2245216fd542	exit 0, 5.7 s	holds
+2026-12-30T05:49:11Z	distill-path-same-adapter	sync	ac00ec8a2	f5ee2245216fd542	Read the review fix diff: pin check on side questions and answers, child-first cleanup, sweep order, user-controlled unpause, partial copy removal; this rule's behaviour is unchanged and its check passed.	holds
+2026-12-30T05:49:11Z	distill-permission-after-exit	run	ac00ec8a2	b0b756478d0fbe17	exit 0, 7.2 s	holds
+2026-12-30T05:49:18Z	distill-permission-after-exit	sync	ac00ec8a2	b0b756478d0fbe17	Read the review fix diff: pin check on side questions and answers, child-first cleanup, sweep order, user-controlled unpause, partial copy removal; this rule's behaviour is unchanged and its check passed.	holds
+2026-12-30T05:49:18Z	distill-wake-permission-card	run	ac00ec8a2	b0b756478d0fbe17	exit 0, 4.4 s	holds
+2026-12-30T05:49:23Z	distill-wake-permission-card	sync	ac00ec8a2	b0b756478d0fbe17	Read the review fix diff: pin check on side questions and answers, child-first cleanup, sweep order, user-controlled unpause, partial copy removal; this rule's behaviour is unchanged and its check passed.	holds
+2026-12-30T05:49:23Z	plan-mode-kept	run	ac00ec8a2	69c0cfe9d1329411	exit 0, 4.8 s	holds
+2026-12-30T05:49:27Z	plan-mode-kept	sync	ac00ec8a2	69c0cfe9d1329411	Read the review fix diff: pin check on side questions and answers, child-first cleanup, sweep order, user-controlled unpause, partial copy removal; this rule's behaviour is unchanged and its check passed.	holds
+2026-12-30T07:23:30Z	accounts-distill-path	run	af6b7408c	56887da10eeba89f	exit 0, 51.8 s	holds
+2026-12-30T07:24:22Z	accounts-distill-path	sync	af6b7408c	56887da10eeba89f	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:24:22Z	auto-retry-pending	run	af6b7408c	b0a2fd7d7893dcbe	exit 0, 24.7 s	holds
+2026-12-30T07:24:46Z	auto-retry-pending	sync	af6b7408c	b0a2fd7d7893dcbe	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:24:46Z	bot-conversation-one-model	run	af6b7408c	35ee8f0241ef8f7b	exit 0, 4.7 s	holds
+2026-12-30T07:24:51Z	bot-conversation-one-model	sync	af6b7408c	35ee8f0241ef8f7b	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:24:51Z	bot-files-unsaved-draft	run	af6b7408c	0c695684c411af36	exit 0, 4.5 s	holds
+2026-12-30T07:24:56Z	bot-files-unsaved-draft	sync	af6b7408c	0c695684c411af36	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:24:56Z	bot-send-router-list	run	af6b7408c	a674226fc163aa0a	exit 0, 4 s	holds
+2026-12-30T07:25:00Z	bot-send-router-list	sync	af6b7408c	a674226fc163aa0a	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:25:00Z	bot-send-while-starting	run	af6b7408c	db26c53dcca3aa09	exit 0, 4.3 s	holds
+2026-12-30T07:25:04Z	bot-send-while-starting	sync	af6b7408c	db26c53dcca3aa09	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:25:04Z	bot-vm-engine-start	run	af6b7408c	0c5d090c61c15997	exit 0, 3.5 s	holds
+2026-12-30T07:25:08Z	bot-vm-engine-start	sync	af6b7408c	0c5d090c61c15997	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:25:08Z	bot-vm-recovery-escalates	run	af6b7408c	17f0862173868e2f	exit 0, 3.8 s	holds
+2026-12-30T07:25:12Z	bot-vm-recovery-escalates	sync	af6b7408c	17f0862173868e2f	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:25:12Z	cleanup-spares-agents-at-work	run	af6b7408c	8b1ae03f949ebda5	exit 0, 4.7 s	holds
+2026-12-30T07:25:16Z	cleanup-spares-agents-at-work	sync	af6b7408c	8b1ae03f949ebda5	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:25:16Z	cleared-conversation-stays-deleted	run	af6b7408c	9571f1f446d5e7f0	exit 0, 9.2 s	holds
+2026-12-30T07:25:26Z	cleared-conversation-stays-deleted	sync	af6b7408c	9571f1f446d5e7f0	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:25:26Z	deleted-conversation-threads	run	af6b7408c	0daeb2706d2b3e7d	exit 0, 6.3 s	holds
+2026-12-30T07:25:32Z	deleted-conversation-threads	sync	af6b7408c	0daeb2706d2b3e7d	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:25:32Z	distill-own-turns	run	af6b7408c	6ca9f80f0ab7d0e6	exit 0, 25 s	holds
+2026-12-30T07:25:57Z	distill-own-turns	sync	af6b7408c	6ca9f80f0ab7d0e6	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:25:57Z	failure-news-after-retry	run	af6b7408c	2a96d3e15faeb897	exit 0, 12.9 s	holds
+2026-12-30T07:26:10Z	failure-news-after-retry	sync	af6b7408c	2a96d3e15faeb897	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:26:10Z	files-unsaved-list	run	af6b7408c	c4075b78b39e50aa	exit 0, 5.7 s	holds
+2026-12-30T07:26:16Z	files-unsaved-list	sync	af6b7408c	c4075b78b39e50aa	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:26:16Z	files-window-own-echo	run	af6b7408c	e2bba60f0e841b06	exit 0, 6.9 s	holds
+2026-12-30T07:26:23Z	files-window-own-echo	sync	af6b7408c	e2bba60f0e841b06	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:26:23Z	group-stop-stops-one-start	run	af6b7408c	444d505aa5704874	exit 0, 5.8 s	holds
+2026-12-30T07:26:29Z	group-stop-stops-one-start	sync	af6b7408c	444d505aa5704874	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:26:29Z	group-turn-follows-retry	run	af6b7408c	444d505aa5704874	exit 0, 8.7 s	holds
+2026-12-30T07:26:37Z	group-turn-follows-retry	sync	af6b7408c	444d505aa5704874	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:26:37Z	inbox-marks-new-once	run	af6b7408c	bc76b4fa982ed66f	exit 0, 5.7 s	holds
+2026-12-30T07:26:43Z	inbox-marks-new-once	sync	af6b7408c	bc76b4fa982ed66f	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:26:43Z	network-retry-default-schedule	run	af6b7408c	dd6a7bb911844910	exit 0, 6.2 s	holds
+2026-12-30T07:26:49Z	network-retry-default-schedule	sync	af6b7408c	dd6a7bb911844910	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:26:49Z	pane-focus-follows-click	run	af6b7408c	53dd50de366b1f17	exit 0, 5.5 s	holds
+2026-12-30T07:26:55Z	pane-focus-follows-click	sync	af6b7408c	53dd50de366b1f17	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:26:55Z	planned-start-follows-user	run	af6b7408c	f122fcfb7e99a289	exit 0, 7.7 s	holds
+2026-12-30T07:27:03Z	planned-start-follows-user	sync	af6b7408c	f122fcfb7e99a289	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:27:03Z	provider-list-newest-wins	run	af6b7408c	1407e71f5afda059	exit 0, 4.4 s	holds
+2026-12-30T07:27:07Z	provider-list-newest-wins	sync	af6b7408c	1407e71f5afda059	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:27:07Z	queue-start-failure-loop	run	af6b7408c	d78faf8c9531ee53	exit 0, 9.1 s	holds
+2026-12-30T07:27:16Z	queue-start-failure-loop	sync	af6b7408c	d78faf8c9531ee53	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:27:16Z	reaper-race	run	af6b7408c	f122fcfb7e99a289	exit 0, 5.6 s	holds
+2026-12-30T07:27:22Z	reaper-race	sync	af6b7408c	f122fcfb7e99a289	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:27:22Z	recovery-beside-start	run	af6b7408c	f122fcfb7e99a289	exit 0, 4.9 s	holds
+2026-12-30T07:27:27Z	recovery-beside-start	sync	af6b7408c	f122fcfb7e99a289	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:27:27Z	remote-names-stay-in-folder	run	af6b7408c	0fdb96b0c22ad82b	exit 0, 3.5 s	holds
+2026-12-30T07:27:31Z	remote-names-stay-in-folder	sync	af6b7408c	0fdb96b0c22ad82b	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:27:31Z	retry-waits-for-agents	run	af6b7408c	6dacfb58da7984fd	exit 0, 11.4 s	holds
+2026-12-30T07:27:42Z	retry-waits-for-agents	sync	af6b7408c	6dacfb58da7984fd	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:27:42Z	side-chat-bot-identity	run	af6b7408c	69bedf7ddaba2e43	exit 0, 6.9 s	holds
+2026-12-30T07:27:49Z	side-chat-bot-identity	sync	af6b7408c	69bedf7ddaba2e43	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:27:49Z	ssh-transfer-host	run	af6b7408c	3269aadb8c611640	exit 0, 4.3 s	holds
+2026-12-30T07:27:53Z	ssh-transfer-host	sync	af6b7408c	3269aadb8c611640	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:27:53Z	undone-deletion-stays-undone	run	af6b7408c	0fdb96b0c22ad82b	exit 0, 4.3 s	holds
+2026-12-30T07:27:58Z	undone-deletion-stays-undone	sync	af6b7408c	0fdb96b0c22ad82b	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:27:58Z	waiting-agent-is-checked	run	af6b7408c	f122fcfb7e99a289	exit 0, 6.1 s	holds
+2026-12-30T07:28:04Z	waiting-agent-is-checked	sync	af6b7408c	f122fcfb7e99a289	Rerun after merging the review fixes; the check passed.	holds
+2026-12-30T07:52:21Z	bot-start-failure-no-alert-while-retrying	add	cd99b56e4	4abf7fc0ba9c1f2f	A Bot send whose start fails sets no error and writes no attention item while the coordinator will retry it; one that is not retried sets the error, and exhausted retries leave one attention item.	unchecked
+2026-12-30T07:52:21Z	bot-start-failure-no-alert-while-retrying	run	cd99b56e4	4abf7fc0ba9c1f2f	exit 0, 6.4 s	holds
+2026-12-30T07:52:27Z	schedule-tasks-alerts-only-new-errors	add	cd99b56e4	9b7bd46dcde5f532	The Bot schedules alert presents only an error written after Schedule Tasks appeared. Not covered by the command: the SwiftUI appear and disappear wiring.	unchecked
+2026-12-30T07:52:27Z	schedule-tasks-alerts-only-new-errors	run	cd99b56e4	9b7bd46dcde5f532	exit 0, 3.5 s	holds
+2026-12-30T07:52:31Z	bot-files-unsaved-draft	run	cd99b56e4	eb1d2053016bbe27	exit 0, 4.8 s	holds
+2026-12-30T07:52:36Z	bot-files-unsaved-draft	sync	cd99b56e4	eb1d2053016bbe27	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds
+2026-12-30T07:52:36Z	bot-send-router-list	run	cd99b56e4	edcb50456a79b217	exit 0, 4.1 s	holds
+2026-12-30T07:52:40Z	bot-send-router-list	sync	cd99b56e4	edcb50456a79b217	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds
+2026-12-30T07:52:40Z	bot-failure-once	run	cd99b56e4	4abf7fc0ba9c1f2f	exit 0, 7 s	holds
+2026-12-30T07:52:47Z	bot-failure-once	sync	cd99b56e4	4abf7fc0ba9c1f2f	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds
+2026-12-30T07:52:47Z	bots-switches-of-settings	run	cd99b56e4	dbb5295f6140061e	exit 0, 4.6 s	holds
+2026-12-30T07:52:51Z	bots-switches-of-settings	sync	cd99b56e4	dbb5295f6140061e	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds
+2026-12-30T07:52:51Z	failure-news-after-retry	run	cd99b56e4	ff88751abc42d40d	exit 0, 13.4 s	holds
+2026-12-30T07:53:05Z	failure-news-after-retry	sync	cd99b56e4	ff88751abc42d40d	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds
+2026-12-30T07:53:05Z	inbox-read-on-screen	run	cd99b56e4	072c3bd31e13577f	exit 0, 19.3 s	holds
+2026-12-30T07:53:24Z	inbox-read-on-screen	sync	cd99b56e4	072c3bd31e13577f	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds
+2026-12-30T07:53:24Z	studio-files-page-of-location	run	cd99b56e4	4abf7fc0ba9c1f2f	exit 0, 4.9 s	holds
+2026-12-30T07:53:29Z	studio-files-page-of-location	sync	cd99b56e4	4abf7fc0ba9c1f2f	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds
+2026-12-30T07:53:29Z	desk-route-of-thread	run	cd99b56e4	4abf7fc0ba9c1f2f	exit 0, 3.8 s	holds
+2026-12-30T07:53:33Z	desk-route-of-thread	sync	cd99b56e4	4abf7fc0ba9c1f2f	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds
+2026-12-30T07:53:33Z	cleared-conversation-stays-deleted	run	cd99b56e4	5c3e34c75c6d18f5	exit 0, 9.3 s	holds
+2026-12-30T07:53:42Z	cleared-conversation-stays-deleted	sync	cd99b56e4	5c3e34c75c6d18f5	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds
+2026-12-30T07:53:42Z	bot-conversation-one-model	run	cd99b56e4	14f5b28375bf4ebf	exit 0, 5 s	holds
+2026-12-30T07:53:47Z	bot-conversation-one-model	sync	cd99b56e4	14f5b28375bf4ebf	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds
+2026-12-30T07:53:47Z	fork-keeps-route	run	cd99b56e4	4abf7fc0ba9c1f2f	exit 0, 4.1 s	holds
+2026-12-30T07:53:52Z	fork-keeps-route	sync	cd99b56e4	4abf7fc0ba9c1f2f	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds
+2026-12-30T07:53:52Z	deleted-conversation-threads	run	cd99b56e4	485822c11eced38f	exit 0, 6.4 s	holds
+2026-12-30T07:53:58Z	deleted-conversation-threads	sync	cd99b56e4	485822c11eced38f	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds
+2026-12-30T07:53:58Z	pick-shown-after-agent-run	run	cd99b56e4	4abf7fc0ba9c1f2f	exit 0, 4.6 s	holds
+2026-12-30T07:54:03Z	pick-shown-after-agent-run	sync	cd99b56e4	4abf7fc0ba9c1f2f	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds
+2026-12-30T07:54:03Z	desk-read-on-screen	run	cd99b56e4	07f08d4c1f28bb24	exit 0, 9.6 s	holds
+2026-12-30T07:54:12Z	desk-read-on-screen	sync	cd99b56e4	07f08d4c1f28bb24	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds
+2026-12-30T07:54:12Z	bot-send-while-starting	run	cd99b56e4	5f1dd07170f49fa9	exit 0, 4.3 s	holds
+2026-12-30T07:54:17Z	bot-send-while-starting	sync	cd99b56e4	5f1dd07170f49fa9	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds
+2026-12-30T07:54:17Z	bot-queue-shown-on-desk	run	cd99b56e4	4abf7fc0ba9c1f2f	exit 0, 3.9 s	holds
+2026-12-30T07:54:21Z	bot-queue-shown-on-desk	sync	cd99b56e4	4abf7fc0ba9c1f2f	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds
+2026-12-30T07:54:21Z	missing-peer-run-receipt	run	cd99b56e4	db17f0c2c47e2f1a	exit 0, 4.6 s	holds
+2026-12-30T07:54:25Z	missing-peer-run-receipt	sync	cd99b56e4	db17f0c2c47e2f1a	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds
+2026-12-30T07:54:25Z	desk-route-save-retried	run	cd99b56e4	4abf7fc0ba9c1f2f	exit 0, 3.8 s	holds
+2026-12-30T07:54:29Z	desk-route-save-retried	sync	cd99b56e4	4abf7fc0ba9c1f2f	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds
+2026-12-30T07:54:29Z	bot-vm-recovery-escalates	run	cd99b56e4	ecd4713c3e649e5e	exit 0, 3.7 s	holds
+2026-12-30T07:54:33Z	bot-vm-recovery-escalates	sync	cd99b56e4	ecd4713c3e649e5e	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds
+2026-12-30T07:54:33Z	side-chat-pin-authority	run	cd99b56e4	bcea8d853d2acd62	exit 0, 26.2 s	holds
+2026-12-30T07:54:59Z	side-chat-pin-authority	sync	cd99b56e4	bcea8d853d2acd62	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds
+2026-12-30T07:54:59Z	side-chat-bot-identity	run	cd99b56e4	cbddfd0674fb4ca2	exit 0, 7.2 s	holds
+2026-12-30T07:55:06Z	side-chat-bot-identity	sync	cd99b56e4	cbddfd0674fb4ca2	Read the diff: a Bot start failure with a pending retry now sets no error and no start item, the schedules alert ignores errors older than the screen, and one Persistence func lost a redundant public. This row's model is untouched.	holds

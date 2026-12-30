@@ -84,7 +84,7 @@ final class BotContextForkAuthorityTests: XCTestCase {
         return Counts(threads: threads, runs: Int64(runs), messages: messages, queued: queued, intents: intents)
     }
 
-    private func assertRouterDenied(_ fixture: Fixture, message: String, file: StaticString = #filePath, line: UInt = #line) async {
+    private func assertRouterDenied(_ fixture: Fixture, message: String, side: Bool = true, file: StaticString = #filePath, line: UInt = #line) async {
         do {
             _ = try await fixture.router.forkAgentThread(sourceThreadId: fixture.thread.id, messageID: nil)
             XCTFail("fork must refuse contextual source", file: file, line: line)
@@ -94,6 +94,8 @@ final class BotContextForkAuthorityTests: XCTestCase {
         } catch {
             XCTFail("unexpected fork error: \(error)", file: file, line: line)
         }
+        // An active pin allows a side chat; only revocation refuses it.
+        guard side else { return }
         do {
             _ = try await fixture.router.sideAgentThread(sourceThreadId: fixture.thread.id, text: "side")
             XCTFail("side must refuse contextual source", file: file, line: line)
@@ -109,7 +111,7 @@ final class BotContextForkAuthorityTests: XCTestCase {
         let f = try fixture("router")
         defer { try? FileManager.default.removeItem(at: f.root) }
         let before = try counts(f.context, f.thread.id)
-        try await assertRouterDenied(f, message: "cannot be forked or continued")
+        try await assertRouterDenied(f, message: "cannot be forked or continued", side: false)
         XCTAssertEqual(try counts(f.context, f.thread.id), before)
         _ = try f.context.botStore.revokeContext(hostID: f.host, botID: f.bot.id, context: .general, expectedRevision: f.revision)
         try await assertRouterDenied(f, message: "authority is inactive or invalid")
@@ -168,6 +170,52 @@ final class BotContextForkAuthorityTests: XCTestCase {
         XCTAssertEqual(try counts(reopened, f.thread.id), reopenedCounts)
         XCTAssertEqual(reopenedCounts.threads, countsBeforeRecovery.threads)
         XCTAssertEqual(try reopened.botStore.conversationContextPin(linkedTo: f.thread.id)?.conversationID, f.conversation.id)
+    }
+
+    func test_aForeignHostPinRefusesTheSideChat() async throws {
+        // WHY: a pin granted on another Mac gives this one no authority to copy the conversation.
+        let f = try fixture("foreign", existingThread: true, pinContext: false)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let grant = try f.context.botStore.grantContext(hostID: "foreign", botID: f.bot.id, context: .general,
+                                                        actions: [.read, .send], expectedRevision: 0)
+        _ = try f.context.botStore.createContextualConversation(f.conversation, hostID: "foreign", context: .general,
+                                                               policyRevision: grant.policyRevision)
+        let before = try counts(f.context, f.thread.id)
+        do {
+            _ = try await f.router.sideAgentThread(sourceThreadId: f.thread.id, text: nil)
+            XCTFail("foreign pin")
+        } catch let error as JSONRPCError {
+            XCTAssertTrue(error.message.contains("authority is inactive or invalid"), error.message)
+        }
+        XCTAssertEqual(try counts(f.context, f.thread.id), before)
+    }
+
+    func test_recoveryFinishesASideIntentOnlyWhileThePinAuthorizesIt() async throws {
+        // WHY: an interrupted side chat must be finished after a restart, but never
+        // once the grant that allowed it has been revoked.
+        for revoke in [false, true] {
+            let f = try fixture("side-recovery-\(revoke)", existingThread: true)
+            defer { try? FileManager.default.removeItem(at: f.root) }
+            let child = AgentThread(title: "Side", provider: .distill, model: "test",
+                                    parentThreadId: f.thread.id, isEphemeral: true)
+            _ = try f.context.threadRepo.prepareForkIntent(sourceThreadId: f.thread.id, childThread: child,
+                                                           idempotencyKey: "side-\(UUID())")
+            if revoke {
+                _ = try f.context.botStore.revokeContext(hostID: f.host, botID: f.bot.id, context: .general, expectedRevision: f.revision)
+            }
+            let reopened = try makeContext(f.root)
+            reopened.coordinator.replaceProviderAdapter(.distill, adapter: ForkingDeskAdapter(
+                inner: OneShotProviderAdapter(runner: ControlledBotHandoffRunner(provider: .distill))))
+            await reopened.coordinator.reconcileForkIntentsOnLaunch()
+            let pending = try reopened.threadRepo.listRecoverableForkIntents().first { $0.childThread.id == child.id }
+            if revoke {
+                XCTAssertEqual(pending?.lastError, String(describing: AgentThreadForkPersistenceError.contextualSourceUnsupported))
+                XCTAssertNil(try reopened.threadRepo.get(id: child.id))
+            } else {
+                XCTAssertNil(pending, pending?.lastError ?? "")
+                XCTAssertNotNil(try reopened.threadRepo.get(id: child.id))
+            }
+        }
     }
 
     func test_unscopedLegacyPrepareForkIntentRemainsAllowed() throws {

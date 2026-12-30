@@ -899,7 +899,7 @@ public final class BotStore: @unchecked Sendable {
         botID: BotID, threadID: AgentThreadID?, runID: AgentRunID?
     ) throws -> String? {
         guard let threadID else { return nil }
-        guard let conversation = try conversationLinked(to: threadID), conversation.botID == botID else {
+        guard let conversation = try conversation(speakingFor: threadID), conversation.botID == botID else {
             throw BotStoreError.invalidInput("The calling conversation does not belong to this Bot.")
         }
         guard let pin = try conversationContextPin(linkedTo: threadID) else { return nil }

@@ -204,11 +204,13 @@ final class TransientNetworkRetryCoordinatorTests: XCTestCase {
         XCTAssertFalse(TransientNetworkRetry.isRetryableInterruption(nil))
     }
 
-    /// A slow Docker check resumes on its own; other VM failures still wait for the user.
-    func test_dockerProbeTimeoutIsRetryableButOtherVMFailuresAreNot() {
+    /// WHY: the app starts a stopped engine itself, so a later attempt succeeds
+    /// without the user; other VM failures still wait for them.
+    func test_dockerProbeTimeoutAndStoppedEngineAreRetryableButOtherVMFailuresAreNot() {
         XCTAssertTrue(TransientNetworkRetry.isRetryableInterruption("VM unavailable: Checking Docker timed out. Try again."))
         XCTAssertTrue(TransientNetworkRetry.isRetryableInterruption("VM unavailable: Could not start the Linux desktop. Try again after Docker is ready."))
-        XCTAssertFalse(TransientNetworkRetry.isRetryableInterruption("VM unavailable: Docker is not running. Start Docker Desktop or OrbStack, then try again."))
+        XCTAssertTrue(TransientNetworkRetry.isRetryableInterruption("VM unavailable: Docker is not running. Start Docker Desktop or OrbStack, then try again."))
+        XCTAssertFalse(TransientNetworkRetry.isRetryableInterruption("VM unavailable: Docker CLI is not installed. Install Docker Desktop or OrbStack, then try again."))
     }
 
     /// WHY: a Bot VM whose DNS repair failed is usually waiting on a VPN or a
@@ -337,7 +339,7 @@ final class TransientNetworkRetryCoordinatorTests: XCTestCase {
 
     func test_startFailureThatRepeats_isNotRetried() async throws {
         let runner = StartFailingRunner(
-            message: "VM unavailable: Docker is not running. Start Docker Desktop or OrbStack, then try again.",
+            message: "VM unavailable: Docker CLI is not installed. Install Docker Desktop or OrbStack, then try again.",
             failures: 99
         )
         let tmp = NSTemporaryDirectory() + "rc2-start-retry-" + UUID().uuidString
