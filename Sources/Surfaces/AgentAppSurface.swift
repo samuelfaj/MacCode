@@ -1542,6 +1542,12 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     public var isHiddenFromSurface: Bool { surfaceVisibility == .hidden }
     /// The mounted chat, set by `AgentAppView`.
     weak var screenProbe: NSView?
+    var disclosures = AgentAppView.Disclosures()
+    let timelineReading = AgentChatTimelineReading()
+    /// What the user left when the chat was hidden: only the same rows have the place where they read.
+    private var hiddenLastMessageID: AgentMessageID?
+    private var hiddenReadingStartID: String?
+    private var hiddenTimelineChanged = false
     /// The user can see this chat: it is not behind another tab or page, and its window is not covered, minimized
     /// or on another Space.
     public var isOnScreen: Bool {
@@ -1565,6 +1571,10 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             guard previous != .hidden else { return }
             timelineUpdateTickTask?.cancel()
             timelineUpdateTickTask = nil
+            timelineReading.hide()
+            hiddenReadingStartID = transcriptReadingStartID
+            hiddenLastMessageID = messages.last?.id
+            hiddenTimelineChanged = false
             hiddenTimelineThreadId = selectedThreadId
             hiddenTimelineOpenGeneration = selectThreadOpenGeneration
             // A reveal still waiting on its cold restore left the archive as
@@ -1591,6 +1601,16 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         visibilitySession = AgentVisibilityColdState.beginReveal(session: visibilitySession)
         let sameOpen = hiddenTimelineThreadId == selectedThreadId
             && hiddenTimelineOpenGeneration == selectThreadOpenGeneration
+        let sameRows = sameOpen && !hiddenTimelineChanged && messages.last?.id == hiddenLastMessageID
+        timelineReading.show(returns: sameRows)
+        if sameRows {
+            transcriptReadingStartID = hiddenReadingStartID
+        } else if !sameOpen {
+            // As the view does when the conversation changes; it may not have been there.
+            transcriptReadingStartID = nil
+            transcriptHistoryRevealCount = 0
+            disclosures = AgentAppView.Disclosures()
+        }
         if sameOpen, let latestHiddenTimeline {
             timeline = latestHiddenTimeline
         }
@@ -7234,6 +7254,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             }
             hidden.enforceAggregateHotTextBudget()
             latestHiddenTimeline = hidden
+            hiddenTimelineChanged = true
             return
         }
         let protectedIDs = protectedTranscriptTurnIDs
@@ -11498,6 +11519,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 aggregateHotTextBudgetGeneration &+= 1
             }
             latestHiddenTimeline = hidden
+            hiddenTimelineChanged = true
             let now = nowForTesting()
             let due = lastHiddenTimelinePublishAt.map {
                 now.timeIntervalSince($0) >= hiddenTimelinePublishIntervalForTesting
@@ -13763,6 +13785,54 @@ public struct AgentAppView: View {
         }
         return QueueStatusBannerPresentation(message: message, offersCopy: true, offersRetry: true)
     }
+    /// What the user opened, closed or typed in this view. The view model keeps it for a view that is made again
+    /// (`AgentAppSurface.didBecomeHidden`).
+    struct Disclosures {
+        var expandedTools: Set<String> = []
+        var expandedToolGroups: Set<String> = []
+        /// Older grouped tool members revealed beyond the strict initial paint window.
+        var toolGroupRevealByID: [String: Int] = [:]
+        // UX-MAC_AGENT-010: reasoning rows collapse to "Thought" by default once
+        // completed; ids here are the ones the user explicitly expanded.
+        var expandedReasoning: Set<String> = []
+        var showThreadRail = true
+        var proposedPlanExpanded = false
+        var showWorkLog = false
+        /// User-opened finished (or non-default) work disclosures.
+        var expandedCompletedWorkTurns: Set<String> = []
+        /// Live turns the user manually collapsed (suppresses default-open latest live).
+        var userCollapsedLiveWorkTurns: Set<String> = []
+        /// How many older Work so far steps the user revealed per turn (paint window).
+        var workDisclosureRevealByTurn: [String: Int] = [:]
+        /// Turn ids already treated as finished for collapse-all-on-final (one-shot).
+        var knownFinishedWorkTurnIds: Set<String> = []
+        var expandedRequestPreviews: Set<String> = []
+        var declineReasonDrafts: [String: String] = [:]
+        var openSubagentID: UUID?
+    }
+    @State private var shownDisclosures: Disclosures
+    private var disclosures: Disclosures {
+        get { shownDisclosures }
+        nonmutating set {
+            shownDisclosures = newValue
+            vm.disclosures = newValue
+        }
+    }
+    private var expandedTools: Set<String> { get { disclosures.expandedTools } nonmutating set { disclosures.expandedTools = newValue } }
+    private var expandedToolGroups: Set<String> { get { disclosures.expandedToolGroups } nonmutating set { disclosures.expandedToolGroups = newValue } }
+    private var toolGroupRevealByID: [String: Int] { get { disclosures.toolGroupRevealByID } nonmutating set { disclosures.toolGroupRevealByID = newValue } }
+    private var expandedReasoning: Set<String> { get { disclosures.expandedReasoning } nonmutating set { disclosures.expandedReasoning = newValue } }
+    private var showThreadRail: Bool { get { disclosures.showThreadRail } nonmutating set { disclosures.showThreadRail = newValue } }
+    private var proposedPlanExpanded: Bool { get { disclosures.proposedPlanExpanded } nonmutating set { disclosures.proposedPlanExpanded = newValue } }
+    private var showWorkLog: Bool { get { disclosures.showWorkLog } nonmutating set { disclosures.showWorkLog = newValue } }
+    private var expandedCompletedWorkTurns: Set<String> { get { disclosures.expandedCompletedWorkTurns } nonmutating set { disclosures.expandedCompletedWorkTurns = newValue } }
+    private var userCollapsedLiveWorkTurns: Set<String> { get { disclosures.userCollapsedLiveWorkTurns } nonmutating set { disclosures.userCollapsedLiveWorkTurns = newValue } }
+    private var workDisclosureRevealByTurn: [String: Int] { get { disclosures.workDisclosureRevealByTurn } nonmutating set { disclosures.workDisclosureRevealByTurn = newValue } }
+    private var knownFinishedWorkTurnIds: Set<String> { get { disclosures.knownFinishedWorkTurnIds } nonmutating set { disclosures.knownFinishedWorkTurnIds = newValue } }
+    private var expandedRequestPreviews: Set<String> { get { disclosures.expandedRequestPreviews } nonmutating set { disclosures.expandedRequestPreviews = newValue } }
+    private var declineReasonDrafts: [String: String] { get { disclosures.declineReasonDrafts } nonmutating set { disclosures.declineReasonDrafts = newValue } }
+    private var openSubagentID: UUID? { get { disclosures.openSubagentID } nonmutating set { disclosures.openSubagentID = newValue } }
+
     @ObservedObject var vm: AgentAppViewModel
     /// Opens Settings at Accounts & Auto (nil when no Distill accounts host).
     private let openAccountsSettings: (() -> Void)?
@@ -13778,13 +13848,6 @@ public struct AgentAppView: View {
     @State private var announcedUndoToasts: Set<Date> = []
     @State private var renamingThreadId: AgentThreadID?
     @State private var renameText: String = ""
-    @State private var expandedTools: Set<String> = []
-    @State private var expandedToolGroups: Set<String> = []
-    /// Older grouped tool members revealed beyond the strict initial paint window.
-    @State private var toolGroupRevealByID: [String: Int] = [:]
-    // UX-MAC_AGENT-010: reasoning rows collapse to "Thought" by default once
-    // completed; ids here are the ones the user explicitly expanded.
-    @State private var expandedReasoning: Set<String> = []
     @State private var selectedThreadIds: Set<AgentThreadID> = []
     @State private var lastSelectedThreadId: AgentThreadID?
     @State private var draggingThreadId: AgentThreadID?
@@ -13793,25 +13856,12 @@ public struct AgentAppView: View {
     @State private var timelineDropTargeted = false
 
     @AppStorage("agent.threadRail.intent.v1") private var threadRailIntentRaw = AdaptiveSidebarIntent.auto.rawValue
-    @State private var showThreadRail = true
     @State private var lastAutomaticThreadRailChange: TimeInterval?
-    @State private var proposedPlanExpanded = false
-    @State private var showWorkLog = false
     @State private var dismissedChoices = AgentChatChoicesCard.DismissedStore.load()
-    /// User-opened finished (or non-default) work disclosures.
-    @State private var expandedCompletedWorkTurns: Set<String> = []
-    /// Live turns the user manually collapsed (suppresses default-open latest live).
-    @State private var userCollapsedLiveWorkTurns: Set<String> = []
-    /// How many older Work so far steps the user revealed per turn (paint window).
-    @State private var workDisclosureRevealByTurn: [String: Int] = [:]
-    /// Turn ids already treated as finished for collapse-all-on-final (one-shot).
-    @State private var knownFinishedWorkTurnIds: Set<String> = []
     /// Bumps when expanded work height changes so pinned readers re-assert bottom.
     @State private var workDisclosureLayoutEpoch: Int = 0
     @State private var queuedMessagePendingCancel: AgentQueuedMessage?
     @State private var pendingSessionApproval: PendingSessionApprovalConfirmation?
-    @State private var expandedRequestPreviews: Set<String> = []
-    @State private var declineReasonDrafts: [String: String] = [:]
     // P1: thread delete confirmation — ids staged here until user confirms.
     @State private var pendingDeleteThreadIds: Set<AgentThreadID> = []
     /// Clear All confirmation for the thread rail.
@@ -13825,7 +13875,6 @@ public struct AgentAppView: View {
     /// Source/account capsule popover (Codex / Claude / Grok). Always openable so
     /// locked/single-source states fail loud instead of a dead click.
     @State private var showSourceOptions = false
-    @State private var openSubagentID: UUID?
     // UX-MAC_AGENT-013: inline custom-model entry replaces the blocking NSAlert.
     @State private var showCustomModelField = false
     @State private var showExecutionSheet = false
@@ -13850,6 +13899,7 @@ public struct AgentAppView: View {
         self.layout = layout
         self.timelineAccessory = timelineAccessory
         self.composerAccessory = composerAccessory
+        _shownDisclosures = State(initialValue: vm.disclosures)
     }
 
     static let fullAccessScopeDescription =
@@ -17058,12 +17108,13 @@ public struct AgentAppView: View {
     // prose, tools as one dim line. No per-item cards.
     private var timeline: some View {
         AgentChatTimelineScrollContainer(
-            rejoinToken: vm.focusTick &+ timelineThreadRejoinEpoch,
+            rejoinToken: vm.focusTick &- vm.timelineReading.focusRequests &+ timelineThreadRejoinEpoch,
             followToken: workDisclosureLayoutEpoch,
             scrollToBottomIdentifier: "agent.timeline.scrollToBottom",
             accessibilityIdentifier: "agent.timeline",
             scrollTarget: vm.messageScrollTarget,
             trailingAccessory: timelineAccessory ?? standaloneNewThreadFAB,
+            reading: vm.timelineReading,
             onReadingHistoryChanged: vm.setTranscriptReadingHistory
         ) { timelineColumnWidth in
                         // AA-25: materialize the merged entries ONCE per body; the
@@ -21490,6 +21541,22 @@ private struct AgentAppScreenProbe: NSViewRepresentable {
     }
 }
 
+/// Hands the memory that views have freed back to macOS. malloc keeps it for the app otherwise, and it counts as used.
+@MainActor
+enum MemoryRelief {
+    private static var isScheduled = false
+
+    /// Once for all tabs that go at the same time, and after SwiftUI has let go of them.
+    static func schedule() {
+        guard !isScheduled else { return }
+        isScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            isScheduled = false
+            DispatchQueue.global(qos: .utility).async { malloc_zone_pressure_relief(nil, 0) }
+        }
+    }
+}
+
 @MainActor
 public final class AgentAppSurface: NSObject, Surface {
     public private(set) var descriptor: SurfaceDescriptor
@@ -21505,6 +21572,12 @@ public final class AgentAppSurface: NSObject, Surface {
     /// view model selection, so closing it deletes the same thread after the layout
     /// node is gone. Rebound by the router when a side pane reuses for a new thread.
     public var sideThreadId: AgentThreadID?
+    private let openAccountsSettings: (() -> Void)?
+    private var chat: NSHostingView<AgentAppView>?
+    private var unmountTask: Task<Void, Never>?
+    /// A mounted chat holds the views and laid out text of all its rows, also behind another tab.
+    static let hiddenUnmountDelay: Duration = .seconds(5 * 60)
+    var hiddenUnmountDelayForTesting = AgentAppSurface.hiddenUnmountDelay
 
     public init(workspaceID: WorkspaceID, cwd: String, coordinator: AgentRunCoordinator, threadRepo: AgentThreadRepository, messageRepo: AgentMessageRepository, draftRepo: AgentThreadDraftRepository? = nil, attachmentStore: AgentAttachmentStore? = nil, queuedMessageRepo: AgentQueuedMessageRepository? = nil, providerSessionRepo: ProviderSessionRuntimeRepository? = nil, pendingCallbackRepo: ProviderPendingCallbackRepository? = nil, proposedPlanRepo: AgentProposedPlanRepository? = nil, checkpointRepo: AgentTurnCheckpointRepository? = nil, promptHistoryStore: PromptHistoryStore? = nil, customModelStore: AgentCustomModelStore? = nil, planNotesStore: PlanNotesStore? = nil, title: String = L("Agent App"), initialThreadId: AgentThreadID? = nil, sideThreadId: AgentThreadID? = nil, orchestrationRuntime: AgentOrchestrationRuntime = AgentOrchestrationRuntime(), openAccountsSettings: (() -> Void)? = nil) {
         self.sideThreadId = sideThreadId
@@ -21512,20 +21585,33 @@ public final class AgentAppSurface: NSObject, Surface {
         if let binding = sideThreadId ?? initialThreadId { metadata["selected_thread"] = binding.value.uuidString }
         self.descriptor = SurfaceDescriptor(type: .agentApp, title: title, iconName: "sparkle", metadata: metadata)
         self.viewModel = AgentAppViewModel(workspaceID: workspaceID, cwd: cwd, coordinator: coordinator, threadRepo: threadRepo, messageRepo: messageRepo, draftRepo: draftRepo, attachmentStore: attachmentStore, queuedMessageRepo: queuedMessageRepo, providerSessionRepo: providerSessionRepo, pendingCallbackRepo: pendingCallbackRepo, proposedPlanRepo: proposedPlanRepo, checkpointRepo: checkpointRepo, promptHistoryStore: promptHistoryStore, customModelStore: customModelStore, planNotesStore: planNotesStore, initialThreadId: initialThreadId, sideThreadId: sideThreadId, initialRoutingMode: .auto, newThreadDefaultsStore: .shared, orchestrationRuntime: orchestrationRuntime)
+        self.openAccountsSettings = openAccountsSettings
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        self.view = container
+        super.init()
+        mount()
+    }
+
+    private func mount() {
+        guard chat == nil else { return }
         let host = NSHostingView(rootView: AgentAppView(vm: viewModel, openAccountsSettings: openAccountsSettings))
         host.sizingOptions = []
         host.translatesAutoresizingMaskIntoConstraints = false
-        let container = NSView()
-        container.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(host)
+        view.addSubview(host)
         NSLayoutConstraint.activate([
-            host.topAnchor.constraint(equalTo: container.topAnchor),
-            host.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            host.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            host.trailingAnchor.constraint(equalTo: container.trailingAnchor)
+            host.topAnchor.constraint(equalTo: view.topAnchor),
+            host.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            host.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         ])
-        self.view = container
-        super.init()
+        chat = host
+    }
+
+    private func unmount() {
+        chat?.removeFromSuperview()
+        chat = nil
+        MemoryRelief.schedule()
     }
 
     public func revealMessage(id: AgentMessageID) async throws {
@@ -21533,17 +21619,26 @@ public final class AgentAppSurface: NSObject, Surface {
     }
 
     public func focus() {
+        viewModel.timelineReading.focusStaysHere()
         viewModel.focusTick &+= 1
         view.window?.makeFirstResponder(view)
     }
     public func unfocus() {}
     public func didBecomeHidden() {
         viewModel.setVisibility(.hidden)
+        unmountTask?.cancel()
+        unmountTask = Task { [weak self, delay = hiddenUnmountDelayForTesting] in
+            try? await Task.sleep(for: delay)
+            if !Task.isCancelled { self?.unmount() }
+        }
     }
     public func didBecomeVisible() {
+        unmountTask?.cancel()
         viewModel.setVisibility(.visible)
+        mount()
     }
     public func close() {
+        unmountTask?.cancel()
         // Drop coordinator fan-out + heavy transcript state before unregister.
         // Multi-tab freezes were amplified by closed surfaces still buffering
         // stream events until ARC collected the weak observer.
