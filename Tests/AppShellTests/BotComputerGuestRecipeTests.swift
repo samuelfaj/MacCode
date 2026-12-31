@@ -79,14 +79,30 @@ final class BotComputerGuestRecipeTests: XCTestCase {
         XCTAssertFalse(start.contains("\nwait -n"), "a browser exit must never end the container")
     }
 
+    func test_browserStartsAtItsFirstUse() throws {
+        // WHY: Chromium takes hundreds of MB, and most guests that run never
+        // show or use it. An edited Dockerfile copies no new recipe file, so
+        // what waits for the first use must live in start.sh.
+        // BotGuestAgentKitTests drives it in a real guest.
+        let start = try String(
+            contentsOf: sourceURL("Sources/AppShell/Resources/ComputerGuest/start.sh"),
+            encoding: .utf8
+        )
+        let wait = try XCTUnwrap(start.range(of: "first_browser_use 2>/tmp/first-browser-use.log | (\n    read -r _ || true\n"))
+        let launch = try XCTUnwrap(start.range(of: "/opt/remotecode-computer/launch-browser.sh &"))
+        XCTAssertLessThan(wait.lowerBound, launch.lowerBound)
+        XCTAssertTrue(start.contains("-afteraccept 'curl -fsS -m 60 -o /dev/null http://127.0.0.1:9222/json/version &'"),
+                      "a viewer must open the browser")
+    }
+
     func test_recipeChangeBumpsTheImageRevision() throws {
         // WHY: a bot's own image is reused while its revision label matches, so
         // a browser fix that does not bump the revision never reaches existing bots.
         let root = sourceURL("Sources/AppShell/Resources/ComputerGuest")
-        XCTAssertEqual(BotComputerGuestSpec.recipeRevision, "10")
+        XCTAssertEqual(BotComputerGuestSpec.recipeRevision, "11")
         XCTAssertEqual(
             BotComputerGuestSpec.recipeDigest(context: root),
-            "b85798ba3fd94a473cdc0fa74296290d9ab4a810fe7e160c75d0cbb63550c6db",
+            "12aa00333c4cb0e1c83883c130e66ccb7e294501d57ae2606a6a514a5d41344f",
             "recipe files changed: bump recipeRevision, then update this digest"
         )
     }

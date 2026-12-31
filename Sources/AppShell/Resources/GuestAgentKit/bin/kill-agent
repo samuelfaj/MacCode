@@ -15,23 +15,24 @@
 # which bot containers do not get, root cannot read another user's
 # /proc/<pid>/environ and would find no run at all.
 #
-# kill-agent --reap <runId> is the lease reaper run-agent starts: it ends the
-# run once /home/remotecode/.rc-runs/<runId>.lease has not changed for 45 s of
-# the reaper's own polling (missing counts as unchanged), and exits when the
-# run ends. Only a change in the lease counts, never its age against the guest
+# kill-agent --reap <runId> is the lease reaper run-agent starts: it looks every
+# 30 s (a look reads every process of the guest), ends the run once
+# /home/remotecode/.rc-runs/<runId>.lease has not changed for more than 45 s of
+# its own polling (missing counts as unchanged), and exits when the run ends.
+# Only a change in the lease counts, never its age against the guest
 # clock: the Mac writes the mtime with its own clock, and after the Mac sleeps
 # the guest clock jumps ahead, which would end a live run before its next
 # renewal. A sleep that spans a suspend is one poll, so the Mac's next renewal
 # still lands in time. RC_AGENT_LEASE_MAX_AGE and RC_AGENT_REAP_INTERVAL
-# (whole seconds) override 45 and 5 for tests.
+# (whole seconds) override 45 and 30 for tests.
 set -u
 
 state=/tmp/rc-agent
 lease_dir=/home/remotecode/.rc-runs
 lease_max_age=${RC_AGENT_LEASE_MAX_AGE:-45}
-reap_interval=${RC_AGENT_REAP_INTERVAL:-5}
+reap_interval=${RC_AGENT_REAP_INTERVAL:-30}
 [[ $lease_max_age =~ ^[0-9]+$ ]] || lease_max_age=45
-[[ $reap_interval =~ ^[1-9][0-9]*$ ]] || reap_interval=5
+[[ $reap_interval =~ ^[1-9][0-9]*$ ]] || reap_interval=30
 
 usage() {
     echo "usage: kill-agent <runId>|--all|--reap <runId>" >&2

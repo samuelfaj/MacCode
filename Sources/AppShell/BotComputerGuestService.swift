@@ -107,6 +107,7 @@ public final class BotComputerGuestService: @unchecked Sendable {
             "fa7a4feecd4b97cbd9d64ae537efade078e54281df250ba41ac5b5c5a7f5566f", // revision 5 before its lock comment
             "e91aa057e23e45af1c379bb8c0cf85548a293dbbfd028b9918fc7d7149e82a35", // revision 7, browser exit ended the container
             "e153cb9eba1a293253d1400bf5647ab1f8b9b11d73f299d4b5b3b61b98a9bd7c", // revision 8, no browser watchdog
+            "2f757e7eff34160593d1d5cfc50cd8ca8ebc6ac40b28f21277b7804c999b9af0", // revision 10, browser always on
         ],
         "launch-browser.sh": [
             "875c894932c673d7fdf66391eb38cb82002ea0ccc077b91108c486b9512419a3", // revision 4
@@ -1211,14 +1212,22 @@ public final class BotComputerGuestService: @unchecked Sendable {
         return base64
     }
 
-    private func waitForPNG(name: String, attempts: Int? = nil) throws -> Data {
+    /// Connecting to the DevTools port starts the guest's browser (start.sh) and waits until it answers.
+    /// 10 s, because one `docker exec` gets 15.
+    private static let openingBrowser = [
+        "sh", "-c", "curl -fsS -m 10 -o /dev/null http://127.0.0.1:9222/json/version 2>/dev/null; exec \"$@\"", "sh",
+    ]
+
+    /// `opensBrowser`: somebody looks at this screen, so it shows the browser too.
+    private func waitForPNG(name: String, attempts: Int? = nil, opensBrowser: Bool = false) throws -> Data {
         var lastError: Error = BotComputerGuestError.observeFailed
         let observeAttempts = attempts.map { max(1, $0) } ?? self.observeAttempts
         for attempt in 0..<observeAttempts {
             do {
                 let png = try docker.exec(
                     name: name,
-                    command: ["env", "DISPLAY=:1", "import", "-window", "root", "png:-"],
+                    command: (opensBrowser ? Self.openingBrowser : [])
+                        + ["env", "DISPLAY=:1", "import", "-window", "root", "png:-"],
                     user: nil,
                     detach: false
                 )
@@ -1541,7 +1550,7 @@ public final class BotComputerGuestService: @unchecked Sendable {
     public func observe(botID: BotID) throws -> (png: Data, hash: String, magic: String) {
         try ensureToolRuntime(botID: botID)
         let name = BotComputerGuestSpec.containerName(botID: botID)
-        let png = try waitForPNG(name: name)
+        let png = try waitForPNG(name: name, opensBrowser: true)
         let hash = try BotComputerGuestObserve.validatePNG(png)
         return (png, hash, Self.pngMagic(png))
     }
@@ -1567,7 +1576,7 @@ public final class BotComputerGuestService: @unchecked Sendable {
             }
             png = ready.capturedPNG
         } else {
-            png = try waitForPNG(name: name, attempts: attempts)
+            png = try waitForPNG(name: name, attempts: attempts, opensBrowser: true)
         }
         let hash = try BotComputerGuestObserve.validatePNG(png)
         let dimensions = try Self.pngDimensions(png)
@@ -1597,17 +1606,18 @@ public final class BotComputerGuestService: @unchecked Sendable {
     }
 
     /// One reading of a running guest: processes started by `docker exec`
-    /// (agent runs, terminals), open viewer connections, memory, OOM kills.
+    /// (agent runs, commands), open viewer connections, memory, OOM kills.
     struct GuestActivity: Equatable {
         var execSessions: Int
         var viewers: Int
         var memoryBytes: Int
         var oomKills: Int
 
-        /// Exec'd processes have parent 0; this probe is one of them.
+        /// Exec'd processes have parent 0; this probe is one of them. A terminal
+        /// window (`openTerminal`) that was left open is not use.
         static let probeCommand = [
             "sh", "-c",
-            #"echo "$(ps -eo pid=,ppid= | awk '$2==0 && $1!=1' | wc -l) "#
+            #"echo "$(ps -eo pid=,ppid=,comm= | awk '$2==0 && $1!=1 && $3!="xterm"' | wc -l) "#
                 + #"$(awk 'FNR>1 && $4=="01" && $2 ~ /:17C0$/' /proc/net/tcp /proc/net/tcp6 2>/dev/null | wc -l) "#
                 + #"$(cat /sys/fs/cgroup/memory.current 2>/dev/null || echo 0) "#
                 + #"$(awk '$1=="oom_kill"{print $2}' /sys/fs/cgroup/memory.events 2>/dev/null || echo 0)""#,

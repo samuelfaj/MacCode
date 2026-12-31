@@ -782,6 +782,35 @@ final class BotComputerGuestServiceTests: XCTestCase {
         XCTAssertEqual(f.fake.execCalls, 0, "another app's VM is not even probed")
     }
 
+    func test_aTerminalWindowLeftOpenIsNotUse() throws {
+        // WHY: the desk's terminal (`docker exec … xterm`) stays open until
+        // somebody closes it, and it kept a VM nobody used running for days.
+        // The shipped probe runs here on a process list with fixed contents.
+        let bin = makeSupport("rc-fake-ps")
+        defer { try? FileManager.default.removeItem(at: bin) }
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        func execSessions(_ processes: String) throws -> Int? {
+            let ps = bin.appendingPathComponent("ps")
+            try "#!/bin/sh\ncat <<'EOF'\n\(processes)\nEOF\n".write(to: ps, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: ps.path)
+            let probe = Process()
+            probe.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            probe.arguments = BotComputerGuestService.GuestActivity.probeCommand
+            probe.environment = ["PATH": "\(bin.path):/usr/bin:/bin"]
+            let output = Pipe()
+            probe.standardOutput = output
+            try probe.run()
+            let reading = output.fileHandleForReading.readDataToEndOfFile()
+            probe.waitUntilExit()
+            return BotComputerGuestService.GuestActivity(probeOutput: reading)?.execSessions
+        }
+        let idle = "    1     0 tini\n    7     1 start.sh\n   90     0 sh"
+        let terminal = "\n   60     0 xterm\n   61    60 bash"
+        XCTAssertEqual(try execSessions(idle), 0)
+        XCTAssertEqual(try execSessions(idle + terminal), 0)
+        XCTAssertEqual(try execSessions(idle + terminal + "\n   70     0 distill"), 1, "an agent still counts")
+    }
+
     func test_guestActivityProbeParsesTheGuestReading() {
         let reading = BotComputerGuestService.GuestActivity(probeOutput: Data("3 1 2048 7\n".utf8))
         XCTAssertEqual(reading, .init(execSessions: 2, viewers: 1, memoryBytes: 2048, oomKills: 7))
@@ -1463,6 +1492,37 @@ final class BotComputerGuestServiceTests: XCTestCase {
         ])
         XCTAssertTrue(fake.execCalls >= 3)
         service.teardown(botID: botID)
+    }
+
+    func test_lookingAtTheScreenOpensItsBrowserButProvingADesktopDoesNot() throws {
+        // WHY: a guest runs no Chromium until its first use. Whoever asks for
+        // the screen expects the browser on it; the screenshot that only proves
+        // a started desktop is no use, or every VM would run Chromium again.
+        let support = makeSupport("rc-guest-first-look")
+        defer { try? FileManager.default.removeItem(at: support) }
+        let fake = FakeDocker()
+        fake.png = Data([
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+            0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x06, 0x40, 0x00, 0x00, 0x04, 0xb0,
+        ])
+        let service = BotComputerGuestService(appSupport: support, docker: fake, observeAttempts: 1, observeDelay: 0)
+        let botID = BotID()
+        let capture = ["env", "DISPLAY=:1", "import", "-window", "root", "png:-"]
+
+        _ = try service.provision(botID: botID)
+        XCTAssertEqual(fake.lastExec?.command, capture)
+
+        let looks: [() throws -> Void] = [
+            { _ = try service.observe(botID: botID) }, { _ = try service.remoteFrame(botID: botID) },
+        ]
+        for look in looks {
+            fake.lastExec = nil
+            try look()
+            let command = try XCTUnwrap(fake.lastExec?.command)
+            XCTAssertEqual(Array(command.suffix(capture.count)), capture)
+            XCTAssertTrue(command.contains { $0.contains("http://127.0.0.1:9222/json/version") }, "\(command)")
+        }
     }
 
     func test_applyObserveReturnsTheFullBoundedPNGResult() throws {

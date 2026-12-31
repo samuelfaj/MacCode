@@ -3,7 +3,7 @@ import CryptoKit
 
 public enum BotComputerGuestSpec {
     /// Bump when start.sh / Dockerfile change. Missing label rebuilds the image.
-    public static let recipeRevision = "10"
+    public static let recipeRevision = "11"
     /// Versioned so two app builds on different revisions sharing one Docker
     /// daemon (e.g. the debug sandbox and the installed app) never rebuild the
     /// same tag back and forth.
@@ -50,8 +50,8 @@ public enum BotComputerGuestSpec {
     /// the guest has no Chrome extension, so browser_* and jev_decide are removed.
     public static let linuxUseServerPath = "\(agentKitMountPoint)/linux-use/server.py"
     /// The Mac renews `<runId>.lease` here while it owns the run, by writing
-    /// (re-creating) the file: the agent can delete it. run-agent's reaper ends
-    /// a run whose lease has not changed for 45 s of its own polling.
+    /// (re-creating) the file: the agent can delete it. run-agent's reaper looks
+    /// every 30 s and ends a run whose lease did not change in two looks.
     public static let agentLeaseDirectory = "\(guestUserHome)/.rc-runs"
     public static let screenPort = 6080
     public static let minimumShmBytes: Int = 256 * 1024 * 1024

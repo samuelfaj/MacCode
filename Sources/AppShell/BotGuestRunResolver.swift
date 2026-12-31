@@ -850,9 +850,10 @@ private final class BotGuestPrepareIntervals: @unchecked Sendable {
 }
 
 /// Renews `<guest home>/.rc-runs/<runId>.lease` while the Mac owns a guest
-/// run. The guest's reaper (run-agent) ends a run whose lease has not changed
-/// for 45 s, which is what stops it after the app crashes or is killed. Each
-/// renewal re-creates the file (temp + rename): the agent can delete it.
+/// run. The guest's reaper (run-agent) ends a run whose lease did not change
+/// in two looks, 30 s apart, which is what stops it after the app crashes or
+/// is killed. Each renewal re-creates the file (temp + rename): the agent can
+/// delete it.
 /// The agent owns `.rc-runs` too and can swap it for a symlink to a Mac
 /// folder, so every write and delete goes through a no-follow descriptor
 /// reopened each time; a swapped `.rc-runs` makes renewals fail (and the
@@ -1283,7 +1284,8 @@ extension AppContext {
                 LoginShellEnvironment.prewarm()
             }
             // Unit tests never reach the user's Docker daemon.
-            let sweepDocker: (any BotComputerDockerClienting)? = AppContext.isRunningUnitTests ? nil : docker
+            let sweepDocker: (any BotComputerDockerClienting)? =
+                AppContext.isRunningUnitTests && docker is BotComputerDockerCLI ? nil : docker
             let store = botStore
             // Unit tests keep whatever their fixtures cached.
             let trimGuestCache: @Sendable () async -> Void = AppContext.isRunningUnitTests ? {} : {
@@ -1297,7 +1299,7 @@ extension AppContext {
                             + store.listVirtualMachines().map(\.storageID)
                     } catch {
                         // Fail open: the barrier still opens; a leftover
-                        // agent then ends only by its lease reaper (~50 s).
+                        // agent then ends only by its lease reaper (~90 s).
                         guestResolverLog.error(
                             "bot.guest.launch_sweep skipped=bot_list_failed error=\(String(describing: error), privacy: .public)"
                         )
@@ -1307,9 +1309,6 @@ extension AppContext {
                     docker: sweepDocker, appSupport: appSupport, botIDs: botIDs, barrier: barrier,
                     contextStore: store, beforeOpening: trimGuestCache
                 )
-                if let sweepDocker {
-                    BotGuestLaunchSweep.startStoppedDesktops(docker: sweepDocker, store: store)
-                }
             }
         }
         let contextStore = botStore
@@ -1551,30 +1550,6 @@ enum BotGuestLaunchSweep {
         return canonical(a) == canonical(b)
     }
 
-    /// Starts the Docker desktop of each live bot whose container exists but is
-    /// stopped, so the bot's desktop is up without a run. Creates nothing;
-    /// best-effort, a failure is logged and skipped.
-    static func startStoppedDesktops(docker: any BotComputerDockerClienting, store: BotStore) {
-        let bots: [BotDefinition]
-        do {
-            bots = try store.list(includeHidden: true)
-        } catch {
-            guestResolverLog.error("bot.guest.desktop_start skipped=bot_list_failed error=\(String(describing: error), privacy: .public)")
-            return
-        }
-        for bot in bots {
-            guard let revisionID = bot.currentRevisionID,
-                  (try? store.getRevision(id: revisionID))??.desktopKind == .dockerDesktop else { continue }
-            let name = BotComputerGuestSpec.containerName(botID: bot.id)
-            guard let container = try? docker.inspect(name: name), !container.running else { continue }
-            do {
-                try docker.start(name: name)
-            } catch {
-                guestResolverLog.error("bot.guest.desktop_start_failed container=\(name, privacy: .public) error=\(String(describing: error), privacy: .public)")
-            }
-        }
-    }
-
     static func removeLeftovers(appSupport: URL, fileManager: FileManager = .default) {
         let guestHomes = BotComputerGuestSpec.guestHomeRoot(appSupport: appSupport)
         DistillGuestCredentials.removeAllCopies(guestHomeRoot: guestHomes)
@@ -1583,7 +1558,7 @@ enum BotGuestLaunchSweep {
             unlink(runs.appendingPathComponent(name).path)
         }
         // A lease nobody renews makes the guest reaper end a leftover agent
-        // `endLeftoverRuns` could not reach (up to ~50 s later). The guest
+        // `endLeftoverRuns` could not reach (up to ~90 s later). The guest
         // owns `.rc-runs`: a symlinked one is skipped, never followed.
         for bot in (try? fileManager.contentsOfDirectory(atPath: guestHomes.path)) ?? [] {
             let leases = guestHomes.appendingPathComponent(bot, isDirectory: true)

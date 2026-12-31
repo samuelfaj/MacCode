@@ -168,10 +168,13 @@ final class BotGuestAgentKitTests: XCTestCase {
     }
 
     func test_scripts_useTheSpecPathsTheMacWrites() throws {
-        // The Mac renews leases where the reaper reads them; a mismatch reaps every run after 45 s.
+        // The Mac renews leases where the reaper reads them; a mismatch reaps every run within 90 s.
         let source = try kitSource()
         let killAgent = try String(contentsOf: source.appendingPathComponent("bin/kill-agent"), encoding: .utf8)
         XCTAssertTrue(killAgent.contains("lease_dir=\(BotComputerGuestSpec.agentLeaseDirectory)\n"))
+        // One look reads every process of the guest: every 5 s it kept an idle guest's CPU awake.
+        XCTAssertTrue(killAgent.contains("reap_interval=${RC_AGENT_REAP_INTERVAL:-30}\n"))
+        XCTAssertTrue(killAgent.contains("lease_max_age=${RC_AGENT_LEASE_MAX_AGE:-45}\n"))
         XCTAssertTrue(BotComputerGuestSpec.runAgentPath.hasPrefix(BotComputerGuestSpec.agentKitMountPoint + "/"))
         XCTAssertEqual(BotComputerGuestSpec.runAgentPath, "/opt/remotecode-agent/bin/run-agent")
         XCTAssertEqual(BotComputerGuestSpec.killAgentPath, "/opt/remotecode-agent/bin/kill-agent")
@@ -310,11 +313,8 @@ final class BotGuestAgentKitTests: XCTestCase {
         return try condition()
     }
 
-    func test_live_killAgentAndLeaseReaper_endExactlyTheRunAndNothingElse() throws {
-        // WHY: Stop, quit and a crashed Mac all rely on these scripts to end an
-        // agent that outlives its `docker exec` client. A missed process keeps
-        // spending the user's account inside the VM; a wrong one kills the
-        // bot's desktop.
+    /// Docker with the current desktop image, for one throwaway container.
+    private func liveDocker(image: String) throws -> Docker {
         guard ProcessInfo.processInfo.environment["RC_LIVE_DOCKER"] == "1" else {
             throw XCTSkip("set RC_LIVE_DOCKER=1 to run the agent kit in a throwaway guest container")
         }
@@ -324,11 +324,59 @@ final class BotGuestAgentKitTests: XCTestCase {
         } catch {
             throw XCTSkip("docker unavailable: \(error)")
         }
-        let image = BotComputerGuestSpec.imageTag
         let docker = Docker(executable: executable, container: "rc-plana-spike-kit-\(UUID().uuidString.prefix(8).lowercased())")
         guard try docker(["image", "inspect", image]).status == 0 else {
             throw XCTSkip("\(image) is not built on this Docker host")
         }
+        return docker
+    }
+
+    func test_live_browserStartsAtItsFirstUse_andAnOpenTerminalIsNotUse() throws {
+        // WHY: Chromium cost every running guest hundreds of MB, used or not.
+        // The first browser tool must not notice that it was not running.
+        let image = BotComputerGuestSpec.imageTag
+        let docker = try liveDocker(image: image)
+        let started = try docker([
+            "run", "-d", "--rm", "--init", "--name", docker.container, "--shm-size", "1g",
+            "--tmpfs", "\(BotComputerGuestSpec.guestUserHome):uid=1000,gid=1000,mode=0755,exec",
+            "-e", "REMOTECODE_VIEWER_TOKEN=\(String(repeating: "a", count: 32))", image,
+        ])
+        defer { _ = try? docker(["rm", "-f", docker.container]) }
+        guard started.status == 0 else { return XCTFail("could not start \(docker.container) from \(image)") }
+        func browserProcesses() throws -> Int? {
+            Int(try docker.guest(["pgrep", "-c", "chromium"]).stdout.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        XCTAssertTrue(try waitUntil(30) {
+            try docker.guest(["sh", "-c", "grep -q ':2406 .* 0A ' /proc/net/tcp"]).status == 0 // 9222, listening
+        }, "nothing waits for the first use of the browser")
+        Thread.sleep(forTimeInterval: 5)
+        XCTAssertEqual(try browserProcesses(), 0, "an unused guest runs no browser")
+
+        XCTAssertEqual(try docker(["exec", "-d", docker.container] + BotComputerGuestSpec.terminalCommand()).status, 0)
+        XCTAssertTrue(try waitUntil(5) { try docker.guest(["pgrep", "xterm"]).status == 0 })
+        func execSessions() throws -> Int? {
+            let output = try docker(["exec", docker.container] + BotComputerGuestService.GuestActivity.probeCommand).stdout
+            return BotComputerGuestService.GuestActivity(probeOutput: Data(output.utf8))?.execSessions
+        }
+        XCTAssertEqual(try execSessions(), 0, "an open terminal window is not use")
+        try docker.guest(["sleep", "300"], detached: true)
+        XCTAssertEqual(try execSessions(), 1)
+
+        let version = try docker.guest(["curl", "-fsS", "-m", "60", "http://127.0.0.1:9222/json/version"])
+        XCTAssertEqual(version.status, 0, "the first connection must wait for the browser")
+        XCTAssertTrue(version.stdout.contains("ws://127.0.0.1:9222/devtools/browser/"), version.stdout)
+        XCTAssertGreaterThan(try XCTUnwrap(browserProcesses()), 0)
+        XCTAssertEqual(try docker.guest(["curl", "-fsS", "-m", "5", "http://127.0.0.1:9222/json/version"]).status, 0,
+                       "later connections reach the browser itself")
+    }
+
+    func test_live_killAgentAndLeaseReaper_endExactlyTheRunAndNothingElse() throws {
+        // WHY: Stop, quit and a crashed Mac all rely on these scripts to end an
+        // agent that outlives its `docker exec` client. A missed process keeps
+        // spending the user's account inside the VM; a wrong one kills the
+        // bot's desktop.
+        let image = BotComputerGuestSpec.imageTag
+        let docker = try liveDocker(image: image)
         try BotGuestAgentKit.materialize(appSupport: support)
         let started = try docker([
             // --init like every bot container: it reaps the orphaned reapers.

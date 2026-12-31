@@ -1438,6 +1438,30 @@ final class BotGuestRunResolverTests: XCTestCase {
         await plan.finish(.completed).value
     }
 
+    func test_openingTheAppLeavesAStoppedDesktopStopped() async throws {
+        // WHY: each launch started every stopped desktop, so a Bot nobody used
+        // kept its VM and its browser running for as long as MacCode was open.
+        let support = root.appendingPathComponent("support").path
+        let docker = SweepDocker()
+        let earlier = try AppContext(
+            channel: .debug, appSupportOverride: support, performLaunchRunReconciliation: false, guestDocker: docker
+        )
+        let bot = try earlier.botStore.create(name: "Vera", title: "", description: "", desktopKind: .dockerDesktop)
+        try FileManager.default.createDirectory(
+            at: BotComputerGuestSpec.guestHomeURL(appSupport: earlier.appSupportDirectory, botID: bot.id),
+            withIntermediateDirectories: true
+        )
+        let container = BotComputerGuestSpec.containerName(botID: bot.id)
+        docker.containers[container] = BotComputerContainerInspect(running: false, imageID: "img", hostPort: 0)
+
+        let reopened = try AppContext(channel: .debug, appSupportOverride: support, guestDocker: docker)
+        try await reopened.botGuestLaunchBarrier.wait()
+        try await Task.sleep(nanoseconds: 500_000_000) // the desktops were started right after the barrier opened
+
+        XCTAssertTrue(docker.inspected.contains(container), "the launch sweep must have looked at this desktop")
+        XCTAssertEqual(docker.started, [])
+    }
+
     func test_launchSweepReportsMalformedContextLineageWithPhysicalRecoveryEmpty() async throws {
         let appSupport = root.appendingPathComponent("support", isDirectory: true)
         let db = try SQLiteDB(path: root.appendingPathComponent("bots.sqlite").path)
@@ -2306,6 +2330,8 @@ private final class SweepDocker: BotComputerDockerClienting, @unchecked Sendable
     private var recordedExecs: [Exec] = []
     private var recordedInspects: [String] = []
     private var recordedTops: [String] = []
+    private var recordedStarts: [String] = []
+    var started: [String] { lock.withLock { recordedStarts } }
     var execs: [Exec] { lock.withLock { recordedExecs } }
     var inspected: [String] { lock.withLock { recordedInspects } }
     var topped: [String] { lock.withLock { recordedTops } }
@@ -2330,7 +2356,7 @@ private final class SweepDocker: BotComputerDockerClienting, @unchecked Sendable
     func imageID(tag: String) throws -> String { "" }
     func build(context: URL, tag: String) throws {}
     func create(options: BotComputerContainerCreateOptions) throws -> String { "" }
-    func start(name: String) throws {}
+    func start(name: String) throws { lock.withLock { recordedStarts.append(name) } }
     func stop(name: String) throws {}
     func rename(from: String, to: String) throws {}
     func ensureNetwork(name: String) throws {}
