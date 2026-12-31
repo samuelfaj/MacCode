@@ -996,6 +996,9 @@ final class AssistantTimelineTests: XCTestCase {
                        "capping must stay grapheme-based; a string within the grapheme limit is returned whole")
         // Multi-scalar emoji graphemes still cap by grapheme suffix, not by bytes.
         XCTAssertEqual(AssistantTimelineState.cappedText("😀😀😀😀", limit: 2), "😀😀")
+        XCTAssertEqual(AssistantTimelineState.cappedText("😀😀", limit: 2), "😀😀")
+        // Cut from the end: a flag is two scalars that also pair up with their neighbors.
+        XCTAssertEqual(AssistantTimelineState.cappedText("🇧🇷🇵🇾🇧🇷", limit: 2), "🇵🇾🇧🇷")
     }
 
     // F10: when turns are evicted past `liveTurnLimit`, wire translations keyed on

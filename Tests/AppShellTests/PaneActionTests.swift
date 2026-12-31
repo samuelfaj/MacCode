@@ -1666,8 +1666,8 @@ final class PaneActionTests: XCTestCase {
                       "a workspace-only window needs an explicit return path to the sidebar")
         XCTAssertFalse(tooltips.contains("Toggle sidebar"),
                        "workspace-only windows open without a sidebar, so the header button must not be the sidebar toggle")
-        // Agent App embeds its own HSplitView; only the window chrome must stay
-        // free of the main sidebar NSSplitView (a direct content child).
+        // The window chrome must stay free of the main sidebar NSSplitView (a
+        // direct content child); a surface may have a split view of its own.
         XCTAssertNil(content.subviews.first { $0 is NSSplitView },
                      "the new workspace window should not include the main sidebar split view")
     }

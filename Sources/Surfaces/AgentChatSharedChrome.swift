@@ -1223,7 +1223,6 @@ public struct AgentChatThreadRail<Content: View>: View {
     public var newIdentifier: String
     public var searchIdentifier: String
     public var newHelp: String = AgentChatThreadRailCopy.newHelp
-    public var showsTrailingHairline: Bool = false
     public var content: Content
 
     public init(
@@ -1238,7 +1237,6 @@ public struct AgentChatThreadRail<Content: View>: View {
         newIdentifier: String,
         searchIdentifier: String,
         newHelp: String = AgentChatThreadRailCopy.newHelp,
-        showsTrailingHairline: Bool = false,
         onHide: @escaping () -> Void,
         onClearAll: @escaping () -> Void,
         onNew: @escaping () -> Void,
@@ -1255,7 +1253,6 @@ public struct AgentChatThreadRail<Content: View>: View {
         self.newIdentifier = newIdentifier
         self.searchIdentifier = searchIdentifier
         self.newHelp = newHelp
-        self.showsTrailingHairline = showsTrailingHairline
         self.onHide = onHide
         self.onClearAll = onClearAll
         self.onNew = onNew
@@ -1305,11 +1302,6 @@ public struct AgentChatThreadRail<Content: View>: View {
         }
         .background(DS.Palette.surface)
         .accessibilityIdentifier(identifier)
-        .overlay(alignment: .trailing) {
-            if showsTrailingHairline {
-                Rectangle().fill(DS.Palette.line).frame(width: DS.Border.hairline)
-            }
-        }
     }
 
     /// Gap between hide, Clear All, and +. Icons keep a 44pt hit box via

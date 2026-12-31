@@ -13794,7 +13794,7 @@ public struct AgentAppView: View {
     }
 
     private static let threadRailWidthRange: ClosedRange<CGFloat> = 320...360
-    private static let threadRailIdealWidth: CGFloat = 320
+    fileprivate static let threadRailIdealWidth: CGFloat = 320
     private static let conversationMinimumWidth: CGFloat = 560
     /// `shownError` is what the error card says already; the strip does not repeat it.
     static func visibleStatusMessage(_ raw: String, shownError: String? = nil) -> String? {
@@ -13831,6 +13831,7 @@ public struct AgentAppView: View {
         // completed; ids here are the ones the user explicitly expanded.
         var expandedReasoning: Set<String> = []
         var showThreadRail = true
+        var threadRailWidth = AgentAppView.threadRailIdealWidth
         var proposedPlanExpanded = false
         var showWorkLog = false
         /// User-opened finished (or non-default) work disclosures.
@@ -16311,18 +16312,16 @@ public struct AgentAppView: View {
 
     public var body: some View {
         GeometryReader { proxy in
-            HSplitView {
+            // No HSplitView: it hosts each pane in a view of its own, which took a third of the time to show a chat.
+            HStack(spacing: 0) {
                 if showThreadRail && layout.showsThreadRail {
                     threadRail
-                        .frame(
-                            minWidth: Self.threadRailWidthRange.lowerBound,
-                            idealWidth: Self.threadRailIdealWidth,
-                            maxWidth: Self.threadRailWidthRange.upperBound
-                        )
+                        .frame(width: disclosures.threadRailWidth)
+                    DSResizeDivider(axis: .vertical, help: L("Resize threads")) { delta in
+                        let range = Self.threadRailWidthRange
+                        disclosures.threadRailWidth = min(range.upperBound, max(range.lowerBound, disclosures.threadRailWidth + delta))
+                    }
                 }
-                // HSplitView ignores idealWidth on a newly inserted pane and squeezed the
-                // conversation to a sliver; an HStack of two flexible columns splits 50/50.
-                HStack(spacing: 0) {
                 conversationColumn(availableHeight: proxy.size.height)
                     .frame(minWidth: 0, maxWidth: .infinity)
                 if let preview = vm.parallelTaskPreview {
@@ -16362,7 +16361,6 @@ public struct AgentAppView: View {
                     DistillSubagentTranscriptPane(item: item) { openSubagentID = nil }
                         .id(id)
                         .frame(minWidth: 0, maxWidth: .infinity)
-                }
                 }
             }
             .onAppear { applyAdaptiveSidebars(width: proxy.size.width, event: .structural) }
@@ -16466,7 +16464,6 @@ public struct AgentAppView: View {
             newIdentifier: "agent.thread.new",
             searchIdentifier: "agent.thread.search",
             newHelp: L("New thread (⌘N)"),
-            showsTrailingHairline: true,
             onHide: {
                 threadRailIntent = .forcedHidden
                 showThreadRail = false
@@ -20201,7 +20198,9 @@ public struct AgentAppView: View {
                 guard let id = vm.selectedThreadId else { return }
                 vm.startHandoffThread(from: id, actor: .bot(botID))
             },
-            onAppear: { vm.refreshAvailableRunAsUsers() },
+            onAppear: { // first the chat is drawn
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(300)) { vm.refreshAvailableRunAsUsers() }
+            },
             workspaceID: vm.embedding == nil ? vm.workspaceID : nil,
             onNewBot: vm.createBotInWorkspace.map { create in { create(vm.workspaceID) } }
         )
@@ -21672,9 +21671,16 @@ public final class AgentAppSurface: NSObject, Surface {
     }
     public func unfocus() {}
     public func didBecomeHidden() {
-        viewModel.setVisibility(.hidden)
+        // Hiding the view that has the focus makes AppKit search all views of the chat for another one.
+        if let window = view.window, let focused = window.firstResponder as? NSView, focused.isDescendant(of: view) {
+            window.makeFirstResponder(nil)
+        }
         unmountTask?.cancel()
         unmountTask = Task { [weak self, delay = hiddenUnmountDelayForTesting] in
+            // A hidden chat lets go of its rows, which draws it again: first the chat that comes to the front.
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            self?.viewModel.setVisibility(.hidden)
             try? await Task.sleep(for: delay)
             if !Task.isCancelled { self?.unmount() }
         }

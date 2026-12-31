@@ -2329,8 +2329,9 @@ public struct AssistantTimelineState: Codable, Sendable, Equatable {
         #if DEBUG
         cappedTextGraphemeWalksForTesting &+= 1
         #endif
-        guard value.count > limit else { return value }
-        return String(value.suffix(limit))
+        // From the end: the whole of a long value is never counted.
+        guard let start = value.index(value.endIndex, offsetBy: -limit, limitedBy: value.startIndex) else { return value }
+        return start == value.startIndex ? value : String(value[start...])
     }
 
     /// Durable final text: keep the whole answer up to the hard UTF-8 byte

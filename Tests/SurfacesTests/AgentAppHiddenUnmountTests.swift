@@ -143,7 +143,7 @@ final class AgentAppHiddenUnmountTests: XCTestCase {
         try await read(at: 700)
         let chat = surface.view.subviews.first
         surface.didBecomeHidden()
-        try await Task.sleep(for: .milliseconds(200))
+        try await waitUntil("the chat lets go of its rows") { self.surface.viewModel.isHiddenFromSurface }
         window.contentView?.layoutSubtreeIfNeeded()
         show()
         try await waitUntil("the place where the user read") { self.timeline?.contentView.bounds.origin.y == 700 }
@@ -203,6 +203,30 @@ final class AgentAppHiddenUnmountTests: XCTestCase {
         try await waitUntil("the chat is back") { self.timeline != nil }
         XCTAssertEqual(surface.viewModel.disclosures.expandedTools, ["tool"])
         XCTAssertEqual(surface.viewModel.disclosures.declineReasonDrafts, ["request": "too risky"])
+    }
+
+    /// WHY: the user waits for the chat in front. What the chat behind it has to do took a fifth of that time.
+    func test_aHiddenChatLeavesTheMomentToTheOneInFront() async throws {
+        show()
+        try await waitUntil("the composer has the focus") { self.window.firstResponder is PromptComposerTextView }
+        surface.didBecomeHidden()
+        XCTAssertTrue(window.firstResponder === window)
+        XCTAssertFalse(surface.viewModel.isHiddenFromSurface)
+        show() // back at once: it had nothing to do
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(surface.viewModel.isHiddenFromSurface)
+        XCTAssertNotNil(timeline)
+    }
+
+    /// WHY: a split view hosts each pane in a view of its own. That took a third of the time until a chat was back.
+    func test_theListKeepsItsWidth_withoutASplitView() async throws {
+        let composerX = { self.views().first { $0 is PromptComposerTextView }.map { $0.convert(NSPoint.zero, to: nil).x } }
+        let before = try XCTUnwrap(composerX())
+        surface.viewModel.disclosures.threadRailWidth += 30 // as its divider does
+        try await hide()
+        show()
+        try await waitUntil("the chat is back") { composerX() == before + 30 }
+        XCTAssertFalse(views().contains { $0 is NSSplitView })
     }
 
     /// WHY: a chat that is mounted again asks for all of this. Each value that was published again, although it was the
