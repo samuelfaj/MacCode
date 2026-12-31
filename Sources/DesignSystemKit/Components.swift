@@ -424,7 +424,8 @@ public struct DSResizeDivider: View {
                    height: axis == .horizontal ? DS.ResizeDivider.thickness : nil)
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 1)
+                // Global: the divider moves along, and would measure half of the way against itself.
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { value in
                         guard let onDrag else { return }
                         let current = axis == .vertical ? value.translation.width : value.translation.height
