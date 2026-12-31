@@ -165,11 +165,14 @@ extension AgentChatChoicesCard {
         /// index) through the host's notice stack. Drawn here, its label would
         /// be sent as chat text, which acts on nothing (a surface without the
         /// notice hook, such as a desk mounted before the inbox was known).
-        public static func latest(in messages: [AgentMessage], isRunning: Bool) -> Pending? {
+        public static func latest(
+            in messages: [AgentMessage], isRunning: Bool,
+            choices: (AgentMessage) -> BotChoicesBlock? = { BotChoicesBlock.parse($0.content).choices }
+        ) -> Pending? {
             guard !isRunning,
                   let last = messages.last(where: { $0.role != .system }),
                   last.role == .assistant,
-                  let choices = BotChoicesBlock.parse(last.content).choices,
+                  let choices = choices(last),
                   choices.notice == nil else { return nil }
             return Pending(messageID: last.id.value.uuidString.lowercased(), choices: choices)
         }
@@ -178,10 +181,13 @@ extension AgentChatChoicesCard {
         /// chronological order, minus the dismissed ones (hub spec §7). A
         /// message keeps its card until the host resolves the notice and
         /// rewrites it without the block, so clients keep no decision state.
-        public static func openNotices(in messages: [AgentMessage], dismissed: Set<String>) -> [Pending] {
+        public static func openNotices(
+            in messages: [AgentMessage], dismissed: Set<String>,
+            choices: (AgentMessage) -> BotChoicesBlock? = { BotChoicesBlock.parse($0.content).choices }
+        ) -> [Pending] {
             messages.compactMap { message in
                 guard message.role == .assistant,
-                      let choices = BotChoicesBlock.parse(message.content).choices,
+                      let choices = choices(message),
                       choices.notice != nil else { return nil }
                 let id = message.id.value.uuidString.lowercased()
                 return dismissed.contains(id) ? nil : Pending(messageID: id, choices: choices)

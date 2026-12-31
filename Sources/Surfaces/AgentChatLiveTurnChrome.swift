@@ -1352,6 +1352,8 @@ public struct AgentChatWorkingStatusStrip: View {
     /// Latest tool call per running subagent run (`DistillLiveStatus.activityByChildRun`).
     public let subagentActivity: [AgentRunID: String]
     public let onStop: () -> Void
+    /// Read here, not in `body`: it needs the input of every running tool, and the elapsed time redraws each second.
+    private let waitingOnBackground: Bool
     @State private var toolsExpanded = true
     @State private var expandedToolIDs: Set<String> = []
 
@@ -1377,6 +1379,8 @@ public struct AgentChatWorkingStatusStrip: View {
         self.context = context
         self.hold = hold
         self.onStop = onStop
+        waitingOnBackground = !runningTools.isEmpty
+            && runningTools.allSatisfy(AgentTimelineItemPresentation.isTaskWaitTool(for:))
     }
 
     public var body: some View {
@@ -1514,10 +1518,6 @@ public struct AgentChatWorkingStatusStrip: View {
                 action: item.runId.flatMap { latestActions[$0] } ?? item.statusLabel
             )
         }
-    }
-
-    private var waitingOnBackground: Bool {
-        !runningTools.isEmpty && runningTools.allSatisfy(AgentTimelineItemPresentation.isTaskWaitTool(for:))
     }
 
     /// A calm wait keeps Stop quiet; red only warns about a real stall.

@@ -12969,10 +12969,17 @@ public struct AgentTimelineItemPresentation: Equatable, Sendable {
         return false
     }
 
+    #if DEBUG
+    nonisolated(unsafe) static var taskWaitChecksForTesting = 0
+    #endif
+
     /// True when this tool is a wait/poll on background task output
     /// (Grok `Get task output`, Claude `BashOutput` / `bash_id`, task_ids + timeout, etc.).
     /// These rows are the ones that feel "stuck" without a live heartbeat.
     static func isTaskWaitTool(for item: AssistantItem) -> Bool {
+        #if DEBUG
+        taskWaitChecksForTesting &+= 1
+        #endif
         let summary = (item.summary ?? "").lowercased()
         if summary.contains("get task output")
             || summary.contains("task output")
@@ -16112,6 +16119,7 @@ public struct AgentAppView: View {
         }
     }
     @State private var expandedLiveWorkCache = ExpandedLiveWorkCache()
+    @State private var rowTexts = AgentChatRowTexts()
 
     private var latestLiveWorkTurnId: String? {
         vm.timeline.turns.last(where: { !$0.finished })?.turnId
@@ -17315,6 +17323,7 @@ public struct AgentAppView: View {
             pendingSessionApproval = nil
             collapseAllWorkDisclosures()
             knownFinishedWorkTurnIds = []
+            rowTexts = AgentChatRowTexts()
             timelineThreadRejoinEpoch &+= 1
         }
     }
@@ -17452,7 +17461,8 @@ public struct AgentAppView: View {
             if vm.showsBotChoices,
            let pending = AgentChatChoicesCard.Pending.latest(
                 in: vm.messages,
-                isRunning: vm.hasRunningWorkForChrome
+                isRunning: vm.hasRunningWorkForChrome,
+                choices: { rowTexts.assistant($0).choices }
             ), !dismissedChoices.contains(pending.messageID) {
                 AgentChatChoicesCard(
                     choices: pending.choices,
@@ -17495,8 +17505,11 @@ public struct AgentAppView: View {
     private func inlineNoticeCard(for message: AgentMessage) -> some View {
         // A message with a notice block renders its options inside its notice card.
         if vm.embedding?.noticeChoiceHandler != nil,
-           TitioNoticeBlock.parse(message.content).block == nil,
-           let pending = AgentChatChoicesCard.Pending.openNotices(in: [message], dismissed: dismissedChoices).first {
+           message.role == .assistant,
+           rowTexts.assistant(message).notice == nil,
+           let pending = AgentChatChoicesCard.Pending.openNotices(
+               in: [message], dismissed: dismissedChoices, choices: { rowTexts.assistant($0).choices }
+           ).first {
             noticeCard(pending)
         }
     }
@@ -18060,7 +18073,7 @@ public struct AgentAppView: View {
 
     @ViewBuilder
     private func assistantProse(
-        _ text: String,
+        _ answer: AgentChatRowTexts.Answer,
         cacheMarkdown: Bool = true,
         message: AgentMessage? = nil
     ) -> some View {
@@ -18071,14 +18084,16 @@ public struct AgentAppView: View {
         AgentLongAnswerText(
             // A ready-made answers block shows as the choices card instead
             // (Bot threads only: a plain agent reply is shown as written).
-            text: vm.showsBotChoices
-                ? BotChoicesBlock.parse(BackgroundAwaitContinuation.strippingAwaitingMarker(text)).text
-                : BackgroundAwaitContinuation.strippingAwaitingMarker(text),
+            text: vm.showsBotChoices ? answer.shownWithoutChoices : answer.shown,
             cacheMarkdown: cacheMarkdown,
             isTruncated: message.map { vm.truncatedMessageIDs.contains($0.id) } ?? false,
             loadFullBody: message.map { msg in { await vm.fullBody(for: msg) } }
         )
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func copiedText(_ answer: AgentChatRowTexts.Answer) -> String {
+        vm.showsBotChoices ? answer.copiedWithoutChoices : answer.shown
     }
 
     // UX-MAC_AGENT-018: one-click "Copy message" for agent replies, mirroring the
@@ -18393,7 +18408,7 @@ public struct AgentAppView: View {
     /// Tap on a reply quote: scroll to the quoted assistant message and flash it.
     /// Nil when the quote is not a reply or its source is not loaded.
     private func replyQuoteJumpAction(for msg: AgentMessage) -> (() -> Void)? {
-        guard let excerpt = AgentReplyQuote.parse(msg.content)?.excerpt else { return nil }
+        guard let excerpt = rowTexts.user(msg).quotedExcerpt else { return nil }
         // Resolve on tap: scanning every earlier message per row per paint made
         // long notice threads (Titio Notifications) quadratic.
         return {
@@ -18435,9 +18450,10 @@ public struct AgentAppView: View {
     ) -> some View {
         switch msg.role {
         case .user:
-            if Self.isInternalPeerHopUserMessage(msg) {
+            let read = rowTexts.user(msg)
+            if read.isPeerHop {
                 EmptyView()
-            } else if IncompleteTurnContinuation.isSyntheticPrompt(msg.content) {
+            } else if read.isSyntheticPrompt {
                 AnyView(
                     Text(L("Checked on a background task · %1$@", AgentChatTranscriptChrome.relativeTimestamp(msg.createdAt, now: relativeNow ?? Date())))
                         .font(DS.Font.caption)
@@ -18447,10 +18463,10 @@ public struct AgentAppView: View {
                 )
             } else {
             let displayText = Self.userMessageDisplayText(msg.content)
-            let mentioned = Self.messagedPeers(
+            let mentioned = read.mentionsSomebody ? Self.messagedPeers(
                 in: displayText,
                 bots: mentionableBots
-            )
+            ) : []
             AgentChatUserBubble(
                 text: displayText,
                 createdAt: msg.createdAt,
@@ -18470,6 +18486,7 @@ public struct AgentAppView: View {
             }
         case .assistant:
             if !hiddenPersistedAssistantMessageIDs.contains(msg.id) {
+                let read = rowTexts.assistant(msg)
                 if msg.content.isEmpty {
                     // P2: body was blanked by the 24 MB budget safety valve.
                     Text(L("(content omitted — message too large to display)"))
@@ -18478,7 +18495,7 @@ public struct AgentAppView: View {
                         .italic()
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityLabel(L("Content omitted: message body was too large to display"))
-                } else if let task = BotParallelTask.parse(msg.content) {
+                } else if let task = read.task {
                     AgentBotTaskLink(task: task, bot: mentionableBots.first { $0.id == task.botID },
                                      loadStatus: { task in
                         // Throw, not nil: nil means the run row is absent and ends the poll once seen.
@@ -18486,7 +18503,7 @@ public struct AgentAppView: View {
                               let load = vm.parallelTaskStatus else { throw BotRunUnavailableError() }
                         return try await load(task, source)
                     }, open: vm.openParallelTask)
-                } else if let activity = BotPeerTranscript.parseActivity(msg.content) {
+                } else if let activity = read.activity {
                     AgentChatPeerActivityRow(
                         snapshot: activity,
                         startedAt: msg.createdAt,
@@ -18496,16 +18513,16 @@ public struct AgentAppView: View {
                             bots: mentionableBots
                         )
                     )
-                } else if let parsed = BotPeerTranscript.parse(msg.content) {
+                } else if let parsed = read.peer {
                     let bots = mentionableBots
                     AgentChatAssistantReply(
-                        text: parsed.body,
+                        text: copiedText(read.answer),
                         roleIdentifier: "agent.role.assistant",
                         copyIdentifier: "agent.assistantMessage.copy.\(msg.id.value.uuidString)",
                         branchIdentifier: "agent.assistantMessage.branch.\(msg.id.value.uuidString)",
                         onBranch: (vm.onForkInNewChat == nil || vm.selectedThreadIsEphemeral) ? nil : { vm.onForkInNewChat?(msg.id.value.uuidString) },
                         onReply: { vm.beginReply(to: msg) },
-                        stripsChoices: vm.showsBotChoices,
+                        stripsChoices: false,
                         attachments: msg.attachments,
                         content: AnyView(
                             VStack(alignment: .leading, spacing: DS.Space.xs) {
@@ -18521,21 +18538,20 @@ public struct AgentAppView: View {
                                     caption: parsed.caption,
                                     accessibilityIdentifier: "agent.peer.from"
                                 )
-                                assistantProse(parsed.body)
+                                assistantProse(read.answer)
                             }
                         )
                     )
-                } else if vm.embedding?.noticeChoiceHandler != nil,
-                          let notice = TitioNoticeBlock.parse(msg.content).block {
+                } else if vm.embedding?.noticeChoiceHandler != nil, let notice = read.notice {
                     AgentChatNoticeCard(
                             messageID: msg.id.value.uuidString.lowercased(),
                             block: notice,
-                            choices: BotChoicesBlock.parse(msg.content).choices.flatMap { choices in
+                            choices: read.choices.flatMap { choices in
                                 choices.notice == nil || dismissedChoices.contains(msg.id.value.uuidString.lowercased())
                                     ? nil : choices
                             },
                             createdAt: msg.createdAt,
-                            content: AnyView(assistantProse(TitioNoticeBlock.visibleText(msg.content))),
+                            content: AnyView(assistantProse(read.answer)),
                             now: relativeNow,
                             composerState: vm.composerState,
                             isBlockedByDraft: {
@@ -18549,16 +18565,18 @@ public struct AgentAppView: View {
                             onClear: vm.embedding?.noticeClearHandler == nil ? nil : { vm.clearHostMessage(msg.id) }
                         )
                 } else {
+                    // Without the host's handler a notice reads as it was written.
+                    let answer = read.notice == nil ? read.answer : rowTexts.answer(msg.content, id: msg.id.value.uuidString)
                     AgentChatAssistantReply(
-                        text: BackgroundAwaitContinuation.strippingAwaitingMarker(msg.content),
+                        text: copiedText(answer),
                         roleIdentifier: "agent.role.assistant",
                         copyIdentifier: "agent.assistantMessage.copy.\(msg.id.value.uuidString)",
                         branchIdentifier: "agent.assistantMessage.branch.\(msg.id.value.uuidString)",
                         onBranch: (vm.onForkInNewChat == nil || vm.selectedThreadIsEphemeral) ? nil : { vm.onForkInNewChat?(msg.id.value.uuidString) },
                         onReply: vm.supportsReplies ? { vm.beginReply(to: msg) } : nil,
-                        stripsChoices: vm.showsBotChoices,
+                        stripsChoices: false,
                         attachments: msg.attachments,
-                        content: AnyView(assistantProse(msg.content, message: msg)),
+                        content: AnyView(assistantProse(answer, message: msg)),
                         onClear: vm.embedding?.noticeClearHandler == nil ? nil : { vm.clearHostMessage(msg.id) }
                     )
                 }
@@ -18744,16 +18762,17 @@ public struct AgentAppView: View {
         _ final: String,
         turn: AssistantTurnSnapshot
     ) -> some View {
+        let answer = rowTexts.answer(final, id: turn.turnId)
         AgentChatAssistantReply(
-            text: BackgroundAwaitContinuation.strippingAwaitingMarker(final),
+            text: copiedText(answer),
             roleIdentifier: "agent.role.assistant",
             copyIdentifier: "agent.assistantMessage.copy.\(turn.turnId)",
             branchIdentifier: "agent.assistantMessage.branch.\(turn.turnId)",
             onBranch: (vm.onForkInNewChat == nil || vm.selectedThreadIsEphemeral) ? nil : { vm.onForkInNewChat?(turn.turnId) },
             onReply: vm.supportsReplies && turn.finished ? { vm.beginReply(to: final) } : nil,
-            stripsChoices: vm.showsBotChoices,
+            stripsChoices: false,
             showsImages: turn.finished,
-            content: AnyView(assistantProse(final, cacheMarkdown: turn.finished))
+            content: AnyView(assistantProse(answer, cacheMarkdown: turn.finished))
         )
     }
 
@@ -18843,7 +18862,7 @@ public struct AgentAppView: View {
         switch item.type {
         case .assistantMessage:
             if Self.shouldRenderAssistantItemBody(item.body, persistedAssistantTexts: persistedTexts) {
-                assistantProse(item.body, cacheMarkdown: item.state != .streaming)
+                assistantProse(rowTexts.answer(item.body, id: "\(item.turnId ?? "")/\(item.id)"), cacheMarkdown: item.state != .streaming)
             }
         case .reasoning:
             reasoningRow(item)
@@ -18851,7 +18870,7 @@ public struct AgentAppView: View {
             VStack(alignment: .leading, spacing: DS.Space.xs) {
                 Text(L("PLAN")).font(DS.Font.caption2.weight(.semibold)).tracking(0.6)
                     .foregroundColor(DS.Palette.accent)
-                assistantProse(item.body, cacheMarkdown: item.state != .streaming)
+                assistantProse(rowTexts.answer(item.body, id: "\(item.turnId ?? "")/\(item.id)"), cacheMarkdown: item.state != .streaming)
             }
         case .imageView:
             imageViewRow(item)
