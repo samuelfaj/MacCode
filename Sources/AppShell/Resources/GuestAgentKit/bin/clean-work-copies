@@ -23,7 +23,10 @@ followed, so nothing outside of the copy is deleted.
 
 Of the links inside a node_modules it reads those of the packages themselves,
 where npm, yarn, pnpm and bun link to another folder. Links deeper in a package
-are not read: that would mean reading every installed file each week.
+are not read: that would mean reading every installed file each week. Nor does
+it look for links, copies or node_modules in the src and prisma folders of a
+package: they were five of six folders in a home with 790 copies, and held none.
+A copy with a repository in such a folder keeps its node_modules.
 RC_PROC replaces /proc in tests.
 """
 import os
@@ -83,7 +86,7 @@ def places(link):
         found.append(here)
         parts += to.split("/")[::-1]
         here = "/" if to.startswith("/") else os.path.dirname(here)
-    return [*found[1:], here]
+    return found[1:] if parts else [*found[1:], here]  # links that go in circles lead nowhere
 
 
 def workspaces():
@@ -114,6 +117,8 @@ def find_copies():
             if entry.is_symlink():
                 links.append((copy, entry.path))
             elif not entry.is_dir(follow_symlinks=False) or entry.name == ".git" or entry.path == TRASH:
+                continue
+            elif entry.name in ("src", "prisma") and "package.json" in names and folder != HOME:
                 continue
             elif entry.name != "node_modules":
                 folders.append((entry.path, copy))
@@ -169,12 +174,15 @@ def used_by_git(copy):
 
 
 def changed(copy):
-    """Reads every file of the copy. What cannot be read may have changed."""
+    """Reads every file of the copy. What cannot be read may have changed, and so may a repository that the search missed."""
     folders = [copy.root]
     while folders:
+        folder = folders.pop()
         try:
-            with os.scandir(folders.pop()) as found:
+            with os.scandir(folder) as found:
                 for entry in found:
+                    if entry.name == ".git" and folder not in copy.repositories:
+                        return True
                     if entry.name in ("node_modules", ".git"):
                         continue
                     if is_recent(entry.path):

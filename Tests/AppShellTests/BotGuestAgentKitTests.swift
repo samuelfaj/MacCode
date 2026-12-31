@@ -212,7 +212,7 @@ final class BotGuestAgentKitTests: XCTestCase {
                       "outer", "outer/worktrees/new", "old-and-next", "old-user", "used-by-old", "a-tool",
                       "next/worktrees/inner", "alias", "behind-alias", "behind-bridge",
                       "group/of-a-tool", "for-the-mac", "around", "around/worktrees/done", "unreadable",
-                      "with-hooks-for-others"]
+                      "with-hooks-for-others", "around-hidden"]
         for copy in copies {
             try write("work/\(copy)/package.json")
             try write("work/\(copy)/src/deep/file.ts")
@@ -255,6 +255,15 @@ final class BotGuestAgentKitTests: XCTestCase {
         // Its worktrees commit with this hook.
         try link("work/with-hook/.git/hooks/pre-commit", to: "../../node_modules/@scope/package/index.js")
         try link("work/old/.git/hooks", to: "../../with-hooks-for-others/node_modules/@scope/package")
+        // Links that go in circles lead nowhere.
+        try link("bin/circle", to: "around-it")
+        try link("bin/around-it", to: "circle")
+        // Git used a worktree today where nobody looks for one.
+        try write("work/around-hidden/src/hidden/.git", "gitdir: \(home.path)/work/next/.git/worktrees/hidden\n")
+        try write("work/next/.git/worktrees/hidden/index")
+        // Nobody looks for a package in the source folder of another one, so it stays.
+        try write("work/old/src/embedded/package.json")
+        try write("work/old/src/embedded/node_modules/kept/index.js")
         // Links to and out of a copy that goes.
         try link("work/old/node_modules/elsewhere", to: "../../../downloads")
         try write("downloads/package.json")
@@ -289,6 +298,7 @@ final class BotGuestAgentKitTests: XCTestCase {
         try touch([
             "work/changed/src/deep/file.ts", "work/committed/.git/index", "work/with-submodule/.git/modules/part/index",
             "work/outer/worktrees/new/src/deep/file.ts", "work/around/.git/worktrees/done/modules/part/index",
+            "work/next/.git/worktrees/hidden/index",
         ].map { home.appendingPathComponent($0).path }, [])
 
         chmod(unreadable, 0)
@@ -309,10 +319,10 @@ final class BotGuestAgentKitTests: XCTestCase {
             return text.split(separator: "\n").map(String.init)
         }
 
-        XCTAssertEqual(try clean(["--dry-run"]).last, "26 work copies, 4 node_modules folders to delete")
+        XCTAssertEqual(try clean(["--dry-run"]).last, "27 work copies, 4 node_modules folders to delete")
         XCTAssertTrue(exists("work/old/node_modules") && exists("work/old/packages/part/node_modules"), "a dry run deletes nothing")
 
-        XCTAssertEqual(try clean([]).last, "26 work copies, 4 node_modules folders deleted")
+        XCTAssertEqual(try clean([]).last, "27 work copies, 4 node_modules folders deleted")
         let finished = ["old", "old-user", "used-by-old"]
         for copy in finished { XCTAssertFalse(exists("work/\(copy)/node_modules"), copy) }
         XCTAssertFalse(exists("work/old/packages/part/node_modules"))
@@ -320,6 +330,7 @@ final class BotGuestAgentKitTests: XCTestCase {
             XCTAssertTrue(exists("work/\(kept)/node_modules/@scope/package/index.js"), kept)
         }
         XCTAssertTrue(exists("downloads/node_modules/kept/index.js"), "the target of a link in a deleted folder")
+        XCTAssertTrue(exists("work/old/src/embedded/node_modules/kept/index.js"))
         XCTAssertTrue(exists(".nvm/versions/node/v24/lib/node_modules/npm/package.json"))
         XCTAssertFalse(exists(".remotecode-deleted"))
         chmod(unreadable, 0o755)
@@ -352,7 +363,7 @@ final class BotGuestAgentKitTests: XCTestCase {
             cleaner.changed, cleaner.delete, cleaner.sys.argv = changed, delete_and_edit, ["clean-work-copies"]
             cleaner.main()
             """])
-        XCTAssertEqual(swapped.last, "26 work copies, 3 node_modules folders deleted")
+        XCTAssertEqual(swapped.last, "27 work copies, 3 node_modules folders deleted")
         XCTAssertFalse(exists("work/unreadable/node_modules"), "it can be read by now, and nothing changed")
         XCTAssertNotEqual(exists("work/old-user/node_modules"), exists("work/used-by-old/node_modules"))
         XCTAssertTrue(exists("downloads/node_modules/kept/index.js"))
