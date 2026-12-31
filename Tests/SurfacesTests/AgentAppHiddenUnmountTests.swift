@@ -209,13 +209,15 @@ final class AgentAppHiddenUnmountTests: XCTestCase {
     func test_aHiddenChatLeavesTheMomentToTheOneInFront() async throws {
         show()
         try await waitUntil("the composer has the focus") { self.window.firstResponder is PromptComposerTextView }
+        try await read(at: 700)
         surface.didBecomeHidden()
         XCTAssertTrue(window.firstResponder === window)
         XCTAssertFalse(surface.viewModel.isHiddenFromSurface)
         show() // back at once: it had nothing to do
         try await Task.sleep(for: .milliseconds(500))
+        window.contentView?.layoutSubtreeIfNeeded()
         XCTAssertFalse(surface.viewModel.isHiddenFromSurface)
-        XCTAssertNotNil(timeline)
+        XCTAssertEqual(timeline?.contentView.bounds.origin.y, 700)
     }
 
     /// WHY: a split view hosts each pane in a view of its own. That took a third of the time until a chat was back.

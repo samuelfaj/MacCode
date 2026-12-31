@@ -101,7 +101,7 @@ if [[ -z "$FOOTPRINT" ]]; then
   exit 1
 fi
 FOOTPRINT_MB=$((FOOTPRINT / 1000000))
-if [[ "$FOOTPRINT_MB" -gt "$MAX_MB" ]]; then
+if [[ "$FOOTPRINT" -gt $((MAX_MB * 1000000)) ]]; then
   echo "memory=FAIL footprint_mb=$FOOTPRINT_MB max=$MAX_MB" >&2
   exit 1
 fi
