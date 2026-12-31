@@ -56,7 +56,7 @@ final class CCRRetentionHookTests: XCTestCase {
         // Fire the production hook (same path as applicationDidFinishLaunching).
         delegate.runCCRRetentionForTesting()
 
-        // The hook dispatches async to backgroundWriterQueue; runCCRRetentionForTesting
+        // The hook dispatches async to its own queue; runCCRRetentionForTesting
         // drains the queue before returning, so the assertion is synchronous.
         XCTAssertEqual(try store.count(), 0,
                        "production retention hook must remove blocks older than 30 days — " +
@@ -154,7 +154,23 @@ final class CCRRetentionHookTests: XCTestCase {
         XCTAssertEqual(try freePages(), 0)
     }
 
-    /// WHY: the production hook dispatches to `backgroundWriterQueue` (off main).
+    /// WHY: the first pass over a real database works for 20 s. Window layouts saved meanwhile waited behind it, and
+    /// were lost when the app ended before that; quitting waited too.
+    func test_productionHook_doesNotHoldUpSavedLayoutsOrQuitting() throws {
+        let (delegate, ctx) = try makeDelegate()
+        let isCleaning = DispatchSemaphore(value: 0), mayEnd = DispatchSemaphore(value: 0)
+        delegate.secondsSinceLastInput = { isCleaning.signal(); mayEnd.wait(); return 0 }
+        let saved = expectation(description: "what the app writes meanwhile")
+        DispatchQueue.global().async {
+            isCleaning.wait()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 5) { mayEnd.signal() }
+            ctx.backgroundWriterQueue.async { saved.fulfill(); mayEnd.signal() }
+        }
+        DispatchQueue.main.async { delegate.runCCRRetentionForTesting() }
+        wait(for: [saved], timeout: 2)
+    }
+
+    /// WHY: the production hook dispatches to its own queue (off main).
     /// If that dispatch were accidentally changed to a synchronous call on the main
     /// actor it would stall the UI during the on-launch prune. This test verifies
     /// the queue is flushed by `runCCRRetentionForTesting`, meaning the dispatch
@@ -176,6 +192,6 @@ final class CCRRetentionHookTests: XCTestCase {
 
         XCTAssertEqual(try store.count(), 0,
                        "after queue flush, pruned rows must be gone — proves the hook's async " +
-                       "dispatch to backgroundWriterQueue completes before the test asserts")
+                       "dispatch completes before the test asserts")
     }
 }
