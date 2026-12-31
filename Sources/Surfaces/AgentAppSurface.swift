@@ -21656,7 +21656,6 @@ public final class AgentAppSurface: NSObject, Surface {
         container.translatesAutoresizingMaskIntoConstraints = false
         self.view = container
         super.init()
-        mount()
     }
 
     private func mount() {
