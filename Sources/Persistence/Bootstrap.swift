@@ -245,6 +245,7 @@ public final class Bootstrap {
         try HostDatabaseRestore.recoverQueueApprovals(db: db)
         try CommandReceiptRepository(db: db).recoverInterruptedClaims()
         try initDefaults(db: db)
+        try db.limitDriveFlushesToReceipts()
         let maintenance = ForkIntentMaintenanceLoop(
             db: db,
             beforeBatch: beforeForkIntentMaintenanceBatchForTesting,

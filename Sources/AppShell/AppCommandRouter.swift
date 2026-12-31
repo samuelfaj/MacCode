@@ -12172,7 +12172,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
             body: body,
             category: category
         )
-        // The insert commits with synchronous=FULL and fullfsync, so it stays off the MainActor
+        // The insert waits for the drive, so it stays off the MainActor
         // (a main-thread commit blocked the app for 1.2 s on 2026-12-10T08:37:38Z).
         let db = ctx.db
         let titioCenter = ctx.titioNoticeCenter

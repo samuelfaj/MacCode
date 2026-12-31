@@ -666,6 +666,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     /// batch commits. A failed SQLite transaction must not lose the prune intent.
     private var pendingStreamPrunes: Set<AgentThreadID> = []
     private var lastStreamFlushMs: [AgentThreadID: Int64] = [:]
+    /// Threads whose buffer will be written soon, also when no other event follows.
+    private var scheduledStreamFlushes: Set<AgentThreadID> = []
     /// Once a drained batch loses an AssistantEvent, no later snapshot can
     /// honestly certify a watermark for that thread. Retain the first failure
     /// and fail recovery loudly instead of silently advancing iOS past the gap.
@@ -5101,7 +5103,9 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     public static let hotReplayEventBytes: Int64 = 32 * 1_024 * 1_024
 
     public func latestStreamEvents(threadId: AgentThreadID) -> [AssistantEvent] {
-        (try? runRepo.listLatestStreamEvents(
+        // The last second of a stream is only in memory yet.
+        flushBufferedStreamWrites(threadId: threadId)
+        return (try? runRepo.listLatestStreamEvents(
             threadId: threadId,
             limit: Self.hotReplayEventCount,
             maxPayloadBytes: Self.hotReplayEventBytes
@@ -5480,6 +5484,7 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             )
         }
         adapters.forEach { $0.stopAllForAppTermination() }
+        flushBufferedStreamWrites()
     }
 
     /// Pick the adapter by durable provider only. A full 26-column + routing
@@ -5851,6 +5856,32 @@ public final class AgentRunCoordinator: @unchecked Sendable {
             )
         }
         return result.error
+    }
+
+    /// Writes what the stream of a thread, or of every thread, still has in memory.
+    private func flushBufferedStreamWrites(threadId: AgentThreadID? = nil) {
+        lock.lock()
+        let owners = pendingStreamRunIds.filter { threadId == nil || $0.key == threadId }
+        lock.unlock()
+        for (threadId, runId) in owners { flushPendingStreamWrites(runId: runId, threadId: threadId) }
+    }
+
+    /// The time threshold holds for the last event of a burst too: a command that then runs for minutes sends none.
+    private func scheduleStreamFlushLocked(threadId: AgentThreadID) {
+        guard scheduledStreamFlushes.insert(threadId).inserted else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let dueMs = (lastStreamFlushMs[threadId] ?? nowMs) + Self.streamFlushTimeThresholdMs
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(
+            deadline: .now() + .milliseconds(Int(max(1, dueMs - nowMs)))
+        ) { [weak self] in
+            guard let self else { return }
+            lock.lock()
+            scheduledStreamFlushes.remove(threadId)
+            let flushedSince = (lastStreamFlushMs[threadId] ?? 0) + Self.streamFlushTimeThresholdMs > dueMs
+            if flushedSince, pendingStreamRunIds[threadId] != nil { scheduleStreamFlushLocked(threadId: threadId) }
+            lock.unlock()
+            if !flushedSince { flushBufferedStreamWrites(threadId: threadId) }
+        }
     }
 
     private struct StreamFlushAttempt {
@@ -6634,8 +6665,10 @@ public final class AgentRunCoordinator: @unchecked Sendable {
                         pendingCount: batch.count,
                         pendingBytes: batch.encodedByteCount,
                         sinceLastFlushMs: nowMs - lastMs
-                    ) || pruneDue {
+                    ) {
                         flushNow = takeStreamFlushLocked(threadId: threadId, pruneDue: pruneDue, nowMs: nowMs)
+                    } else {
+                        scheduleStreamFlushLocked(threadId: threadId)
                     }
                     lock.unlock()
                     if let flushNow {
@@ -8273,8 +8306,9 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     }
 
     /// How many buffered stream events force a flush. Bounds both the in-memory
-    /// buffer and the lock-held replay size on a single flush.
-    nonisolated static let streamFlushCountThreshold = 16
+    /// buffer and the lock-held replay size on a single flush. Fast streams send
+    /// about 30 a second, so the time threshold decides when they are written.
+    nonisolated static let streamFlushCountThreshold = 256
     /// Large provider frames (Chrome dumps, shell output) flush by bytes before
     /// the count threshold so the in-memory batch stays bounded.
     /// Was 8 MiB; 2 MiB keeps the in-memory batch small under multi-thread streams.
@@ -8287,7 +8321,8 @@ public final class AgentRunCoordinator: @unchecked Sendable {
     nonisolated static let maximumBufferedEventBytes = 4 * 1_024 * 1_024
     /// Max latency (ms) a buffered stream event may wait before being flushed,
     /// so a slow trickle still reaches the DB (and survives reload/crash).
-    nonisolated static let streamFlushTimeThresholdMs: Int64 = 250
+    /// Was 250: every flush writes the same index and head pages again.
+    nonisolated static let streamFlushTimeThresholdMs: Int64 = 1_000
 
     /// Soft-truncate without store (tests / fallback). Production stream writes
     /// use `AgentRunRepository.boundPayloadForPersistence` so originals are

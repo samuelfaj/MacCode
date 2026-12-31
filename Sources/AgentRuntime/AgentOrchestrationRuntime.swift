@@ -757,7 +757,7 @@ public final class AgentOrchestrationRepository: @unchecked Sendable {
         try withCrossProcessLock {
             switch storage {
             case .database(let db, _):
-                return try db.transaction(body)
+                return try db.transaction(durable: true, body)
             case .file:
                 return try body()
             }

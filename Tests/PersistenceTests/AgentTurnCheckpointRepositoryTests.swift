@@ -417,6 +417,7 @@ final class AgentTurnCheckpointRepositoryTests: XCTestCase {
             "capture-time bounding must encode each admitted file at most once"
         )
 
+        XCTAssertEqual(try repo.list(threadId: tid).first?.files, files)
         let lengths = try db.prepare("""
             SELECT length(files_json), length(files_summary_json), files_summary_truncated
             FROM agent_turn_checkpoints
@@ -425,7 +426,7 @@ final class AgentTurnCheckpointRepositoryTests: XCTestCase {
         try lengths.bind(1, tid.value.uuidString)
         try lengths.bind(2, checkpoint.turnId)
         XCTAssertTrue(try lengths.step())
-        XCTAssertGreaterThan(Int(lengths.columnInt64(0)), 6 * 1_024)
+        XCTAssertEqual(lengths.columnInt64(0), 64, "the row names the complete list, which is stored once")
         XCTAssertLessThanOrEqual(Int(lengths.columnInt64(1)), 6 * 1_024)
         XCTAssertEqual(lengths.columnInt64(2), 1)
 

@@ -16,7 +16,7 @@ public final class ConversationContextSeedReceiptRepository: @unchecked Sendable
 
     public func persistPending(_ receipt: ConversationContextSeedReceipt) throws {
         try db.performSync { database in
-            try database.transaction {
+            try database.transaction(durable: true) {
                 try Self.writePending(receipt, database: database)
             }
         }
@@ -30,7 +30,7 @@ public final class ConversationContextSeedReceiptRepository: @unchecked Sendable
 
     public func acknowledge(_ acks: [ConversationContextSeedAck]) throws {
         try db.performSync { database in
-            try database.transaction {
+            try database.transaction(durable: true) {
                 let now = iso.string(from: Date())
                 for ack in acks {
                     guard let existing = try Self.loadReceipt(

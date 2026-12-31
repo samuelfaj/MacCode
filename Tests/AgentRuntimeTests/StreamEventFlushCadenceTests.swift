@@ -25,6 +25,13 @@ final class StreamEventFlushCadenceTests: XCTestCase {
         XCTAssertFalse(decision)
     }
 
+    // WHY: a streaming answer sends about 30 events a second. With the shipped limits they must be written once a
+    // second, not every 16 events, which wrote the same pages twice a second for each run.
+    func test_aFastStreamIsWrittenOncePerSecond() {
+        XCTAssertFalse(AgentRunCoordinator.shouldFlushStreamBatch(pendingCount: 30, pendingBytes: 60_000, sinceLastFlushMs: 999))
+        XCTAssertTrue(AgentRunCoordinator.shouldFlushStreamBatch(pendingCount: 1, pendingBytes: 100, sinceLastFlushMs: 1_000))
+    }
+
     // Pending count at the threshold -> flush. WHY: the count cap bounds the
     // in-memory buffer + the lock-held replay size; crossing it must drain.
     func test_atCountThreshold_flushes() {
@@ -466,5 +473,85 @@ final class StreamEventFlushCadenceTests: XCTestCase {
         _ = batch.drain()
         XCTAssertEqual(batch.encodedByteCount, 0)
         XCTAssertTrue(batch.isEmpty)
+    }
+}
+
+/// Stream events wait up to a second in memory. Whoever reads the conversation or quits meanwhile must not miss them.
+final class StreamTailTests: XCTestCase {
+    private final class Runner: AgentProviderRunner, @unchecked Sendable {
+        let provider: AgentProvider = .distill
+        private var emit: (@Sendable (AgentRunEvent) -> Void)?
+        func listModels() async -> [AgentModelDescriptor] { [] }
+        func startRun(
+            _ request: AgentRunRequest,
+            onEvent: @escaping @Sendable (AgentRunEvent) -> Void
+        ) async throws -> AgentRunHandle {
+            emit = onEvent
+            onEvent(.status(.running))
+            return AgentRunHandle(runId: request.runId, process: nil) {}
+        }
+
+        /// The output of a command that then runs on without a word.
+        func burst() {
+            for line in 1...30 {
+                emit?(.event(.itemDelta(itemId: "tests", bodyAppend: nil, outputAppend: "line \(line)\n", summary: nil)))
+            }
+        }
+    }
+
+    private let runner = Runner()
+    private var directory: URL!
+    private var db: SQLiteDB!
+    private var coordinator: AgentRunCoordinator!
+    private let thread = AgentThread(title: "t", provider: .distill, model: "m")
+
+    override func setUp() async throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("stream-tail-\(UUID().uuidString)")
+        db = try Bootstrap(channel: .debug, appSupportOverride: directory.path).run().1
+        let threads = AgentThreadRepository(db: db)
+        try threads.upsert(thread)
+        coordinator = AgentRunCoordinator(
+            runRepo: AgentRunRepository(db: db), messageRepo: AgentMessageRepository(db: db), threadRepo: threads,
+            providerSessionRepo: ProviderSessionRuntimeRepository(db: db), providers: [.distill: runner]
+        )
+        _ = try await coordinator.startRun(AgentRunRequest(
+            threadId: thread.id, provider: .distill, model: "m", cwd: directory.path, prompt: "p", environment: [:]))
+    }
+
+    override func tearDown() async throws {
+        _ = coordinator.stopRun(threadId: thread.id)
+        coordinator = nil
+        db = nil
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private func stored() throws -> Int {
+        try db.performSync { db in
+            let count = try db.prepare("SELECT COUNT(*) FROM agent_stream_events WHERE event_kind LIKE 'itemDelta%';")
+            return try count.step() ? Int(count.columnInt64(0)) : 0
+        }
+    }
+
+    func test_theLastEventsOfABurstAreWrittenWithoutAnotherEvent() async throws {
+        runner.burst()
+        XCTAssertEqual(try stored(), 0, "a burst is one write, not one per event")
+        let deadline = Date().addingTimeInterval(3)
+        while try stored() < 30, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(try stored(), 30, "a crash minutes later must not lose them")
+    }
+
+    func test_openingTheConversationReadsWhatIsStillInMemory() throws {
+        runner.burst()
+        let output = coordinator.latestStreamEvents(threadId: thread.id).compactMap { event -> String? in
+            guard case .itemDelta(_, _, let output, _) = event else { return nil }
+            return output
+        }
+        XCTAssertEqual(output, (1...30).map { "line \($0)\n" })
+    }
+
+    func test_quittingTheAppWritesWhatIsStillInMemory() throws {
+        runner.burst()
+        coordinator.stopAllProviderSessionsForAppTermination()
+        XCTAssertEqual(try stored(), 30)
     }
 }

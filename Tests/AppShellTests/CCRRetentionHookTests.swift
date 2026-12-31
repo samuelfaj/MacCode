@@ -1,4 +1,5 @@
 import XCTest
+import CoreModel
 @testable import AppShell
 @testable import Persistence
 
@@ -116,6 +117,41 @@ final class CCRRetentionHookTests: XCTestCase {
         XCTAssertEqual(beforeShow.components(separatedBy: "runCCRRetention()").count - 1, 2,
                        "only the delayed launch pass and the 24 h timer may call it before show()")
         XCTAssertGreaterThanOrEqual(AppDelegate.launchCCRRetentionDelaySeconds, 10)
+    }
+
+    /// WHY: a real database held 656 MB of free pages that nothing ever gave back, because this pass never compacted.
+    /// Compaction writes the whole file again and keeps every reader waiting, so it needs enough free space, and nobody
+    /// at the Mac and no agent that would wait.
+    func test_productionHook_compactsOnceMuchIsFree_andNotBesideAnAgentOrTheUser() throws {
+        let (delegate, ctx) = try makeDelegate()
+        delegate.secondsSinceLastInput = { 60 }
+        func freePages() throws -> Int64 {
+            let statement = try ctx.db.prepare("PRAGMA freelist_count;")
+            return try statement.step() ? statement.columnInt64(0) : 0
+        }
+        try ctx.db.execute("CREATE TABLE filler(bytes BLOB);")
+        try ctx.db.execute("INSERT INTO filler VALUES(zeroblob(4000000)), (zeroblob(200000));")
+        try ctx.db.execute("DELETE FROM filler WHERE length(bytes) = 200000;")
+        delegate.runCCRRetentionForTesting()
+        XCTAssertGreaterThan(try freePages(), 0, "a few free pages are used again; writing the file again costs more")
+
+        try ctx.db.execute("DELETE FROM filler;")
+        let thread = AgentThread(title: "busy", provider: .codex, model: "test")
+        try ctx.threadRepo.upsert(thread)
+        var run = AgentRun(threadId: thread.id, provider: .codex, model: "test", status: .running)
+        try ctx.runRepo.upsert(run)
+        delegate.runCCRRetentionForTesting()
+        XCTAssertGreaterThan(try freePages(), 900, "an agent is running")
+
+        run.status = .completed
+        try ctx.runRepo.upsert(run)
+        delegate.secondsSinceLastInput = { 59 }
+        delegate.runCCRRetentionForTesting()
+        XCTAssertGreaterThan(try freePages(), 900, "somebody uses the Mac")
+
+        delegate.secondsSinceLastInput = { 60 }
+        delegate.runCCRRetentionForTesting()
+        XCTAssertEqual(try freePages(), 0)
     }
 
     /// WHY: the production hook dispatches to `backgroundWriterQueue` (off main).

@@ -212,6 +212,53 @@ final class Phase4CommandReceiptRepositoryTests: XCTestCase {
         XCTAssertEqual(fullFsync.columnInt64(0), 1)
     }
 
+    func test_onlyReceiptsMakeTheDriveWriteItsCache() throws {
+        // WHY: every commit of the app used to wait for that, stream events four times a second. A receipt answers "was
+        // this command carried out?" after a crash, so it must not be lost once the command has started.
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("phase4-flush-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (_, db) = try Bootstrap(channel: .debug, appSupportOverride: directory.path).run()
+        func setting(_ name: String) throws -> Int64 {
+            let statement = try db.prepare("PRAGMA \(name);")
+            return try statement.step() ? statement.columnInt64(0) : -1
+        }
+        XCTAssertEqual(try setting("synchronous"), 2, "a commit still reaches the drive before it returns")
+        XCTAssertEqual(try setting("fullfsync"), 0)
+        XCTAssertEqual(try setting("checkpoint_fullfsync"), 1, "a checkpoint out of order could damage the file")
+        func flushes(_ body: () throws -> Void) rethrows -> Int {
+            let before = db.driveFlushCountForTesting
+            try body()
+            return db.driveFlushCountForTesting - before
+        }
+
+        let thread = AgentThread(title: "flush", provider: .codex, model: "test")
+        let run = AgentRun(threadId: thread.id, provider: .codex, model: "test", status: .running)
+        XCTAssertEqual(try flushes {
+            try AgentThreadRepository(db: db).upsert(thread)
+            try AgentRunRepository(db: db).upsert(run)
+            try AgentRunRepository(db: db).appendStreamEvent(runId: run.id, seq: 1, kind: "delta", payloadJSON: "{}")
+        }, 0)
+
+        let receipts = CommandReceiptRepository(db: db)
+        func claim(_ id: String) throws {
+            _ = try receipts.claim(method: "m", clientRequestId: id, ownerFingerprint: "o", paramsHash: "h")
+        }
+        XCTAssertEqual(try flushes { try claim("a") }, 1)
+        XCTAssertEqual(try flushes {
+            try receipts.commit(method: "m", clientRequestId: "a", ownerFingerprint: "o", paramsHash: "h", resultJSON: "{}")
+        }, 1)
+        try claim("b")
+        XCTAssertEqual(try flushes {
+            try receipts.markUnknown(method: "m", clientRequestId: "b", ownerFingerprint: "o", paramsHash: "h")
+        }, 1)
+        try claim("c")
+        XCTAssertEqual(try flushes {
+            try receipts.releaseClaim(method: "m", clientRequestId: "c", ownerFingerprint: "o", paramsHash: "h")
+        }, 1)
+        XCTAssertEqual(try flushes { try receipts.record(method: "m", clientRequestId: "d", resultJSON: "{}") }, 1)
+        XCTAssertEqual(try receipts.get(method: "m", clientRequestId: "a"), "{}")
+    }
+
     func test_bootstrapEnablesFullDurabilityBeforeSchemaTransaction() throws {
         let root = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("phase4-full-before-migrate-\(UUID().uuidString)", isDirectory: true)
