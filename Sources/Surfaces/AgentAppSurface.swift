@@ -21692,14 +21692,18 @@ public final class AgentAppSurface: NSObject, Surface {
     public func unfocus() {}
     public func didBecomeHidden() {
         viewModel.timelineReading.hide()
-        // Hiding the view that has the focus makes AppKit search all views of the chat for another one.
-        if let window = view.window, let focused = window.firstResponder as? NSView, focused.isDescendant(of: view) {
-            window.makeFirstResponder(nil)
+        // A hidden chat lets go of its rows, which draws it again: first the chat that comes to the front.
+        var pause = Duration.zero
+        if let window = view.window {
+            pause = .milliseconds(300)
+            // Hiding the view that has the focus makes AppKit search all views of the chat for another one.
+            if let focused = window.firstResponder as? NSView, focused.isDescendant(of: view) { window.makeFirstResponder(nil) }
+        } else {
+            viewModel.setVisibility(.hidden)
         }
         unmountTask?.cancel()
         unmountTask = Task { [weak self, delay = hiddenUnmountDelayForTesting] in
-            // A hidden chat lets go of its rows, which draws it again: first the chat that comes to the front.
-            try? await Task.sleep(for: .milliseconds(300))
+            try? await Task.sleep(for: pause)
             guard !Task.isCancelled else { return }
             self?.viewModel.setVisibility(.hidden)
             try? await Task.sleep(for: delay)
