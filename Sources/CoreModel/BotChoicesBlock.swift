@@ -46,7 +46,8 @@ public struct BotChoicesBlock: Equatable, Sendable {
     /// - A closed but invalid block stays as written, so nothing is lost.
     public static func parse(_ message: String) -> Parsed {
         // PERF: transcript rows parse on every paint; most messages have no block.
-        guard message.range(of: "```choices", options: .caseInsensitive) != nil else {
+        guard message.range(of: "```", options: .literal) != nil, // much faster than the next one
+              message.range(of: "```choices", options: .caseInsensitive) != nil else {
             return Parsed(text: message, choices: nil)
         }
         let lines = message.components(separatedBy: "\n")
