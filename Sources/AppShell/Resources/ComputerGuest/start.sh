@@ -49,13 +49,50 @@ if command -v dbus-launch >/dev/null 2>&1 && [ -x /usr/libexec/at-spi-bus-launch
 fi
 
 fluxbox -display :1 -log /tmp/fluxbox.log >/tmp/fluxbox.out 2>&1 &
+# The browser takes hundreds of MB, so it starts at its first use: a viewer that
+# connects (x11vnc below), a screenshot for the host, or a browser tool. Each of
+# them connects to the DevTools port. Until the first one does, this listens
+# there instead of Chromium. Then it frees the port for Chromium and passes that
+# first connection on to it.
+first_browser_use() {
+    python3 - <<'PY'
+import contextlib
+import socket
+import threading
+import time
+
+DEVTOOLS = ("127.0.0.1", 9222)
+
+
+def copy(source, target):
+    with contextlib.suppress(OSError):
+        while data := source.recv(65536):
+            target.sendall(data)
+    for end in (source, target):
+        with contextlib.suppress(OSError):
+            end.shutdown(socket.SHUT_RDWR)
+
+
+with socket.create_server(DEVTOOLS) as listener:
+    client, _ = listener.accept()
+print("used", flush=True)
+for _ in range(300):
+    time.sleep(0.2)
+    with contextlib.suppress(OSError):
+        browser = socket.create_connection(DEVTOOLS)
+        threading.Thread(target=copy, args=(browser, client)).start()
+        copy(client, browser)
+        break
+PY
+}
 # The browser restarts on its own. It must never be a `wait -n` job: a
 # Chromium crash or OOM kill would end the container and SIGKILL the agent
 # running inside it (Distill exit 137).
 if ! command -v chromium >/dev/null 2>&1; then xterm -display :1 & fi
 # A hung browser never exits, so the loop also restarts one whose DevTools
 # endpoint stops answering for three checks in a row.
-(
+first_browser_use 2>/tmp/first-browser-use.log | (
+    read -r _ || true
     while true; do
         /opt/remotecode-computer/launch-browser.sh &
         browser=$!
@@ -81,6 +118,7 @@ if ! command -v chromium >/dev/null 2>&1; then xterm -display :1 & fi
 # Docker NAT additionally publishes 6080 on 127.0.0.1 of the host.
 # Shorter poll and update delays than the 20 ms defaults: smoother viewer.
 x11vnc -display :1 -rfbport 5900 -localhost -forever -shared -nopw -wait 10 -defer 10 \
+    -afteraccept 'curl -fsS -m 60 -o /dev/null http://127.0.0.1:9222/json/version &' \
     >/tmp/x11vnc.log 2>&1 &
 vnc_pid=$!
 
