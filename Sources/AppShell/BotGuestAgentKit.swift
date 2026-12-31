@@ -10,6 +10,7 @@ enum BotGuestAgentKit {
     static let files: [(path: String, mode: Int)] = [
         ("bin/run-agent", 0o755),
         ("bin/kill-agent", 0o755),
+        ("bin/clean-work-copies", 0o755),
         ("linux-use/server.py", 0o644),
         // server.py imports these from its own folder.
         ("linux-use/cua_native.py", 0o644),

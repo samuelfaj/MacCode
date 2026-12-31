@@ -1,0 +1,274 @@
+#!/usr/bin/python3
+"""clean-work-copies [--dry-run]
+
+Deletes node_modules from the work copies in this home in which nothing else
+changed for 14 days. Each copy has its own, an install puts it back, and they
+take most of the disk space of a Bot's home. MacCode runs this once a week.
+
+A work copy is a clone or a worktree, with everything in it. It keeps its
+node_modules while
+- anything else in it changed, or git used it, within those 14 days; also in a
+  worktree inside of it, because Node.js looks for packages in outer folders,
+- a process works in it, or has one of its files open,
+- one of the above holds for a copy with a symbolic link into it, directly or
+  through further copies, or
+- another symbolic link leads into it: from outside of all copies, from a folder
+  of the Mac that is mounted here, or from the hooks of a repository, which its
+  worktrees run too.
+A link to a folder above a copy counts as a link into it.
+
+Only a node_modules beside a package.json goes: the one of a Node.js that lives
+in a clone (nvm, asdf) is no install of a project. Symbolic links are never
+followed, so nothing outside of the copy is deleted.
+
+Of the links inside a node_modules it reads those of the packages themselves,
+where npm, yarn, pnpm and bun link to another folder. Links deeper in a package
+are not read: that would mean reading every installed file each week.
+RC_PROC replaces /proc in tests.
+"""
+import os
+import re
+import shutil
+import sys
+import time
+
+HOME = os.path.realpath(os.path.expanduser("~"))
+PROC = os.environ.get("RC_PROC", "/proc")
+# Outside of every copy: a run that ends early never leaves half a node_modules in one.
+TRASH = os.path.join(HOME, ".remotecode-deleted")
+OLDEST_CHANGE = time.time() - 14 * 24 * 60 * 60
+
+
+class Copy:
+    def __init__(self, root):
+        self.root = root
+        self.modules = []  # its node_modules folders
+        self.repositories = []  # itself and everything inside of it that has a .git of its own
+
+
+def entries(folder):
+    try:
+        with os.scandir(folder) as found:
+            return list(found)
+    except OSError:
+        return []
+
+
+def inside(path, root):
+    return path == root or path.startswith(root + "/")
+
+
+def git_folder(root):
+    path = os.path.join(root, ".git")
+    try:
+        with open(path) as file:  # a worktree or submodule names its folder in the repository
+            return os.path.join(root, file.read().removeprefix("gitdir:").strip())
+    except OSError:
+        return path
+
+
+def is_worktree(root):
+    return os.path.basename(os.path.dirname(git_folder(root))) == "worktrees"
+
+
+def places(link):
+    """Every place that a symbolic link leads to: the other links on the way, and the end."""
+    found, here, parts = [], "/", link.split("/")[::-1]
+    while parts and len(found) <= 40:
+        here = os.path.normpath(os.path.join(here, parts.pop()))
+        try:
+            to = os.readlink(here)
+        except OSError:  # no link
+            continue
+        found.append(here)
+        parts += to.split("/")[::-1]
+        here = "/" if to.startswith("/") else os.path.dirname(here)
+    return [*found[1:], here]
+
+
+def workspaces():
+    """The folders of the Mac that are mounted here, each under its own path."""
+    with open(os.path.join(PROC, "self", "mountinfo")) as file:
+        points = [re.sub(r"\\(\d{3})", lambda code: chr(int(code[1], 8)), line.split()[4]) for line in file]
+    others = ("/proc", "/sys", "/dev", "/etc", "/run", "/tmp", "/opt", HOME)
+    return [point for point in points if point != "/" and not any(inside(point, folder) for folder in others)]
+
+
+def find_copies():
+    """All copies, and what symbolic links need: whose link it is, None if of no copy, and a place that it leads to."""
+    copies, repositories, links, outside = {}, [], [], Copy(HOME)
+    folders = [(folder, outside) for folder in (HOME, *workspaces())]
+    while folders:
+        folder, copy = folders.pop()
+        found = entries(folder)
+        names = {entry.name for entry in found}
+        if ".git" in names and folder != HOME:
+            hooks = os.path.join(git_folder(folder), "hooks")
+            links += [(outside, path) for path in (hooks, *(hook.path for hook in entries(hooks))) if os.path.islink(path)]
+            if inside(folder, HOME):
+                repositories.append(folder)
+                # A submodule, or a clone inside a copy, is a part of it. A worktree is a copy of its own.
+                if copy is outside or is_worktree(folder):
+                    copy = copies[folder] = Copy(folder)
+        for entry in found:
+            if entry.is_symlink():
+                links.append((copy, entry.path))
+            elif not entry.is_dir(follow_symlinks=False) or entry.name == ".git" or entry.path == TRASH:
+                continue
+            elif entry.name != "node_modules":
+                folders.append((entry.path, copy))
+            else:
+                if "package.json" in names:
+                    copy.modules.append(entry.path)
+                packages = entries(entry.path)
+                for scope in [package for package in packages if package.name.startswith("@")]:
+                    if scope.is_dir(follow_symlinks=False):
+                        packages += entries(scope.path)
+                links += [(copy, package.path) for package in packages if package.is_symlink()]
+
+    for copy in copies.values():
+        copy.repositories = [folder for folder in repositories if inside(folder, copy.root)]
+
+    def copy_of(path):
+        while path not in copies and path != "/":
+            path = os.path.dirname(path)
+        return copies.get(path, outside)
+
+    needed = []
+    for copy, link in links:
+        needed += [(None if copy is outside else copy, place) for place in places(link)
+                   if copy is outside or copy_of(place) is not copy]
+    return list(copies.values()), needed
+
+
+def users(copy, needed):
+    """The copy and every copy that needs it, through one link or several. None is a link of no copy."""
+    found = [copy]
+    for user in found:
+        if user:
+            found += {source for source, place in needed
+                      if inside(place, user.root) or inside(user.root, place)}.difference(found)
+    return found
+
+
+def is_recent(path):
+    try:
+        return os.lstat(path).st_mtime > OLDEST_CHANGE
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def used_by_git(copy):
+    for repository in copy.repositories:
+        git = git_folder(repository)
+        if any(is_recent(path) for path in [repository, *(os.path.join(git, name) for name in ("index", "HEAD", "logs/HEAD"))]):
+            return True
+    return False
+
+
+def changed(copy):
+    """Reads every file of the copy. What cannot be read may have changed."""
+    folders = [copy.root]
+    while folders:
+        try:
+            with os.scandir(folders.pop()) as found:
+                for entry in found:
+                    if entry.name in ("node_modules", ".git"):
+                        continue
+                    if is_recent(entry.path):
+                        return True
+                    if entry.is_dir(follow_symlinks=False):
+                        folders.append(entry.path)
+        except OSError:
+            return True
+    return False
+
+
+def in_use():
+    """Every path that a running process names, as one text."""
+    texts = []
+    for process in entries(PROC):
+        if not process.name.isdigit():
+            continue
+        for link in [os.path.join(process.path, "cwd"), *(fd.path for fd in entries(os.path.join(process.path, "fd")))]:
+            try:
+                texts.append(os.readlink(link))
+            except OSError:
+                pass
+        for name in ("cmdline", "environ", "maps"):
+            try:
+                with open(os.path.join(process.path, name), errors="replace") as file:
+                    texts.append(file.read())
+            except OSError:
+                pass
+    return "\0".join(texts)
+
+
+def uses(text, copy):
+    return re.search(re.escape(copy.root) + r"(?![\w.-])", text) is not None
+
+
+def open_folder(path):
+    """A handle on a folder in HOME. It fails if a part of the path is a symbolic link by now."""
+    handle = os.open(HOME, os.O_RDONLY | os.O_DIRECTORY)
+    for part in os.path.relpath(path, HOME).split(os.sep):
+        outer = handle
+        try:
+            handle = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=outer)
+        finally:
+            os.close(outer)
+    return handle
+
+
+def delete(folder, number):
+    """Moves a node_modules out of its copy at once; the slow part follows in TRASH."""
+    os.makedirs(TRASH, exist_ok=True)
+    trash = open_folder(TRASH)
+    try:
+        parent = open_folder(os.path.dirname(folder))
+        try:
+            os.close(open_folder(folder))  # by now it can be a link or a file
+            times = os.stat(parent)
+            os.rename("node_modules", str(number), src_dir_fd=parent, dst_dir_fd=trash)
+            os.utime(parent, ns=(times.st_atime_ns, times.st_mtime_ns))  # this is no change by its owner
+        finally:
+            os.close(parent)
+    finally:
+        os.close(trash)
+
+
+def main():
+    dry_run = sys.argv[1:] == ["--dry-run"]
+    if sys.argv[1:] and not dry_run:
+        sys.exit("usage: clean-work-copies [--dry-run]")
+    if not dry_run:
+        shutil.rmtree(TRASH, ignore_errors=True)
+    copies, needed = find_copies()
+    processes = in_use()
+    folders = 0
+    for copy in copies:
+        needed_by = users(copy, needed) if copy.modules else [None]
+        if None in needed_by or any(uses(processes, user) or used_by_git(user) or changed(user) for user in needed_by):
+            continue
+        # An agent may have started since: all of this takes minutes. Now the folders of the copy go at once.
+        now = in_use()
+        if any(uses(now, user) or used_by_git(user) for user in needed_by):
+            continue
+        for folder in copy.modules:
+            if not dry_run:
+                try:
+                    delete(folder, folders)
+                except OSError as error:
+                    print(f"kept {folder}: {error}", flush=True)
+                    continue
+            folders += 1
+            print(f"{'would delete' if dry_run else 'deleted'} {folder}", flush=True)
+    if not dry_run:
+        shutil.rmtree(TRASH, ignore_errors=True)
+    print(f"{len(copies)} work copies, {folders} node_modules folders {'to delete' if dry_run else 'deleted'}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

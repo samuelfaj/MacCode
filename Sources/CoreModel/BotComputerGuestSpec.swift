@@ -46,6 +46,8 @@ public enum BotComputerGuestSpec {
     public static let runAgentPath = "\(agentKitMountPoint)/bin/run-agent"
     /// `kill-agent <runId>|--all`: TERM then KILL; idempotent.
     public static let killAgentPath = "\(agentKitMountPoint)/bin/kill-agent"
+    /// Deletes `node_modules` from the Bot's old work copies.
+    public static let cleanWorkCopiesPath = "\(agentKitMountPoint)/bin/clean-work-copies"
     /// Vendored linux-use stdio MCP server (python3), native X11 tools only:
     /// the guest has no Chrome extension, so browser_* and jev_decide are removed.
     public static let linuxUseServerPath = "\(agentKitMountPoint)/linux-use/server.py"

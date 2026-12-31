@@ -72,7 +72,7 @@ final class BotGuestAgentKitTests: XCTestCase {
         // rewriting it in place would corrupt a live reaper, a rename does not.
         XCTAssertNotEqual(try inode(killAgent), stale, "replaced by rename, never rewritten in place")
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: killAgent.deletingLastPathComponent().path)
-        XCTAssertEqual(Set(leftovers), ["kill-agent", "run-agent"], "no temporary files left behind")
+        XCTAssertEqual(Set(leftovers), ["clean-work-copies", "kill-agent", "run-agent"], "no temporary files left behind")
     }
 
     func test_materialize_failsLoudWhenTheKitIsMissing() {
@@ -179,6 +179,185 @@ final class BotGuestAgentKitTests: XCTestCase {
         XCTAssertEqual(BotComputerGuestSpec.runAgentPath, "/opt/remotecode-agent/bin/run-agent")
         XCTAssertEqual(BotComputerGuestSpec.killAgentPath, "/opt/remotecode-agent/bin/kill-agent")
         XCTAssertEqual(BotComputerGuestSpec.linuxUseServerPath, "/opt/remotecode-agent/linux-use/server.py")
+    }
+
+    // MARK: - clean-work-copies (runs the real script on a home made for the test)
+
+    func test_cleanWorkCopies_deletesOnlyWhatAnInstallPutsBack_andOnlyWhereNothingNeedsIt() throws {
+        // WHY: 218 GB of a real Bot's home was node_modules of finished work. An install puts them back, but one that a
+        // running agent, another copy or a tool still uses must stay, and nothing else may ever go.
+        let python = "/usr/bin/python3"
+        guard FileManager.default.isExecutableFile(atPath: python) else { throw XCTSkip("\(python) is not available") }
+        try FileManager.default.createDirectory(at: support.appendingPathComponent("home"), withIntermediateDirectories: true)
+        // As a process names it: /private/var, where /var is a link.
+        let home = URL(fileURLWithPath: String(cString: try XCTUnwrap(realpath(support.appendingPathComponent("home").path, nil))))
+        func write(_ path: String, _ text: String = "x") throws {
+            let file = home.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: file, atomically: false, encoding: .utf8)
+        }
+        func link(_ path: String, to target: String) throws {
+            try write(path + ".parent")
+            try FileManager.default.createSymbolicLink(
+                atPath: home.appendingPathComponent(path).path, withDestinationPath: target)
+        }
+        func touch(_ paths: [String], _ arguments: [String]) throws {
+            let touch = try Process.run(URL(fileURLWithPath: "/usr/bin/touch"), arguments: arguments + paths)
+            touch.waitUntilExit()
+            XCTAssertEqual(touch.terminationStatus, 0)
+        }
+        func exists(_ path: String) -> Bool { FileManager.default.fileExists(atPath: home.appendingPathComponent(path).path) }
+
+        let copies = ["old", "changed", "committed", "with-submodule", "with-hook", "running", "linked", "middle",
+                      "outer", "outer/worktrees/new", "old-and-next", "old-user", "used-by-old", "a-tool",
+                      "next/worktrees/inner", "alias", "behind-alias", "behind-bridge",
+                      "group/of-a-tool", "for-the-mac", "around", "around/worktrees/done", "unreadable",
+                      "with-hooks-for-others"]
+        for copy in copies {
+            try write("work/\(copy)/package.json")
+            try write("work/\(copy)/src/deep/file.ts")
+            try write("work/\(copy)/node_modules/@scope/package/index.js")
+        }
+        for copy in copies where !copy.contains("/worktrees/") { try write("work/\(copy)/.git/index") }
+        // Node.js finds packages for "new" in "outer" too.
+        try write("work/outer/worktrees/new/.git", "gitdir: \(home.path)/work/outer/.git/worktrees/new\n")
+        // A worktree that is done, inside of a copy in use that has one of its packages there.
+        try write("work/next/.git/index")
+        try write("work/next/worktrees/inner/.git", "gitdir: \(home.path)/work/next/.git/worktrees/inner\n")
+        try link("work/next/node_modules/shared", to: "../worktrees/inner/packages/shared")
+        try write("work/with-submodule/vendor/part/.git", "gitdir: ../../.git/modules/part\n")
+        try write("work/with-submodule/.git/modules/part/index")
+        // A submodule of a worktree that lies inside of a clone: using it is using all three.
+        try write("work/around/worktrees/done/.git", "gitdir: \(home.path)/work/around/.git/worktrees/done\n")
+        try write("work/around/worktrees/done/vendor/part/.git",
+                  "gitdir: \(home.path)/work/around/.git/worktrees/done/modules/part\n")
+        try write("work/around/.git/worktrees/done/modules/part/index")
+        // Nobody can tell if something changed in there.
+        let unreadable = home.appendingPathComponent("work/unreadable/src/private").path
+        try FileManager.default.createDirectory(atPath: unreadable, withIntermediateDirectories: true)
+        defer { chmod(unreadable, 0o755) }
+        try write("work/old/packages/next/package.json")
+        try write("work/old/packages/part/package.json")
+        try write("work/old/packages/part/node_modules/other/index.js")
+        // "changed" uses the packages of "linked", which has one of its packages in "middle".
+        try link("work/changed/app/node_modules", to: "../../linked/node_modules")
+        try link("work/linked/node_modules/@scope/shared", to: "../../../middle/packages/shared")
+        // It also uses a package of "alias", which is a link itself.
+        try link("work/changed/lib", to: "../alias/node_modules/package/lib")
+        try link("work/alias/node_modules/package", to: "../../behind-alias/packages/package")
+        // And one through a link deep inside of its own packages, which nobody lists.
+        try link("work/changed/shared", to: "node_modules/@scope/package/bridge")
+        try link("work/changed/node_modules/@scope/package/bridge", to: "\(home.path)/work/behind-bridge/node_modules/@scope")
+        // Nothing uses "old-user" any more, and nothing else needs "used-by-old". The tool is outside of all copies.
+        try link("work/old-user/app/node_modules", to: "../../used-by-old/node_modules")
+        try link("bin/tool", to: "../work/a-tool/node_modules/@scope/package/index.js")
+        try link("bin/projects", to: "../work/group")
+        // Its worktrees commit with this hook.
+        try link("work/with-hook/.git/hooks/pre-commit", to: "../../node_modules/@scope/package/index.js")
+        try link("work/old/.git/hooks", to: "../../with-hooks-for-others/node_modules/@scope/package")
+        // Links to and out of a copy that goes.
+        try link("work/old/node_modules/elsewhere", to: "../../../downloads")
+        try write("downloads/package.json")
+        try write("downloads/node_modules/kept/index.js")
+        // A Node.js inside a clone keeps its own npm.
+        try write(".nvm/.git/HEAD")
+        try write(".nvm/versions/node/v24/lib/node_modules/npm/package.json")
+        // What a run that ended early left.
+        try write(".remotecode-deleted/0/index.js")
+        // One process works in "running", one in "next", and one in a folder whose name only starts like "old".
+        let processes = support.appendingPathComponent("proc")
+        for (pid, folder) in [("7", "work/running/src"), ("8", "work/old-and-next/src"), ("9", "work/next/src")] {
+            let process = processes.appendingPathComponent(pid)
+            try FileManager.default.createDirectory(at: process, withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(
+                atPath: process.appendingPathComponent("cwd").path,
+                withDestinationPath: "\(home.path)/\(folder)")
+        }
+        // A folder of the Mac is mounted under its own path, and a copy there uses packages of the home.
+        let workspace = home.deletingLastPathComponent().appendingPathComponent("a workspace")
+        try FileManager.default.createDirectory(at: workspace.appendingPathComponent("app"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            atPath: workspace.appendingPathComponent("app/node_modules").path,
+            withDestinationPath: "\(home.path)/work/for-the-mac/node_modules")
+        try FileManager.default.createDirectory(at: processes.appendingPathComponent("self"), withIntermediateDirectories: true)
+        let mounts = ["/", "/proc", home.path, workspace.path].map {
+            "77 56 0:23 / \($0.replacingOccurrences(of: " ", with: "\\040")) rw,noatime - virtiofs share rw\n"
+        }
+        try mounts.joined().write(to: processes.appendingPathComponent("self/mountinfo"), atomically: true, encoding: .utf8)
+        let everything = try FileManager.default.subpathsOfDirectory(atPath: home.path)
+        try touch(everything.map { home.appendingPathComponent($0).path }, ["-h", "-t", "202001010000"])
+        try touch([
+            "work/changed/src/deep/file.ts", "work/committed/.git/index", "work/with-submodule/.git/modules/part/index",
+            "work/outer/worktrees/new/src/deep/file.ts", "work/around/.git/worktrees/done/modules/part/index",
+        ].map { home.appendingPathComponent($0).path }, [])
+
+        chmod(unreadable, 0)
+
+        let script = try kitSource().appendingPathComponent("bin/clean-work-copies").path
+        func clean(_ arguments: [String]) throws -> [String] {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: python)
+            process.arguments = arguments.first == "-c" ? arguments : [script] + arguments
+            process.environment = ["PATH": "/usr/bin:/bin", "HOME": home.path, "RC_PROC": processes.path,
+                                   "PYTHONDONTWRITEBYTECODE": "1"]
+            let output = Pipe()
+            process.standardOutput = output
+            try process.run()
+            let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0)
+            return text.split(separator: "\n").map(String.init)
+        }
+
+        XCTAssertEqual(try clean(["--dry-run"]).last, "26 work copies, 4 node_modules folders to delete")
+        XCTAssertTrue(exists("work/old/node_modules") && exists("work/old/packages/part/node_modules"), "a dry run deletes nothing")
+
+        XCTAssertEqual(try clean([]).last, "26 work copies, 4 node_modules folders deleted")
+        let finished = ["old", "old-user", "used-by-old"]
+        for copy in finished { XCTAssertFalse(exists("work/\(copy)/node_modules"), copy) }
+        XCTAssertFalse(exists("work/old/packages/part/node_modules"))
+        for kept in copies where !finished.contains(kept) {
+            XCTAssertTrue(exists("work/\(kept)/node_modules/@scope/package/index.js"), kept)
+        }
+        XCTAssertTrue(exists("downloads/node_modules/kept/index.js"), "the target of a link in a deleted folder")
+        XCTAssertTrue(exists(".nvm/versions/node/v24/lib/node_modules/npm/package.json"))
+        XCTAssertFalse(exists(".remotecode-deleted"))
+        chmod(unreadable, 0o755)
+        let left = Set(try FileManager.default.subpathsOfDirectory(atPath: home.path))
+        XCTAssertEqual(Set(everything).subtracting(left).filter { !$0.contains("node_modules") && !$0.contains("remotecode-deleted") }, [])
+
+        // Deleting them was no change by the owner: the next run finds the copies as old as before. This time, after the
+        // search, one folder of "old" and one node_modules of it become links. What they lead to and the links must stay.
+        // Somebody goes on in "old-user" once its folder or the one it needs is gone, so the other one must stay.
+        let again = ["work/old", "work/old/packages/part", "work/old/packages/next", "work/old-user", "work/used-by-old"]
+        for folder in again { try write("\(folder)/node_modules/again/index.js") }
+        try touch((again + again.map { $0 + "/node_modules" }).map { home.appendingPathComponent($0).path }, ["-t", "202001010000"])
+        let swapped = try clean(["-c", """
+            import importlib.machinery, importlib.util, os
+            loader = importlib.machinery.SourceFileLoader("cleaner", "\(script)")
+            cleaner = importlib.util.module_from_spec(importlib.util.spec_from_loader("cleaner", loader))
+            loader.exec_module(cleaner)
+            search, delete, packages = cleaner.changed, cleaner.delete, cleaner.HOME + "/work/old/packages/"
+            def changed(copy):
+                result = search(copy)
+                if copy.root.endswith("/work/old"):
+                    for folder, target in [("part", "/downloads"), ("next/node_modules", "/downloads/node_modules")]:
+                        os.rename(packages + folder, packages + folder + ".moved")
+                        os.symlink(cleaner.HOME + target, packages + folder)
+                return result
+            def delete_and_edit(folder, number):
+                delete(folder, number)
+                if "old-user" in folder or "used-by-old" in folder:
+                    os.utime(cleaner.HOME + "/work/old-user/src/deep/file.ts")
+            cleaner.changed, cleaner.delete, cleaner.sys.argv = changed, delete_and_edit, ["clean-work-copies"]
+            cleaner.main()
+            """])
+        XCTAssertEqual(swapped.last, "26 work copies, 3 node_modules folders deleted")
+        XCTAssertFalse(exists("work/unreadable/node_modules"), "it can be read by now, and nothing changed")
+        XCTAssertNotEqual(exists("work/old-user/node_modules"), exists("work/used-by-old/node_modules"))
+        XCTAssertTrue(exists("downloads/node_modules/kept/index.js"))
+        XCTAssertTrue(exists("work/old/packages/next/node_modules/kept/index.js"), "the link itself")
+        XCTAssertFalse(exists("work/old/node_modules"))
     }
 
     // MARK: - Input validation (runs the real scripts; refused before any Linux-only step)
