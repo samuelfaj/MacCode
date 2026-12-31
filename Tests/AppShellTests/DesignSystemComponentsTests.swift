@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import DesignSystemKit
 
@@ -69,6 +70,43 @@ final class DesignSystemComponentsTests: XCTestCase {
             divider.accessibleLabel, label,
             "Caller-supplied help must be used verbatim as accessible label"
         )
+    }
+
+    // The divider moves with the pane that it resizes. It must stay below the pointer all the same.
+    @MainActor
+    func testResizeDividerFollowsThePointer() throws {
+        struct Panes: View {
+            @State var width: CGFloat = 100
+            let report: (CGFloat) -> Void
+            var body: some View {
+                HStack(spacing: 0) {
+                    Color.clear.frame(width: width)
+                    DSResizeDivider(axis: .vertical) { width += $0; report(width) }
+                    Color.clear
+                }
+                .frame(width: 400, height: 100)
+            }
+        }
+        final class KeyWindow: NSWindow { // the first click in any other window goes nowhere
+            override var isKeyWindow: Bool { true }
+        }
+        var width: CGFloat = 100
+        let window = KeyWindow(contentRect: NSRect(x: -5000, y: -5000, width: 400, height: 100), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Panes { width = $0 })
+        window.orderFrontRegardless()
+        window.contentView?.layoutSubtreeIfNeeded()
+        for (type, x) in [(NSEvent.EventType.leftMouseDown, 102), (.leftMouseDragged, 112), (.leftMouseDragged, 122), (.leftMouseDragged, 142), (.leftMouseUp, 142)] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: x, y: 50), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+            window.sendEvent(event)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+        XCTAssertEqual(width, 140)
+        window.close()
     }
 
     // keyStep must be positive so increment moves the divider in the expected direction.

@@ -55,6 +55,31 @@ enum AgentChatScrollGraphHop {
     }
 }
 
+/// Where the user reads older messages. A hidden chat loses its rows and later its views; shown again, it goes back there.
+@MainActor
+public final class AgentChatTimelineReading {
+    /// Distance from the top of the rows; nil while the newest message shows.
+    fileprivate(set) var offset: CGFloat?
+    private var hiddenOffset: CGFloat?
+    private var restoresUntil = Date.distantPast
+    /// Requests to focus the composer that must not scroll to the newest message.
+    private(set) var focusRequests = 0
+
+    public init() {}
+
+    var isRestoring: Bool { hiddenOffset != nil && restoresUntil > Date() }
+    fileprivate var restoredOffset: CGFloat? { isRestoring ? hiddenOffset : nil }
+
+    func hide() { hiddenOffset = offset }
+
+    /// `returns`: the rows are the ones the user left. The rows get their height in steps, so this holds for a moment.
+    func show(returns: Bool) { restoresUntil = returns ? Date().addingTimeInterval(1) : .distantPast }
+
+    func focusStaysHere() { if isRestoring { focusRequests += 1 } }
+
+    fileprivate func stopRestoring() { restoresUntil = .distantPast }
+}
+
 /// Shared Agent App / Desk timeline viewport: pin, FAB, BOTTOM anchor,
 /// and AppKit follow. Callers own the rows.
 public struct AgentChatTimelineScrollContainer<Content: View, FollowOverlay: View>: View {
@@ -70,6 +95,7 @@ public struct AgentChatTimelineScrollContainer<Content: View, FollowOverlay: Vie
     /// Host action pinned to the bottom-trailing corner, above the composer
     /// (Bots Desk new-thread +). Scroll-to-latest stacks above it.
     private let trailingAccessory: AnyView?
+    private let reading: AgentChatTimelineReading?
     private let onReadingHistoryChanged: (Bool) -> Void
     private let content: (CGFloat) -> Content
     private let followOverlay: (@escaping () -> Void) -> FollowOverlay
@@ -90,6 +116,7 @@ public struct AgentChatTimelineScrollContainer<Content: View, FollowOverlay: Vie
         verticalPadding: CGFloat = 32,
         columnGutter: CGFloat = 44,
         trailingAccessory: AnyView? = nil,
+        reading: AgentChatTimelineReading? = nil,
         onReadingHistoryChanged: @escaping (Bool) -> Void = { _ in },
         @ViewBuilder content: @escaping (CGFloat) -> Content,
         @ViewBuilder followOverlay: @escaping (@escaping () -> Void) -> FollowOverlay
@@ -103,6 +130,7 @@ public struct AgentChatTimelineScrollContainer<Content: View, FollowOverlay: Vie
         self.verticalPadding = verticalPadding
         self.columnGutter = columnGutter
         self.trailingAccessory = trailingAccessory
+        self.reading = reading
         self.onReadingHistoryChanged = onReadingHistoryChanged
         self.content = content
         self.followOverlay = followOverlay
@@ -118,6 +146,7 @@ public struct AgentChatTimelineScrollContainer<Content: View, FollowOverlay: Vie
                             slack: AgentChatTimelineScrollChrome.bottomRevealSlack,
                             pinned: sticksToBottom,
                             pinForceToken: pinForceToken,
+                            reading: reading,
                             onScrolledAway: onScrolledAway,
                             onReturnedToBottom: onReturnedToBottom
                         )
@@ -167,7 +196,7 @@ public struct AgentChatTimelineScrollContainer<Content: View, FollowOverlay: Vie
                     .padding(.bottom, AgentChatTimelineScrollChrome.scrollDownButtonBottomInset)
                 }
             }
-            .onAppear { rejoin(proxy) }
+            .onAppear { if reading?.isRestoring != true { rejoin(proxy) } }
             .overlay(alignment: .topLeading) {
                 followOverlay { scheduleScrollToBottom(proxy, force: false) }
             }
@@ -190,6 +219,7 @@ public struct AgentChatTimelineScrollContainer<Content: View, FollowOverlay: Vie
     }
 
     private func rejoin(_ proxy: ScrollViewProxy) {
+        reading?.stopRestoring()
         onReadingHistoryChanged(false)
         sticksToBottom = true
         showScrollDownButton = false
@@ -274,11 +304,13 @@ struct AgentChatTimelineScrollFollower: NSViewRepresentable {
     let slack: CGFloat
     let pinned: Bool
     let pinForceToken: Int
+    var reading: AgentChatTimelineReading?
     let onScrolledAway: () -> Void
     let onReturnedToBottom: () -> Void
 
     func makeNSView(context: Context) -> FollowerView {
         let view = FollowerView()
+        view.reading = reading
         view.configure(
             slack: slack,
             pinned: pinned,
@@ -290,6 +322,7 @@ struct AgentChatTimelineScrollFollower: NSViewRepresentable {
     }
 
     func updateNSView(_ view: FollowerView, context: Context) {
+        view.reading = reading
         view.configure(
             slack: slack,
             pinned: pinned,
@@ -303,6 +336,7 @@ struct AgentChatTimelineScrollFollower: NSViewRepresentable {
     }
 
     final class FollowerView: NSView {
+        weak var reading: AgentChatTimelineReading?
         private var slack: CGFloat = 4
         private var pinned: Bool = true
         private var lastPinForceToken: Int = 0
@@ -472,7 +506,8 @@ struct AgentChatTimelineScrollFollower: NSViewRepresentable {
         }
 
         private func handleScroll() {
-            guard let g = geometry() else { return }
+            guard !restoreReading(), let g = geometry() else { return }
+            defer { reading?.offset = pinned ? nil : lastOriginY }
             let delta = ScrollBottomGeometry.originDeltaTowardTop(
                 previousOriginY: lastOriginY,
                 currentOriginY: g.origin,
@@ -495,8 +530,25 @@ struct AgentChatTimelineScrollFollower: NSViewRepresentable {
             }
         }
 
+        /// Scrolls back to where the user read before this chat was hidden, once its rows reach that far again.
+        private func restoreReading() -> Bool {
+            guard let offset = reading?.restoredOffset, let scroll = scrollView, let doc = scroll.documentView else { return false }
+            guard !isUserOwnedScroll else {
+                reading?.stopRestoring()
+                return false
+            }
+            guard max(doc.bounds.height, doc.frame.height) - scroll.contentView.bounds.height >= offset else { return true }
+            lastOriginY = offset
+            if scroll.contentView.bounds.origin.y != offset {
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: offset))
+                scroll.reflectScrolledClipView(scroll.contentView)
+            }
+            report(atBottom: false)
+            return true
+        }
+
         private func handleContentGrowth() {
-            guard let g = geometry() else { return }
+            guard !restoreReading(), let g = geometry() else { return }
             if pinned, g.gap > slack {
                 scheduleScrollToBottom()
             } else if g.atBottom {

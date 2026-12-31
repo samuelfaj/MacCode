@@ -553,6 +553,10 @@ final class IntrinsicHeightTextView: NSTextView {
         if lastFittedSize.height > 0 {
             return NSSize(width: NSView.noIntrinsicMetric, height: lastFittedSize.height)
         }
+        // AppKit asks a new view before SwiftUI proposes a width. To lay the text out in one line for that is wasted.
+        guard Self.wrappingWidth(bounds.width) != nil else {
+            return NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+        }
         let fitted = sizeThatFitsWidth(bounds.width)
         return NSSize(width: NSView.noIntrinsicMetric, height: fitted.height)
     }

@@ -64,9 +64,12 @@ public enum AppLocalization {
     /// The resolved interface language for this moment.
     public static var language: AppLanguage {
         let fixed = setting
-        guard fixed != automatic else { return AppLanguage.device() }
+        guard fixed != automatic else { return deviceLanguage }
         return AppLanguage(rawValue: fixed) ?? .en
     }
+
+    /// Read once: a screen asks hundreds of times, and the system applies a new language when an app starts again.
+    private static let deviceLanguage = AppLanguage.device()
 
     private static let tables: [String: [String: String]] = loadTables()
 

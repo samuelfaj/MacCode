@@ -4180,6 +4180,7 @@ public final class BotsViewModel: ObservableObject {
             if let previousThreadID,
                previousThreadID != selectedConversation?.linkedAgentThreadID {
                 clearDeskObservedEvents(threadID: previousThreadID)
+                shortenClosedLiveTimeline(previousThreadID)
             }
             publishInterestedDeskThreadID()
             syncDeskAgentVM()
@@ -4409,6 +4410,14 @@ public final class BotsViewModel: ObservableObject {
             liveStreamCursorByThread.removeValue(forKey: evicted)
             liveTimelineRecency.removeAll { $0 == evicted }
         }
+    }
+
+    /// Without its cursor a closed conversation is read from the database when it opens again.
+    private func shortenClosedLiveTimeline(_ threadID: AgentThreadID) {
+        if liveTimelineByThread[threadID]?.shortenOutputs() == true { liveStreamCursorByThread.removeValue(forKey: threadID) }
+    }
+    var closedLiveTimelinesForTesting: [AssistantTimelineState] {
+        liveTimelineByThread.filter { $0.key != selectedConversation?.linkedAgentThreadID }.map(\.value)
     }
 
     /// Oldest-first ids to evict so at most `limit` remain, never the pinned id.
