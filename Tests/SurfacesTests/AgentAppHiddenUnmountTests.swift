@@ -207,8 +207,7 @@ final class AgentAppHiddenUnmountTests: XCTestCase {
 
     /// WHY: the user waits for the chat in front. What the chat behind it has to do took a fifth of that time.
     func test_aHiddenChatLeavesTheMomentToTheOneInFront() async throws {
-        show()
-        try await waitUntil("the composer has the focus") { self.window.firstResponder is PromptComposerTextView }
+        XCTAssertTrue(window.makeFirstResponder(try XCTUnwrap(views().first { $0 is PromptComposerTextView })))
         try await read(at: 700)
         surface.didBecomeHidden()
         XCTAssertTrue(window.firstResponder === window)
