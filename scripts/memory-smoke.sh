@@ -48,12 +48,43 @@ for _ in {1..40}; do
   sleep 0.25
 done
 
+# A new workspace opens with an Agent App tab, not a terminal; add the terminal explicitly.
 WORKSPACE_JSON="$("$RC2" --json new-workspace --cwd /tmp --name MemorySmoke)"
-SID="$(printf '%s' "$WORKSPACE_JSON" | python3 -c '
+WID="$(printf '%s' "$WORKSPACE_JSON" | python3 -c '
 import json, sys
 data=json.load(sys.stdin)
-surface=data["result"]["layout"]["pane"]["_0"]["surfaces"][0]["id"]["value"]
-print(surface)
+print(data["result"]["id"]["value"])
+')"
+
+cleanup() {
+  local status=$?
+  if [[ -n "${WID:-}" ]]; then
+    python3 - "$WID" <<'PY' || echo "cleanup=WARN could not close workspace $WID" >&2
+import json, os, socket, sys
+req={"jsonrpc":"2.0","id":1,"method":"workspace.close","params":{"id":sys.argv[1]}}
+s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(os.environ["SOCKET_PATH"])
+s.sendall((json.dumps(req)+"\n").encode())
+data=b""
+while not data.endswith(b"\n"):
+    chunk=s.recv(65536)
+    if not chunk:
+        break
+    data += chunk
+resp=json.loads(data)
+if resp.get("error"):
+    raise SystemExit(str(resp["error"]))
+PY
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+
+SURFACE_JSON="$("$RC2" --json new-surface --workspace "$WID" --type terminal)"
+SID="$(printf '%s' "$SURFACE_JSON" | python3 -c '
+import json, sys
+data=json.load(sys.stdin)
+print(data["result"]["id"]["value"])
 ')"
 
 "$RC2" --json send-text --id "$SID" --text "python3 - <<'PY'
@@ -134,7 +165,7 @@ if idle:
 print(f"agents=PASS processes={agents}")
 PY
 
-LOG_HITS="$(log show --style compact --last 5m --predicate "process == \"RemoteCode\" AND processID == $PID AND (eventMessage CONTAINS[c] \"OutOfMemory\" OR eventMessage CONTAINS[c] \"fatal\" OR eventMessage CONTAINS[c] \"crash\" OR eventMessage CONTAINS[c] \"error initializing surface\")" 2>/dev/null | grep -E 'OutOfMemory|fatal|crash|error initializing surface' || true)"
+LOG_HITS="$(log show --style compact --last 5m --predicate "process == \"RemoteCode\" AND processID == $PID AND (eventMessage CONTAINS[c] \"OutOfMemory\" OR eventMessage CONTAINS[c] \"fatal\" OR eventMessage CONTAINS[c] \"crash\" OR eventMessage CONTAINS[c] \"error initializing surface\")" 2>/dev/null | grep -E 'OutOfMemory|fatal|crash|error initializing surface' | grep -v 'ghostty.crash_handlers_restored' || true)"
 if [[ -n "$LOG_HITS" ]]; then
   printf '%s\n' "$LOG_HITS" >&2
   echo "logs=FAIL fatal memory/crash line found" >&2
