@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import AgentRuntime
 import CoreModel
 import Persistence
@@ -202,5 +203,25 @@ final class AgentAppHiddenUnmountTests: XCTestCase {
         try await waitUntil("the chat is back") { self.timeline != nil }
         XCTAssertEqual(surface.viewModel.disclosures.expandedTools, ["tool"])
         XCTAssertEqual(surface.viewModel.disclosures.declineReasonDrafts, ["request": "too risky"])
+    }
+
+    /// WHY: a chat that is mounted again asks for all of this. Each value that was published again, although it was the
+    /// same, drew the whole chat once more before the user saw it.
+    func test_whatAMountedChatAsksForDoesNotDrawItAgain() {
+        let vm = surface.viewModel
+        vm.refreshAvailableRunAsUsers()
+        var published = 0
+        let changes = vm.objectWillChange.sink { published += 1 }
+        vm.refreshAvailableRunAsUsers()
+        vm.restoreParallelTask()
+        vm.setTranscriptReadingHistory(false)
+        XCTAssertEqual(published, 0)
+
+        vm.setTranscriptReadingHistory(true)
+        XCTAssertNotNil(vm.transcriptReadingStartID)
+        vm.setTranscriptReadingHistory(false)
+        XCTAssertNil(vm.transcriptReadingStartID)
+        XCTAssertEqual(published, 2)
+        changes.cancel()
     }
 }

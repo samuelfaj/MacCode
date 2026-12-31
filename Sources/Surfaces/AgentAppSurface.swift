@@ -639,9 +639,11 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     }
 
     public func closeParallelTask(clearSelection: Bool = true) {
-        parallelTaskPreview?.dispose()
-        parallelTaskPreview = nil
-        selectedParallelTask = nil
+        if parallelTaskPreview != nil || selectedParallelTask != nil {
+            parallelTaskPreview?.dispose()
+            parallelTaskPreview = nil
+            selectedParallelTask = nil
+        }
         if clearSelection, let source = selectedThreadId {
             UserDefaults.standard.removeObject(forKey: "agent.parallelTask.\(source.value.uuidString)")
         }
@@ -7697,10 +7699,11 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     }
 
     public func refreshAvailableRunAsUsers() {
-        availableRunAsUsers = MacOSLocalUserCatalog.listEligibleUsers()
+        let users = MacOSLocalUserCatalog.listEligibleUsers()
+        if users != availableRunAsUsers { availableRunAsUsers = users }
         if let selected = runAsUser,
            let live = MacOSLocalUserCatalog.resolve(shortName: selected.shortName) {
-            runAsUser = live
+            if live != selected { runAsUser = live }
         } else if runAsUser == nil {
             runAsUser = AgentRunAsUser.current()
         }
@@ -9308,11 +9311,11 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     }
 
     public func setTranscriptReadingHistory(_ reading: Bool) {
+        guard reading != (transcriptReadingStartID != nil) else { return }
         guard reading else {
             transcriptReadingStartID = nil
             return
         }
-        guard transcriptReadingStartID == nil else { return }
         transcriptReadingStartID = AgentAppView.transcriptColumnPaint(
             mergedEntries: AgentAppView.mergeTranscriptEntries(messages: messages, turns: timeline.turns),
             status: status, runStartedAt: runStartedAt,
