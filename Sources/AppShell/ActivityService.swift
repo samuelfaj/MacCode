@@ -633,7 +633,7 @@ final class ActivityService: @unchecked Sendable {
                 while try statement.step() {
                     guard let runID = statement.columnText(0), evidence[runID] == nil else { continue }
                     let turnCount = Int(statement.columnInt64(1))
-                    let filesJSON = statement.columnText(2) ?? "[]"
+                    let filesJSON = (try? AgentTurnCheckpointContents.text(statement, 2, db: db)) ?? "[]"
                     let files = (try? JSONDecoder().decode([AgentTurnCheckpointFile].self, from: Data(filesJSON.utf8)))?.map(\.path) ?? []
                     evidence[runID] = CheckpointEvidence(turnCount: turnCount, files: Array(files.prefix(Self.changedFilesLimit)), total: files.count)
                 }

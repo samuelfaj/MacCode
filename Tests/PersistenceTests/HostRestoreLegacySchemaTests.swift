@@ -179,14 +179,16 @@ final class HostRestoreLegacySchemaTests: XCTestCase {
         XCTAssertThrowsError(try Schema.trustedRestoreSchema(version: 94))
     }
 
-    func testABackupFromBeforeTheReceiptIndexesCanBeRestored() throws {
+    func testBackupsFromBeforeTheNewestSchemasCanBeRestored() throws {
         // WHY: only listed versions are accepted, and a new schema takes the last one off that list.
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("HostV106-\(UUID())")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("HostBeforeNewest-\(UUID())")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { XCTAssertNoThrow(try FileManager.default.removeItem(at: root)) }
-        let backup = root.appendingPathComponent("v106.sqlite")
-        do { try Schema.trustedRestoreSchema(version: 106).backup(to: SQLiteDB(path: backup.path)) }
-        XCTAssertEqual(try HostDatabaseRestore.inspect(backupURL: backup).schemaVersion, 106)
+        for version in [106, 107] {
+            let backup = root.appendingPathComponent("v\(version).sqlite")
+            do { try Schema.trustedRestoreSchema(version: version).backup(to: SQLiteDB(path: backup.path)) }
+            XCTAssertEqual(try HostDatabaseRestore.inspect(backupURL: backup).schemaVersion, version)
+        }
     }
 
     func testLegacyAdoptionRequiresExactReviewAndNeverAutoResumes() throws {

@@ -1908,7 +1908,7 @@ public final class BotStore: @unchecked Sendable {
             try statement.bind(6, receipt.payloadDigest)
             try statement.bind(7, json)
             try statement.bind(8, string(receipt.assembledAt))
-            _ = try statement.step()
+            _ = try database.transaction(durable: true) { try statement.step() }
         }
     }
 

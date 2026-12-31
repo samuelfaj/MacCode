@@ -472,13 +472,22 @@ public final class SQLiteDB {
         }
     }
 
-    /// Receipt and event commits require power-loss durability. This database
-    /// also stores the surrounding domain state, so SQLite durability is a
-    /// connection-wide setting rather than a per-table setting.
+    /// Every commit waits until the drive has written its cache, so none is lost in a power cut. Schema migrations and
+    /// database restores need that.
     public func enableFullDurability() throws {
         try execute("PRAGMA synchronous=FULL;")
         try execute("PRAGMA fullfsync=ON;")
     }
+
+    /// After `enableFullDurability`: a commit hands its data to the drive and goes on, so a power cut can undo what the
+    /// drive still has in its cache. Writing the cache took 4 ms per commit. Receipts still wait for it
+    /// (`transaction(durable: true)`), and so does each checkpoint, which keeps the file itself intact.
+    public func limitDriveFlushesToReceipts() throws {
+        try execute("PRAGMA checkpoint_fullfsync=ON;")
+        try execute("PRAGMA fullfsync=OFF;")
+        flushesOnlyReceipts = true
+    }
+    private var flushesOnlyReceipts = false
 
     /// Retains one database-scoped background worker for exactly this
     /// connection's lifetime. Repeated installation attempts are harmless.
@@ -597,7 +606,8 @@ public final class SQLiteDB {
         try withSerializedOperation { try cachedStatement(sql: sql) }
     }
 
-    public func transaction<T>(_ block: () throws -> T) throws -> T {
+    /// `durable`: once this returns, the transaction and every commit before it survive a power cut.
+    public func transaction<T>(durable: Bool = false, _ block: () throws -> T) throws -> T {
         // Retry the whole BEGIN…COMMIT unit only. Never re-enter a partially
         // applied multi-statement transaction: every failure ROLLBACKs first,
         // and the retry sleep happens outside the connection gate.
@@ -605,18 +615,31 @@ public final class SQLiteDB {
             let eventRowCountBeforeTransaction = cachedEventRowCount
             transactionDepth += 1
             defer { transactionDepth -= 1 }
+            let result: T
             try execute("BEGIN IMMEDIATE;")
             do {
-                let r = try block()
+                result = try block()
                 try execute("COMMIT;")
-                return r
             } catch {
                 try? execute("ROLLBACK;")
                 cachedEventRowCount = eventRowCountBeforeTransaction
                 throw error
             }
+            if durable, flushesOnlyReceipts { flushDrive() }
+            return result
         }
     }
+
+    /// Makes the drive write its cache, and with it every commit so far. Not `PRAGMA fullfsync=ON` around the
+    /// transaction: that expires every prepared statement, also one that another thread is still reading from.
+    private func flushDrive() {
+        var log: UnsafeMutablePointer<sqlite3_file>?
+        guard sqlite3_file_control(handle, "main", SQLITE_FCNTL_JOURNAL_POINTER, &log) == SQLITE_OK,
+              let log, let methods = log.pointee.pMethods else { return } // a database in memory
+        // No error: the commit is done, and a caller that took it for failed would not finish what it recorded.
+        if methods.pointee.xSync(log, SQLITE_SYNC_FULL) == SQLITE_OK { driveFlushCountForTesting += 1 }
+    }
+    private(set) var driveFlushCountForTesting = 0
 
     /// Consistent read snapshot that does **not** reserve the writer.
     ///

@@ -7537,7 +7537,11 @@ public final class AgentProposedPlanRepository {
 
 public final class AgentTurnCheckpointRepository {
     let db: SQLiteDB
-    private let encoder = JSONEncoder()
+    private let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys // equal lists give equal bytes, which are stored once
+        return encoder
+    }()
     private let decoder = JSONDecoder()
 #if DEBUG
     /// Exact growing-prefix path retained only for same-process A/B receipts.
@@ -7563,10 +7567,13 @@ public final class AgentTurnCheckpointRepository {
             checkpointRef: checkpoint.checkpointRef,
             errorMessage: checkpoint.errorMessage
         )
-        let snapshotsData = try encoder.encode(checkpoint.fileSnapshots)
-        let snapshotsJSON = String(data: snapshotsData, encoding: .utf8) ?? "[]"
         let fileDiffsData = try encoder.encode(checkpoint.fileDiffs)
         let fileDiffsJSON = String(data: fileDiffsData, encoding: .utf8) ?? "[]"
+        var contents = AgentTurnCheckpointContents.Payload()
+        let files = try contents.value(filesJSON)
+        let snapshots = try contents.value(checkpoint.fileSnapshots)
+        let diffPatch = try contents.value(checkpoint.diffPatch)
+        let fileDiffs = try contents.value(fileDiffsJSON)
         let now = iso.string(from: Date())
         let st = try db.prepare("""
             INSERT INTO agent_turn_checkpoints(
@@ -7615,14 +7622,14 @@ public final class AgentTurnCheckpointRepository {
         try st.bind(4, Int64(checkpoint.checkpointTurnCount))
         try st.bind(5, checkpoint.checkpointRef)
         try st.bind(6, checkpoint.status.rawValue)
-        try st.bind(7, filesJSON)
+        try files.bind(to: st, at: 7)
         try st.bind(8, checkpoint.assistantMessageId?.value.uuidString)
         try st.bind(9, checkpoint.errorMessage)
         try st.bind(10, formatCompletedAt(checkpoint.completedAt))
         try st.bind(11, now)
-        try st.bind(12, snapshotsJSON)
-        try st.bind(13, checkpoint.diffPatch)
-        try st.bind(14, fileDiffsJSON)
+        try snapshots.bind(to: st, at: 12)
+        try diffPatch.bind(to: st, at: 13)
+        try fileDiffs.bind(to: st, at: 14)
         try st.bind(15, fileSummary.json)
         try st.bind(16, fileSummary.truncated ? Int64(1) : Int64(0))
         try st.bind(17, listProjection.turnId.value ?? "")
@@ -7639,7 +7646,10 @@ public final class AgentTurnCheckpointRepository {
         try st.bind(28, listProjection.errorMessage.truncated ? Int64(1) : Int64(0))
         try st.bind(29, formatCompletedAt(checkpoint.completedAt))
         try st.bind(30, Int64(0))
-        _ = try st.step()
+        try db.transaction {
+            try contents.insert(into: db)
+            _ = try st.step()
+        }
     }
 
     private func boundedFileSummary(
@@ -7852,7 +7862,7 @@ public final class AgentTurnCheckpointRepository {
     /// Same row shape as `decodeCheckpoint(from:fallbackThreadId:)` minus the
     /// three heavy blob columns (snapshots, unified diff, per-file diffs).
     private func decodeCheckpointSummary(from st: SQLiteStatement, fallbackThreadId: AgentThreadID) throws -> AgentTurnCheckpointSummary {
-        let filesJSON = st.columnText(6) ?? "[]"
+        let filesJSON = try AgentTurnCheckpointContents.text(st, 6, db: db) ?? "[]"
         let files: [AgentTurnCheckpointFile]
         do {
             files = try decoder.decode([AgentTurnCheckpointFile].self, from: Data(filesJSON.utf8))
@@ -8473,21 +8483,20 @@ public final class AgentTurnCheckpointRepository {
     }
 
     private func decodeCheckpoint(from st: SQLiteStatement, fallbackThreadId: AgentThreadID) throws -> AgentTurnCheckpointSummary {
-        let filesJSON = st.columnText(6) ?? "[]"
+        let filesJSON = try AgentTurnCheckpointContents.text(st, 6, db: db) ?? "[]"
         let files: [AgentTurnCheckpointFile]
         do {
             files = try decoder.decode([AgentTurnCheckpointFile].self, from: Data(filesJSON.utf8))
         } catch {
             throw PersistenceDataError.corruptCheckpoint("invalid files_json for turn \(st.columnText(2) ?? "<unknown>"): \(error)")
         }
-        let snapshotsJSON = st.columnText(10) ?? "[]"
         let snapshots: [AgentTurnCheckpointFileSnapshot]
         do {
-            snapshots = try decoder.decode([AgentTurnCheckpointFileSnapshot].self, from: Data(snapshotsJSON.utf8))
+            snapshots = try AgentTurnCheckpointContents.snapshots(st, 10, db: db)
         } catch {
             throw PersistenceDataError.corruptCheckpoint("invalid file_snapshots_json for turn \(st.columnText(2) ?? "<unknown>"): \(error)")
         }
-        let fileDiffsJSON = st.columnText(12) ?? "[]"
+        let fileDiffsJSON = try AgentTurnCheckpointContents.text(st, 12, db: db) ?? "[]"
         let fileDiffs: [AgentTurnCheckpointFileDiff]
         do {
             fileDiffs = try decoder.decode([AgentTurnCheckpointFileDiff].self, from: Data(fileDiffsJSON.utf8))
@@ -8503,7 +8512,7 @@ public final class AgentTurnCheckpointRepository {
             status: AgentTurnCheckpointStatus(rawValue: st.columnText(5) ?? "") ?? .error,
             files: files,
             fileSnapshots: snapshots,
-            diffPatch: st.columnText(11),
+            diffPatch: try AgentTurnCheckpointContents.text(st, 11, db: db),
             fileDiffs: fileDiffs,
             assistantMessageId: st.columnText(7).flatMap(UUID.init(uuidString:)).map(AgentMessageID.init),
             errorMessage: st.columnText(8),
@@ -9142,7 +9151,7 @@ public final class CommandReceiptRepository {
         try st.bind(2, clientRequestId)
         try st.bind(3, resultJSON)
         try st.bind(4, iso.string(from: Date()))
-        _ = try st.step()
+        _ = try db.transaction(durable: true) { try st.step() }
     }
 
     public func claim(
@@ -9152,7 +9161,7 @@ public final class CommandReceiptRepository {
         paramsHash: String
     ) throws -> CommandReceiptClaimResult {
         try db.performSync { db in
-            try db.transaction {
+            try db.transaction(durable: true) {
                 if let existing = try receipt(
                     db: db,
                     method: method,
@@ -9280,7 +9289,7 @@ public final class CommandReceiptRepository {
         paramsHash: String
     ) throws {
         try db.performSync { db in
-            try db.transaction {
+            try db.transaction(durable: true) {
                 guard let existing = try receipt(
                     db: db,
                     method: method,
@@ -9335,7 +9344,7 @@ public final class CommandReceiptRepository {
         resultJSON: String
     ) throws {
         try db.performSync { db in
-            try db.transaction {
+            try db.transaction(durable: true) {
                 guard let existing = try receipt(
                     db: db,
                     method: method,
@@ -9370,7 +9379,7 @@ public final class CommandReceiptRepository {
         minimumEventSequence: Int64
     ) throws -> [PersistedCommandReceiptEvent] {
         try db.performSync { db in
-            try db.transaction {
+            try db.transaction(durable: true) {
                 guard let existing = try receipt(
                     db: db,
                     method: method,

@@ -1254,6 +1254,42 @@ final class LocalStorageBudgetTests: XCTestCase {
         XCTAssertEqual(try store.retrieveText(live), "live", "VACUUM must preserve non-expired content byte-for-byte")
     }
 
+    func test_onlyTheNewestContextReceiptOfEachConversationStays() throws {
+        // WHY: each Bot turn stores all it was given, 197 MB on a real database, and only the newest of a conversation
+        // is ever shown.
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(atPath: fixture.directory) }
+        let store = BotStore(db: fixture.db)
+        let bots = try ["Piper", "Vera"].map { try store.create(name: $0, title: "", description: "") }
+        let desk = BotConversationID()
+        func add(_ bot: BotDefinition, _ conversation: BotConversationID?, second: Double) throws -> ContextAssemblyReceipt {
+            let receipt = ContextAssemblyReceipt(
+                botID: bot.id, conversationID: conversation, revisionID: try XCTUnwrap(bot.currentRevisionID),
+                revisionNumber: 1, revisionDigest: "r", provider: .claude, model: "m", permissionMode: .supervised,
+                desktopKind: .logicalExecutionSpace, compiledPayload: "payload \(second)", payloadDigest: "d", layers: [],
+                assembledAt: Date(timeIntervalSince1970: 1_700_000_000 + second)
+            )
+            try store.insertContextReceipt(receipt)
+            return receipt
+        }
+        let newest = try add(bots[0], desk, second: 30)
+        _ = try add(bots[0], desk, second: 10)
+        _ = try add(bots[0], desk, second: 20)
+        let sameConversation = try add(bots[1], desk, second: 5)
+        let other = try add(bots[0], BotConversationID(), second: 1)
+        _ = try add(bots[0], nil, second: 2)
+        let withoutConversation = try add(bots[0], nil, second: 3)
+
+        _ = try LocalStorageBudgetManager(db: fixture.db).cleanupExpired(compact: false)
+
+        let left = try fixture.db.prepare("SELECT id FROM bot_context_receipts;")
+        var ids = Set<String>()
+        while try left.step() { ids.insert(left.columnText(0) ?? "") }
+        XCTAssertEqual(ids, Set([newest, sameConversation, other, withoutConversation].map { $0.id.uuidString.lowercased() }))
+        XCTAssertEqual(try store.latestContextReceipt(botID: bots[0].id, conversationID: desk)?.compiledPayload, "payload 30.0")
+        XCTAssertEqual(try store.latestContextReceipt(botID: bots[0].id)?.compiledPayload, "payload 30.0")
+    }
+
     func test_productionReferenceRegistryIsUniqueAndEveryColumnExistsInMigratedSchema() throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(atPath: fixture.directory) }

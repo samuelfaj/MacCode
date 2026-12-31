@@ -171,6 +171,13 @@ public struct LocalStorageReferenceColumn: Sendable, Hashable {
         self.table = table
         self.column = column
     }
+
+    /// The compressed contents of restore points, which SQLite cannot search.
+    static let checkpointContents = LocalStorageReferenceColumn(table: AgentTurnCheckpointContents.table, column: "bytes")
+
+    func text(_ stored: Data?) -> Data? {
+        self == .checkpointContents ? AgentTurnCheckpointContents.expanded(stored) : stored
+    }
 }
 
 /// Production-owned registry of durable fields that can keep a reversible
@@ -193,6 +200,7 @@ public enum LocalStorageRecoveryReferenceRegistry {
         .init(table: "agent_turn_checkpoints", column: "file_snapshots_json"),
         .init(table: "agent_turn_checkpoints", column: "diff_patch"),
         .init(table: "agent_turn_checkpoints", column: "file_diffs_json"),
+        .checkpointContents,
         .init(table: "agent_queued_messages", column: "text"),
         .init(table: "agent_queued_messages", column: "attachments_json"),
         .init(table: "agent_thread_drafts", column: "text"),
@@ -230,6 +238,7 @@ public enum LocalStorageAttachmentReferenceRegistry {
         .init(table: "agent_turn_checkpoints", column: "file_snapshots_json"),
         .init(table: "agent_turn_checkpoints", column: "diff_patch"),
         .init(table: "agent_turn_checkpoints", column: "file_diffs_json"),
+        .checkpointContents,
         .init(table: "agent_turn_snapshots", column: "payload_json"),
         .init(table: "session_snapshots", column: "payload_json"),
         .init(table: "provider_session_runtime", column: "runtime_payload_json"),
@@ -403,6 +412,9 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
         // each chunk re-took the gate the instant it released it, and the gate
         // is an unfair lock: a main-thread read waited seconds behind the scan.
         let scanDB = try openScanConnection()
+        try AgentTurnCheckpointContents.convertRestorePoints(reader: scanDB, writer: db)
+        try AgentTurnCheckpointContents.deleteUnused(db)
+        try deleteReplacedContextReceipts()
         var eligible = try expiredReversibleCandidates(cutoffMs: cutoffMs)
         var reversible = 0
         for attempt in 1...Self.referenceScanAttempts where !eligible.isEmpty {
@@ -468,6 +480,28 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
             compactionSkippedReason: skippedReason,
             snapshot: try snapshot(now: now)
         )
+    }
+
+    /// A receipt shows what a Bot was last given in a conversation, so only the newest one of each is read
+    /// (`BotStore.latestContextReceipt`).
+    private func deleteReplacedContextReceipts() throws {
+        var deleted = true
+        while deleted {
+            deleted = try db.performSync { database in
+                try database.execute("""
+                    DELETE FROM bot_context_receipts WHERE rowid IN (
+                        SELECT receipt.rowid FROM bot_context_receipts AS receipt
+                        WHERE receipt.assembled_at < (
+                            SELECT MAX(newest.assembled_at) FROM bot_context_receipts AS newest
+                            WHERE newest.bot_id = receipt.bot_id AND newest.conversation_id IS receipt.conversation_id
+                        ) LIMIT \(Self.referenceScanChunkRows)
+                    );
+                    """)
+                return try scalar(database, "SELECT changes();") > 0
+            }
+            // The gate is an unfair lock: without a pause, the app would wait for all of them.
+            Thread.sleep(forTimeInterval: 0.002)
+        }
     }
 
     private func deleteExpiredThreadUndoGCPins(
@@ -578,11 +612,11 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
             try forEachRowInChunks(
                 on: scanDB,
                 table: reference.table,
-                columns: "CASE WHEN instr(\(column), '[[rc:') > 0 THEN \(column) END",
+                columns: reference == .checkpointContents ? column : "CASE WHEN instr(\(column), '[[rc:') > 0 THEN \(column) END",
                 filter: "\(column) IS NOT NULL"
             ) { statement in
-                guard let data = statement.columnBlob(1) else { return }
                 autoreleasepool {
+                    guard let data = reference.text(statement.columnBlob(1)) else { return }
                     referenced.formUnion(Self.markerHandles(in: data).intersection(candidates))
                 }
             }
@@ -641,13 +675,16 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
         var handles = Set<String>()
         for reference in LocalStorageRecoveryReferenceRegistry.markerColumns {
             // instr() is an exact prefilter: every regex match contains `[[rc:`.
+            let prefilter = reference == .checkpointContents ? "" : " AND instr(\(quoted(reference.column)), '[[rc:') > 0"
             let statement = try database.prepare(
-                "SELECT \(quoted(reference.column)) FROM \(quoted(reference.table)) WHERE \(quoted(reference.column)) IS NOT NULL AND instr(\(quoted(reference.column)), '[[rc:') > 0;"
+                "SELECT \(quoted(reference.column)) FROM \(quoted(reference.table)) WHERE \(quoted(reference.column)) IS NOT NULL\(prefilter);"
             )
             defer { statement.reset() }
             while try statement.step() {
-                guard let data = statement.columnBlob(0) else { continue }
-                autoreleasepool { handles.formUnion(Self.markerHandles(in: data)) }
+                autoreleasepool {
+                    guard let data = reference.text(statement.columnBlob(0)) else { return }
+                    handles.formUnion(Self.markerHandles(in: data))
+                }
             }
         }
         for reference in LocalStorageRecoveryReferenceRegistry.directHandleColumns {
@@ -721,9 +758,11 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
             )
             defer { statement.reset() }
             while try statement.step() {
-                guard let data = statement.columnBlob(0) else { continue }
-                references.digests.formUnion(Self.digests(in: data))
-                references.referenceIDs.formUnion(Self.attachmentReferenceIDs(in: data))
+                autoreleasepool {
+                    guard let data = reference.text(statement.columnBlob(0)) else { return }
+                    references.digests.formUnion(Self.digests(in: data))
+                    references.referenceIDs.formUnion(Self.attachmentReferenceIDs(in: data))
+                }
             }
         }
         return references
@@ -1012,16 +1051,19 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
         return removed
     }
 
-    private func compactDatabaseIfSafe() throws -> (compacted: Bool, reason: LocalStorageCompactionSkippedReason?) {
+    /// Writes the whole database again. Everything that reads it waits meanwhile, on a big one for seconds.
+    public func compactDatabaseIfSafe(
+        minimumFreeShare: Double = 0
+    ) throws -> (compacted: Bool, reason: LocalStorageCompactionSkippedReason?) {
         guard db.path != ":memory:" else { return (false, .inMemoryDatabase) }
-        let preflight = try db.performSync { database -> LocalStorageCompactionSkippedReason? in
-            if try scalar(database, "SELECT COUNT(*) FROM agent_runs WHERE status IN ('pending', 'running');") > 0 {
-                return .activeAgentRun
-            }
+        func refusal(_ database: SQLiteDB) throws -> LocalStorageCompactionSkippedReason? {
             let freePages = try scalar(database, "PRAGMA freelist_count;")
-            guard freePages > 0 else { return .noReclaimablePages }
-            return nil
+            let wanted = minimumFreeShare * Double(try scalar(database, "PRAGMA page_count;"))
+            guard freePages > 0, Double(freePages) >= wanted else { return .noReclaimablePages }
+            let active = try scalar(database, "SELECT COUNT(*) FROM agent_runs WHERE status IN ('pending', 'running');")
+            return active > 0 ? .activeAgentRun : nil
         }
+        let preflight = try db.performSync { try refusal($0) }
         if let preflight { return (false, preflight) }
 
         let parent = (db.path as NSString).deletingLastPathComponent
@@ -1037,12 +1079,7 @@ public final class LocalStorageBudgetManager: @unchecked Sendable {
         return try db.performSync { database in
             // Final active-run and freelist checks share one serialized closure
             // with checkpoint + VACUUM, closing the preflight/maintenance gap.
-            if try scalar(database, "SELECT COUNT(*) FROM agent_runs WHERE status IN ('pending', 'running');") > 0 {
-                return (false, .activeAgentRun)
-            }
-            if try scalar(database, "PRAGMA freelist_count;") <= 0 {
-                return (false, .noReclaimablePages)
-            }
+            if let refusal = try refusal(database) { return (false, refusal) }
             let checkpoint = try database.prepare("PRAGMA wal_checkpoint(TRUNCATE);")
             defer { checkpoint.reset() }
             guard try checkpoint.step(), checkpoint.columnInt64(0) == 0 else {

@@ -127,6 +127,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     private let physicalMemoryBytesProvider: @Sendable () -> UInt64
     private var providerSessionReaperTimer: Timer?
     private var ccrRetentionTimer: Timer?
+    var secondsSinceLastInput: @Sendable () -> TimeInterval = {
+        CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .null)
+    }
     private var diagnosticsHeartbeatTimer: Timer?
     private var botGuestIdleSweepTimer: Timer?
     private var accountUsageRefreshTimer: Timer?
@@ -1454,6 +1457,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     }
 
     static let launchCCRRetentionDelaySeconds: TimeInterval = 30
+    /// Compaction writes the whole database again. For less free space than this it costs the SSD more than it gives
+    /// back, because SQLite fills free pages before it grows the file.
+    static let automaticCompactionFreeShare = 0.25
 
     /// Safe storage cleanup off the main thread (plan-final W3).
     /// Uses LocalStorageBudgetManager.cleanupExpired (marker-reachable handles),
@@ -1462,11 +1468,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         guard let ctx = context else { return }
         let db = ctx.db
         let queue = ctx.backgroundWriterQueue
+        let idleSeconds = secondsSinceLastInput
         queue.async {
             do {
-                let manager = LocalStorageBudgetManager(db: db)
-                // compact: false on periodic path — vacuum only when idle + headroom.
-                let result = try manager.cleanupExpired(compact: false)
+                let result = try LocalStorageBudgetManager(db: db).cleanupExpired(compact: false)
                 let total = result.removedRows.values.reduce(0, +)
                 if total > 0 {
                     NSLog("Local storage cleanup removed \(total) expired row(s) (handle-safe).")
@@ -1474,6 +1479,28 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             } catch {
                 NSLog("Local storage cleanup failed: \(error)")
             }
+            Self.compactDatabaseWhenUnused(db, on: queue, idleSeconds: idleSeconds)
+        }
+    }
+
+    /// Everything that reads the database waits while it is compacted. So this waits for a minute without input and for
+    /// every agent to end, and looks again every ten minutes until then.
+    nonisolated private static func compactDatabaseWhenUnused(
+        _ db: SQLiteDB, on queue: DispatchQueue, idleSeconds: @escaping @Sendable () -> TimeInterval
+    ) {
+        do {
+            if idleSeconds() >= 60 {
+                let (compacted, reason) = try LocalStorageBudgetManager(db: db)
+                    .compactDatabaseIfSafe(minimumFreeShare: automaticCompactionFreeShare)
+                if compacted { NSLog("Local storage cleanup compacted the database.") }
+                guard reason == .activeAgentRun || reason == .walBusy else { return }
+            }
+        } catch {
+            NSLog("Local storage compaction failed: \(error)")
+            return
+        }
+        queue.asyncAfter(deadline: .now() + 600) { [weak db] in
+            if let db { compactDatabaseWhenUnused(db, on: queue, idleSeconds: idleSeconds) }
         }
     }
 

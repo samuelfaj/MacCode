@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 import CoreModel
 @testable import Persistence
@@ -58,6 +59,7 @@ final class LiveDataPerfBenchTests: XCTestCase {
             // FileManager.copyItem clones on APFS (copy-on-write, no 1.5 GB write).
             try FileManager.default.copyItem(atPath: source, toPath: clone)
             let db = try SQLiteDB(path: clone)
+            try Schema.migrate(db)
             if seedOrphan {
                 _ = try ReversibleContentStore(db: db).store("perf bench orphan \(sample)", at: Date(timeIntervalSince1970: 1))
             }
@@ -116,6 +118,110 @@ final class LiveDataPerfBenchTests: XCTestCase {
         print("PERF_BENCH name=\(name).total median_ms=\(median(totals)) samples_ms=[\(totals.map { String(format: "%.2f", $0) }.joined(separator: ","))]")
         print("PERF_BENCH name=\(name).max_lock_wait median_ms=\(median(holds)) samples_ms=[\(holds.map { String(format: "%.2f", $0) }.joined(separator: ","))]")
         print("PERF_BENCH name=\(name).max_write_txn median_ms=\(median(writeHolds)) samples_ms=[\(writeHolds.map { String(format: "%.2f", $0) }.joined(separator: ","))]")
+    }
+
+    /// The storage clean-up rewrites what every restore point holds and deletes receipts. Runs it on a clone of a real
+    /// database and compares what the app reads from it before and after.
+    func test_storageCleanupKeepsEveryRestorePointAndNewestReceipt() throws {
+        guard let source = ProcessInfo.processInfo.environment["RC_PERF_DB_COPY"], !source.isEmpty,
+              let workDir = ProcessInfo.processInfo.environment["RC_PERF_WORK_DIR"], !workDir.isEmpty else {
+            throw XCTSkip("RC_PERF_DB_COPY / RC_PERF_WORK_DIR are not set")
+        }
+        let clone = (workDir as NSString).appendingPathComponent("cleanup-clone.sqlite")
+        func removeClone() { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: clone + suffix) } }
+        removeClone()
+        defer { removeClone() }
+        try FileManager.default.copyItem(atPath: source, toPath: clone)
+        let db = try SQLiteDB(path: clone)
+        try db.enableFullDurability()
+        try Schema.migrate(db)
+        // The app ends the runs of the last session at launch.
+        try db.execute("UPDATE agent_runs SET status = 'interrupted' WHERE status IN ('pending', 'running');")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+
+        func rows(_ sql: String) throws -> [[String?]] {
+            let statement = try db.prepare(sql)
+            var rows: [[String?]] = []
+            while try statement.step() { rows.append((0..<2).map { statement.columnText($0) }) }
+            return rows
+        }
+        /// Digest of every restore point as the app reads it, by conversation.
+        func restorePoints() throws -> (digests: [String: String], count: Int, damaged: Int) {
+            let repo = AgentTurnCheckpointRepository(db: db)
+            var digests: [String: String] = [:], count = 0, damaged = 0
+            for thread in try rows("SELECT DISTINCT thread_id, NULL FROM agent_turn_checkpoints;").compactMap({ $0[0] }) {
+                try autoreleasepool {
+                    let result = try repo.listTolerant(threadId: AgentThreadID(XCTUnwrap(UUID(uuidString: thread))))
+                    var hash = SHA256()
+                    for point in result.healthy { hash.update(data: try encoder.encode(point)) }
+                    digests[thread] = hash.finalize().description
+                    count += result.healthy.count
+                    damaged += result.corruptCount
+                }
+            }
+            return (digests, count, damaged)
+        }
+        func receipts() throws -> [String: String] {
+            let store = BotStore(db: db)
+            var digests: [String: String] = [:]
+            for row in try rows("SELECT DISTINCT bot_id, conversation_id FROM bot_context_receipts;") {
+                let bot = BotID(try XCTUnwrap(row[0].flatMap(UUID.init(uuidString:))))
+                let conversation = row[1].flatMap(UUID.init(uuidString:)).map(BotConversationID.init)
+                let newest = try XCTUnwrap(try store.latestContextReceipt(botID: bot, conversationID: conversation))
+                digests["\(row)"] = SHA256.hash(data: try encoder.encode(newest)).description
+            }
+            return digests
+        }
+        func size() throws -> Int { try XCTUnwrap(FileManager.default.attributesOfItem(atPath: clone)[.size] as? Int) }
+
+        /// Rows whose parent is gone; a real database already has some.
+        func orphans() throws -> Int { try rows("PRAGMA foreign_key_check;").count }
+
+        let points = try restorePoints(), newest = try receipts(), before = try size(), orphansBefore = try orphans()
+        /// Seconds that the work takes, and the longest wait of a reader of the app meanwhile, in ms.
+        func timed(_ work: () throws -> Void) throws -> (seconds: Double, wait: Double) {
+            let longestWait = LockedMax(), stop = LockedMax(), readerEnded = DispatchSemaphore(value: 0)
+            Thread.detachNewThread {
+                while stop.value == 0 {
+                    let asked = DispatchTime.now().uptimeNanoseconds
+                    _ = try? db.performSync { database in try database.prepare("SELECT 1;").step() }
+                    longestWait.record(Double(DispatchTime.now().uptimeNanoseconds - asked) / 1_000_000)
+                    Thread.sleep(forTimeInterval: 0.005)
+                }
+                readerEnded.signal()
+            }
+            let start = DispatchTime.now().uptimeNanoseconds
+            let outcome = Result { try work() }
+            let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000
+            stop.record(1)
+            readerEnded.wait()
+            try outcome.get()
+            return (seconds, longestWait.value)
+        }
+        let manager = LocalStorageBudgetManager(db: db)
+        let cleanup = try timed { _ = try manager.cleanupExpired(compact: false) }
+        let compaction = try timed {
+            let result = try manager.compactDatabaseIfSafe(minimumFreeShare: 0.25)
+            XCTAssertTrue(result.compacted, "\(String(describing: result.reason))")
+        }
+        _ = try LocalStorageBudgetManager(db: db).passiveCheckpoint()
+        let pointsAfter = try restorePoints(), newestAfter = try receipts(), after = try size()
+
+        XCTAssertEqual(pointsAfter.digests, points.digests)
+        XCTAssertEqual(pointsAfter.count, points.count)
+        XCTAssertEqual(pointsAfter.damaged, points.damaged)
+        XCTAssertEqual(newestAfter, newest)
+        XCTAssertEqual(try rows("SELECT COUNT(*), NULL FROM bot_context_receipts;")[0][0], "\(newest.count)")
+        XCTAssertEqual(try rows("PRAGMA integrity_check;").map { $0[0] }, ["ok"])
+        XCTAssertLessThanOrEqual(try orphans(), orphansBefore)
+        print("""
+            STORAGE_CLEANUP restore_points=\(points.count) conversations=\(points.digests.count) damaged=\(points.damaged) \
+            same_after=\(pointsAfter.digests == points.digests) newest_receipts=\(newest.count) same_after=\(newestAfter == newest) \
+            file_bytes_before=\(before) after=\(after) \
+            cleanup_s=\(String(format: "%.1f", cleanup.seconds)) longest_wait_ms=\(Int(cleanup.wait)) \
+            compaction_s=\(String(format: "%.1f", compaction.seconds)) longest_wait_ms=\(Int(compaction.wait))
+            """)
     }
 
     /// Opening Settings takes this snapshot while the main thread reads on the

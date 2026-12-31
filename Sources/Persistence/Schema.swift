@@ -92,7 +92,10 @@ public enum Schema {
     /// v107 finds the orchestration receipts of a thread, a run or a receipt id in the audit log, which is never pruned:
     /// every such lookup read all of them. A query must repeat expression and actions word by word to use an index.
     static let receiptLookupIndexesSchemaVersion = 107
-    public static let currentVersion: Int = receiptLookupIndexesSchemaVersion
+    /// v108 stores each distinct content of the restore points once (`AgentTurnCheckpointContents`). The storage clean-up
+    /// converts older restore points, because rewriting hundreds of MB here would hold up the launch.
+    static let checkpointContentsSchemaVersion = 108
+    public static let currentVersion: Int = checkpointContentsSchemaVersion
 
     /// SQL body for the named checkpoint-list migration (relocatable by version).
     public static let checkpointListMigrationSQL: String = """
@@ -2049,6 +2052,13 @@ public enum Schema {
             ON audit_log(upper(CASE WHEN json_valid(detail) THEN json_extract(detail, '$.id') END))
             WHERE action IN ('agent.orchestration.admitted', 'agent.orchestration.lifecycle');
         """),
+        SchemaStep(checkpointContentsSchemaVersion, """
+        CREATE TABLE IF NOT EXISTS agent_turn_checkpoint_contents (
+            id TEXT PRIMARY KEY NOT NULL,
+            bytes BLOB NOT NULL,
+            uses TEXT
+        );
+        """),
     ]
 
     /// Additive and idempotent. `key` reuses today's banner identifiers, so a
@@ -2250,7 +2260,7 @@ public enum Schema {
     private static let migrationAppliedAtFormatter = ISO8601DateFormatter()
 
     static func trustedRestoreSchema(version: Int) throws -> SQLiteDB {
-        guard [93, 96, hostRestoreQueueHoldsSchemaVersion, relayKeysSchemaVersion, botSortOrderSchemaVersion, scheduledTaskRunOptionsSchemaVersion, virtualMachinesSchemaVersion, scheduledTaskConcurrencySchemaVersion, threadIDNocaseIndexesSchemaVersion, currentVersion].contains(version) else {
+        guard [93, 96, hostRestoreQueueHoldsSchemaVersion, relayKeysSchemaVersion, botSortOrderSchemaVersion, scheduledTaskRunOptionsSchemaVersion, virtualMachinesSchemaVersion, scheduledTaskConcurrencySchemaVersion, threadIDNocaseIndexesSchemaVersion, receiptLookupIndexesSchemaVersion, currentVersion].contains(version) else {
             throw SQLiteError.execute("unsupported restore schema version")
         }
         let db = try SQLiteDB(path: ":memory:")
