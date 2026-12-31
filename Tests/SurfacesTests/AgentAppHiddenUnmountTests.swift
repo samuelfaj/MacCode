@@ -14,6 +14,8 @@ final class AgentAppHiddenUnmountTests: XCTestCase {
     private var surface: AgentAppSurface!
     private var window: NSWindow!
     private var threads: AgentThreadRepository!
+    private var messages: AgentMessageRepository!
+    private var coordinator: AgentRunCoordinator!
     private var thread: AgentThread!
 
     override func setUp() async throws {
@@ -31,7 +33,8 @@ final class AgentAppHiddenUnmountTests: XCTestCase {
                 createdAt: Date(timeIntervalSince1970: 1_700_000_000 + Double(index))
             ))
         }
-        let coordinator = AgentRunCoordinator(
+        self.messages = messages
+        coordinator = AgentRunCoordinator(
             runRepo: runs, messageRepo: messages, threadRepo: threads,
             providers: [.codex: FakeProviderRunner(provider: .codex)]
         )
@@ -61,6 +64,8 @@ final class AgentAppHiddenUnmountTests: XCTestCase {
         surface = nil
         window = nil
         threads = nil
+        messages = nil
+        coordinator = nil
         try? FileManager.default.removeItem(at: directory)
     }
 
@@ -203,6 +208,19 @@ final class AgentAppHiddenUnmountTests: XCTestCase {
         try await waitUntil("the chat is back") { self.timeline != nil }
         XCTAssertEqual(surface.viewModel.disclosures.expandedTools, ["tool"])
         XCTAssertEqual(surface.viewModel.disclosures.declineReasonDrafts, ["request": "too risky"])
+    }
+
+    /// WHY: the app restores every tab of every workspace, also the ones that are never shown. Each one that mounted
+    /// its chat at creation held its views and laid out text for five minutes after a restart.
+    func test_aRestoredTabThatWasNeverShownHasNoView() async throws {
+        let restored = AgentAppSurface(
+            workspaceID: thread.workspaceId ?? WorkspaceID(), cwd: directory.path, coordinator: coordinator,
+            threadRepo: threads, messageRepo: messages, initialThreadId: thread.id
+        )
+        XCTAssertTrue(restored.view.subviews.isEmpty)
+        restored.didBecomeVisible()
+        XCTAssertEqual(restored.view.subviews.count, 1)
+        restored.close()
     }
 
     /// WHY: the user waits for the chat in front. What the chat behind it has to do took a fifth of that time.
