@@ -722,7 +722,8 @@ final class BotComputerGuestServiceTests: XCTestCase {
     }
 
     private func idleFixture(_ prefix: String, home: URL? = nil, probe: String = "1 0 1000 0")
-        throws -> (support: URL, fake: FakeDocker, service: BotComputerGuestService, botID: BotID, name: String) {
+        throws -> (support: URL, fake: FakeDocker, service: BotComputerGuestService, botID: BotID, name: String,
+                   vmRuns: BotVMRunRegistry) {
         let support = makeSupport(prefix)
         let fake = FakeDocker()
         let vmRuns = BotVMRunRegistry()
@@ -740,7 +741,11 @@ final class BotComputerGuestServiceTests: XCTestCase {
         fake.execOutput = { command in
             command == BotComputerGuestService.GuestActivity.probeCommand ? Data(probe.utf8) : nil
         }
-        return (support, fake, service, botID, name)
+        // Not the weekly clean-up, unless a test moves the clock.
+        FileManager.default.createFile(
+            atPath: BotComputerGuestSpec.guestBotRootURL(appSupport: support, botID: botID)
+                .appendingPathComponent("work-copies-cleaned").path, contents: nil)
+        return (support, fake, service, botID, name, vmRuns)
     }
 
     func test_idleSweepStopsAVMOnlyAfterItStaysIdleForTheWholeLimit() throws {
@@ -780,6 +785,37 @@ final class BotComputerGuestServiceTests: XCTestCase {
         XCTAssertEqual(f.service.sweepIdleGuests(idleAfter: 0, now: later), [])
         XCTAssertTrue(f.fake.stopped.isEmpty)
         XCTAssertEqual(f.fake.execCalls, 0, "another app's VM is not even probed")
+    }
+
+    func test_workCopiesAreCleanedOnceAWeek_whileNoAgentRuns() throws {
+        // WHY: node_modules of finished work filled 1.5 TB. Looking for them reads the whole home, so it is weekly and
+        // waits for mains power, and an agent that runs may be installing them.
+        let f = try idleFixture("rc-weekly-clean")
+        defer { try? FileManager.default.removeItem(at: f.support) }
+        let clean = ["nice", "-n", "19", BotComputerGuestSpec.cleanWorkCopiesPath]
+        func cleanings() -> [String?] { f.fake.execCommands.filter { $0.command == clean }.map(\.user) }
+        let start = Date().addingTimeInterval(3600), day: TimeInterval = 24 * 60 * 60
+        try FileManager.default.removeItem(at: BotComputerGuestSpec.guestBotRootURL(appSupport: f.support, botID: f.botID)
+            .appendingPathComponent("work-copies-cleaned"))
+        _ = f.service.sweepIdleGuests(idleAfter: .infinity, now: start, onBattery: true)
+        XCTAssertEqual(cleanings(), [], "on battery")
+
+        _ = f.service.sweepIdleGuests(idleAfter: .infinity, now: start, onBattery: false)
+        XCTAssertEqual(cleanings(), [BotComputerGuestSpec.agentUser])
+        XCTAssertTrue(FileManager.default.isExecutableFile(
+            atPath: BotComputerGuestSpec.guestToolsURL(appSupport: f.support).appendingPathComponent("bin/clean-work-copies").path
+        ), "a guest from before this version has the script now")
+        _ = f.service.sweepIdleGuests(idleAfter: .infinity, now: start.addingTimeInterval(6 * day), onBattery: false)
+        XCTAssertEqual(cleanings().count, 1)
+
+        let run = BotVMRunRegistry.Entry(threadID: AgentThreadID(), runID: AgentRunID(), title: "", workspace: "", exclusive: true)
+        XCTAssertNil(f.vmRuns.tryBegin(botID: f.botID, entry: run))
+        _ = f.service.sweepIdleGuests(idleAfter: .infinity, now: start.addingTimeInterval(8 * day), onBattery: false)
+        XCTAssertEqual(cleanings().count, 1, "an agent runs")
+        _ = f.vmRuns.releaseAndNextWaiter(runID: run.runID)
+        XCTAssertEqual(f.service.sweepIdleGuests(idleAfter: 0, now: start.addingTimeInterval(8 * day), onBattery: false), [],
+                       "a guest that was just told to clean does not stop")
+        XCTAssertEqual(cleanings().count, 2)
     }
 
     func test_aTerminalWindowLeftOpenIsNotUse() throws {

@@ -1682,8 +1682,10 @@ public final class BotComputerGuestService: @unchecked Sendable {
     /// run holds the VM. The home persists and the browser restores its tabs
     /// on the next start. Also logs each guest's memory and new OOM kills.
     @discardableResult
-    public func sweepIdleGuests(idleAfter: TimeInterval? = nil, now: Date = Date()) -> [BotID] {
-        let idleAfter = idleAfter ?? Self.idleStopInterval(onBattery: AgentResourceReaper.isOnBattery())
+    public func sweepIdleGuests(
+        idleAfter: TimeInterval? = nil, now: Date = Date(), onBattery: Bool = AgentResourceReaper.isOnBattery()
+    ) -> [BotID] {
+        let idleAfter = idleAfter ?? Self.idleStopInterval(onBattery: onBattery)
         guard let running = try? docker.runningManagedBotIDs() else { return [] }
         let homeRoot = BotComputerGuestSpec.guestHomeRoot(appSupport: appSupport)
             .resolvingSymlinksInPath().standardizedFileURL.path + "/"
@@ -1711,6 +1713,7 @@ public final class BotComputerGuestService: @unchecked Sendable {
                 Self.idleSince[botID] = since
                 return now.timeIntervalSince(since)
             }
+            if !onBattery, vmRuns.active(botID: botID) == nil, startWeeklyCleaning(botID: botID, now: now) { continue }
             guard !busy, idleFor >= idleAfter else { continue }
             do {
                 try stop(botID: botID)
@@ -1727,6 +1730,32 @@ public final class BotComputerGuestService: @unchecked Sendable {
             }
         }
         return stopped
+    }
+
+    /// Once a week in each guest that runs, between two agent runs. The guest does the work, because the paths, links
+    /// and processes of its work copies mean something only there. It counts as used until that ends.
+    private func startWeeklyCleaning(botID: BotID, now: Date) -> Bool {
+        // Beside the home, where the guest cannot write.
+        let mark = BotComputerGuestSpec.guestBotRootURL(appSupport: appSupport, botID: botID)
+            .appendingPathComponent("work-copies-cleaned")
+        let last = (try? FileManager.default.attributesOfItem(atPath: mark.path))?[.modificationDate] as? Date
+        if let last, now.timeIntervalSince(last) < 7 * 24 * 60 * 60 { return false }
+        do {
+            try BotGuestAgentKit.materialize(appSupport: appSupport)
+            _ = try docker.exec(
+                name: BotComputerGuestSpec.containerName(botID: botID),
+                command: ["nice", "-n", "19", BotComputerGuestSpec.cleanWorkCopiesPath],
+                user: BotComputerGuestSpec.agentUser,
+                detach: true
+            )
+            try Data().write(to: mark)
+            try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: mark.path)
+            guestServiceLog.info("bot.guest.work_copies_cleaning bot=\(botID.value.uuidString.lowercased(), privacy: .public)")
+            return true
+        } catch {
+            guestServiceLog.error("bot.guest.work_copies_clean_failed bot=\(botID.value.uuidString.lowercased(), privacy: .public) error=\(String(describing: error), privacy: .public)")
+            return false
+        }
     }
 
     public func teardown(botID: BotID) {
