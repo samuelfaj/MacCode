@@ -5204,10 +5204,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     /// stopped mid multi-phase workflow (e.g. "Next: Phase 3 — Review"). Surfaced
     /// as an "awaiting" badge plus a Continue button instead of a misleading green
     /// "completed".
-    public var isAwaitingBackgroundWork: Bool {
-        status == .completed
-            && IncompleteTurnContinuation.isIncompleteTurn(latestFinalAssistantMessage)
-    }
+    public var isAwaitingBackgroundWork: Bool { incompleteTurnReason != nil }
 
     /// CLAUDE-BG-LIFECYCLE: background shells/subagents to advertise right now.
     ///
@@ -5284,8 +5281,16 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     /// Reason for the incomplete-turn chrome, if any (drives Continue prompt).
     public var incompleteTurnReason: IncompleteTurnContinuationReason? {
         guard status == .completed else { return nil }
-        return IncompleteTurnContinuation.classify(latestFinalAssistantMessage)
+        let answer = latestFinalAssistantMessage
+        if let readAnswer, readAnswer.text == answer { return readAnswer.reason }
+        answerReadCountForTesting += 1
+        let reason = IncompleteTurnContinuation.classify(answer)
+        readAnswer = (answer, reason)
+        return reason
     }
+    /// The answer that was read last. The header, the composer and the banner ask several times on every redraw.
+    private var readAnswer: (text: String?, reason: IncompleteTurnContinuationReason?)?
+    private(set) var answerReadCountForTesting = 0
 
     /// UX-MAC_AGENT-BG-AWAIT: composer placeholder. When the selected thread ended
     /// while still incomplete (awaiting a background job, or paused mid multi-phase

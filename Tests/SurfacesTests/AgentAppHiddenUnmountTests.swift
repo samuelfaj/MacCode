@@ -169,6 +169,29 @@ final class AgentAppHiddenUnmountTests: XCTestCase {
         try await waitUntil("the newest message") { (self.rowsHeight ?? 0) > 3_000 && self.showsNewest }
     }
 
+    /// WHY: the header, the composer and the banner under the chat ask on every redraw if the last answer only waits for
+    /// something, and each time its whole text was searched.
+    func test_theLastAnswerIsReadOnce_howeverOftenTheChatIsDrawn() async throws {
+        let vm = surface.viewModel
+        let reads = vm.answerReadCountForTesting
+        XCTAssertGreaterThan(reads, 0)
+        for _ in 1...5 {
+            vm.objectWillChange.send()
+            try await Task.sleep(for: .milliseconds(20))
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+        XCTAssertNil(vm.incompleteTurnReason)
+        XCTAssertEqual(vm.answerReadCountForTesting, reads)
+
+        var timeline = AssistantTimelineState()
+        timeline.apply(.turnStarted(turnId: "waits"))
+        timeline.apply(.turnCompleted(turnId: "waits", finalMessage: "[[RC_AWAITING]]\nThe build runs (task 1)."))
+        vm.timeline = timeline
+        XCTAssertEqual(vm.incompleteTurnReason, .backgroundAwait)
+        XCTAssertTrue(vm.isAwaitingBackgroundWork)
+        XCTAssertEqual(vm.answerReadCountForTesting, reads + 1)
+    }
+
     func test_openedRowsStayOpen() async throws {
         var opened = AgentAppView.Disclosures()
         opened.expandedTools = ["tool"]
