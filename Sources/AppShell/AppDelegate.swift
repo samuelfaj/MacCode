@@ -127,6 +127,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     private let physicalMemoryBytesProvider: @Sendable () -> UInt64
     private var providerSessionReaperTimer: Timer?
     private var ccrRetentionTimer: Timer?
+    /// Not `backgroundWriterQueue`: the clean-up can work for many seconds, and the window layout is saved there and
+    /// quitting waits for it.
+    private let storageCleanupQueue = DispatchQueue(label: "io.remotecode.app.storage-cleanup", qos: .utility)
     var secondsSinceLastInput: @Sendable () -> TimeInterval = {
         CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .null)
     }
@@ -1467,7 +1470,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
     private func runCCRRetention() {
         guard let ctx = context else { return }
         let db = ctx.db
-        let queue = ctx.backgroundWriterQueue
+        let queue = storageCleanupQueue
         let idleSeconds = secondsSinceLastInput
         queue.async {
             do {
@@ -3077,7 +3080,7 @@ extension SurfaceType {
 
 #if DEBUG
 extension AppDelegate {
-    /// Test seam: synchronously drains the background writer queue after calling
+    /// Test seam: synchronously drains the clean-up queue after calling
     /// the production CCR retention path so tests can assert pruning without timers.
     ///
     /// WHY: `runCCRRetention` is private and dispatches asynchronously; a test
@@ -3088,7 +3091,7 @@ extension AppDelegate {
     /// due to an absent scheduling hook will fail this assertion.
     func runCCRRetentionForTesting() {
         runCCRRetention()
-        context?.flushWriterQueue()
+        storageCleanupQueue.sync {}
     }
 }
 #endif
