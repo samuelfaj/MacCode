@@ -647,6 +647,35 @@ final class AgentAppHiddenColdReclaimTests: XCTestCase {
         XCTAssertEqual(outputs(vm.timeline), whole)
     }
 
+    /// WHY: a restored tab reads its conversation behind the tab in front, and so does a tab that the user leaves at
+    /// once. Each kept every output whole from then on, and coming back showed the rows from before the read.
+    func test_aConversationReadBehindAnotherTabStaysShort_andShowsWhenItsTabOpens() async throws {
+        let fixture = try makeFixture()
+        let vm = fixture.vm
+        let left = try makeFinishedThread(fixture, title: "left", turns: 2, outputLines: 5_000)
+        let restored = try makeFinishedThread(fixture, title: "restored", turns: 3, outputLines: 5_000)
+
+        func expectShortThenWhole(_ thread: AgentThread, turns: Int, line: UInt = #line) async {
+            await vm.waitForSelectThreadHydrationForTesting()
+            let kept = vm.closedTimelinesForTesting.flatMap(outputs)
+            XCTAssertFalse(kept.isEmpty, line: line)
+            XCTAssertLessThanOrEqual(kept.map(\.count).max() ?? 0, 32_000, line: line)
+            vm.setVisibility(.visible)
+            XCTAssertEqual(vm.timeline.turns.map(\.turnId), (0..<turns).map { "\(thread.title)-turn-\($0)" }, "shown at once", line: line)
+            await vm.waitForSelectThreadHydrationForTesting()
+            XCTAssertEqual(outputs(vm.timeline).filter { $0.count > 100_000 }.count, turns, line: line)
+        }
+        vm.selectThread(left.id)
+        vm.setVisibility(.hidden) // before the database has answered
+        await expectShortThenWhole(left, turns: 2)
+
+        vm.disclosures.expandedTools = ["left-tool-0"]
+        vm.setVisibility(.hidden)
+        vm.selectThread(restored.id) // as a restored tab does, behind the tab in front
+        await expectShortThenWhole(restored, turns: 3)
+        XCTAssertEqual(vm.disclosures.expandedTools, [], "what was open belongs to the other conversation")
+    }
+
     func test_aLongOutputThatGrowsBehindAnotherTabStaysShort() async throws {
         let fixture = try makeFixture()
         let vm = fixture.vm

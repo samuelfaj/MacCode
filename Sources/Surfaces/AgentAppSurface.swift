@@ -1553,7 +1553,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     private var hiddenOutputsAreShortened = false
     /// Conversations in memory that are not open.
     var closedTimelinesForTesting: [AssistantTimelineState] {
-        [latestHiddenTimeline].compactMap { $0 }
+        [latestHiddenTimeline, isHiddenFromSurface ? timeline : nil].compactMap { $0 }
             + paintedTimelineByThread.filter { isHiddenFromSurface || $0.key != selectedThreadId }.map(\.value)
     }
 
@@ -1561,6 +1561,27 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         var kept = timeline
         if kept.shortenOutputs() { hiddenOutputsAreShortened = true }
         latestHiddenTimeline = kept
+    }
+
+    /// A conversation that was read behind another tab: a restored tab, or one that the user left at once.
+    private func keepOpenedTimelineHidden() {
+        if hiddenTimelineThreadId != selectedThreadId || hiddenTimelineOpenGeneration != selectThreadOpenGeneration {
+            forgetReadingPlace()
+            hiddenTimelineChanged = true
+            hiddenTimelineThreadId = selectedThreadId
+            hiddenTimelineOpenGeneration = selectThreadOpenGeneration
+        }
+        keepHidden(timeline)
+        for id in Array(paintedTimelineByThread.keys) { _ = paintedTimelineByThread[id]?.shortenOutputs() }
+        timeline = AssistantTimelineState()
+        scheduleHiddenReclaim()
+    }
+
+    /// As the view does when the conversation changes; it may not have been there.
+    private func forgetReadingPlace() {
+        transcriptReadingStartID = nil
+        transcriptHistoryRevealCount = 0
+        disclosures = AgentAppView.Disclosures()
     }
 
     /// The outputs that this chat shortened while it was hidden.
@@ -1631,10 +1652,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         if sameRows {
             transcriptReadingStartID = hiddenReadingStartID
         } else if !sameOpen {
-            // As the view does when the conversation changes; it may not have been there.
-            transcriptReadingStartID = nil
-            transcriptHistoryRevealCount = 0
-            disclosures = AgentAppView.Disclosures()
+            forgetReadingPlace()
         }
         if sameOpen, let latestHiddenTimeline {
             timeline = latestHiddenTimeline
@@ -3369,6 +3387,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         Self.agentOpenTrace(
             "full open bundle applied gen=\(openGeneration) items=\(Self.renderableItemCount(bundle.persistedEvents)) turns=\(timeline.turns.count) recoverable=\(selectedThreadHasRecoverableContext)"
         )
+        if isHiddenFromSurface { keepOpenedTimelineHidden() }
         PerfSwitchMetrics.endConversationHydrate()
     }
 
@@ -3443,6 +3462,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 self.rehydrateProposedPlans(threadId: id)
                 self.rehydratePendingCallbacks(threadId: id)
                 self.lastErrorRecoverable = Self.displayedErrorIsRecoverable(in: replayEvents)
+                if self.isHiddenFromSurface { self.keepOpenedTimelineHidden() }
             } catch {
                 guard !self.isDisposed,
                       self.selectedThreadId == id,
