@@ -46,7 +46,8 @@ final class AgentAppHiddenColdReclaimTests: XCTestCase {
     private func makeFinishedThread(
         _ fixture: Fixture,
         title: String,
-        turns: Int
+        turns: Int,
+        outputLines: Int = 200
     ) throws -> AgentThread {
         let thread = AgentThread(
             workspaceId: fixture.vm.workspaceID,
@@ -60,7 +61,7 @@ final class AgentAppHiddenColdReclaimTests: XCTestCase {
         try fixture.runRepo.upsert(run)
         let encoder = JSONEncoder()
         var writes: [AgentRunRepository.StreamWriteIntent] = []
-        for event in Self.transcriptEvents(prefix: title, turns: turns) {
+        for event in Self.transcriptEvents(prefix: title, turns: turns, outputLines: outputLines) {
             writes.append(.init(
                 seq: writes.count + 1,
                 kind: event.debugDescription,
@@ -77,7 +78,7 @@ final class AgentAppHiddenColdReclaimTests: XCTestCase {
         return thread
     }
 
-    private static func transcriptEvents(prefix: String, turns: Int) -> [AssistantEvent] {
+    private static func transcriptEvents(prefix: String, turns: Int, outputLines: Int = 200) -> [AssistantEvent] {
         var events: [AssistantEvent] = []
         for index in 0..<turns {
             let turnId = "\(prefix)-turn-\(index)"
@@ -90,7 +91,7 @@ final class AgentAppHiddenColdReclaimTests: XCTestCase {
             )))
             events.append(.itemDelta(
                 itemId: tool, bodyAppend: nil,
-                outputAppend: String(repeating: "Compiling module \(index)\n", count: 200),
+                outputAppend: (0..<outputLines).map { "Compiling module \(index)-\($0)\n" }.joined(),
                 summary: nil
             ))
             events.append(.itemCompleted(itemId: tool, finalState: .completed))
@@ -595,5 +596,79 @@ final class AgentAppHiddenColdReclaimTests: XCTestCase {
 
         await revealAndRestore(vm)
         XCTAssertEqual(vm.timeline.turns.map(\.turnId), before.turns.map(\.turnId) + ["rearm-live"])
+    }
+
+    // MARK: - Long tool outputs
+
+    private func outputs(_ timeline: AssistantTimelineState) -> [String] {
+        timeline.turns.flatMap(\.items).compactMap(\.output)
+    }
+
+    /// WHY: each open tab kept up to 400,000 characters of every tool output of its conversation, also behind other
+    /// tabs, where nobody can read them. The database has them.
+    func test_closedConversationsKeepTheEndOfLongOutputs_andReadThemAgainWhenOpened() async throws {
+        let fixture = try makeFixture()
+        let vm = fixture.vm
+        let long = try makeFinishedThread(fixture, title: "long", turns: 2, outputLines: 5_000)
+        let other = try makeFinishedThread(fixture, title: "other", turns: 1)
+        await open(vm, long)
+        let whole = outputs(vm.timeline)
+        XCTAssertEqual(whole.map { $0.count > 100_000 }, [true, true])
+
+        func expectOnlyTheEnds(_ how: String, line: UInt = #line) {
+            let kept = vm.closedTimelinesForTesting.map(outputs).filter { !$0.isEmpty }
+            XCTAssertFalse(kept.isEmpty, how, line: line)
+            for output in kept.joined() {
+                XCTAssertLessThanOrEqual(output.count, 32_000, how, line: line)
+                XCTAssertTrue(output.hasSuffix("4999\n") || output.count < 32_000, how, line: line)
+            }
+        }
+        await open(vm, other)
+        expectOnlyTheEnds("another conversation in the same tab")
+        await open(vm, long)
+        XCTAssertEqual(outputs(vm.timeline), whole)
+
+        vm.setVisibility(.hidden)
+        expectOnlyTheEnds("behind another tab")
+        vm.setVisibility(.visible)
+        XCTAssertEqual(outputs(vm.timeline).map { String($0.suffix(100)) }, whole.map { String($0.suffix(100)) }, "shown at once")
+        // Away again before the database has answered.
+        vm.setVisibility(.hidden)
+        vm.setVisibility(.visible)
+        await vm.waitForSelectThreadHydrationForTesting()
+        XCTAssertEqual(outputs(vm.timeline), whole)
+
+        vm.setVisibility(.hidden)
+        await vm.reclaimHiddenStateForTesting()
+        XCTAssertTrue(vm.hiddenTimelineIsArchivedForTesting)
+        vm.setVisibility(.visible)
+        await vm.waitForColdRestoreForTesting()
+        await vm.waitForSelectThreadHydrationForTesting()
+        XCTAssertEqual(outputs(vm.timeline), whole)
+    }
+
+    func test_aLongOutputThatGrowsBehindAnotherTabStaysShort() async throws {
+        let fixture = try makeFixture()
+        let vm = fixture.vm
+        let thread = try makeFinishedThread(fixture, title: "live", turns: 1)
+        await open(vm, thread)
+        vm.setVisibility(.hidden)
+        let run = AgentRunID()
+        vm.runCoordinator(vm.coordinator, didReceive: .turnStarted(turnId: "now"), run: run, threadId: thread.id)
+        vm.runCoordinator(vm.coordinator, didReceive: .itemStarted(item: AssistantItem(
+            id: "tool", turnId: "now", type: .commandExecution, startedAtMs: 9_000)), run: run, threadId: thread.id)
+        for index in 0..<20 {
+            vm.runCoordinator(vm.coordinator, didReceive: .itemDelta(
+                itemId: "tool", bodyAppend: nil, outputAppend: String(repeating: "\(index % 10)", count: 5_000), summary: nil
+            ), run: run, threadId: thread.id)
+        }
+        let deadline = Date().addingTimeInterval(5)
+        var output = ""
+        while !output.hasSuffix("9"), Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+            output = vm.closedTimelinesForTesting.flatMap(\.turns).flatMap(\.items).first { $0.id == "tool" }?.output ?? ""
+        }
+        XCTAssertEqual(output.count, 32_000)
+        XCTAssertTrue(output.hasSuffix(String(repeating: "9", count: 5_000)), "the newest part stays")
     }
 }

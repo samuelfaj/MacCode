@@ -1084,6 +1084,8 @@ public struct AssistantTimelineState: Codable, Sendable, Equatable {
     /// real tool dumps (Chrome HTML, shell) while still bounding SwiftUI paint cost.
     public static let liveTextLimit = 200_000
     public static let liveOutputLimit = 400_000
+    /// What a tool output keeps while its conversation is not open. The database has the rest.
+    public static let closedOutputLimit = 32_000
     /// Durable ceiling for a completed answer, in UTF-8 bytes. Live streaming
     /// keeps its small caps; only the persisted final may carry a whole long
     /// answer. The unit matches the transport so a 250,000-character answer of
@@ -1472,6 +1474,22 @@ public struct AssistantTimelineState: Codable, Sendable, Equatable {
         turns.insert(contentsOf: retained, at: 0)
         lastMeasuredAggregateHotTextBytes = nil
         rebuildLocationIndex()
+    }
+
+    /// Keeps the end of each long tool output, as the live cap does. True when there was one.
+    public mutating func shortenOutputs() -> Bool {
+        var shortened = false
+        for turn in turns.indices {
+            for item in turns[turn].items.indices {
+                guard let output = turns[turn].items[item].output, output.utf8.count > Self.closedOutputLimit else { continue }
+                let end = Self.cappedText(output, limit: Self.closedOutputLimit)
+                guard end.utf8.count < output.utf8.count else { continue }
+                turns[turn].items[item].output = end
+                shortened = true
+            }
+        }
+        if shortened { lastMeasuredAggregateHotTextBytes = nil }
+        return shortened
     }
 
     public mutating func enforceAggregateHotTextBudget(

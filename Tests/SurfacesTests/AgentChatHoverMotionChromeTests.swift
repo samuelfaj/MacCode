@@ -87,7 +87,7 @@ final class AgentChatHoverMotionChromeTests: XCTestCase {
         let button = try chatChromeSlice(
             timeline,
             from: ".overlay(alignment: .bottomTrailing) {",
-            to: ".onAppear { rejoin(proxy) }"
+            to: ".onAppear { if reading?.isRestoring != true { rejoin(proxy) } }"
         )
         XCTAssertTrue(button.contains("AgentChatMotion.transition(.fadeAndScale, reduceMotion: reduceMotion)"))
         // Nothing animates the state that mounts the button, so it still pops

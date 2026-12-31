@@ -183,6 +183,45 @@ final class PerfMainThreadHogsTests: XCTestCase {
         )
     }
 
+    func test_aClosedBotConversationKeepsTheEndOfLongOutputs_andReadsThemAgainWhenOpened() async throws {
+        // WHY: the desk keeps the last six conversations for an instant switch, each with up to 400,000 characters of
+        // every tool output, which nobody can read while they are closed.
+        let h = try makeDeskHarness()
+        let run = AgentRun(threadId: h.thread.id, provider: .claude, model: "opus", status: .running, startedAt: Date())
+        try h.context.runRepo.upsert(run)
+        let output = (0..<20_000).map { "line \($0)\n" }.joined()
+        let events: [AssistantEvent] = [
+            .turnStarted(turnId: "t"),
+            .itemStarted(item: AssistantItem(id: "tool", turnId: "t", type: .commandExecution, startedAtMs: 10)),
+            .itemDelta(itemId: "tool", bodyAppend: nil, outputAppend: output, summary: nil),
+        ]
+        for (index, event) in events.enumerated() {
+            let json = try XCTUnwrap(String(data: try JSONEncoder().encode(event), encoding: .utf8))
+            try h.context.runRepo.appendStreamEvent(runId: run.id, seq: index + 1, kind: event.debugDescription, payloadJSON: json)
+        }
+        func shown() -> String? { h.vm.deskLiveTimeline.turns.flatMap(\.items).first { $0.id == "tool" }?.output }
+        h.vm.openDesk(h.bot)
+        h.vm.selectDeskThread(h.conversation.id)
+        await h.vm.deskLiveTurnWatchTickForTesting()
+        let deadline = Date().addingTimeInterval(3)
+        while shown() == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(shown(), output)
+
+        let other = AgentThread(title: "other", provider: .claude, model: "opus")
+        try h.context.threadRepo.upsert(other)
+        let next = BotConversation(botID: h.bot.id, title: "other", linkedAgentThreadID: other.id)
+        try h.context.botStore.upsertConversation(next)
+        h.vm.selectDeskThread(next.id)
+        let kept = h.vm.closedLiveTimelinesForTesting.flatMap(\.turns).flatMap(\.items).compactMap(\.output)
+        XCTAssertEqual(kept, [String(output.suffix(32_000))])
+
+        h.vm.selectDeskThread(h.conversation.id)
+        await h.vm.deskLiveTurnWatchTickForTesting()
+        let again = Date().addingTimeInterval(3)
+        while shown() != output, Date() < again { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(shown(), output)
+    }
+
     // MARK: BT-28
 
     func test_deskLiveTurnWatchTickResolvesAgentRunsOffTheMainThread() async throws {

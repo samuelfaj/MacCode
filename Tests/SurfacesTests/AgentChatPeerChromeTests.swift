@@ -48,8 +48,8 @@ final class AgentChatPeerChromeTests: XCTestCase {
         XCTAssertTrue(source.contains("resolvedPeerAvatarSymbol"))
         let row = source.range(of: "private func messageRow")
         let slice = String(source[row!.lowerBound...])
-        let parse = slice.range(of: "BotPeerTranscript.parse(msg.content)")
-        let plainFallback = slice.range(of: "BackgroundAwaitContinuation.strippingAwaitingMarker(msg.content)")
+        let parse = slice.range(of: "let parsed = read.peer")
+        let plainFallback = slice.range(of: "text: copiedText(answer)")
         XCTAssertNotNil(parse)
         XCTAssertNotNil(plainFallback)
         XCTAssertLessThan(parse!.lowerBound, plainFallback!.lowerBound,

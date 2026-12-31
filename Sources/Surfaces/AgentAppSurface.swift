@@ -1548,6 +1548,28 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     private var hiddenLastMessageID: AgentMessageID?
     private var hiddenReadingStartID: String?
     private var hiddenTimelineChanged = false
+    private var hiddenOutputsAreShortened = false
+    /// Conversations in memory that are not open.
+    var closedTimelinesForTesting: [AssistantTimelineState] {
+        [latestHiddenTimeline].compactMap { $0 }
+            + paintedTimelineByThread.filter { isHiddenFromSurface || $0.key != selectedThreadId }.map(\.value)
+    }
+
+    private func keepHidden(_ timeline: AssistantTimelineState) {
+        var kept = timeline
+        if kept.shortenOutputs() { hiddenOutputsAreShortened = true }
+        latestHiddenTimeline = kept
+    }
+
+    /// The outputs that this chat shortened while it was hidden.
+    private func reloadShortenedOutputs() {
+        guard hiddenOutputsAreShortened, let id = selectedThreadId,
+              let thread = threads.first(where: { $0.id == id }) ?? (try? threadRepo.get(id: id)) else { return }
+        // Turns that the database no longer has stay as they are.
+        paintedTurnIDsAtSelection[id] = []
+        scheduleSelectThreadHydration(
+            thread: thread, markRead: false, openGeneration: selectThreadOpenGeneration, probeExistence: false)
+    }
     /// The user can see this chat: it is not behind another tab or page, and its window is not covered, minimized
     /// or on another Space.
     public var isOnScreen: Bool {
@@ -1580,8 +1602,9 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             // A reveal still waiting on its cold restore left the archive as
             // the tree; the published stand-in is empty and must not replace it.
             if hiddenTimelineArchive == nil {
-                latestHiddenTimeline = timeline
+                keepHidden(timeline)
             }
+            for id in Array(paintedTimelineByThread.keys) { _ = paintedTimelineByThread[id]?.shortenOutputs() }
             coldRevealTimelineRevision = nil
             timeline = AssistantTimelineState()
             lastHiddenTimelinePublishAt = nil
@@ -1694,6 +1717,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         ) {
             visibilitySession = revealed
         }
+        reloadShortenedOutputs()
     }
 
     /// Decodes the archived tree off-main. Only the task holding
@@ -2805,7 +2829,9 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             stashComposerDraftOffMain(for: previous)
             // A pending cold restore means `timeline` is an empty stand-in.
             if hiddenTimelineArchive == nil {
-                rememberPaintedTimeline(previous, timeline)
+                var closed = timeline
+                _ = closed.shortenOutputs() // opened again, it is read from the database
+                rememberPaintedTimeline(previous, closed)
             }
         }
         dropColdTimelineArchive()
@@ -3250,6 +3276,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
         var opened = bundle.replayedTimeline
         opened.retainMissingTurns(from: timeline, protectedTurnIDs: paintedDuringOpen)
         timeline = opened
+        if !isHiddenFromSurface { hiddenOutputsAreShortened = false }
         if distillLive?.goal == nil, let goal = DistillLiveStatus.latestGoal(in: opened.providerRuntimeEvents) {
             var next = distillLive ?? DistillLiveStatus()
             next.goal = goal
@@ -7253,7 +7280,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 hidden.apply(event)
             }
             hidden.enforceAggregateHotTextBudget()
-            latestHiddenTimeline = hidden
+            keepHidden(hidden)
             hiddenTimelineChanged = true
             return
         }
@@ -11518,7 +11545,7 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
                 hidden.enforceAggregateHotTextBudget(byteLimit: activeAggregateHotTextByteLimit)
                 aggregateHotTextBudgetGeneration &+= 1
             }
-            latestHiddenTimeline = hidden
+            keepHidden(hidden)
             hiddenTimelineChanged = true
             let now = nowForTesting()
             let due = lastHiddenTimelinePublishAt.map {
@@ -12969,17 +12996,10 @@ public struct AgentTimelineItemPresentation: Equatable, Sendable {
         return false
     }
 
-    #if DEBUG
-    nonisolated(unsafe) static var taskWaitChecksForTesting = 0
-    #endif
-
     /// True when this tool is a wait/poll on background task output
     /// (Grok `Get task output`, Claude `BashOutput` / `bash_id`, task_ids + timeout, etc.).
     /// These rows are the ones that feel "stuck" without a live heartbeat.
     static func isTaskWaitTool(for item: AssistantItem) -> Bool {
-        #if DEBUG
-        taskWaitChecksForTesting &+= 1
-        #endif
         let summary = (item.summary ?? "").lowercased()
         if summary.contains("get task output")
             || summary.contains("task output")
