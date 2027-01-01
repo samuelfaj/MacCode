@@ -53,17 +53,15 @@ struct SidebarEnergyMenu: View {
         let status = Self.status(monitor.mode, insomnia: vm.insomniaEnabled, saveError: monitor.saveError)
         Button { isOpen.toggle() } label: {
             SidebarFooterRow(
-                title: L("Energy"), details: status,
+                title: L("Modes"), details: status,
                 detailColor: monitor.saveError == nil ? DS.Palette.textSecondary : DS.Palette.danger,
                 trailingSymbol: "chevron.up.chevron.down"
             ) {
-                if monitor.mode.isActive {
-                    SidebarEnergyModes.symbol(LowPowerMode.symbol, DS.Palette.warning)
-                } else if vm.insomniaEnabled {
-                    SidebarEnergyModes.symbol(SidebarEnergyModes.insomniaSymbol, DS.Palette.ultracode)
-                } else {
-                    SidebarEnergyModes.symbol("battery.100percent", DS.Palette.textSecondary)
-                }
+                // One neutral icon: a battery drawn almost empty read as a warning about the charge.
+                SidebarEnergyModes.symbol(
+                    "switch.2",
+                    monitor.mode.isActive || vm.insomniaEnabled ? DS.Palette.accent : DS.Palette.textSecondary
+                )
             }
         }
         .buttonStyle(.plain)
@@ -71,7 +69,7 @@ struct SidebarEnergyMenu: View {
             SidebarEnergyModes(vm: vm, monitor: monitor, onEscape: { isOpen = false })
         }
         .help(status[0])
-        .accessibilityLabel(L("Energy"))
+        .accessibilityLabel(L("Modes"))
         .accessibilityValue(status[0])
         .accessibilityIdentifier("sidebar.energy.menu")
     }
@@ -82,7 +80,7 @@ struct SidebarEnergyMenu: View {
         var modes: [String] = []
         if lowPower.isActive { modes.append(L("Low power mode")) }
         if insomnia { modes.append(L("Insomnia")) }
-        if modes.isEmpty { return [L("Normal")] }
+        if modes.isEmpty { return [L("None on")] }
         let names = modes.joined(separator: " · ")
         return lowPower.holdsAutomaticWork ? [names + " · " + L("Schedules wait for the charger"), names] : [names]
     }
@@ -96,6 +94,13 @@ struct SidebarEnergyModes: View {
     @State private var escapeMonitor: Any?
 
     static let insomniaSymbol = "moon.zzz.fill"
+
+    /// Escape closes the menu and goes no further; every other key goes on.
+    static func takingEscape(_ event: NSEvent, close: () -> Void) -> NSEvent? {
+        guard event.keyCode == 53 else { return event }
+        close()
+        return nil
+    }
 
     var body: some View {
         let options = insomniaOptions
@@ -139,10 +144,8 @@ struct SidebarEnergyModes: View {
         .background(DS.Palette.surface)
         // The keyboard stays in the window below, where Escape stops the agent. An open menu takes that key first.
         .onAppear {
-            escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                guard event.keyCode == 53 else { return event }
-                onEscape()
-                return nil
+            escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) {
+                Self.takingEscape($0, close: onEscape)
             }
         }
         .onDisappear {

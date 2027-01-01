@@ -158,9 +158,9 @@ final class LowPowerModeAppTests: XCTestCase {
         XCTAssertEqual(row(false), [lowPower], "nothing waits on the charger")
         mode.isMacSavingEnergy = false
         XCTAssertEqual(row(true), [insomnia], "switched on, but the Mac does not save energy")
-        XCTAssertEqual(row(false), [L("Normal")])
+        XCTAssertEqual(row(false), [L("None on")])
         mode = LowPowerMode(isEnabled: false, isMacSavingEnergy: true, isOnBattery: true)
-        XCTAssertEqual(row(false), [L("Normal")], "the user turned it off")
+        XCTAssertEqual(row(false), [L("None on")], "the user turned it off")
     }
 
     /// Work that the user leaves behind with a closed lid stops if the Mac sleeps then, so the menu must not promise more.
@@ -211,8 +211,20 @@ final class LowPowerModeAppTests: XCTestCase {
     /// The composer keeps the keyboard while the menu is open, and there Escape stops a running agent. The menu must take
     /// that key, and give it back once it is closed.
     func test_escapeClosesTheMenuInsteadOfStoppingTheAgentBelow() throws {
+        func key(_ keyCode: UInt16) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false,
+                keyCode: keyCode
+            ))
+        }
+        var closes = 0
+        XCTAssertNotNil(SidebarEnergyModes.takingEscape(try key(0)) { closes += 1 }, "typing goes on below")
+        XCTAssertEqual(closes, 0)
+        XCTAssertNil(SidebarEnergyModes.takingEscape(try key(53)) { closes += 1 }, "the agent below never sees Escape")
+        XCTAssertEqual(closes, 1)
+
         let (_, sidebar, _) = try makeSidebar(monitor: makeMonitor())
-        var closes = 0, below = 0
         let window = NSWindow(
             contentRect: NSRect(x: -5000, y: -5000, width: 400, height: 300), styleMask: [.borderless],
             backing: .buffered, defer: false
@@ -223,34 +235,19 @@ final class LowPowerModeAppTests: XCTestCase {
         ))
         window.orderFrontRegardless()
         defer { window.close() }
-        func press(_ keyCode: UInt16) throws {
-            NSApplication.shared.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false,
-                keyCode: keyCode
-            )))
-        }
         /// The view comes and goes a moment after the window is told, and its monitor with it.
-        func pressEscape(until done: () -> Bool) throws {
+        func pressEscape(until wanted: Int) throws {
             let deadline = Date().addingTimeInterval(5)
             repeat {
                 RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-                (closes, below) = (0, 0)
-                try press(53)
-            } while !done() && Date() < deadline
+                closes = 0
+                NSApplication.shared.sendEvent(try key(53))
+            } while closes != wanted && Date() < deadline
+            XCTAssertEqual(closes, wanted)
         }
-        try pressEscape { closes == 1 }
-        XCTAssertEqual(closes, 1)
-        // Monitors run in the order they were added, so this one sees what the menu lets through.
-        let observer = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { below += 1; return $0 }
-        defer { observer.map(NSEvent.removeMonitor) }
-        try press(0)
-        XCTAssertEqual([closes, below], [1, 1], "typing goes on below")
-        try press(53)
-        XCTAssertEqual([closes, below], [2, 1], "Escape closes the menu, and the agent goes on")
+        try pressEscape(until: 1)
         window.contentView = nil
-        try pressEscape { below == 1 }
-        XCTAssertEqual([closes, below], [0, 1], "once closed, the key is the composer's again")
+        try pressEscape(until: 0)
     }
 
     func test_onlyADueRepeatingTaskWaitsForTheCharger() {
