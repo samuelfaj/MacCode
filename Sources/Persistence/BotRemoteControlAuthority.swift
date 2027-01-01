@@ -213,6 +213,8 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     /// host send as `bot.send`, in a new conversation on the routine's own
     /// route. Returns the send's `bot_id`, `conversation_id` and `run_id`.
     public var onRoutineSend: ((BotRoutine) throws -> [String: Any])?
+    /// The low power mode holds repeating routines while the Mac runs on battery.
+    public var holdsForCharger: () -> Bool = { false }
     /// `bot.routing.set` with `conversation_id`: the host adopts the route as
     /// that conversation's desk route and returns the resolved route.
     public var onConversationRoutingSet: ((BotID, BotConversationID, [String: Any]) throws -> [String: Any])?
@@ -259,6 +261,8 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
     /// True at launch and after automatic runs were paused: the next tick
     /// skips slots missed meanwhile instead of catching them up.
     private var routineSlotsNeedReseed = true
+    /// No tick ran since the app started, so a slot that waited for the charger when it quit is still owed.
+    private var isFirstRoutineTick = true
     private var filesLocation: [String: String] = [:]
     private var fileGenerations: [String: Int] = [:]
     private var fileCAS: [String: String] = [:]
@@ -862,12 +866,15 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
         // Automatic runs follow the Schedule Tasks switch; after a pause the
         // first tick skips what the pause missed. `reload`: the switch is
         // written through another SettingsStore, whose cache is not ours.
+        let isFirstTick = isFirstRoutineTick
+        isFirstRoutineTick = false
         guard settings.reload().isBotAutonomyActive else {
             routineSlotsNeedReseed = true
             return ([], false)
         }
         let skipMissed = routineSlotsNeedReseed
         routineSlotsNeedReseed = false
+        let holdingForCharger = holdsForCharger()
         let routines = try store.listEnabledRoutines()
         let floor = now.addingTimeInterval(-Self.routineTickInterval)
         var changed = false
@@ -892,11 +899,17 @@ public final class BotRemoteControlAuthority: @unchecked Sendable {
                 // (or after the last tick), never an older one.
                 due = nextRunDate(definition: definition, enabled: true, after: max(definition.updatedAt, floor))
                 runtime["schedule_key"] = scheduleKey
-            } else if skipMissed, let stale = due, stale < floor {
+            } else if skipMissed, let stale = due, stale < floor,
+                      !(isFirstTick && runtime["held_slot"] as? Double == stale.timeIntervalSince1970) {
                 // Missed while RemoteCode was closed or paused: skip, do not catch up.
                 due = nextRunDate(definition: definition, enabled: true, after: floor)
             }
-            if let slot = due, slot <= now {
+            // A held slot stays due and fires once when the charger is back. A one-time routine was asked for at its
+            // time, so it is never held.
+            let isHeld = holdingForCharger && definition.scheduleSpec?.isOnce != true
+            if isHeld, let slot = due, slot <= now { runtime["held_slot"] = slot.timeIntervalSince1970 }
+            if let slot = due, slot <= now, !isHeld {
+                runtime["held_slot"] = nil
                 if runtime["last_slot_at"] as? Double != slot.timeIntervalSince1970 {
                     runtime["last_slot_at"] = slot.timeIntervalSince1970
                     claims.append(RoutineFire(routine: routine, scheduledAt: slot))

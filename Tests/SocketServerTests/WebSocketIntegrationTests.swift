@@ -939,6 +939,20 @@ final class WebSocketIntegrationTests: XCTestCase {
         XCTAssertTrue(left)
     }
 
+    func testAConnectedDeviceCountsWithoutAConversationOnScreen() async throws {
+        // WHY: Insomnia lets an idle Mac sleep on battery, which must not cut off a phone that shows the thread list.
+        let (server, port) = try startServer()
+        defer { server.stop() }
+        try await Task.sleep(nanoseconds: 80_000_000)
+        let task = URLSession.shared.webSocketTask(with: URL(string: "ws://127.0.0.1:\(port)/v1/ws")!)
+        task.resume()
+        let connected = await waitUntil { RemoteViewedThreads.shared.isAnyDeviceConnected }
+        XCTAssertTrue(connected)
+        task.cancel(with: .normalClosure, reason: nil)
+        let left = await waitUntil { !RemoteViewedThreads.shared.isAnyDeviceConnected }
+        XCTAssertTrue(left)
+    }
+
     func testFilterNegotiationDropsDiagnosticKeepsCritical() async throws {
         let (server, port) = try startServer()
         defer { server.stop() }

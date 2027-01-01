@@ -1,3 +1,4 @@
+import AgentRuntime
 import CoreModel
 import DesignSystemKit
 import SwiftUI
@@ -13,10 +14,14 @@ public enum DistillLoopPresentation {
     }
 
     /// "next in 2m 05s", "due now", or nil when no fire time is known.
-    public static func countdownText(nextFireAt: Date?, now: Date) -> String? {
+    /// `isHeld`: the low power mode holds loops. One the user asked for on battery still fires on time, so only a loop
+    /// that stays due says that it waits.
+    public static func countdownText(nextFireAt: Date?, now: Date, isHeld: @autoclosure () -> Bool = false) -> String? {
         guard let nextFireAt else { return nil }
         let remaining = Int(nextFireAt.timeIntervalSince(now).rounded(.up))
-        guard remaining > 0 else { return L("due now") }
+        guard remaining > 0 else {
+            return remaining < -5 && isHeld() ? L("waits for the charger") : L("due now")
+        }
         return L("next in %1$@", compactDuration(remaining))
     }
 
@@ -45,7 +50,9 @@ public enum DistillLoopPresentation {
         return L("Paused · %1$@", reason == DistillLoopReducer.shutdownPausedReason ? L("MacCode restarted the agent; resuming…") : reason)
     }
 
-    public static func accessibilityLabel(_ loop: DistillLoopState, now: Date) -> String {
+    public static func accessibilityLabel(
+        _ loop: DistillLoopState, now: Date, isHeld: @autoclosure () -> Bool = false
+    ) -> String {
         var parts = [L("Loop %1$@", loop.humanSchedule)]
         switch loop.state {
         case .paused: parts.append(pausedText(loop))
@@ -55,7 +62,8 @@ public enum DistillLoopPresentation {
                 parts.append(running)
             } else if let next = loop.nextFireAt {
                 let remaining = Int(next.timeIntervalSince(now).rounded(.up))
-                parts.append(remaining > 0 ? L("next run in %1$@", spokenDuration(remaining)) : L("next run due now"))
+                parts.append(remaining > 0 ? L("next run in %1$@", spokenDuration(remaining))
+                    : remaining < -5 && isHeld() ? L("waits for the charger") : L("next run due now"))
             }
         }
         if let runs = runsText(loop) { parts.append(runs) }
@@ -151,7 +159,8 @@ struct DistillLoopRow: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            let label = DistillLoopPresentation.accessibilityLabel(loop, now: context.date)
+            let label = DistillLoopPresentation.accessibilityLabel(
+                loop, now: context.date, isHeld: LowPowerMode.current().holdsAutomaticWork)
             VStack(alignment: .leading, spacing: DS.Space.xxs) {
                 HStack(spacing: DS.Space.md) {
                     Image(systemName: DistillLoopPresentation.sidebarSymbol)
@@ -224,7 +233,9 @@ struct DistillLoopRow: View {
                         .font(DS.Font.caption)
                         .foregroundColor(DS.Palette.textSecondary)
                         .lineLimit(1)
-                } else if let next = DistillLoopPresentation.countdownText(nextFireAt: loop.nextFireAt, now: now) {
+                } else if let next = DistillLoopPresentation.countdownText(
+                    nextFireAt: loop.nextFireAt, now: now, isHeld: LowPowerMode.current().holdsAutomaticWork
+                ) {
                     Text(next)
                         .font(DS.Font.caption.monospacedDigit())
                         .foregroundColor(DS.Palette.textSecondary)

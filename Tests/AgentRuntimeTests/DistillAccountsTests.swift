@@ -239,6 +239,17 @@ final class DistillAccountsTests: XCTestCase {
         XCTAssertEqual(logLines().first, "argv: accounts login work")
     }
 
+    func test_lowPowerSwitchGoesThroughDistillAndAnOldOneSaysWhatToDo() async throws {
+        try await makeAccounts().setLowPowerMode(false)
+        XCTAssertEqual(logLines().first, "argv: low-power off --json")
+        do {
+            try await makeAccounts(mode: "old").setLowPowerMode(true)
+            XCTFail("an old Distill cannot save the switch")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, L("this version does not have it. Update Distill."))
+        }
+    }
+
     /// A wrong binary (e.g. a leftover test stub in `cli.distill.path`) must name
     /// itself instead of telling the user to update a Distill that is current.
     func test_unreadableResponseNamesBinaryInsteadOfRequiringUpdate() async {

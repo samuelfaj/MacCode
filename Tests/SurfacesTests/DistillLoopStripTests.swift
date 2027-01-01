@@ -30,6 +30,19 @@ final class DistillLoopStripTests: XCTestCase {
         XCTAssertNil(DistillLoopPresentation.countdownText(nextFireAt: nil, now: now))
     }
 
+    /// A held loop must not look stuck, and one that fires on time must not claim to wait.
+    func testALoopThatStaysDueInLowPowerModeSaysThatItWaits() {
+        func text(_ next: TimeInterval, isHeld: Bool) -> String? {
+            DistillLoopPresentation.countdownText(nextFireAt: now.addingTimeInterval(next), now: now, isHeld: isHeld)
+        }
+        XCTAssertEqual(text(-30, isHeld: true), "waits for the charger")
+        XCTAssertEqual(text(-1, isHeld: true), "due now")
+        XCTAssertEqual(text(9, isHeld: true), "next in 9 s")
+        XCTAssertEqual(
+            DistillLoopPresentation.accessibilityLabel(loop(next: -30), now: now, isHeld: true),
+            "Loop every 5 minutes, waits for the charger, 3 runs")
+    }
+
     /// Durations read as human units, not clock digits.
     func testCompactDurationUsesSpacedUnits() {
         XCTAssertEqual(DistillLoopPresentation.compactDuration(45), "45 s")

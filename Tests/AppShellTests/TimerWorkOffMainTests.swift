@@ -378,6 +378,29 @@ final class TimerWorkOffMainTests: XCTestCase {
             .deletingLastPathComponent()
     }
 
+    func test_aRestartKeepsTheSlotThatWaitsForTheCharger_andSkipsOneThatPassedWhileClosed() async throws {
+        // WHY: the card says that the task runs when the charger is connected. A daily task that a restart dropped
+        // would be a whole day late.
+        let (ctx, tmp, scheduler, _) = try await makeResumeFixture("held-restart")
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+        let store = ScheduledTaskStore(db: ctx.db)
+        let held = makeDailyTask(title: "Held", nextRunAt: Date().addingTimeInterval(-3600))
+        try store.save(held)
+        scheduler.lowPower = { LowPowerMode(isEnabled: true, isMacSavingEnergy: true, isOnBattery: true) }
+        scheduler.tick(now: Date())
+        await scheduler.tickTaskForTesting?.value
+        XCTAssertTrue(try store.listRuns(taskID: held.id).isEmpty)
+        let missed = makeDailyTask(title: "Missed", nextRunAt: Date().addingTimeInterval(-1800))
+        try store.save(missed)
+
+        let router = AppCommandRouter(context: ctx)
+        let reopened = ScheduledTaskScheduler(context: ctx, router: router)
+        reopened.tick(now: Date())
+        await reopened.tickTaskForTesting?.value
+        XCTAssertEqual(try store.listRuns(taskID: held.id).count, 1)
+        XCTAssertTrue(try store.listRuns(taskID: missed.id).isEmpty)
+    }
+
     private func makeContext(_ name: String) throws -> (AppContext, String) {
         let tmp = NSTemporaryDirectory() + "rc2-\(name)-" + UUID().uuidString
         return (try AppContext(channel: .debug, appSupportOverride: tmp), tmp)

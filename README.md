@@ -20,6 +20,7 @@ The Mac is the source of truth. Agents, shells, git, browsers, and files run on 
 - **Git:** git and diff surfaces, changed-file review, and git context in the Agent composer.
 - **Workspaces and panes:** multiple workspaces, each with its own working directory. Tabs can be split, dragged between panes, and minimized. Layout, tabs, and workspace state persist across launches.
 - **Bots and Schedule Tasks:** run agents as Bots and schedule Bot and workspace tasks.
+- **Low power mode:** while the Mac is in its own Low Power Mode and on battery, repeating schedules, loops, and goals wait for the charger, and commands and Bots use about half the energy. Insomnia lets the Mac sleep once nothing runs. Turn it off in the sidebar or in Settings.
 - **iPhone remote control:** pair an iPhone over the local network or VPN. The phone mirrors workspaces, threads, terminals, browser surfaces, and git state, and can send prompts, answer provider requests, and stop runs. The iPhone companion app is closed source.
 
 ## Requirements

@@ -10,8 +10,15 @@ public final class RemoteViewedThreads: Sendable {
 
     func set(_ threadIDs: Set<String>, connectionId: String) {
         let shown = Set(threadIDs.map { $0.lowercased() })
-        shownByConnection.withLock { $0[connectionId] = shown.isEmpty ? nil : shown }
+        shownByConnection.withLock { $0[connectionId] = shown }
     }
+
+    func remove(connectionId: String) {
+        shownByConnection.withLock { $0[connectionId] = nil }
+    }
+
+    /// A device has its event socket open, with or without a conversation on screen.
+    public var isAnyDeviceConnected: Bool { shownByConnection.withLock { !$0.isEmpty } }
 
     public func contains(_ id: AgentThreadID) -> Bool {
         let raw = id.value.uuidString.lowercased()

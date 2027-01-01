@@ -112,6 +112,33 @@ final class DistillLoopAdapterTests: ProviderProcessTestCase {
         XCTAssertEqual(fixture.lastLoops.last?.isEmpty, true, "GUI must be told the loop is gone")
     }
 
+    func test_aGoalThatWaitsForTheChargerKeepsItsProcessAndGoesOnAsARun() async throws {
+        // WHY: the idle reaper would end the process that waits for the charger, and the goal with it. When the charger
+        // is back, what the goal does must show in the conversation like any run.
+        let fixture = try Fixture(name: "held-goal")
+        defer { fixture.cleanup() }
+        let first = LoopEventBox(log: fixture.log)
+        _ = try await fixture.adapter.startSession(fixture.request("HELDGOAL")) { first.append($0) }
+        _ = try await first.waitForFinish()
+        let taskId = try XCTUnwrap(fixture.adapter.loops(threadId: fixture.threadId).first?.taskID)
+        _ = try await fixture.adapter.stopLoop(threadId: fixture.threadId, taskId: taskId)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertTrue(fixture.adapter.loops(threadId: fixture.threadId).isEmpty)
+        XCTAssertTrue(fixture.adapter.threadIdsWithActiveLoops().contains(fixture.threadId), "the goal keeps the process")
+
+        let wake = try await fixture.waitForCallback()
+        XCTAssertEqual(wake.promptId, "goal-summary-1")
+        XCTAssertEqual(wake.label, L("Goal · continues, the charger is connected"))
+        XCTAssertFalse(fixture.adapter.threadIdsWithActiveLoops().contains(fixture.threadId))
+        let run = LoopEventBox(log: fixture.log)
+        var attach = fixture.request("")
+        attach.attachToProviderPromptId = wake.promptId
+        _ = try await fixture.adapter.sendTurn(attach) { run.append($0) }
+        let finished = try await run.waitForFinish()
+        XCTAssertEqual(finished.status, .completed)
+        XCTAssertEqual(run.assistantText, "GOAL")
+    }
+
     func test_everyTurnThatDistillStartsAfterBackgroundWorkIsAnnouncedAndDelivered_exceptOneThatEndedWithoutAWord() async throws {
         // WHY: only the turn after a subagent was announced. What Distill answered after a background
         // command, a workflow or several of them was neither shown nor stored.
@@ -361,6 +388,7 @@ private final class Fixture: @unchecked Sendable {
             ext("_x.ai/session_notification", {"sessionUpdate": "subagent_spawned", "subagent_id": SUB, "child_session_id": CHILD, "description": "loop: check deploy (every 1 minute)", "model": "m"}, with_meta=False)
             chunk(CHILD, "CHILD_TEXT")
         pending_prompt = [None, False]
+        held_goal = [None]
         def wake_chunks(promptId, texts, pause=0.0):
             send({"jsonrpc": "2.0", "method": "_x.ai/queue/changed", "params": {"sessionId": SID, "entries": [], "runningPromptId": promptId}})
             for text in texts:
@@ -429,6 +457,11 @@ private final class Fixture: @unchecked Sendable {
                     send({"jsonrpc": "2.0", "id": 901, "method": "x.ai/exit_plan_mode", "params": {"sessionId": SID, "planContent": "P"}})
                     time.sleep(0.5)
                     sys.exit(0)
+                elif "HELDGOAL" in text:
+                    goal = lambda status: ext("_x.ai/session_notification", {"sessionUpdate": "goal_updated", "goal_id": "g", "objective": "ship", "status": status}, with_meta=False)
+                    goal("power_paused")
+                    send({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "end_turn"}})
+                    held_goal[0] = goal
                 elif "OWNTURNS" in text:
                     send({"jsonrpc": "2.0", "id": message["id"], "result": {"stopReason": "end_turn"}})
                     # Folded into another turn: it ends without a word, and a later update still carries its id.
@@ -451,6 +484,11 @@ private final class Fixture: @unchecked Sendable {
                 if params.get("taskId") == TASK:
                     ext("_x.ai/scheduled_task_deleted", {"sessionUpdate": "scheduled_task_deleted", "task_id": TASK, "reason": "deleted"})
                     send({"jsonrpc": "2.0", "id": message["id"], "result": {"result": {"taskId": TASK, "deleted": True}}})
+                    if held_goal[0]:
+                        time.sleep(1.0)
+                        held_goal[0]("active")
+                        wake_chunks("goal-summary-1", ["GOAL"])
+                        wake_done("goal-summary-1")
                 else:
                     send({"jsonrpc": "2.0", "id": message["id"], "result": {"result": {"taskId": params.get("taskId"), "deleted": False}}})
             else:

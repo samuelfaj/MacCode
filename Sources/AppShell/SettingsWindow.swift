@@ -253,7 +253,7 @@ public enum RemoteAccessStatus: Equatable {
 
 /// Left-column destinations of the in-app Settings layout.
 public enum SettingsCategory: String, CaseIterable, Identifiable {
-    case general, remoteAccess, accounts, fileAccess, computerUse, diff, terminal, sidebar, pet, insomnia,
+    case general, remoteAccess, accounts, fileAccess, computerUse, diff, terminal, sidebar, pet, insomnia, lowPower,
          bots, keybindings, storage, customModels, devices, notifications, diagnostics
 
     /// Rows rendered as separate groups, in order.
@@ -262,7 +262,7 @@ public enum SettingsCategory: String, CaseIterable, Identifiable {
         [.remoteAccess, .accounts, .devices, .notifications],
         [.fileAccess, .computerUse, .bots, .customModels],
         [.terminal, .diff, .sidebar, .keybindings],
-        [.pet, .insomnia],
+        [.pet, .insomnia, .lowPower],
         [.storage, .diagnostics],
     ]
 
@@ -282,6 +282,7 @@ public enum SettingsCategory: String, CaseIterable, Identifiable {
         case .sidebar: return L("Sidebar")
         case .pet: return L("Desktop Pet")
         case .insomnia: return L("Insomnia")
+        case .lowPower: return L("Low Power Mode")
         case .bots: return L("Bots")
         case .keybindings: return L("Keybindings")
         case .storage: return L("Storage")
@@ -304,6 +305,7 @@ public enum SettingsCategory: String, CaseIterable, Identifiable {
         case .sidebar: return L("Choose how workspaces and threads are sorted and shown in the sidebar.")
         case .pet: return L("Show or hide the desktop pet, its position, size, and alerts.")
         case .insomnia: return L("Keep this Mac awake while agents work, with display and sleep options.")
+        case .lowPower: return L("Make agents save battery while this Mac is in its Low Power Mode.")
         case .bots: return L("Configure Bots control, memory, effects, autonomy, and channels.")
         case .keybindings: return L("Customize keyboard shortcuts through your keybindings file.")
         case .storage: return L("See local usage and clean up expired attachments and data.")
@@ -326,6 +328,7 @@ public enum SettingsCategory: String, CaseIterable, Identifiable {
         case .sidebar: return "sidebar.left"
         case .pet: return "pawprint.fill"
         case .insomnia: return "moon.zzz.fill"
+        case .lowPower: return LowPowerMode.symbol
         case .bots: return "cpu"
         case .keybindings: return "keyboard"
         case .storage: return "internaldrive"
@@ -341,7 +344,7 @@ public enum SettingsCategory: String, CaseIterable, Identifiable {
         case .general, .remoteAccess, .fileAccess, .sidebar, .storage, .devices, .notifications: return DS.Palette.accent
         case .accounts, .insomnia, .customModels: return DS.Palette.ultracode
         case .computerUse, .bots: return DS.Palette.success
-        case .diff, .pet: return DS.Palette.warning
+        case .diff, .pet, .lowPower: return DS.Palette.warning
         case .terminal, .keybindings: return DS.Palette.textSecondary
         case .diagnostics: return DS.Palette.danger
         }
@@ -1528,6 +1531,7 @@ private struct SettingsCategoryRow: View {
 
 public struct SettingsView: View {
     @ObservedObject var vm: SettingsViewModel
+    @ObservedObject private var lowPower = LowPowerMonitor.shared
     private let onClose: (() -> Void)?
     private let routeRegistry: SettingsRouteRegistry?
 
@@ -1818,6 +1822,7 @@ public struct SettingsView: View {
         case .sidebar: sidebarSection
         case .pet: petSection
         case .insomnia: insomniaSection
+        case .lowPower: lowPowerSection
         case .bots: botsSection
         case .keybindings: keybindingsSection
         case .storage: storageSection
@@ -2103,6 +2108,34 @@ public struct SettingsView: View {
             }
 
             Text(L("The pet starts and stops with MacCode. Rows use fixed summaries and never expose prompts, commands, file contents, tokens, or secret answers."))
+                .font(DS.Font.caption)
+                .foregroundColor(DS.Palette.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .dsPanel(padding: DS.Space.lg)
+    }
+
+    private var lowPowerSection: some View {
+        VStack(alignment: .leading, spacing: DS.Space.md) {
+            DSSectionHeaderG(L("Low Power Mode"))
+            settingRow(L("Save energy while this Mac is in Low Power Mode")) {
+                Toggle("", isOn: Binding(
+                    get: { lowPower.mode.isEnabled },
+                    set: { lowPower.setEnabled($0, save: vm.context.setLowPowerMode) }
+                ))
+                .labelsHidden()
+                .accessibilityIdentifier("settings.lowPower.enabled.toggle")
+            }
+            Text(lowPower.mode.explanation)
+                .font(DS.Font.bodyDense)
+                .foregroundColor(DS.Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("settings.lowPower.status")
+            if let error = lowPower.saveError {
+                AgentChoiceCallout(icon: "exclamationmark.triangle.fill", tint: DS.Palette.danger, text: error)
+                    .accessibilityIdentifier("settings.lowPower.error")
+            }
+            Text(L("The switch belongs to Distill, so conversations in a terminal follow it too. There, type /low-power."))
                 .font(DS.Font.caption)
                 .foregroundColor(DS.Palette.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -2538,7 +2571,7 @@ public struct SettingsView: View {
     private func deviceSubtitle(_ d: DeviceTrust) -> String {
         var parts = [d.id.prefix(8) + " \u{00B7} " + Self.deviceMediumDateFormatter.string(from: d.createdAt)]
         if let lastSeen = d.lastSeenAt {
-            parts.append("seen " + Self.deviceRelativeFormatter.localizedString(for: lastSeen, relativeTo: Date()))
+            parts.append(L("seen %1$@", Self.deviceRelativeFormatter.localizedString(for: lastSeen, relativeTo: Date())))
         }
         if d.alwaysAllowPairing { parts.append(L("always allow")) }
         return parts.joined(separator: " \u{00B7} ")

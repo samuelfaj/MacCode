@@ -2024,9 +2024,11 @@ public final class DistillACPClient: @unchecked Sendable {
             try? await Task.sleep(nanoseconds: UInt64(operationPollInterval * 1_000_000_000))
             guard lock.withLock({ pending[id] != nil && !stopped }) else { return }
             do {
+                // A machine that the low power mode slowed answers later, and is not dead.
+                let patience = LowPowerMode.current().slowsCommands ? 3.0 : 1
                 let result = try await request(
                     method: "_remotecode/status", params: ["operationId": operationId],
-                    timeout: operationResponseTimeout, stopOnTimeout: false
+                    timeout: operationResponseTimeout * patience, stopOnTimeout: false
                 )
                 guard lock.withLock({ pending[id] != nil && !stopped }) else { return }
                 guard let payload = result as? JSONObject,

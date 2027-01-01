@@ -788,6 +788,8 @@ public final class ScheduledTaskScheduler {
     private let executor: any ScheduledTaskExecuting
     /// Stops one provider run by id. Tests replace it to observe Stop.
     private let stopProviderRun: @MainActor (AgentRunID) -> Void
+    /// Set by tests, which must not depend on the battery of the Mac they run on.
+    nonisolated(unsafe) var lowPower: @Sendable () -> LowPowerMode = { .current() }
     /// Replaces the failure notice in tests. Nil posts the real notice.
     private let postFailureNotice: (@MainActor (ScheduledTaskRun) -> Void)?
     private nonisolated let owner = UUID().uuidString.lowercased()
@@ -870,7 +872,8 @@ public final class ScheduledTaskScheduler {
                 // Before any heartbeat: finish prior-process orphans and skip
                 // past-due fires so relaunch cannot pin a lease forever.
                 try reclaimOrphanedActiveRuns(now: now)
-                try skipMissedOccurrencesOnLaunch(now: now)
+                // A slot that already waited for the charger is not missed: the user was told that it will run.
+                try skipMissedOccurrencesOnLaunch(now: now, keeping: store.tasksHeldForCharger())
                 pass.skippedMissedOnLaunch = true
             }
             try observeRunning(now: now)
@@ -889,7 +892,9 @@ public final class ScheduledTaskScheduler {
                 try skipMissedOccurrencesOnLaunch(now: resumedAt)
                 resumeMarker.clear(ifStill: resumedAt)
             }
-            pass.claims = try store.claimDue(now: now, owner: owner)
+            pass.claims = try store.claimDue(
+                now: now, owner: owner, holdingForCharger: lowPower().holdsAutomaticWork
+            )
         } catch {
             scheduledTaskLog.error("scheduler.tick_failed error=\(error.localizedDescription, privacy: .public)")
         }
@@ -1070,8 +1075,8 @@ public final class ScheduledTaskScheduler {
     /// On cold start / reopen: advance every past-due `next_run_at` to the next
     /// future occurrence without creating a run. Missed fires are intentionally
     /// ignored — schedules only run while RemoteCode is open.
-    nonisolated private func skipMissedOccurrencesOnLaunch(now: Date) throws {
-        for task in try store.list() where task.isEnabled {
+    nonisolated private func skipMissedOccurrencesOnLaunch(now: Date, keeping held: Set<UUID> = []) throws {
+        for task in try store.list() where task.isEnabled && !held.contains(task.id) {
             guard let due = task.nextRunAt, due < now else { continue }
             let future = task.calculatedNextRun(after: now)
             try store.advance(

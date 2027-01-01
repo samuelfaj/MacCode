@@ -19,6 +19,7 @@ public enum DistillGoalPresentation {
         case "active": return goal.planning ? L("Planning goal") : L("Pursuing goal")
         case "blocked": return L("Goal blocked")
         case "budget_limited": return L("Goal reached its token budget")
+        case "power_paused": return L("Goal waits for the charger")
         default: return L("Goal paused")
         }
     }
@@ -80,6 +81,7 @@ public struct DistillGoalStrip: View {
     public let running: Bool
     public let onResume: (() async -> Void)?
 
+    @ObservedObject private var rest = AnimationRest.shared
     @State private var expanded = false
     @State private var resuming = false
 
@@ -115,7 +117,9 @@ public struct DistillGoalStrip: View {
             Image(systemName: DistillGoalPresentation.symbol)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundColor(tint)
-                .symbolEffect(.pulse, options: .repeating, isActive: goal.isActive && running)
+                .symbolEffect(
+                    .pulse, options: .repeating, isActive: goal.isActive && running && !rest.isResting
+                )
                 .frame(width: 16, height: 16)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: DS.Space.xxs) {

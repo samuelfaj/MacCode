@@ -108,6 +108,8 @@ public final class BotComputerControl: @unchecked Sendable {
         return lock.withLock { controlled[bot] != nil || controlled.values.contains(resource) }
     }
 
+    public var isAnyControlledByUser: Bool { lock.withLock { !controlled.isEmpty } }
+
     public func openRequest(_ bot: BotID) -> ManualActionRequest? {
         lock.withLock { requests[bot] }
     }

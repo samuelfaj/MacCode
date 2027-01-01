@@ -5425,6 +5425,7 @@ public final class AppCommandRouter: CommandRouting, TerminalCommandRouting, Lay
         created.onHasLiveRun = { [weak self] id in
             self?.botsViewModel?.hasLiveRun(botID: id) ?? false
         }
+        created.holdsForCharger = { LowPowerMode.current().holdsAutomaticWork }
         created.onContextBindingChanged = { [weak self] binding in
             guard let self, let ctx = self.context,
                   binding.hostID == ctx.liveActivityHostIdentity.serverId else { return false }
