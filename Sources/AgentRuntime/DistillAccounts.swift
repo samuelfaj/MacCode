@@ -402,12 +402,15 @@ public final class DistillAccounts: Sendable {
     /// Whether the low power mode enters and leaves together with the Mac. Saved in Distill's configuration, which the
     /// running agents read on their own.
     public func setLowPowerModeAutomatic(_ automatic: Bool) async throws {
+        let tooOld = DistillAccountError.failed(L("this version does not have it. Update Distill."))
         do {
             _ = try await runCLI(["low-power", automatic ? "auto" : "manual", "--json"], onURL: nil)
         } catch DistillAccountError.updateRequired {
-            throw DistillAccountError.failed(L("this version does not have it. Update Distill."))
+            throw tooOld
         }
         LowPowerMode.invalidate()
+        // Distill 2.0.102 answers that it saved it, but under the older key.
+        guard LowPowerMode.isAutomatic(home: home) == automatic else { throw tooOld }
     }
 
     private func jsonCLI<T: Decodable>(_ arguments: [String], onURL: (@Sendable (URL) -> Void)? = nil) async throws -> T {

@@ -11,12 +11,20 @@ final class LowPowerModeTests: XCTestCase {
     }
 
     func test_onlyThePowerSectionDecides() {
-        XCTAssertFalse(LowPowerMode.isAutomatic(config: "[power]\nlow_power_mode = false # off for the trip\n"))
-        XCTAssertFalse(LowPowerMode.isAutomatic(config: "[ui]\ntheme = \"dark\"\n\n[power] # energy\n  low_power_mode=false\n"))
-        XCTAssertTrue(LowPowerMode.isAutomatic(config: "[power]\nlow_power_mode = true\n"))
-        XCTAssertTrue(LowPowerMode.isAutomatic(config: "[other]\nlow_power_mode = false\n"))
-        XCTAssertTrue(LowPowerMode.isAutomatic(config: "[power]\n# low_power_mode = false\n"))
-        XCTAssertFalse(LowPowerMode.isAutomatic(config: "[power]\nlow_power_mode = false\n[power.other]\nlow_power_mode = true\n"))
+        XCTAssertFalse(LowPowerMode.isAutomatic(config: "[power]\nfollow_low_power_mode = false # off for the trip\n"))
+        XCTAssertFalse(LowPowerMode.isAutomatic(config: "[ui]\ntheme = \"dark\"\n\n[power] # energy\n  follow_low_power_mode=false\n"))
+        XCTAssertTrue(LowPowerMode.isAutomatic(config: "[power]\nfollow_low_power_mode = true\n"))
+        XCTAssertTrue(LowPowerMode.isAutomatic(config: "[other]\nfollow_low_power_mode = false\n"))
+        XCTAssertTrue(LowPowerMode.isAutomatic(config: "[power]\n# follow_low_power_mode = false\n"))
+        XCTAssertFalse(LowPowerMode.isAutomatic(config: "[power]\nfollow_low_power_mode = false\n[power.other]\nfollow_low_power_mode = true\n"))
+    }
+
+    /// The switch of 2.0.265 stayed on after the Mac had left its Low Power Mode, so its user turned it off by hand. The
+    /// mode must still come with the Mac's next one.
+    func test_theSwitchOfOlderVersionsDoesNotKeepTheModeFromFollowingTheMac() throws {
+        let mac = try Mac(config: "[power]\nlow_power_mode = false\n")
+        XCTAssertTrue(try mac.isOn(savingEnergy: true))
+        XCTAssertFalse(try mac.isOn(savingEnergy: false))
     }
 
     /// The guest has no switch of its own, so a user who turned the mode off must reach it through this file.
@@ -115,7 +123,7 @@ final class LowPowerModeTests: XCTestCase {
     }
 
     func test_aModeThatDoesNotFollowTheMacIsTheUsersAlone() throws {
-        let mac = try Mac(config: "[power]\nlow_power_mode = false\n")
+        let mac = try Mac(config: "[power]\nfollow_low_power_mode = false\n")
         XCTAssertFalse(try mac.isOn(savingEnergy: true))
         try mac.turn(true, savingEnergy: true)
         XCTAssertTrue(try mac.isOn(savingEnergy: false))

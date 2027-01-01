@@ -159,7 +159,8 @@ public struct LowPowerMode: Equatable, Sendable {
         return isAutomatic(config: text)
     }
 
-    /// `[power] low_power_mode`; a missing key means on, as in Distill.
+    /// `[power] follow_low_power_mode`; a missing key means on, as in Distill. The older key `low_power_mode` does not
+    /// count: the switch of 2.0.265 wrote it for "off right now", and it would keep the mode off for good.
     static func isAutomatic(config text: String) -> Bool {
         var inPower = false
         for rawLine in text.split(whereSeparator: \.isNewline) {
@@ -169,7 +170,7 @@ public struct LowPowerMode: Equatable, Sendable {
                 continue
             }
             guard inPower, let equals = line.firstIndex(of: "="),
-                  line[..<equals].trimmingCharacters(in: .whitespaces) == "low_power_mode" else { continue }
+                  line[..<equals].trimmingCharacters(in: .whitespaces) == "follow_low_power_mode" else { continue }
             return !line[line.index(after: equals)...].trimmingCharacters(in: .whitespaces).hasPrefix("false")
         }
         return true
