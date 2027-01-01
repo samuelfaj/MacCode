@@ -53,6 +53,9 @@ final class DistillAccountsTests: XCTestCase {
           "accounts logout legacy-chatgpt") rm -f "$DISTILL_HOME/codex-auth.json";;
           "accounts logout legacy-claude") rm -f "$DISTILL_HOME/claude-auth.json";;
           "accounts logout legacy-openrouter") rm -f "$DISTILL_HOME/openrouter-auth.json";;
+          "low-power manual --json")
+            key=follow_low_power_mode; if [ "$FAKE_MODE" = 2.0.102 ]; then key=low_power_mode; fi
+            echo "[power]" > "$DISTILL_HOME/config.toml"; echo "$key = false" >> "$DISTILL_HOME/config.toml";;
         esac
         echo '{"ok":true}'
         exit 0
@@ -242,11 +245,14 @@ final class DistillAccountsTests: XCTestCase {
     func test_lowPowerSwitchGoesThroughDistillAndAnOldOneSaysWhatToDo() async throws {
         try await makeAccounts().setLowPowerModeAutomatic(false)
         XCTAssertEqual(logLines().first, "argv: low-power manual --json")
-        do {
-            try await makeAccounts(mode: "old").setLowPowerModeAutomatic(true)
-            XCTFail("an old Distill cannot save the switch")
-        } catch {
-            XCTAssertEqual(error.localizedDescription, L("this version does not have it. Update Distill."))
+        for mode in ["old", "2.0.102"] {
+            do {
+                try await makeAccounts(mode: mode).setLowPowerModeAutomatic(false)
+                XCTFail("Distill \(mode) cannot save the switch where MacCode reads it")
+            } catch {
+                XCTAssertEqual(error.localizedDescription, L("this version does not have it. Update Distill."))
+            }
+            try write("", to: "config.toml")
         }
     }
 
