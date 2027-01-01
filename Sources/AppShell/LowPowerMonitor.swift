@@ -67,10 +67,11 @@ final class LowPowerMonitor: ObservableObject {
 extension LowPowerMode {
     static let symbol = "battery.25percent"
 
-    /// One line for the sidebar, which shows the mode only while the Mac saves energy.
+    /// What it does right now, in one line beside a switch that already says on or off.
     var summary: String {
-        if !isEnabled { return L("Off") }
-        return holdsAutomaticWork ? L("Schedules wait for the charger") : L("On, plugged in")
+        if !isEnabled { return L("Agents always work at full speed") }
+        if holdsAutomaticWork { return L("Schedules wait for the charger") }
+        return isActive ? L("Plugged in, agents work at full speed") : L("Starts with this Mac's Low Power Mode")
     }
 
     /// What it does right now.
@@ -100,81 +101,5 @@ struct LowPowerScheduleNotice: View {
             .padding(.bottom, DS.Space.xl)
             .accessibilityIdentifier("scheduledTasks.lowPower.notice")
         }
-    }
-}
-
-/// The mode in the sidebar footer, while the Mac saves energy: what it does now, and the switch.
-struct SidebarLowPowerRow: View {
-    @ObservedObject var monitor = LowPowerMonitor.shared
-    let save: (Bool) async throws -> Void
-
-    var body: some View {
-        if monitor.mode.isMacSavingEnergy {
-            let help = monitor.saveError ?? monitor.mode.explanation
-            HStack(alignment: .center, spacing: DS.Space.sm) {
-                SidebarFooterSwitch(
-                    isOn: monitor.mode.isEnabled, tint: DS.Palette.warning,
-                    label: L("Low power mode"), help: help, identifier: "sidebar.lowPower.toggle"
-                ) { monitor.setEnabled(!monitor.mode.isEnabled, save: save) }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(L("Low power mode"))
-                        .font(DS.Font.body)
-                        .foregroundColor(DS.Palette.text)
-                    Text(monitor.saveError ?? monitor.mode.summary)
-                        .font(DS.Font.caption2)
-                        .foregroundColor(monitor.saveError == nil ? DS.Palette.textTertiary : DS.Palette.danger)
-                        .accessibilityIdentifier("sidebar.lowPower.status")
-                }
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32, alignment: .leading)
-                .help(help)
-                Image(systemName: LowPowerMode.symbol)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundColor(monitor.mode.isActive ? DS.Palette.warning : DS.Palette.textTertiary)
-                    .frame(width: 36, height: 36)
-                    .accessibilityHidden(true)
-            }
-            .frame(height: 40)
-        }
-    }
-}
-
-/// The switch of a row in the sidebar footer.
-struct SidebarFooterSwitch: View {
-    let isOn: Bool
-    let tint: Color
-    let label: String
-    let help: String
-    let identifier: String
-    let toggle: () -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        Button {
-            withAnimation(reduceMotion ? nil : DS.Motion.micro) { toggle() }
-        } label: {
-            ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule()
-                    .fill(isOn ? tint : DS.Palette.surfaceRaised)
-                    .overlay(
-                        Capsule()
-                            .stroke(isOn ? Color.clear : DS.Palette.lineStrong.opacity(0.7), lineWidth: DS.Border.hairline)
-                    )
-                Circle()
-                    .fill(Color.white)
-                    .shadow(color: Color.black.opacity(0.18), radius: 1, x: 0, y: 1)
-                    .padding(2)
-            }
-            .frame(width: 32, height: 18)
-        }
-        .buttonStyle(.plain)
-        // UX-SIDEBAR-P3-INSOMNIAHIT: 36x36 matches the hit area at the other end of the row.
-        .frame(width: 36, height: 36)
-        .contentShape(Rectangle())
-        .help(help)
-        .accessibilityLabel(label)
-        .accessibilityValue(isOn ? L("On") : L("Off"))
-        .accessibilityHint(help)
-        .accessibilityIdentifier(identifier)
     }
 }

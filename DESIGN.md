@@ -123,6 +123,8 @@ Every screen must work at any window width, from the narrowest the window allows
 
 **Execution mode** — Distill has one exclusive mode per session: Normal, Ultrafast, Ultracode, Ultrasave, 100x (`DistillExecutionMode`, wire values `normal|ultrafast|ultracode|ultrasave|100x`). It is one capsule, `AgentExecutionModeCapsule` ("Mode · Normal"), that opens an `AgentChoiceSheet` with one card per mode. Never add a per-mode toggle or chip. Tints: Normal `textSecondary`, Ultrafast `warning`, Ultracode purple (gradient when active), Ultrasave `success`, 100x `accent`. Mount it wherever a message can set it: Agent App, Bot Desk and both Schedule Tasks editors.
 
+**Sidebar footer** — Its rows are `SidebarFooterRow` (28 leading column, `bodyStrong` title, `caption` value, 44 pt high). `chevron.up.chevron.down` opens a menu in place, `chevron.right` leads elsewhere. Every mode that changes how much energy agents use lives behind the one **Energy** row (`SidebarEnergyMenu`): its value names the modes in effect, "Normal" when none is, and its popover holds their switches. A new mode goes in there, never in a footer row of its own.
+
 **Grouping and dividers**
 
 - Lists that mix scopes are grouped: **scope-specific first, then general**, separated by an `AgentCompactMenuDivider` / hairline and a section header. Example: Workspace bots, then General bots.

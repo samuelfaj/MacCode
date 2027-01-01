@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import AppShell
 import AgentRuntime
@@ -141,6 +142,70 @@ final class LowPowerModeAppTests: XCTestCase {
         let saved = await waitUntil { !self.mode.isEnabled }
         XCTAssertTrue(saved)
         XCTAssertFalse(monitor.mode.isEnabled)
+    }
+
+    /// One sidebar row stands for all modes, so it must name each one in effect, and none that is not.
+    func test_theEnergyRowNamesEveryModeInEffectAndNoOther() {
+        let lowPower = L("Low power mode"), insomnia = L("Insomnia"), waits = L("Schedules wait for the charger")
+        func row(_ insomnia: Bool, error: String? = nil) -> [String] {
+            SidebarEnergyMenu.status(mode, insomnia: insomnia, saveError: error)
+        }
+        XCTAssertEqual(row(false), ["\(lowPower) · \(waits)", lowPower], "a narrow sidebar keeps the name")
+        XCTAssertEqual(row(true), ["\(lowPower) · \(insomnia) · \(waits)", "\(lowPower) · \(insomnia)"])
+        XCTAssertEqual(row(true, error: "not saved"), ["not saved"], "the menu may be closed by the time a save fails")
+
+        mode.isOnBattery = false
+        XCTAssertEqual(row(false), [lowPower], "nothing waits on the charger")
+        mode.isMacSavingEnergy = false
+        XCTAssertEqual(row(true), [insomnia], "switched on, but the Mac does not save energy")
+        XCTAssertEqual(row(false), [L("Normal")])
+        mode = LowPowerMode(isEnabled: false, isMacSavingEnergy: true, isOnBattery: true)
+        XCTAssertEqual(row(false), [L("Normal")], "the user turned it off")
+    }
+
+    /// Work that the user leaves behind with a closed lid stops if the Mac sleeps then, so the menu must not promise more.
+    func test_insomniaSaysWhenTheMacSleepsAllTheSame() throws {
+        let (_, sidebar, _) = try makeSidebar(monitor: makeMonitor())
+        let menu = SidebarEnergyModes(vm: sidebar, monitor: makeMonitor())
+        XCTAssertEqual(menu.insomniaSummary, L("Mac stays awake"))
+        sidebar.setInsomniaAllowSystemSleepWhenDisplayClosed(true)
+        XCTAssertEqual(menu.insomniaSummary, L("Mac stays awake until the lid closes"))
+        sidebar.setInsomniaEnabled(false)
+        XCTAssertEqual(menu.insomniaSummary, L("Mac sleeps as usual"))
+    }
+
+    /// The Mac leaves the label of a switch dead, so the name is a button of its own. Each must flip the mode, and once.
+    func test_aModeIsFlippedByItsNameAndByItsSwitch() throws {
+        final class KeyWindow: NSWindow { // the first click in any other window goes nowhere
+            override var isKeyWindow: Bool { true }
+        }
+        let (_, sidebar, _) = try makeSidebar(monitor: makeMonitor())
+        let menu = NSHostingView(rootView: SidebarEnergyModes(vm: sidebar, monitor: makeMonitor()))
+        let window = KeyWindow(
+            contentRect: NSRect(origin: NSPoint(x: -5000, y: -5000), size: menu.fittingSize), styleMask: [.borderless],
+            backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = menu
+        window.orderFrontRegardless()
+        defer { window.close() }
+        /// Insomnia is the second row: its middle is about 86 points below the top.
+        func click(x: CGFloat) throws {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: NSPoint(x: x, y: menu.bounds.height - 86), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: 0, clickCount: 1, pressure: 1
+                )))
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertTrue(sidebar.insomniaEnabled)
+        try click(x: 90)
+        XCTAssertFalse(sidebar.insomniaEnabled, "its name")
+        try click(x: menu.bounds.width - 36)
+        XCTAssertTrue(sidebar.insomniaEnabled, "its switch")
     }
 
     func test_onlyADueRepeatingTaskWaitsForTheCharger() {
