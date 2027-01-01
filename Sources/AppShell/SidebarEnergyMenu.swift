@@ -67,7 +67,9 @@ struct SidebarEnergyMenu: View {
             }
         }
         .buttonStyle(.plain)
-        .popover(isPresented: $isOpen, arrowEdge: .top) { SidebarEnergyModes(vm: vm, monitor: monitor) }
+        .popover(isPresented: $isOpen, arrowEdge: .top) {
+            SidebarEnergyModes(vm: vm, monitor: monitor, onEscape: { isOpen = false })
+        }
         .help(status[0])
         .accessibilityLabel(L("Energy"))
         .accessibilityValue(status[0])
@@ -90,6 +92,8 @@ struct SidebarEnergyMenu: View {
 struct SidebarEnergyModes: View {
     @ObservedObject var vm: SidebarViewModel
     @ObservedObject var monitor: LowPowerMonitor
+    var onEscape: () -> Void = {}
+    @State private var escapeMonitor: Any?
 
     static let insomniaSymbol = "moon.zzz.fill"
 
@@ -133,6 +137,18 @@ struct SidebarEnergyModes: View {
         )
         .tint(DS.Palette.accent)
         .background(DS.Palette.surface)
+        // The keyboard stays in the window below, where Escape stops the agent. An open menu takes that key first.
+        .onAppear {
+            escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                guard event.keyCode == 53 else { return event }
+                onEscape()
+                return nil
+            }
+        }
+        .onDisappear {
+            if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
+            escapeMonitor = nil
+        }
     }
 
     /// The name is a button of its own: the Mac does not flip a switch when its label is clicked.

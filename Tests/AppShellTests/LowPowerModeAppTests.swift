@@ -208,6 +208,42 @@ final class LowPowerModeAppTests: XCTestCase {
         XCTAssertTrue(sidebar.insomniaEnabled, "its switch")
     }
 
+    /// The composer keeps the keyboard while the menu is open, and there Escape stops a running agent. The menu must take
+    /// that key, and give it back once it is closed.
+    func test_escapeClosesTheMenuInsteadOfStoppingTheAgentBelow() throws {
+        let (_, sidebar, _) = try makeSidebar(monitor: makeMonitor())
+        var closes = 0, below = 0
+        let window = NSWindow(
+            contentRect: NSRect(x: -5000, y: -5000, width: 400, height: 300), styleMask: [.borderless],
+            backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: SidebarEnergyModes(
+            vm: sidebar, monitor: makeMonitor(), onEscape: { closes += 1 }
+        ))
+        window.orderFrontRegardless()
+        defer { window.close() }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        // Monitors run in the order they were added, so this one sees what the menu lets through.
+        let observer = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { below += 1; return $0 }
+        defer { observer.map(NSEvent.removeMonitor) }
+        func press(_ keyCode: UInt16) throws {
+            NSApplication.shared.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false,
+                keyCode: keyCode
+            )))
+        }
+        try press(0)
+        XCTAssertEqual([closes, below], [0, 1], "typing goes on below")
+        try press(53)
+        XCTAssertEqual([closes, below], [1, 1], "Escape closes the menu, and the agent goes on")
+        window.contentView = nil
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        try press(53)
+        XCTAssertEqual([closes, below], [1, 2], "once closed, the key is the composer's again")
+    }
+
     func test_onlyADueRepeatingTaskWaitsForTheCharger() {
         let now = Date()
         let past = now.addingTimeInterval(-60)
