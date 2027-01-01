@@ -223,10 +223,6 @@ final class LowPowerModeAppTests: XCTestCase {
         ))
         window.orderFrontRegardless()
         defer { window.close() }
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        // Monitors run in the order they were added, so this one sees what the menu lets through.
-        let observer = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { below += 1; return $0 }
-        defer { observer.map(NSEvent.removeMonitor) }
         func press(_ keyCode: UInt16) throws {
             NSApplication.shared.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -234,14 +230,27 @@ final class LowPowerModeAppTests: XCTestCase {
                 keyCode: keyCode
             )))
         }
+        /// The view comes and goes a moment after the window is told, and its monitor with it.
+        func pressEscape(until done: () -> Bool) throws {
+            let deadline = Date().addingTimeInterval(5)
+            repeat {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                (closes, below) = (0, 0)
+                try press(53)
+            } while !done() && Date() < deadline
+        }
+        try pressEscape { closes == 1 }
+        XCTAssertEqual(closes, 1)
+        // Monitors run in the order they were added, so this one sees what the menu lets through.
+        let observer = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { below += 1; return $0 }
+        defer { observer.map(NSEvent.removeMonitor) }
         try press(0)
-        XCTAssertEqual([closes, below], [0, 1], "typing goes on below")
+        XCTAssertEqual([closes, below], [1, 1], "typing goes on below")
         try press(53)
-        XCTAssertEqual([closes, below], [1, 1], "Escape closes the menu, and the agent goes on")
+        XCTAssertEqual([closes, below], [2, 1], "Escape closes the menu, and the agent goes on")
         window.contentView = nil
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        try press(53)
-        XCTAssertEqual([closes, below], [1, 2], "once closed, the key is the composer's again")
+        try pressEscape { below == 1 }
+        XCTAssertEqual([closes, below], [0, 1], "once closed, the key is the composer's again")
     }
 
     func test_onlyADueRepeatingTaskWaitsForTheCharger() {
