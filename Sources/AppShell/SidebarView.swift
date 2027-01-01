@@ -2955,7 +2955,6 @@ public struct SidebarRootView: View {
     @ObservedObject var vm: SidebarViewModel
     var botsVM: BotsViewModel?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var showsInsomniaOptions = false
     @State private var showsRelayStatus = false
     @State private var virtualMachineRequest: VirtualMachineRequest?
     /// Toggled to true to programmatically focus the filter field (Cmd+F).
@@ -3314,59 +3313,22 @@ public struct SidebarRootView: View {
                 .fill(DS.Palette.line.opacity(0.55))
                 .frame(height: DS.Border.hairline)
 
-            if vm.privateAccountUser == nil {
-                Button(action: onOpenAccount) {
-                    HStack(spacing: DS.Space.md) {
-                        accountAvatar
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(accountDisplayName)
-                                .font(DS.Font.bodyStrong)
-                                .foregroundColor(DS.Palette.text)
-                                .lineLimit(1)
-                            Text(accountSubtitle)
-                                .font(DS.Font.caption2)
-                                .foregroundColor(DS.Palette.textTertiary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(DS.Palette.textTertiary)
-                            .frame(width: 24, height: 24)
+            VStack(spacing: DS.Space.xxs) {
+                if vm.privateAccountUser == nil {
+                    Button(action: onOpenAccount) {
+                        SidebarFooterRow(
+                            title: accountDisplayName, details: [accountSubtitle], trailingSymbol: "chevron.right"
+                        ) { accountAvatar }
                     }
-                    .padding(.horizontal, DS.Space.sm)
-                    .frame(height: 48)
-                    .contentShape(Rectangle())
-                    .background(
-                        RoundedRectangle(cornerRadius: DS.Radius.control, style: .continuous)
-                            .fill(Color.white.opacity(0.001))
-                    )
+                    .buttonStyle(.plain)
+                    .help(L("Sign in"))
+                    .accessibilityIdentifier("sidebar.account.signIn")
                 }
-                .buttonStyle(.plain)
-                .help(L("Sign in"))
-                .padding(.horizontal, DS.Space.md)
-                .padding(.top, DS.Space.md)
-
-                Rectangle()
-                    .fill(Color.white.opacity(0.09))
-                    .frame(height: DS.Border.hairline)
-                    .padding(.horizontal, DS.Space.md)
-                    .padding(.vertical, DS.Space.sm)
+                SidebarEnergyMenu(vm: vm)
             }
-
-            footerUtilityControls
+            .padding(DS.Space.md)
         }
         .background(Color.white.opacity(0.025))
-    }
-
-    private var footerUtilityControls: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SidebarLowPowerRow { [weak context = vm.context] in try await context?.setLowPowerMode($0) }
-            insomniaControl
-        }
-        .padding(.horizontal, DS.Space.md)
-        .padding(.top, DS.Space.sm)
-        .padding(.bottom, DS.Space.lg)
     }
 
     // MARK: - Static seams (:15 :18 :186 :187 :188 :195)
@@ -3463,94 +3425,6 @@ public struct SidebarRootView: View {
         .padding(.top, DS.Space.xxs)
         .padding(.bottom, DS.Space.xxs)
         .accessibilityHidden(true)
-    }
-
-    private var insomniaHelpText: String {
-        L("Insomnia keeps this Mac awake while the toggle is on. Settings can allow display sleep, closed-display sleep, or the screen saver without ending the session.")
-    }
-
-    /// At the 180pt minimum sidebar width the row fits only because the
-    /// toggle's hit area carries its own inner margin (no extra row padding)
-    /// and the summary line yields its width first.
-    private var insomniaControl: some View {
-        HStack(alignment: .center, spacing: DS.Space.sm) {
-            insomniaToggle
-            VStack(alignment: .leading, spacing: 1) {
-                Text(L("Insomnia"))
-                    .font(DS.Font.body)
-                    .foregroundColor(DS.Palette.text)
-                    .fixedSize(horizontal: true, vertical: false)
-                Text(insomniaStateSummary)
-                    .font(DS.Font.caption2)
-                    .foregroundColor(DS.Palette.textTertiary)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32, alignment: .leading)
-            .help(insomniaHelpText)
-            insomniaOptionsMenu
-        }
-        .frame(height: 40)
-    }
-
-    private var insomniaStateSummary: String {
-        guard vm.insomniaEnabled else { return L("Off") }
-        if vm.insomniaRests { return L("Mac can sleep, nothing is running") }
-        var allowances: [String] = []
-        if vm.insomniaAllowDisplaySleep { allowances.append(L("display can sleep")) }
-        if vm.insomniaAllowSystemSleepWhenDisplayClosed { allowances.append(L("sleep when closed")) }
-        if vm.insomniaAllowScreenSaverAfter45MinutesOfInactivity { allowances.append(L("screen saver after 45m")) }
-        return allowances.isEmpty ? L("Mac stays awake") : allowances.joined(separator: " · ")
-    }
-
-    private var insomniaToggle: some View {
-        SidebarFooterSwitch(
-            isOn: vm.insomniaEnabled, tint: DS.Palette.ultracode,
-            label: L("Insomnia"), help: insomniaHelpText, identifier: "sidebar.insomnia.toggle"
-        ) { vm.setInsomniaEnabled(!vm.insomniaEnabled) }
-    }
-
-    private var insomniaOptionsMenu: some View {
-        Button {
-            showsInsomniaOptions.toggle()
-        } label: {
-            Image(systemName: "chevron.up.chevron.down")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(DS.Palette.textTertiary)
-                .frame(width: 36, height: 36)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .popover(isPresented: $showsInsomniaOptions, arrowEdge: .trailing) {
-            insomniaOptionsPopover
-        }
-        .help(insomniaHelpText)
-        .accessibilityLabel(L("Insomnia settings"))
-        .accessibilityIdentifier("sidebar.insomnia.options")
-    }
-
-    private var insomniaOptionsPopover: some View {
-        VStack(alignment: .leading, spacing: DS.Space.sm) {
-            Toggle(L("Allow display sleep"), isOn: Binding(
-                get: { vm.insomniaAllowDisplaySleep },
-                set: { vm.setInsomniaAllowDisplaySleep($0) }
-            ))
-            Toggle(L("Allow display sleep on battery"), isOn: Binding(
-                get: { vm.insomniaAllowDisplaySleepOnBattery },
-                set: { vm.setInsomniaAllowDisplaySleepOnBattery($0) }
-            ))
-            Toggle(L("Allow system sleep when display is closed"), isOn: Binding(
-                get: { vm.insomniaAllowSystemSleepWhenDisplayClosed },
-                set: { vm.setInsomniaAllowSystemSleepWhenDisplayClosed($0) }
-            ))
-            Toggle(L("Allow screen saver after 45m of inactivity"), isOn: Binding(
-                get: { vm.insomniaAllowScreenSaverAfter45MinutesOfInactivity },
-                set: { vm.setInsomniaAllowScreenSaverAfter45MinutesOfInactivity($0) }
-            ))
-        }
-        .toggleStyle(.checkbox)
-        .font(DS.Font.body)
-        .foregroundColor(DS.Palette.text)
-        .padding(DS.Space.md)
     }
 
     private var accountAvatar: some View {
