@@ -212,9 +212,9 @@ public final class AppContext {
         )
     }
 
-    /// Saves the user's switch in Distill, which every agent on this Mac reads.
-    func setLowPowerMode(_ enabled: Bool) async throws {
-        try await distillAccounts.setLowPowerMode(enabled)
+    /// Saves in Distill, which every agent on this Mac reads, whether the low power mode follows the Mac.
+    func setLowPowerModeAutomatic(_ automatic: Bool) async throws {
+        try await distillAccounts.setLowPowerModeAutomatic(automatic)
     }
 
     /// Opens once launch cleanup of bot guests is done; guest runs wait on it.

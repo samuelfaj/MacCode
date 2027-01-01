@@ -158,12 +158,55 @@ public final class AgentTranscriptState: ObservableObject {
                 && BotPeerTranscript.parseActivity($0.content)?.phase == .waiting
         }
     }
-    @Published public var timeline = AssistantTimelineState() {
+    /// Not `@Published`: what a stream adds may be drawn later than it is written. Whoever reads it gets the newest value.
+    public var timeline = AssistantTimelineState() {
+        willSet {
+            if !holdsDraw { draw() }
+        }
         didSet {
             if !Self.hideSetRelevantTimelineEquals(oldValue, timeline) {
                 contentGeneration &+= 1
             }
         }
+    }
+    private var holdsDraw = false
+    private var heldDraw: (timer: Task<Void, Never>, onDraw: @MainActor () -> Void)?
+    private var lastStreamDraw: ContinuousClock.Instant?
+
+    private func draw() {
+        let held = heldDraw
+        heldDraw = nil
+        held?.timer.cancel()
+        objectWillChange.send()
+        held?.onDraw()
+    }
+
+    /// Writes what a stream added and draws it, at most once every `pace`. What arrives in between is drawn together when
+    /// that time is up, or along with any other change before. `onDraw` runs with each of these draws.
+    func stream(_ next: AssistantTimelineState, pace: Duration, onDraw: @escaping @MainActor () -> Void) {
+        let now = ContinuousClock.now
+        let due = lastStreamDraw.map { $0 + pace } ?? now
+        holdsDraw = due > now
+        timeline = next
+        guard holdsDraw else {
+            lastStreamDraw = now
+            onDraw()
+            return
+        }
+        holdsDraw = false
+        guard heldDraw == nil else { return }
+        let timer = Task { [weak self] in
+            try? await Task.sleep(until: due, clock: .continuous)
+            if !Task.isCancelled { self?.drawHeldStream() }
+        }
+        heldDraw = (timer, onDraw)
+    }
+
+    /// Draws at once what `stream` still holds back.
+    func drawHeldStream() {
+        guard heldDraw != nil else { return }
+        lastStreamDraw = .now
+        draw()
     }
     public let paintTick = AgentTranscriptPaintTick()
     public var timelineUpdateTick: Int {
@@ -1598,6 +1641,16 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
     public var isOnScreen: Bool {
         guard let screenProbe, let window = screenProbe.window else { return false }
         return !screenProbe.isHiddenOrHasHiddenAncestor && window.occlusionState.contains(.visible)
+    }
+    /// The least time between two draws of a streamed answer. Nobody can see a window that is covered, minimized or on
+    /// another Space.
+    var streamDrawPace: Duration {
+        if screenProbe?.window != nil, !isOnScreen { return .seconds(1) }
+        return AnimationRest.shared.isResting ? .milliseconds(250) : Self.streamPaintCoalesceInterval
+    }
+    /// The user may look at this chat from now on.
+    fileprivate func cameOnScreen() {
+        if isOnScreen { transcriptState.drawHeldStream() }
     }
     /// The user can see this conversation here, also when it is the one beside the selected one.
     public func shows(_ threadID: AgentThreadID) -> Bool {
@@ -11589,12 +11642,13 @@ public final class AgentAppViewModel: ObservableObject, AgentRunObserver {
             }
             return
         }
-        timeline = reduced.timeline
+        var next = reduced.timeline
         if budget.runsWalk {
-            timeline.enforceAggregateHotTextBudget(byteLimit: activeAggregateHotTextByteLimit, protectedTurnIDs: protectedTranscriptTurnIDs)
+            next.enforceAggregateHotTextBudget(byteLimit: activeAggregateHotTextByteLimit, protectedTurnIDs: protectedTranscriptTurnIDs)
             aggregateHotTextBudgetGeneration &+= 1
         }
-        scheduleTimelineUpdateTick()
+        transcriptState.stream(next, pace: streamDrawPace) { [weak self] in self?.scheduleTimelineUpdateTick() }
+        publishedTimelineWriteRevision &+= 1
         if reduced.hasProposedPlan {
             scheduleFullAccessPlanAutoImplementIfNeeded()
         }
@@ -21603,7 +21657,19 @@ private struct AgentAppScreenProbe: NSViewRepresentable {
 
     final class ProbeView: NSView {
         weak var vm: AgentAppViewModel?
+        private var occlusion: AnyCancellable?
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            occlusion = window.map { window in
+                NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification, object: window)
+                    .sink { [weak self] _ in self?.vm?.cameOnScreen() }
+            }
+        }
+        override func viewDidUnhide() {
+            super.viewDidUnhide()
+            vm?.cameOnScreen()
+        }
     }
 }
 

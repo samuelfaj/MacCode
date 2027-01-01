@@ -240,10 +240,10 @@ final class DistillAccountsTests: XCTestCase {
     }
 
     func test_lowPowerSwitchGoesThroughDistillAndAnOldOneSaysWhatToDo() async throws {
-        try await makeAccounts().setLowPowerMode(false)
-        XCTAssertEqual(logLines().first, "argv: low-power off --json")
+        try await makeAccounts().setLowPowerModeAutomatic(false)
+        XCTAssertEqual(logLines().first, "argv: low-power manual --json")
         do {
-            try await makeAccounts(mode: "old").setLowPowerMode(true)
+            try await makeAccounts(mode: "old").setLowPowerModeAutomatic(true)
             XCTFail("an old Distill cannot save the switch")
         } catch {
             XCTAssertEqual(error.localizedDescription, L("this version does not have it. Update Distill."))

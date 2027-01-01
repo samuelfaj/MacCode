@@ -28,12 +28,12 @@ final class LowPowerModeAppTests: XCTestCase {
 
     private struct SaveFailed: LocalizedError { var errorDescription: String? { "distill not found" } }
 
-    private var mode = LowPowerMode(isEnabled: true, isMacSavingEnergy: true, isOnBattery: true)
+    private var mode = LowPowerMode(isMacSavingEnergy: true, isOnBattery: true)
     private let idle = PetActivityCounts(running: 0, needsYou: 0, newResults: 0)
     private let busy = PetActivityCounts(running: 1, needsYou: 0, newResults: 0)
 
     private func makeMonitor() -> LowPowerMonitor {
-        let monitor = LowPowerMonitor { [unowned self] in mode }
+        let monitor = LowPowerMonitor(read: { [unowned self] in mode }, choose: { [unowned self] in mode.byHand = $0 })
         monitor.refresh()
         return monitor
     }
@@ -95,7 +95,7 @@ final class LowPowerModeAppTests: XCTestCase {
     }
 
     func test_insomniaStaysAwakeWhenTheUserTurnedTheModeOff() async throws {
-        mode.isEnabled = false
+        mode.byHand = false
         let (_, sidebar, power) = try makeSidebar(monitor: makeMonitor())
         sidebar.applyActivityCounts(idle, byWorkspace: [:])
         try await Task.sleep(nanoseconds: 300_000_000)
@@ -118,30 +118,55 @@ final class LowPowerModeAppTests: XCTestCase {
     }
 
     func test_unpluggingDoesNotAskAboutInsomniaInLowPowerMode() throws {
-        for (isEnabled, expected) in [(true, 0), (false, 1)] {
-            mode.isEnabled = isEnabled
+        for (isOn, expected) in [(true, 0), (false, 1)] {
+            mode.byHand = isOn
             var prompts = 0
             let powerMonitor = FakePowerMonitor()
             let (_, sidebar, _) = try makeSidebar(monitor: makeMonitor(), powerMonitor: powerMonitor) { prompts += 1 }
             powerMonitor.onPowerStateChanged?(.battery)
-            XCTAssertEqual(prompts, expected, "enabled: \(isEnabled)")
+            XCTAssertEqual(prompts, expected, "on: \(isOn)")
             XCTAssertTrue(sidebar.insomniaEnabled)
         }
     }
 
     func test_aSwitchThatDistillCannotSaveGoesBackAndSaysWhy() async throws {
         let monitor = makeMonitor()
-        monitor.setEnabled(false) { _ in throw SaveFailed() }
-        XCTAssertFalse(monitor.mode.isEnabled, "the switch answers at once")
-        let wentBack = await waitUntil { monitor.mode.isEnabled }
+        monitor.setAutomatic(false) { _ in throw SaveFailed() }
+        XCTAssertFalse(monitor.mode.isAutomatic, "the switch answers at once")
+        let wentBack = await waitUntil { monitor.mode.isAutomatic }
         XCTAssertTrue(wentBack)
-        XCTAssertEqual(monitor.saveError, L("Distill could not save the low power switch: %1$@", "distill not found"))
+        XCTAssertEqual(monitor.saveError, L("The low power switch could not be saved: %1$@", "distill not found"))
 
-        monitor.setEnabled(false) { [unowned self] in mode.isEnabled = $0 }
+        monitor.setAutomatic(false) { [unowned self] in mode.isAutomatic = $0 }
         XCTAssertNil(monitor.saveError)
-        let saved = await waitUntil { !self.mode.isEnabled }
+        let saved = await waitUntil { !self.mode.isAutomatic }
         XCTAssertTrue(saved)
-        XCTAssertFalse(monitor.mode.isEnabled)
+        XCTAssertFalse(monitor.mode.isAutomatic)
+    }
+
+    /// The sidebar switch says whether the mode is on right now, so it must move with the Mac and say why it is off.
+    func test_theSidebarSwitchMovesWithTheMac() {
+        let monitor = makeMonitor()
+        XCTAssertTrue(monitor.mode.isActive)
+        mode.isMacSavingEnergy = false
+        monitor.refresh()
+        XCTAssertFalse(monitor.mode.isActive, "the Mac left its Low Power Mode")
+        XCTAssertEqual(monitor.mode.summary, L("Starts with this Mac's Low Power Mode"))
+        mode.isMacSavingEnergy = true
+        monitor.refresh()
+        XCTAssertTrue(monitor.mode.isActive)
+
+        monitor.turn(false)
+        XCTAssertFalse(monitor.mode.isActive)
+        XCTAssertEqual(monitor.mode.summary, L("Off until this Mac enters Low Power Mode again"))
+        mode = LowPowerMode(isAutomatic: false, isMacSavingEnergy: true, isOnBattery: true)
+        monitor.refresh()
+        XCTAssertEqual(monitor.mode.summary, L("Agents always work at full speed"))
+
+        let broken = LowPowerMonitor(read: { [unowned self] in mode }, choose: { _ in throw SaveFailed() })
+        broken.turn(true)
+        XCTAssertFalse(broken.mode.isActive)
+        XCTAssertEqual(broken.saveError, L("The low power switch could not be saved: %1$@", "distill not found"))
     }
 
     /// One sidebar row stands for all modes, so it must name each one in effect, and none that is not.
@@ -159,7 +184,7 @@ final class LowPowerModeAppTests: XCTestCase {
         mode.isMacSavingEnergy = false
         XCTAssertEqual(row(true), [insomnia], "switched on, but the Mac does not save energy")
         XCTAssertEqual(row(false), [L("None on")])
-        mode = LowPowerMode(isEnabled: false, isMacSavingEnergy: true, isOnBattery: true)
+        mode = LowPowerMode(byHand: false, isMacSavingEnergy: true, isOnBattery: true)
         XCTAssertEqual(row(false), [L("None on")], "the user turned it off")
     }
 

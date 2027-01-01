@@ -5,7 +5,7 @@ import XCTest
 /// would make Bots look broken; and a wrong process id would slow somebody else's program.
 final class BotVMPriorityTests: XCTestCase {
     private final class Machine: @unchecked Sendable {
-        var mode = LowPowerMode(isEnabled: true, isMacSavingEnergy: true, isOnBattery: true)
+        var mode = LowPowerMode(isMacSavingEnergy: true, isOnBattery: true)
         var pid: pid_t? = 41
         var changes: [String] = []
 
@@ -50,7 +50,7 @@ final class BotVMPriorityTests: XCTestCase {
     func test_theChargerTheSwitchAndADarkDisplayRestoreFullSpeed() {
         for change in [
             { (mode: inout LowPowerMode) in mode.isOnBattery = false },
-            { $0.isEnabled = false },
+            { $0.byHand = false },
             { $0.isMacSavingEnergy = false },
             { $0.isDisplayAsleep = true },
         ] {

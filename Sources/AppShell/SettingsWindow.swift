@@ -2120,11 +2120,11 @@ public struct SettingsView: View {
             DSSectionHeaderG(L("Low Power Mode"))
             settingRow(L("Save energy while this Mac is in Low Power Mode")) {
                 Toggle("", isOn: Binding(
-                    get: { lowPower.mode.isEnabled },
-                    set: { lowPower.setEnabled($0, save: vm.context.setLowPowerMode) }
+                    get: { lowPower.mode.isAutomatic },
+                    set: { lowPower.setAutomatic($0, save: vm.context.setLowPowerModeAutomatic) }
                 ))
                 .labelsHidden()
-                .accessibilityIdentifier("settings.lowPower.enabled.toggle")
+                .accessibilityIdentifier("settings.lowPower.automatic.toggle")
             }
             Text(lowPower.mode.explanation)
                 .font(DS.Font.bodyDense)
@@ -2135,7 +2135,7 @@ public struct SettingsView: View {
                 AgentChoiceCallout(icon: "exclamationmark.triangle.fill", tint: DS.Palette.danger, text: error)
                     .accessibilityIdentifier("settings.lowPower.error")
             }
-            Text(L("The switch belongs to Distill, so conversations in a terminal follow it too. There, type /low-power."))
+            Text(L("To turn the mode on or off just for now, use Modes in the sidebar, or type /low-power in a terminal."))
                 .font(DS.Font.caption)
                 .foregroundColor(DS.Palette.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)

@@ -123,7 +123,7 @@ Every screen must work at any window width, from the narrowest the window allows
 
 **Execution mode** — Distill has one exclusive mode per session: Normal, Ultrafast, Ultracode, Ultrasave, 100x (`DistillExecutionMode`, wire values `normal|ultrafast|ultracode|ultrasave|100x`). It is one capsule, `AgentExecutionModeCapsule` ("Mode · Normal"), that opens an `AgentChoiceSheet` with one card per mode. Never add a per-mode toggle or chip. Tints: Normal `textSecondary`, Ultrafast `warning`, Ultracode purple (gradient when active), Ultrasave `success`, 100x `accent`. Mount it wherever a message can set it: Agent App, Bot Desk and both Schedule Tasks editors.
 
-**Sidebar footer** — Its rows are `SidebarFooterRow` (28 leading column, `bodyStrong` title, `caption` value, 44 pt high). `chevron.up.chevron.down` opens a menu in place, `chevron.right` leads elsewhere. Every mode that changes how much energy agents use lives behind the one **Modes** row (`SidebarEnergyMenu`): its value names the modes in effect, "None on" when none is (not "Normal", which is an execution mode), behind a neutral `switch.2` icon, and its popover holds their switches. Escape closes the popover and never reaches the composer, where it stops the agent. A new mode goes in there, never in a footer row of its own.
+**Sidebar footer** — Its rows are `SidebarFooterRow` (28 leading column, `bodyStrong` title, `caption` value, 44 pt high). `chevron.up.chevron.down` opens a menu in place, `chevron.right` leads elsewhere. Every mode that changes how much energy agents use lives behind the one **Modes** row (`SidebarEnergyMenu`): its value names the modes in effect, "None on" when none is (not "Normal", which is an execution mode), behind a neutral `switch.2` icon, and its popover holds their switches. Escape closes the popover and never reaches the composer, where it stops the agent. A switch there shows whether its mode is on right now, not whether it may turn on: Low power mode moves by itself with the Mac's Low Power Mode, and a choice by hand holds until the Mac's mode changes the next time. Whether a mode follows something by itself is an option in Settings. A new mode goes in there, never in a footer row of its own.
 
 **Grouping and dividers**
 
@@ -150,6 +150,7 @@ Every screen must work at any window width, from the narrowest the window allows
 - Use `DS.Motion`: `micro` (easeOut 0.16 s) for disclosures, hovers and toggles; `standard` (easeOut 0.22 s) for layout changes; `emphasized` (spring 0.34/0.86) for selection moves (`matchedGeometryEffect` in segmented controls).
 - No new ad-hoc durations. No animation in front of the first useful frame of a navigation.
 - Every animation and continuous loop checks `@Environment(\.accessibilityReduceMotion)` and falls back to an opacity change or no animation.
+- A streamed answer redraws the whole chat, so `AgentTranscriptState.stream` paces it: about 30 times a second, 4 times in low power mode, and once a second in a window that nobody can see. Its text is never late for a reader in code, and anything else that changes the chat draws at once.
 
 ## 11. Accessibility
 

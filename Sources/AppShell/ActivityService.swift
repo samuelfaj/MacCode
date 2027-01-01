@@ -166,11 +166,6 @@ final class ActivityService: @unchecked Sendable {
             return active
         }
         let blockedRunIDs = Set(callbacks.compactMap(callbackRun))
-        let resultRepository = AgentRunResultRepository(db: readDB)
-        let resultRows = try stride(from: 0, to: runs.count, by: 500).flatMap { start in
-            try resultRepository.list(runIds: Array(runs[start..<min(start + 500, runs.count)].map(\.runID)))
-        }
-        let resultByRun = Dictionary(uniqueKeysWithValues: resultRows.map { ($0.runId.description, $0) })
         let notificationStates = try loadNotificationStates(db: readDB)
         // Activity is an inbox, not a run log: a conversation shows its latest result, and a
         // failure the conversation already moved past (a later run) no longer needs the user.
@@ -182,10 +177,18 @@ final class ActivityService: @unchecked Sendable {
             if latestRunByThread[key] == nil { latestRunByThread[key] = row.runID }
             if latestResultByThread[key] == nil, Self.terminalRunStatuses.contains(row.status) { latestResultByThread[key] = row.runID }
         }
+        // The text of a result is cleaned each time it is read, so the thousands that no row shows stay unread.
+        let shown = runs.filter {
+            !Self.terminalRunStatuses.contains($0.status) || latestResultByThread[$0.threadID.description] == $0.runID
+        }
+        let resultRepository = AgentRunResultRepository(db: readDB)
+        let resultRows = try stride(from: 0, to: shown.count, by: 500).flatMap { start in
+            try resultRepository.list(runIds: shown[start..<min(start + 500, shown.count)].map(\.runID))
+        }
+        let resultByRun = Dictionary(uniqueKeysWithValues: resultRows.map { ($0.runId.description, $0) })
 
-        var items = runs.compactMap { row -> AgentActivityItem? in
+        var items = shown.compactMap { row -> AgentActivityItem? in
             guard let thread = threadByID[row.threadID.description] else { return nil }
-            if Self.terminalRunStatuses.contains(row.status), latestResultByThread[row.threadID.description] != row.runID { return nil }
             let superseded = latestRunByThread[row.threadID.description] != row.runID
             let result = resultByRun[row.runID.description]
             let state: AgentActivityState
@@ -195,8 +198,9 @@ final class ActivityService: @unchecked Sendable {
             // A run that ended waiting on background work is still working only while the
             // host will resume it. One nothing resumes (nudge cap, supervised, app restart)
             // stayed "Running" for days, so it is a finished result.
-            case "completed": state = !superseded && IncompleteTurnContinuation.isIncompleteTurn(result?.summary)
-                && resumesAfterBackgroundWait(thread.id, thread.provider) ? .running : .completed
+            // Asked first: the host resumes hardly any, and the other check searches the whole text.
+            case "completed": state = !superseded && resumesAfterBackgroundWait(thread.id, thread.provider)
+                && IncompleteTurnContinuation.isIncompleteTurn(result?.summary) ? .running : .completed
             case "failed": state = .failed
             case "interrupted": state = .interrupted
             case "cancelled": state = row.terminalReason == "userStop" ? .stopped : .interrupted

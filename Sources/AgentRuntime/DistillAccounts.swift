@@ -399,10 +399,11 @@ public final class DistillAccounts: Sendable {
     }
     public func logout(_ provider: DistillAccountProvider) async throws { try await logout(id: provider.legacyID) }
 
-    /// Flips the low power switch in Distill's configuration, which the running agents read on their own.
-    public func setLowPowerMode(_ enabled: Bool) async throws {
+    /// Whether the low power mode enters and leaves together with the Mac. Saved in Distill's configuration, which the
+    /// running agents read on their own.
+    public func setLowPowerModeAutomatic(_ automatic: Bool) async throws {
         do {
-            _ = try await runCLI(["low-power", enabled ? "on" : "off", "--json"], onURL: nil)
+            _ = try await runCLI(["low-power", automatic ? "auto" : "manual", "--json"], onURL: nil)
         } catch DistillAccountError.updateRequired {
             throw DistillAccountError.failed(L("this version does not have it. Update Distill."))
         }
@@ -597,7 +598,9 @@ private final class StderrCollector: @unchecked Sendable {
         guard !line.isEmpty else { return }
         let found: URL? = lock.withLock {
             last = line
-            if line.contains("unrecognized subcommand") || line.contains("unexpected argument") {
+            // The last one: `low-power` of a Distill that knows only its `on` and `off`.
+            if line.contains("unrecognized subcommand") || line.contains("unexpected argument")
+                || line.contains("for '[SWITCH]'") {
                 unsupportedCLI = true
             }
             guard !urlSent, let range = line.range(of: "https://") else { return nil }
