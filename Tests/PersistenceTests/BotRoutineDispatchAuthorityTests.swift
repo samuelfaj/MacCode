@@ -45,6 +45,26 @@ final class BotRoutineDispatchAuthorityTests: XCTestCase {
         return try XCTUnwrap(fires.first)
     }
 
+    /// On battery in low power mode a repeating routine waits and then fires once; a one-time routine keeps its time.
+    func testRepeatingRoutineWaitsForTheChargerAndAOneTimeRoutineDoesNot() throws {
+        try withFixture(frequency: .hourly) { f in
+            let later = f.now.addingTimeInterval(3 * 3600)
+            f.authority.holdsForCharger = { true }
+            XCTAssertTrue(try f.authority.claimDueRoutines(now: f.now).isEmpty)
+            XCTAssertTrue(try f.authority.claimDueRoutines(now: later).isEmpty)
+            let reopened = BotRemoteControlAuthority(
+                db: f.db, store: f.store, settings: f.settings, appSupportDirectory: f.root)
+            XCTAssertEqual(try reopened.claimDueRoutines(now: later).count, 1, "a restart keeps what waits for the charger")
+            f.authority.holdsForCharger = { false }
+            XCTAssertEqual(try f.authority.claimDueRoutines(now: later).count, 1, "the held slot fires when the charger is back")
+            XCTAssertTrue(try f.authority.claimDueRoutines(now: later).isEmpty, "missed slots are not replayed")
+        }
+        try withFixture(frequency: .once) { f in
+            f.authority.holdsForCharger = { true }
+            XCTAssertEqual(try f.authority.claimDueRoutines(now: f.now).count, 1)
+        }
+    }
+
     private func assertNoRuns(_ f: Fixture, file: StaticString = #filePath, line: UInt = #line) throws {
         for table in ["agent_threads", "agent_runs", "agent_messages", "agent_queued_messages"] {
             let query = try f.db.prepare("SELECT COUNT(*) FROM \(table);")

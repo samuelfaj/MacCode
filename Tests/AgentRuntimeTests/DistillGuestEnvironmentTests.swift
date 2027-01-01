@@ -84,6 +84,8 @@ final class DistillGuestEnvironmentTests: XCTestCase {
         XCTAssertEqual(env["DISTILL_HOME"], "/home/remotecode/.distill")
         XCTAssertEqual(env["PATH"], "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
         XCTAssertEqual(env["DISPLAY"], ":1")
+        XCTAssertEqual(env["DISTILL_HOST_POWER_FILE"], "/home/remotecode/.rc-runs/host-power.json",
+                       "the guest reads the Mac's battery from the file the lease heartbeat writes")
     }
 
     /// Gateway calls and kill-agent identify the run; the bot's own secrets

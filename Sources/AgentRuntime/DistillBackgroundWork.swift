@@ -23,6 +23,11 @@ struct DistillBackgroundWork: Sendable {
     private var subagents: [String: String] = [:]
     private var tasks: [String: String] = [:]
     private var workflows: [String: String] = [:]
+    /// The session's goal waits for the charger. Distill goes on with it by itself then, if this process is still there.
+    private(set) var goalWaitsForCharger = false
+    /// Such a goal went on, and the turn that Distill starts for it has not named itself yet.
+    private var expectsHeldGoalTurn = false
+    private var heldGoalTurn: String?
     /// Agent-initiated turns Distill started and has not finished yet.
     private(set) var agentTurns: Set<String> = []
     private var completedAgentTurns: [String] = []
@@ -46,8 +51,12 @@ struct DistillBackgroundWork: Sendable {
         agentTurnPromptPrefixes.contains { promptId.hasPrefix($0) }
     }
 
-    static func isFinishedWorkPromptID(_ promptId: String) -> Bool {
-        finishedWorkPromptPrefixes.contains { promptId.hasPrefix($0) }
+    /// The turn that goes on with a goal once the charger is connected.
+    func isHeldGoalTurn(_ promptId: String) -> Bool { heldGoalTurn == promptId.lowercased() }
+
+    /// Whether the host makes a run of this turn of Distill's own.
+    func isFollowed(_ promptId: String) -> Bool {
+        Self.finishedWorkPromptPrefixes.contains { promptId.hasPrefix($0) } || isHeldGoalTurn(promptId)
     }
 
     func isRunning(subagent id: String) -> Bool {
@@ -76,6 +85,11 @@ struct DistillBackgroundWork: Sendable {
     /// Runs for every streamed chunk, so an ordinary update costs one switch.
     mutating func apply(update: [String: Any], promptId: String?, live: Bool, at now: Date) {
         let kind = update["sessionUpdate"] as? String
+        if kind == "goal_updated" {
+            let status = Self.string(update["status"])
+            if live, goalWaitsForCharger, status == "active" { expectsHeldGoalTurn = true }
+            goalWaitsForCharger = live && status == "power_paused"
+        }
         var reported = true
         var turnChanged = false
         switch kind {
@@ -127,6 +141,10 @@ struct DistillBackgroundWork: Sendable {
                 let id = promptId.lowercased()
                 if !completedAgentTurns.contains(id) {
                     turnChanged = agentTurns.insert(id).inserted
+                    if expectsHeldGoalTurn, id.hasPrefix("goal-summary-") {
+                        expectsHeldGoalTurn = false
+                        heldGoalTurn = id
+                    }
                 }
             }
         }

@@ -1,3 +1,4 @@
+import AgentRuntime
 import Foundation
 import IOKit.ps
 
@@ -47,10 +48,12 @@ public func mapPowerSourceStates(_ states: [String]) -> ExternalPowerState {
     return .unknown
 }
 
-/// The Mac runs on battery or in Low Power Mode: the pet holds still and periodic queries wait longer.
+/// The Mac runs on battery or in Low Power Mode, and the user did not turn the low power mode off: the pet holds still
+/// and periodic queries wait longer.
 public enum PowerSaving {
     public static var isOn: Bool {
-        ProcessInfo.processInfo.isLowPowerModeEnabled || mapPowerSourceStates(iokitPowerSourceProvider()) == .battery
+        let mode = LowPowerMode.current()
+        return mode.isEnabled && (mode.isMacSavingEnergy || mode.isOnBattery)
     }
 }
 

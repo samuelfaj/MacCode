@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import SwiftUI
+import AgentRuntime
 import CoreModel
 import Persistence
 import DesignSystemKit
@@ -971,6 +972,8 @@ public struct ScheduledTasksRootView: View {
             .padding(.horizontal, DS.Space.xxl)
             .padding(.bottom, DS.Space.xl)
 
+            LowPowerScheduleNotice()
+
             if vm.tasks.isEmpty && (botsVM?.scheduleTaskItems.isEmpty ?? true) {
                 DSEmptyState(
                     icon: "calendar.badge.clock",
@@ -1277,6 +1280,7 @@ public struct ScheduledTasksRootView: View {
 
     private func nextRunLabel(_ task: ScheduledTask) -> String {
         guard task.isEnabled else { return L("Paused") }
+        if task.waitsForCharger(LowPowerMonitor.shared.mode) { return L("When the charger is connected") }
         guard let next = task.nextRunAt ?? task.calculatedNextRun(after: Date()) else { return "—" }
         return next.formatted(.dateTime.month(.abbreviated).day().hour().minute())
     }
@@ -1504,6 +1508,14 @@ public struct ScheduledTasksRootView: View {
     }
 }
 
+extension ScheduledTask {
+    /// Its time came while the low power mode held repeating tasks.
+    func waitsForCharger(_ mode: LowPowerMode, now: Date = Date()) -> Bool {
+        guard isEnabled, mode.holdsAutomaticWork, !recurrence.isOnce, let nextRunAt else { return false }
+        return nextRunAt <= now
+    }
+}
+
 // MARK: - Task card (overview)
 
 private struct ScheduledTaskCard: View {
@@ -1602,6 +1614,7 @@ private struct ScheduledTaskCard: View {
         if activeRunStatus == .queued { return activeRunPhase ?? L("Queued") }
         if activeRunStatus == .running || isActiveRun { return L("Running now") }
         if !task.isEnabled { return L("Paused") }
+        if task.waitsForCharger(LowPowerMonitor.shared.mode) { return L("When the charger is connected") }
         guard let next = task.nextRunAt ?? task.calculatedNextRun(after: Date()) else { return "—" }
         return next.formatted(.dateTime.month(.abbreviated).day().hour().minute())
     }

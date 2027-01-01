@@ -1,0 +1,165 @@
+import XCTest
+@testable import AppShell
+import AgentRuntime
+import CoreModel
+import Persistence
+
+/// WHY: on battery the Mac must be able to sleep once its agents are done, and must never sleep on work the user still
+/// expects from it.
+@MainActor
+final class LowPowerModeAppTests: XCTestCase {
+    private final class FakePower: InsomniaPowerManaging {
+        var isAwake = false
+        func activate(reason: String, options: InsomniaPowerOptions) -> Bool {
+            isAwake = true
+            return true
+        }
+        func deactivate() { isAwake = false }
+        func releaseProcessAssertions() { isAwake = false }
+    }
+
+    private final class FakePowerMonitor: ExternalPowerMonitoring {
+        var currentPowerState = ExternalPowerState.externalPower
+        var onPowerStateChanged: (@MainActor (ExternalPowerState) -> Void)?
+        func start() {}
+        func stop() {}
+    }
+
+    private struct SaveFailed: LocalizedError { var errorDescription: String? { "distill not found" } }
+
+    private var mode = LowPowerMode(isEnabled: true, isMacSavingEnergy: true, isOnBattery: true)
+    private let idle = PetActivityCounts(running: 0, needsYou: 0, newResults: 0)
+    private let busy = PetActivityCounts(running: 1, needsYou: 0, newResults: 0)
+
+    private func makeMonitor() -> LowPowerMonitor {
+        let monitor = LowPowerMonitor { [unowned self] in mode }
+        monitor.refresh()
+        return monitor
+    }
+
+    private func makeSidebar(
+        monitor: LowPowerMonitor, powerMonitor: FakePowerMonitor? = nil, onPrompt: @escaping () -> Void = {}
+    ) throws -> (AppContext, SidebarViewModel, FakePower) {
+        let directory = NSTemporaryDirectory() + "RC2LowPower-" + UUID().uuidString
+        let context = try AppContext(channel: .debug, appSupportOverride: directory)
+        let router = AppCommandRouter(context: context)
+        context.router = router
+        SettingsStore(db: context.db).save(AppSettings(insomniaEnabled: true))
+        let power = FakePower()
+        let sidebar = SidebarViewModel(
+            context: context, router: router, insomniaPower: power, powerMonitor: powerMonitor ?? FakePowerMonitor(),
+            insomniaBatteryPrompt: { decide in
+                onPrompt()
+                decide(.keepEnabled)
+            },
+            operationErrorPresenter: { _, _ in }
+        )
+        sidebar.insomniaIdleGrace = 0.05
+        sidebar.insomniaIdleCheckInterval = 0.02
+        sidebar.follow(monitor)
+        return (context, sidebar, power)
+    }
+
+    private func waitUntil(_ condition: @MainActor () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return condition()
+    }
+
+    func test_insomniaLetsAnIdleMacSleepOnBatteryAndKeepsItAwakeForWork() async throws {
+        let monitor = makeMonitor()
+        let (context, sidebar, power) = try makeSidebar(monitor: monitor)
+        XCTAssertTrue(power.isAwake)
+
+        sidebar.applyActivityCounts(idle, byWorkspace: [:])
+        let rested = await waitUntil { !power.isAwake }
+        XCTAssertTrue(rested, "nothing runs, so the battery must not be spent on staying awake")
+        XCTAssertTrue(sidebar.insomniaRests)
+        XCTAssertTrue(sidebar.insomniaEnabled, "the user's Insomnia switch stays on")
+        XCTAssertTrue(SettingsStore(db: context.db).load().insomniaEnabled)
+
+        sidebar.applyActivityCounts(busy, byWorkspace: [:])
+        XCTAssertTrue(power.isAwake, "a run must hold the Mac awake from its start")
+        XCTAssertFalse(sidebar.insomniaRests)
+
+        sidebar.applyActivityCounts(idle, byWorkspace: [:])
+        let restedAgain = await waitUntil { !power.isAwake }
+        XCTAssertTrue(restedAgain)
+        mode.isOnBattery = false
+        monitor.refresh()
+        XCTAssertTrue(power.isAwake, "on the charger Insomnia is what it always was")
+    }
+
+    func test_insomniaStaysAwakeWhenTheUserTurnedTheModeOff() async throws {
+        mode.isEnabled = false
+        let (_, sidebar, power) = try makeSidebar(monitor: makeMonitor())
+        sidebar.applyActivityCounts(idle, byWorkspace: [:])
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(power.isAwake)
+    }
+
+    func test_aOneTimeTaskKeepsTheMacAwakeUntilItsTime() async throws {
+        let (context, sidebar, power) = try makeSidebar(monitor: makeMonitor())
+        let store = ScheduledTaskStore(db: context.db)
+        let time = Date().addingTimeInterval(3600)
+        let task = makeTask(.once(at: time), nextRunAt: time)
+        try store.save(task)
+        sidebar.applyActivityCounts(idle, byWorkspace: [:])
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(power.isAwake, "a sleeping Mac would miss the time the user picked")
+
+        try store.setEnabled(id: task.id, enabled: false, nextRunAt: nil)
+        let rested = await waitUntil { !power.isAwake }
+        XCTAssertTrue(rested)
+    }
+
+    func test_unpluggingDoesNotAskAboutInsomniaInLowPowerMode() throws {
+        for (isEnabled, expected) in [(true, 0), (false, 1)] {
+            mode.isEnabled = isEnabled
+            var prompts = 0
+            let powerMonitor = FakePowerMonitor()
+            let (_, sidebar, _) = try makeSidebar(monitor: makeMonitor(), powerMonitor: powerMonitor) { prompts += 1 }
+            powerMonitor.onPowerStateChanged?(.battery)
+            XCTAssertEqual(prompts, expected, "enabled: \(isEnabled)")
+            XCTAssertTrue(sidebar.insomniaEnabled)
+        }
+    }
+
+    func test_aSwitchThatDistillCannotSaveGoesBackAndSaysWhy() async throws {
+        let monitor = makeMonitor()
+        monitor.setEnabled(false) { _ in throw SaveFailed() }
+        XCTAssertFalse(monitor.mode.isEnabled, "the switch answers at once")
+        let wentBack = await waitUntil { monitor.mode.isEnabled }
+        XCTAssertTrue(wentBack)
+        XCTAssertEqual(monitor.saveError, L("Distill could not save the low power switch: %1$@", "distill not found"))
+
+        monitor.setEnabled(false) { [unowned self] in mode.isEnabled = $0 }
+        XCTAssertNil(monitor.saveError)
+        let saved = await waitUntil { !self.mode.isEnabled }
+        XCTAssertTrue(saved)
+        XCTAssertFalse(monitor.mode.isEnabled)
+    }
+
+    func test_onlyADueRepeatingTaskWaitsForTheCharger() {
+        let now = Date()
+        let past = now.addingTimeInterval(-60)
+        let hourly = ScheduledTaskRecurrence.hourly(anchor: past, intervalHours: 1)
+        XCTAssertTrue(makeTask(hourly, nextRunAt: past).waitsForCharger(mode, now: now))
+        XCTAssertFalse(makeTask(hourly, nextRunAt: now.addingTimeInterval(60)).waitsForCharger(mode, now: now))
+        XCTAssertFalse(makeTask(.once(at: past), nextRunAt: past).waitsForCharger(mode, now: now))
+        mode.isOnBattery = false
+        XCTAssertFalse(makeTask(hourly, nextRunAt: past).waitsForCharger(mode, now: now))
+    }
+
+    private func makeTask(_ recurrence: ScheduledTaskRecurrence, nextRunAt: Date) -> ScheduledTask {
+        ScheduledTask(
+            title: "Task", prompt: "Do it", workspaceID: WorkspaceID(), workspacePathSnapshot: "/tmp",
+            runAsUser: "sam", runAsUID: 501, provider: .distill, providerInstanceID: "distill",
+            model: "auto", reasoningEffort: .high, recurrence: recurrence, timeZoneIdentifier: "UTC",
+            isEnabled: true, nextRunAt: nextRunAt, createdAt: Date(), updatedAt: Date()
+        )
+    }
+}

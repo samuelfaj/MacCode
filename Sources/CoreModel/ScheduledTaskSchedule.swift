@@ -64,6 +64,11 @@ public enum ScheduledTaskRecurrence: Codable, Sendable, Equatable, Hashable {
         return [self]
     }
 
+    /// Fires only at instants the user picked, never on a repeat.
+    public var isOnce: Bool {
+        rules.allSatisfy { if case .once = $0 { return true } else { return false } }
+    }
+
     /// Flattens nested `.multiple`, drops duplicates (first-seen order kept).
     /// - Returns: `nil` when empty or more than `maxRules` unique rules remain.
     public static func combining(_ rules: [ScheduledTaskRecurrence]) -> ScheduledTaskRecurrence? {

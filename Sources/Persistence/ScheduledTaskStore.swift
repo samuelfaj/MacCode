@@ -261,9 +261,12 @@ public final class ScheduledTaskStore: @unchecked Sendable {
         }
     }
 
+    /// `holdingForCharger`: the low power mode holds recurring tasks on battery. Their due slot stays due, so the first
+    /// claim after the charger is back runs it. A one-time task was asked for at its time and is claimed as usual.
     public func claimDue(
         now: Date,
         owner: String,
+        holdingForCharger: Bool = false,
         limit: Int = 2,
         leaseDuration: TimeInterval = 6 * 60 * 60
     ) throws -> [ScheduledTaskClaim] {
@@ -279,13 +282,33 @@ public final class ScheduledTaskStore: @unchecked Sendable {
                 """)
             defer { query.reset() }
             try query.bind(1, string(now))
-            try query.bind(2, available)
+            // A held task stays due, so with a limit it would hide the one-time task behind it. -1 means no limit.
+            try query.bind(2, holdingForCharger ? -1 : available)
             var due: [ScheduledTask] = []
-            while try query.step() { due.append(try decodeTask(query)) }
+            var held: [UUID] = []
+            while try query.step() {
+                let task = try decodeTask(query)
+                if holdingForCharger, !task.recurrence.isOnce {
+                    held.append(task.id)
+                    continue
+                }
+                due.append(task)
+                if due.count == available { break }
+            }
+            for id in held { try markHeldForCharger(id) }
 
             var claims: [ScheduledTaskClaim] = []
             for task in due {
-                guard let scheduledAt = task.nextRunAt else { continue }
+                guard var scheduledAt = task.nextRunAt else { continue }
+                // Slots of a repeating task missed in a row (held for the charger, or the Mac slept) are one run, at the
+                // newest of them. Times the user picked one by one each get theirs, and a slot that already ran (the
+                // database came from a backup) is not traded for another one.
+                let isJoined = try !task.recurrence.isOnce && !isSpent(
+                    ScheduledTaskOccurrenceCalculator.occurrenceKey(taskID: task.id, scheduledAt: scheduledAt))
+                while isJoined,
+                      let later = task.calculatedNextRunAfterSpent(scheduledAt), later > scheduledAt, later <= now {
+                    scheduledAt = later
+                }
                 let run = ScheduledTaskRun(
                     taskID: task.id,
                     occurrenceKey: ScheduledTaskOccurrenceCalculator.occurrenceKey(taskID: task.id, scheduledAt: scheduledAt),
@@ -465,6 +488,36 @@ public final class ScheduledTaskStore: @unchecked Sendable {
         )
     }
 
+    /// Kept in the lease column of the task, which nothing waits on: a slot that waits for the charger must survive a
+    /// restart, and one that passed while the app was closed must not. The slot is part of the mark, so an edited
+    /// schedule outdates it. A run that ends clears the column, and the next claim marks the slot again.
+    private static let heldForCharger = "('held-for-charger:' || next_run_at)"
+
+    private func markHeldForCharger(_ id: UUID) throws {
+        let statement = try db.prepare("""
+            UPDATE scheduled_tasks SET lease_owner = \(Self.heldForCharger)
+            WHERE id = ? AND lease_owner IS NOT \(Self.heldForCharger);
+            """)
+        defer { statement.reset() }
+        try statement.bind(1, id.uuidString.lowercased())
+        _ = try statement.step()
+    }
+
+    /// Tasks whose due slot waited for the charger when it was last looked at.
+    public func tasksHeldForCharger() throws -> Set<UUID> {
+        try db.performSync { database in
+            let statement = try database.prepare(
+                "SELECT id FROM scheduled_tasks WHERE lease_owner = \(Self.heldForCharger);"
+            )
+            defer { statement.reset() }
+            var ids: Set<UUID> = []
+            while try statement.step() {
+                if let id = statement.columnText(0).flatMap(UUID.init(uuidString:)) { ids.insert(id) }
+            }
+            return ids
+        }
+    }
+
     /// WHY: the caller's claim snapshot can predate a finish or a save. last_run_at only
     /// moves forward, and nothing is written once next_run_at differs from the snapshot,
     /// so a stale advance cannot roll history back or replace an edited schedule.
@@ -552,11 +605,15 @@ public final class ScheduledTaskStore: @unchecked Sendable {
         "Skipped: \(active) run(s) of this task already running (limit \(limit))."
     }
 
-    private func insertRunIfNew(_ run: ScheduledTaskRun) throws -> Bool {
+    private func isSpent(_ occurrenceKey: String) throws -> Bool {
         let existing = try db.prepare("SELECT 1 FROM scheduled_task_runs WHERE occurrence_key = ? LIMIT 1;")
         defer { existing.reset() }
-        try existing.bind(1, run.occurrenceKey)
-        if try existing.step() { return false }
+        try existing.bind(1, occurrenceKey)
+        return try existing.step()
+    }
+
+    private func insertRunIfNew(_ run: ScheduledTaskRun) throws -> Bool {
+        if try isSpent(run.occurrenceKey) { return false }
 
         let statement = try db.prepare("""
             INSERT INTO scheduled_task_runs(

@@ -18,6 +18,11 @@ public struct BotScheduleSpec: Codable, Sendable, Equatable {
     /// Nil means 1. Max runs of this routine active at once (1...5).
     public var maxConcurrentRuns: Int?
 
+    /// Fires only at instants the user picked, never on a repeat.
+    public var isOnce: Bool {
+        frequency == .once && (additionalFrequencies ?? []).allSatisfy { $0.frequency == .once }
+    }
+
     /// Nil and out-of-range values resolve to the 1...5 limit.
     public var effectiveMaxConcurrentRuns: Int { min(max(maxConcurrentRuns ?? 1, 1), 5) }
     public var frequency: ScheduledTaskFrequency

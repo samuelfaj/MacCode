@@ -234,7 +234,7 @@ public struct BotComputerImageState: Equatable, Sendable {
 
 /// App-process CLI wrapper. Agent children must never receive this client.
 public struct BotComputerDockerCLI: BotComputerDockerClienting {
-    static let isRunningUnderXCTest = NSClassFromString("XCTestCase") != nil
+    public static let isRunningUnderXCTest = NSClassFromString("XCTestCase") != nil
     static let stdoutRetentionLimit = 8 * 1_024 * 1_024
     static let buildStdoutRetentionLimit = 64 * 1_024 * 1_024
     static let stderrRetentionLimit = 16 * 1_024

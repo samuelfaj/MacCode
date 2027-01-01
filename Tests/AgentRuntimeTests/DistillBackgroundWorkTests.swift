@@ -57,6 +57,35 @@ final class DistillBackgroundWorkTests: XCTestCase {
         XCTAssertTrue(work.reportedTasks.isEmpty)
     }
 
+    func testAGoalThatWaitsForTheChargerIsRememberedAndTheTurnThatGoesOnWithItIsFollowed() {
+        // WHY: Distill goes on with such a goal by itself, in a turn nobody asked MacCode for. Unfollowed, its answer
+        // would be neither shown nor stored.
+        var work = DistillBackgroundWork()
+        func goal(_ status: String, live: Bool = true) {
+            work.apply(update: ["sessionUpdate": "goal_updated", "status": status], promptId: nil, live: live, at: start)
+        }
+        func turn(_ id: String) {
+            work.apply(update: ["sessionUpdate": "agent_message_chunk"], promptId: id, live: true, at: start)
+        }
+        goal("active")
+        turn("goal-summary-0")
+        XCTAssertFalse(work.isFollowed("goal-summary-0"), "a round of a goal that never waited belongs to its own turn")
+        work.apply(update: ["sessionUpdate": "turn_completed", "prompt_id": "goal-summary-0"], promptId: nil, live: true, at: start)
+
+        goal("power_paused")
+        XCTAssertTrue(work.goalWaitsForCharger)
+        XCTAssertFalse(work.hasAgentsAtWork, "waiting is not working: the Mac may sleep meanwhile")
+        goal("active")
+        XCTAssertFalse(work.goalWaitsForCharger)
+        turn("goal-summary-1")
+        turn("goal-summary-2")
+        XCTAssertTrue(work.isFollowed("goal-summary-1"))
+        XCTAssertFalse(work.isFollowed("goal-summary-2"))
+
+        goal("power_paused", live: false)
+        XCTAssertFalse(work.goalWaitsForCharger, "a new process watches no charger for the goal it loaded")
+    }
+
     func testFinishedRowsOfTheSnapshotDoNotKeepTheProcess() {
         // WHY: Distill keeps finished commands in this list. Counted as running, they
         // kept every conversation that had used one resident until MacCode quit.

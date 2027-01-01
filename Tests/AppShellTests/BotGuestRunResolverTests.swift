@@ -522,6 +522,9 @@ final class BotGuestRunResolverTests: XCTestCase {
         let lease = leaseFile(f, req.runId)
         let firstInode = try inode(lease)
         try await waitUntil { (try? self.inode(lease)) != firstInode }
+        let power = lease.deletingLastPathComponent().appendingPathComponent(DistillGuestEnvironment.hostPowerFileName)
+        XCTAssertEqual(try Data(contentsOf: power), LowPowerMode.current().hostPowerFileContents,
+                       "the guest follows the Mac's battery through this file")
 
         await plan.finish(.completed).value
         XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path), "no sign-in copy outlives the run")

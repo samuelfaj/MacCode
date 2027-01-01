@@ -187,23 +187,36 @@ public final class AppContext {
     public let liveActivityAcceptanceOutbox: LiveActivityAcceptanceOutbox
     public let liveActivitySyncCoordinator: LiveActivitySyncCoordinator
     public lazy var distillAccountsController: DistillAccountsController = {
-        let environment = ProcessInfo.processInfo.environment
-        let home = DistillProvisioner.homeURL(environment: environment)
-        // Read at every use: this controller lives on when Settings commits another path.
+        let configured = configuredDistillPath
+        return DistillAccountsController(accounts: distillAccounts, configuredDistillPathOverride: configured()) { [weak self] _, succeeded in
+            guard let self else { return }
+            if succeeded { await self.router?.refreshDistillProviderCatalog() }
+        }
+    }()
+
+    /// Read at every use: what holds it lives on when Settings commits another path.
+    private var configuredDistillPath: @Sendable () -> String? {
         let settings = settingsRepo
-        let configured: @Sendable () -> String? = { (try? settings.get("cli.distill.path")) ?? nil }
-        let accounts = DistillAccounts(
-            home: home,
+        return { (try? settings.get("cli.distill.path")) ?? nil }
+    }
+
+    private var distillAccounts: DistillAccounts {
+        let environment = ProcessInfo.processInfo.environment
+        let configured = configuredDistillPath
+        return DistillAccounts(
+            home: DistillProvisioner.homeURL(environment: environment),
             binaryPath: DistillProvisioner.resolveInstalledBinary(override: configured(), environmentPath: environment["PATH"])
                 ?? configured() ?? "distill",
             environment: environment,
             openURL: { url in NSWorkspace.shared.open(url) }
         )
-        return DistillAccountsController(accounts: accounts, configuredDistillPathOverride: configured()) { [weak self] _, succeeded in
-            guard let self else { return }
-            if succeeded { await self.router?.refreshDistillProviderCatalog() }
-        }
-    }()
+    }
+
+    /// Saves the user's switch in Distill, which every agent on this Mac reads.
+    func setLowPowerMode(_ enabled: Bool) async throws {
+        try await distillAccounts.setLowPowerMode(enabled)
+    }
+
     /// Opens once launch cleanup of bot guests is done; guest runs wait on it.
     public let botGuestLaunchBarrier = DistillGuestLaunchBarrier()
     let guestDocker: any BotComputerDockerClienting

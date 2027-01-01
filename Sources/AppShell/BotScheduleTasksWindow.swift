@@ -274,6 +274,8 @@ public struct BotScheduleTasksRootView: View {
             .padding(.horizontal, DS.Space.xxl)
             .padding(.bottom, DS.Space.xl)
 
+            LowPowerScheduleNotice()
+
             if visibleItems.isEmpty {
                 if scopeBotID != nil, scopedSource.isEmpty {
                     DSEmptyState(

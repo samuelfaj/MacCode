@@ -59,7 +59,7 @@ public struct DistillLiveStatus: Equatable, Sendable {
     public struct Goal: Equatable, Sendable {
         public var id: String
         public var objective: String
-        /// active / user_paused / back_off_paused / no_progress_paused / infra_paused / blocked / budget_limited / complete
+        /// active / user_paused / back_off_paused / no_progress_paused / infra_paused / power_paused / blocked / budget_limited / complete
         public var status: String
         /// idle / planning / executing
         public var phase: String

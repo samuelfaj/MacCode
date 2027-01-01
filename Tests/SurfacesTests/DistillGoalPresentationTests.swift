@@ -52,6 +52,8 @@ final class DistillGoalPresentationTests: XCTestCase {
         XCTAssertEqual(DistillGoalPresentation.title(goal(planning: true)), L("Planning goal"))
         XCTAssertEqual(DistillGoalPresentation.title(goal()), L("Pursuing goal"))
         XCTAssertEqual(DistillGoalPresentation.title(goal(status: "no_progress_paused")), L("Goal paused"))
+        XCTAssertEqual(DistillGoalPresentation.title(goal(status: "power_paused")), L("Goal waits for the charger"))
+        XCTAssertTrue(DistillGoalPresentation.canResume(goal(status: "power_paused")), "Resume goes on without the charger")
         XCTAssertEqual(DistillGoalPresentation.tone(goal(status: "budget_limited")), .blocked)
         XCTAssertEqual(DistillGoalPresentation.tone(goal(status: "infra_paused")), .paused)
     }

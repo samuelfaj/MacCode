@@ -620,10 +620,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             repeats: true
         ) { [weak scheduler, weak botRoutines] _ in
             Task { @MainActor in
+                LowPowerMonitor.shared.refresh()
                 scheduler?.tick()
                 botRoutines?.tick()
             }
         }
+        LowPowerMonitor.shared.start()
         let wakeToken = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
             object: nil,

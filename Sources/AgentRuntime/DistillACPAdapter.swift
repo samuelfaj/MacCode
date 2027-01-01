@@ -2316,7 +2316,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
               let update = dict["update"] as? [String: Any] else { return false }
         if resolvedMethod == "session/update" {
             guard let promptId = (dict["_meta"] as? [String: Any])?["promptId"] as? String,
-                  DistillBackgroundWork.isFinishedWorkPromptID(promptId) else { return false }
+                  synchronized({ session.backgroundWork.isFollowed(promptId) }) else { return false }
             var dropped: [(promptId: String, reason: String)] = []
             let consumed: Bool = synchronized {
                 if session.attachedPromptId == promptId {
@@ -2354,7 +2354,7 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         guard name == "x.ai/session_notification",
               update["sessionUpdate"] as? String == "turn_completed",
               let promptId = update["prompt_id"] as? String,
-              DistillBackgroundWork.isFinishedWorkPromptID(promptId) else { return false }
+              synchronized({ session.backgroundWork.isFollowed(promptId) }) else { return false }
         let stopReason = update["stop_reason"] as? String ?? "end_turn"
         let usage = update["usage"] as? [String: Any]
         let attached: Bool? = synchronized {
@@ -2454,7 +2454,9 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
             }
             // Outside a loop the user's row is the one of MacCode's own nudge, which Mac and iPhone show as a system line.
             let label = loop.map { "Loop · \($0.humanSchedule) · iteration \($0.iterations)" }
-                ?? IncompleteTurnContinuation.prompt(for: .backgroundAwait)
+                ?? (session.backgroundWork.isHeldGoalTurn(promptId)
+                    ? L("Goal · continues, the charger is connected")
+                    : IncompleteTurnContinuation.prompt(for: .backgroundAwait))
             return (callback, promptId, label)
         }
         if let announcement { announcement.callback(session.threadId, announcement.promptId, announcement.label) }
@@ -2566,9 +2568,12 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         }
     }
 
+    /// Also threads whose goal waits for the charger: like a loop, it goes on by itself while its process lives.
     public func threadIdsWithActiveLoops() -> Set<AgentThreadID> {
         synchronized {
-            Set(sessions.values.filter { $0.isLive && $0.loops.contains { $0.state == .active } }.map(\.threadId))
+            Set(sessions.values.filter {
+                $0.isLive && ($0.backgroundWork.goalWaitsForCharger || $0.loops.contains { $0.state == .active })
+            }.map(\.threadId))
         }
     }
 
@@ -2979,8 +2984,10 @@ public final class DistillACPAdapter: AgentProviderAdapter, ProviderBackgroundWo
         // A guest run ends with its turn: no idle guest process keeps the
         // bot's credentials. The next turn loads the session in a new one.
         // A live /loop keeps the process (and the guest) alive between turns.
+        // So does a goal that waits for the charger.
         // A cancel ends the turn only; the force-kill path (isLive == false) already paused them.
-        let keepsLoopsAlive = session.isLive && session.loops.contains { $0.state == .active || $0.state == .paused }
+        let keepsLoopsAlive = session.isLive && (session.backgroundWork.goalWaitsForCharger
+            || session.loops.contains { $0.state == .active || $0.state == .paused })
         let endsGuestRun = session.guestPlan != nil && !keepsLoopsAlive
         let stopRequested = status == .cancelled && session.cancelRequested && !keepsLoopsAlive
         let shouldStopOwnedTree = stopRequested || endsGuestRun

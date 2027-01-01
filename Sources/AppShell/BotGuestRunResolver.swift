@@ -171,6 +171,7 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
     ) async throws -> DistillGuestLaunchPlan? {
         if deps.contextualAdmissions?.hasAdmission(for: request.runId) == true,
            try deps.botStore.conversationContextPin(linkedTo: request.threadId) != nil {
+            BotVMPriority.shared.runIsComing()
             let work = Task {
                 try await self.preparePinnedContextRuntime(request, progress: progress)
             }
@@ -183,6 +184,7 @@ final class BotGuestRunResolver: DistillGuestLaunchResolving, @unchecked Sendabl
         }
         guard let placement = try deps.threadRepo.guestPlacement(of: request.threadId),
               placement.runsInGuest else { return nil }
+        BotVMPriority.shared.runIsComing()
         let stamps = BotGuestPrepareIntervals()
         let work = Task {
             // Covers the launch barrier and the run claim, until the first
@@ -862,18 +864,22 @@ final class BotGuestLeaseHeartbeat: @unchecked Sendable {
     static let interval: TimeInterval = 10
 
     let fileURL: URL
+    private let runID: String
     private let directoryURL: URL
     private let queue = DispatchQueue(label: "io.remotecode.bot-guest.lease", qos: .userInitiated)
     private var timer: DispatchSourceTimer?
     private var stopped = false
     private var renewals = 0
+    private var writtenPower: Data?
     private var activity: NSObjectProtocol?
 
     /// Writes the lease once before returning; throws when it cannot.
     init(guestHome: URL, runID: String, interval: TimeInterval = BotGuestLeaseHeartbeat.interval) throws {
         directoryURL = guestHome.appendingPathComponent(".rc-runs", isDirectory: true)
         fileURL = directoryURL.appendingPathComponent("\(runID).lease")
+        self.runID = runID
         try queue.sync { try renew() }
+        BotVMPriority.shared.runStarted(runID)
         // This lease is a correctness deadline, not discretionary background work.
         // App Nap must not defer it past the guest reaper's 45-second bound.
         activity = ProcessInfo.processInfo.beginActivity(
@@ -889,6 +895,7 @@ final class BotGuestLeaseHeartbeat: @unchecked Sendable {
             } catch {
                 guestResolverLog.error("bot.guest.lease.renew_failed file=\(self.fileURL.lastPathComponent, privacy: .public)")
             }
+            BotVMPriority.shared.refresh()
         }
         self.timer = timer
         timer.resume()
@@ -896,6 +903,7 @@ final class BotGuestLeaseHeartbeat: @unchecked Sendable {
 
     deinit {
         timer?.cancel()
+        BotVMPriority.shared.runEnded(runID)
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
     }
 
@@ -906,6 +914,7 @@ final class BotGuestLeaseHeartbeat: @unchecked Sendable {
             stopped = true
             timer?.cancel()
             timer = nil
+            BotVMPriority.shared.runEnded(runID)
             if let activity { ProcessInfo.processInfo.endActivity(activity); self.activity = nil }
             guard let directory = try? PrivateDirectory(directoryURL, create: false) else { return }
             directory.remove(fileURL.lastPathComponent)
@@ -921,6 +930,12 @@ final class BotGuestLeaseHeartbeat: @unchecked Sendable {
         // a host power loss is useless, and fsync can stall past its deadline
         // while the Mac is paging or busy with other disk writes.
         try directory.writeAtomically(Data("\(renewals)\n".utf8), to: fileURL.lastPathComponent, synchronize: false)
+        // Best effort: without the file the guest works as if the Mac were plugged in.
+        let power = LowPowerMode.current().hostPowerFileContents
+        let name = DistillGuestEnvironment.hostPowerFileName
+        if power != writtenPower, (try? directory.writeAtomically(power, to: name, synchronize: false)) != nil {
+            writtenPower = power
+        }
     }
 }
 
@@ -1292,6 +1307,7 @@ extension AppContext {
                 await binaries.collectGarbage()
             }
             DispatchQueue.global(qos: .utility).async {
+                if !AppContext.isRunningUnitTests { BotVMPriority.restoreAfterCrash() }
                 var botIDs: [BotID] = []
                 if sweepDocker != nil {
                     do {

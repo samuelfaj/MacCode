@@ -32,6 +32,7 @@ public enum DistillGuestEnvironment {
     public static let guestPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     public static let distillHome = "\(BotComputerGuestSpec.guestUserHome)/.distill"
     public static let runIDEnvironmentKey = "RC_GUEST_RUN_ID"
+    public static let hostPowerFileName = "host-power.json"
 
     /// - Parameters:
     ///   - providerEnvironment: what the same run would get on the Mac; only the
@@ -82,6 +83,9 @@ public enum DistillGuestEnvironment {
         env["HOME"] = BotComputerGuestSpec.guestUserHome
         env["USER"] = BotComputerGuestSpec.agentUser
         env["DISTILL_HOME"] = distillHome
+        // The guest cannot see the Mac's battery; the run's lease heartbeat keeps this file current.
+        env[LowPowerMode.hostPowerFileEnvironmentKey] =
+            "\(BotComputerGuestSpec.agentLeaseDirectory)/\(hostPowerFileName)"
         env["PATH"] = guestPath
         env["DISPLAY"] = ":1"
         env["LANG"] = "C.UTF-8"

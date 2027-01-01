@@ -679,6 +679,13 @@ public final class SidebarViewModel: ObservableObject {
     private let insomniaBatteryPrompt: InsomniaBatteryPrompt
     private var lastPowerState: ExternalPowerState
     private var showingInsomniaBatteryPrompt = false
+    private var lowPowerMode = LowPowerMonitor.shared.mode
+    private var lowPowerSink: AnyCancellable?
+    /// Insomnia is on, and still lets the Mac sleep: on battery in the low power mode nothing has run for a while.
+    @Published private(set) var insomniaRests = false
+    private var insomniaRestTask: Task<Void, Never>?
+    var insomniaIdleGrace: TimeInterval = 5 * 60
+    var insomniaIdleCheckInterval: TimeInterval = 60
 
     public init(
         context: AppContext,
@@ -763,16 +770,14 @@ public final class SidebarViewModel: ObservableObject {
         // Tests replace workspacePrompter with a fake before calling any prompt path.
         workspacePrompter = AppKitWorkspacePrompter(viewModel: self)
         activityCountsObserver = PetActivityCountsProjection.shared.observe { [weak self] global, workspaces in
-            // Each @Published write rebuilds the whole sidebar; write only what changed.
-            guard let self else { return }
-            if self.activityCounts != global { self.activityCounts = global }
-            if self.workspaceActivityCounts != workspaces { self.workspaceActivityCounts = workspaces }
+            self?.applyActivityCounts(global, byWorkspace: workspaces)
         }
         reload()
         self.insomniaPower.setDeferredActivationFailureHandler { [weak self] in
             self?.handleDeferredInsomniaFailure()
         }
         reloadInsomnia()
+        follow(.shared)
         reloadAccountUsage()
         let accountsController = context.distillAccountsController
         accountStatusesSink = accountsController.$statuses
@@ -814,6 +819,7 @@ public final class SidebarViewModel: ObservableObject {
             ProviderUsageCrossProcess.removeObserver(accountUsageDistributedObserver)
         }
         accountUsageReloadTask?.cancel()
+        insomniaRestTask?.cancel()
         authorizedBotRowsTask?.cancel()
         if let botEventSubscription { EventBus.shared.unsubscribe(botEventSubscription) }
         if let runEventSubscription { EventBus.shared.unsubscribe(runEventSubscription) }
@@ -1768,6 +1774,7 @@ public final class SidebarViewModel: ObservableObject {
         insomniaAllowDisplaySleepOnBattery = settings.insomniaAllowDisplaySleepOnBattery
         insomniaAllowSystemSleepWhenDisplayClosed = settings.insomniaAllowSystemSleepWhenDisplayClosed
         insomniaAllowScreenSaverAfter45MinutesOfInactivity = settings.insomniaAllowScreenSaverAfter45MinutesOfInactivity
+        updateInsomniaRest()
         applyInsomniaPower()
     }
 
@@ -1838,6 +1845,7 @@ public final class SidebarViewModel: ObservableObject {
         settingsStore.update {
             $0.insomniaEnabled = enabled
         }
+        updateInsomniaRest()
         applyInsomniaPower()
     }
 
@@ -1903,7 +1911,8 @@ public final class SidebarViewModel: ObservableObject {
     }
 
     private func confirmInsomniaOnBatteryIfNeeded() {
-        guard insomniaEnabled, !showingInsomniaBatteryPrompt else { return }
+        // In the low power mode Insomnia keeps the Mac awake only while something runs, so there is nothing to ask.
+        guard insomniaEnabled, !lowPowerMode.isActive, !showingInsomniaBatteryPrompt else { return }
         showingInsomniaBatteryPrompt = true
         insomniaBatteryPrompt { [weak self] decision in
             guard let self else { return }
@@ -1917,7 +1926,7 @@ public final class SidebarViewModel: ObservableObject {
     private func applyInsomniaPower() {
         insomniaApplyGeneration &+= 1
         insomniaPower.setOnBattery(lastPowerState == .battery)
-        guard insomniaEnabled else {
+        guard insomniaEnabled, !insomniaRests else {
             insomniaPower.deactivate()
             return
         }
@@ -1928,6 +1937,72 @@ public final class SidebarViewModel: ObservableObject {
             showInsomniaActivationFailure()
             return
         }
+    }
+
+    func applyActivityCounts(_ global: PetActivityCounts, byWorkspace: [String: PetActivityCounts]) {
+        // Each @Published write rebuilds the whole sidebar; write only what changed.
+        if activityCounts != global {
+            activityCounts = global
+            updateInsomniaRest()
+        }
+        if workspaceActivityCounts != byWorkspace { workspaceActivityCounts = byWorkspace }
+    }
+
+    func follow(_ lowPower: LowPowerMonitor) {
+        lowPowerSink = lowPower.$mode.sink { [weak self] mode in
+            self?.lowPowerMode = mode
+            self?.updateInsomniaRest()
+        }
+    }
+
+    /// In the low power mode on battery Insomnia keeps the Mac awake for work, not for an empty desk. Called when what
+    /// this depends on changes. While nothing runs it looks once a minute for the reasons that announce themselves
+    /// nowhere: a connected device, or a task the user set for a time.
+    private func updateInsomniaRest() {
+        guard insomniaEnabled, lowPowerMode.holdsAutomaticWork,
+              activityCounts.isAvailable, activityCounts.running == 0 else {
+            insomniaRestTask?.cancel()
+            insomniaRestTask = nil
+            setInsomniaRests(false)
+            return
+        }
+        guard insomniaRestTask == nil else { return }
+        insomniaRestTask = Task { [weak self] in
+            var idleSince = Date()
+            while let interval = self?.insomniaIdleCheckInterval {
+                try? await Task.sleep(for: .seconds(interval))
+                guard let isExpected = await self?.isMacExpected(), let self, !Task.isCancelled else { return }
+                if isExpected { idleSince = Date() }
+                self.setInsomniaRests(Date().timeIntervalSince(idleSince) >= self.insomniaIdleGrace)
+            }
+        }
+    }
+
+    private func setInsomniaRests(_ rests: Bool) {
+        guard rests != insomniaRests else { return }
+        insomniaRests = rests
+        applyInsomniaPower()
+    }
+
+    /// Someone uses this Mac from another device, or a one-time task is due before the battery would be empty anyway.
+    private func isMacExpected() async -> Bool {
+        if RemoteViewedThreads.shared.isAnyDeviceConnected { return true }
+        guard let context else { return false }
+        let tasks = ScheduledTaskStore(db: context.readDB)
+        let bots = context.botStore
+        return await Task.detached(priority: .utility) {
+            let now = Date()
+            // A task that is due starts within a tick; one that stays due longer waits for the scheduler's switch.
+            let soon = now.addingTimeInterval(-5 * 60)...now.addingTimeInterval(12 * 60 * 60)
+            let isTaskDue = (try? tasks.list())?.contains { task in
+                task.isEnabled && task.recurrence.isOnce && task.nextRunAt.map(soon.contains) == true
+            }
+            if isTaskDue == true { return true }
+            return (try? bots.listEnabledRoutines())?.contains { routine in
+                guard let spec = routine.definition.scheduleSpec, spec.isOnce else { return false }
+                return spec.nextOccurrence(after: soon.lowerBound).map(soon.contains) == true
+            } == true
+        }.value
     }
 
     /// The privileged enable failed after activate() had returned true.
@@ -1952,6 +2027,7 @@ public final class SidebarViewModel: ObservableObject {
         insomniaReloadTask = nil
         insomniaApplyGeneration &+= 1
         insomniaEnabled = false
+        updateInsomniaRest()
         insomniaPower.deactivate()
         settingsStore.update {
             $0.insomniaEnabled = false
@@ -2416,8 +2492,8 @@ public final class SidebarViewModel: ObservableObject {
         if let desc = busyDescription { parts.append(desc) }
         if unreadCount > 0 { parts.append(L("%1$@ unread", unreadCount)) }
         if let activityDescription, !activityDescription.isEmpty { parts.append(activityDescription) }
-        if pinned { parts.append("pinned") }
-        if checked { parts.append("selected") }
+        if pinned { parts.append(L("pinned")) }
+        if checked { parts.append(L("selected")) }
         return parts.joined(separator: ", ")
     }
 
@@ -3285,11 +3361,12 @@ public struct SidebarRootView: View {
 
     private var footerUtilityControls: some View {
         VStack(alignment: .leading, spacing: 0) {
+            SidebarLowPowerRow { [weak context = vm.context] in try await context?.setLowPowerMode($0) }
             insomniaControl
-                .padding(.horizontal, DS.Space.md)
-                .padding(.top, DS.Space.sm)
-                .padding(.bottom, DS.Space.lg)
         }
+        .padding(.horizontal, DS.Space.md)
+        .padding(.top, DS.Space.sm)
+        .padding(.bottom, DS.Space.lg)
     }
 
     // MARK: - Static seams (:15 :18 :186 :187 :188 :195)
@@ -3417,6 +3494,7 @@ public struct SidebarRootView: View {
 
     private var insomniaStateSummary: String {
         guard vm.insomniaEnabled else { return L("Off") }
+        if vm.insomniaRests { return L("Mac can sleep, nothing is running") }
         var allowances: [String] = []
         if vm.insomniaAllowDisplaySleep { allowances.append(L("display can sleep")) }
         if vm.insomniaAllowSystemSleepWhenDisplayClosed { allowances.append(L("sleep when closed")) }
@@ -3425,36 +3503,10 @@ public struct SidebarRootView: View {
     }
 
     private var insomniaToggle: some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.16)) {
-                vm.setInsomniaEnabled(!vm.insomniaEnabled)
-            }
-        } label: {
-            ZStack(alignment: vm.insomniaEnabled ? .trailing : .leading) {
-                Capsule()
-                    .fill(vm.insomniaEnabled ? DS.Palette.danger : DS.Palette.surfaceRaised)
-                    .overlay(
-                        Capsule()
-                            .stroke(vm.insomniaEnabled ? Color.clear : DS.Palette.lineStrong.opacity(0.7),
-                                    lineWidth: DS.Border.hairline)
-                    )
-                Circle()
-                    .fill(Color.white)
-                    .shadow(color: Color.black.opacity(0.18), radius: 1, x: 0, y: 1)
-                    .padding(2)
-            }
-            .frame(width: 32, height: 18)
-        }
-        .buttonStyle(.plain)
-        // UX-SIDEBAR-P3-INSOMNIAHIT: 36x36 matches the adjacent options
-        // chevron hit area; the previous 36x24 was inconsistent.
-        .frame(width: 36, height: 36)
-        .contentShape(Rectangle())
-        .help(insomniaHelpText)
-        .accessibilityLabel(L("Insomnia"))
-        .accessibilityValue(vm.insomniaEnabled ? "on" : "off")
-        .accessibilityHint(insomniaHelpText)
-        .accessibilityIdentifier("sidebar.insomnia.toggle")
+        SidebarFooterSwitch(
+            isOn: vm.insomniaEnabled, tint: DS.Palette.ultracode,
+            label: L("Insomnia"), help: insomniaHelpText, identifier: "sidebar.insomnia.toggle"
+        ) { vm.setInsomniaEnabled(!vm.insomniaEnabled) }
     }
 
     private var insomniaOptionsMenu: some View {

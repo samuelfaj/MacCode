@@ -15,6 +15,7 @@ public struct BotBlobatarView: View {
     var fixedTime: TimeInterval? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var rest = AnimationRest.shared
     @State private var hovering = false
 
     public init(
@@ -39,7 +40,7 @@ public struct BotBlobatarView: View {
         Group {
             if let fixedTime {
                 canvas(figure, Self.pose(motion: motion, seed: motionSeed, time: fixedTime, expression: spec.expression))
-            } else if reduceMotion || motion == .frozen {
+            } else if reduceMotion || motion == .frozen || rest.isResting {
                 canvas(figure, .still)
             } else if motion == .working {
                 BotBlobatarWorkingAvatar(

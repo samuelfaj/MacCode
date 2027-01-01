@@ -177,7 +177,6 @@ Every screen must work at any window width, from the narrowest the window allows
 - About 270 raw `.font(.system(size:))` calls outside `DesignSystemKit` (largest in `AgentAppSurface.swift`, `SidebarView.swift`, `FilesSurface.swift`, `DiffPanelSurface.swift`).
 - `Color.blue` badges in `ActiveThreadsWindow.swift` and `SidebarView.swift` → `DS.Palette.accent`.
 - `AgentModelAutoRoutingCard` uses a green/accent Auto identity → should be `ultracode` purple.
-- Insomnia "on" toggle uses `danger` → should not signal risk.
 - Ad-hoc animation durations (0.08–0.2 s) and unguarded animations in `AgentChatChoicesCard`, `DiffPanelSurface`, `ActivityWindow`, `AgentMessageMarkdown`, `SidebarView`, `ScheduledTasksWindow`.
 - Duplicate lookalikes to merge: settings `settingRow` vs keybindings `settingRow` vs scheduled `formRow`; `statusPill` (Activity) vs `runStatusPill` (Scheduled); `DistillAccountsPanel` add/rename sheets do not use `AgentChoiceSheet`.
 - Error surfaces differ (inline strip in Bots, alerts in Activity and Scheduled) → prefer inline.

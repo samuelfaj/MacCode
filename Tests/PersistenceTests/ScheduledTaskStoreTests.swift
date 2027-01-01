@@ -171,6 +171,78 @@ final class ScheduledTaskStoreTests: XCTestCase {
         XCTAssertEqual(runs.count, 1, "the second tick reuses the claimed occurrence key; no extra run row")
     }
 
+    func test_recurringTaskWaitsForTheChargerAndComesBackOnce_becauseCatchUpMustNotDrainTheBattery() throws {
+        let anchor = Date(timeIntervalSince1970: 1_700_000_000)
+        let hourly = makeHourlyTask(nextRunAt: anchor, anchor: anchor, intervalHours: 1)
+        try store.save(hourly)
+        let fiveHoursLater = anchor.addingTimeInterval(5 * 3600 + 10)
+
+        XCTAssertTrue(try store.claimDue(now: fiveHoursLater, owner: "a", holdingForCharger: true).isEmpty)
+        XCTAssertEqual(try store.get(id: hourly.id)?.nextRunAt, anchor, "a held slot stays due")
+        XCTAssertTrue(try store.listRuns().isEmpty, "waiting is not a skipped or failed run")
+        XCTAssertEqual(try store.tasksHeldForCharger(), [hourly.id], "a restart must know that this slot is still owed")
+
+        let claims = try store.claimDue(now: fiveHoursLater, owner: "a")
+        XCTAssertEqual(claims.map(\.run.scheduledAt), [anchor.addingTimeInterval(5 * 3600)], "six missed slots are one run")
+        XCTAssertEqual(
+            hourly.calculatedNextRunAfterSpent(try XCTUnwrap(claims.first).run.scheduledAt),
+            anchor.addingTimeInterval(6 * 3600), "the next run is in the future, not another missed slot"
+        )
+        XCTAssertTrue(try store.tasksHeldForCharger().isEmpty)
+    }
+
+    func test_slotIsHeldWhileTheRunBeforeItStillWorks_becauseBothMustSurviveWhatComesNext() throws {
+        let anchor = Date(timeIntervalSince1970: 1_700_000_000)
+        var hourly = makeHourlyTask(nextRunAt: anchor, anchor: anchor, intervalHours: 1)
+        hourly.maxConcurrentRuns = 2
+        try store.save(hourly)
+        let claim = try XCTUnwrap(store.claimDue(now: anchor, owner: "a").first)
+        try store.advance(
+            taskID: hourly.id, expectedNextRunAt: anchor, nextRunAt: anchor.addingTimeInterval(3600), lastRunAt: anchor)
+        let onBattery = anchor.addingTimeInterval(3610)
+        XCTAssertTrue(try store.claimDue(now: onBattery, owner: "a", holdingForCharger: true).isEmpty)
+        XCTAssertEqual(try store.tasksHeldForCharger(), [hourly.id])
+        try store.heartbeat(runID: claim.run.id, at: onBattery)
+        XCTAssertEqual(try store.listActiveRuns().map(\.id), [claim.run.id], "the mark leaves the run alone")
+        XCTAssertEqual(try store.claimDue(now: onBattery, owner: "a").count, 1)
+    }
+
+    func test_editedScheduleIsNoLongerHeld_becauseTheNewSlotNeverWaited() throws {
+        let anchor = Date(timeIntervalSince1970: 1_700_000_000)
+        var hourly = makeHourlyTask(nextRunAt: anchor, anchor: anchor, intervalHours: 1)
+        try store.save(hourly)
+        _ = try store.claimDue(now: anchor.addingTimeInterval(10), owner: "a", holdingForCharger: true)
+        hourly.nextRunAt = anchor.addingTimeInterval(1800)
+        try store.save(hourly)
+        XCTAssertTrue(try store.tasksHeldForCharger().isEmpty)
+        _ = try store.claimDue(now: anchor.addingTimeInterval(1810), owner: "a", holdingForCharger: true)
+        XCTAssertEqual(try store.tasksHeldForCharger(), [hourly.id])
+    }
+
+    func test_timesPickedOneByOneEachRun_becauseNoneOfThemRepeatsAnother() throws {
+        let first = Date(timeIntervalSince1970: 1_700_000_000)
+        let second = first.addingTimeInterval(600)
+        var task = makeTask(title: "Two reminders", nextRunAt: first)
+        task.recurrence = .multiple([.once(at: first), .once(at: second)])
+        try store.save(task)
+        let claims = try store.claimDue(now: second.addingTimeInterval(1), owner: "a")
+        XCTAssertEqual(claims.map(\.run.scheduledAt), [first])
+        XCTAssertEqual(task.calculatedNextRunAfterSpent(first), second)
+    }
+
+    func test_oneTimeTaskRunsOnBattery_becauseTheUserPickedItsTime() throws {
+        // Two held tasks are due first: they must not use up the batch and hide the one-time task.
+        let slot = Date(timeIntervalSince1970: 1_700_000_000)
+        for _ in 0..<2 { try store.save(makeHourlyTask(nextRunAt: slot, anchor: slot, intervalHours: 1)) }
+        var reminder = makeTask(title: "Reminder", nextRunAt: slot.addingTimeInterval(60))
+        reminder.recurrence = .once(at: slot.addingTimeInterval(60))
+        try store.save(reminder)
+
+        let claims = try store.claimDue(now: slot.addingTimeInterval(61), owner: "a", holdingForCharger: true)
+
+        XCTAssertEqual(claims.map(\.task.id), [reminder.id])
+    }
+
     func test_slotAtLimitOneIsSkippedAndAdvanced_becauseSkippedSlotsMustNotQueueBehindActiveRun() throws {
         // WHY: a slot that fires while the one allowed run is active is spent, not replayed later as catch-up.
         var task = makeTask(nextRunAt: Date(timeIntervalSince1970: 100))
