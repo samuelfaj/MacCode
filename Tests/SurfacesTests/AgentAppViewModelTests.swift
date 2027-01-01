@@ -11183,7 +11183,7 @@ final class AgentAppViewModelTests: XCTestCase {
         vm.selectThread(thread.id)
         await vm.waitForSelectThreadHydrationForTesting()
         var publishes = 0
-        let sink = vm.transcriptState.$timeline.dropFirst().sink { _ in publishes += 1 }
+        let sink = vm.transcriptState.objectWillChange.sink { publishes += 1 }
         defer { sink.cancel() }
         let run = AgentRunID()
         vm.runCoordinator(vm.coordinator, didReceive: .turnStarted(turnId: "t"), run: run, threadId: thread.id)

@@ -110,9 +110,7 @@ struct SidebarEnergyModes: View {
                 detail: monitor.saveError ?? monitor.mode.summary,
                 detailColor: monitor.saveError == nil ? DS.Palette.textSecondary : DS.Palette.danger,
                 help: monitor.mode.explanation,
-                isOn: Binding(get: { monitor.mode.isEnabled }, set: { isOn in
-                    monitor.setEnabled(isOn) { [weak context = vm.context] in try await context?.setLowPowerMode($0) }
-                }),
+                isOn: Binding(get: { monitor.mode.isActive }, set: { monitor.turn($0) }),
                 identifier: "sidebar.lowPower.toggle"
             )
             AgentCompactMenuDivider()

@@ -21733,7 +21733,7 @@ final class BotsWindowTests: XCTestCase {
         let deskSink = vm.objectWillChange.sink { _ in deskPublishes += 1 }
         defer { deskSink.cancel() }
         var agentPublishes = 0
-        let agentSink = agentVM.transcriptState.$timeline.dropFirst().sink { _ in agentPublishes += 1 }
+        let agentSink = agentVM.transcriptState.objectWillChange.sink { agentPublishes += 1 }
         defer { agentSink.cancel() }
         let run = AgentRunID()
         func deliver(_ event: AssistantEvent) {

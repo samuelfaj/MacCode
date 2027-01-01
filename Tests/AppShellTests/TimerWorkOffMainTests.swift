@@ -386,7 +386,7 @@ final class TimerWorkOffMainTests: XCTestCase {
         let store = ScheduledTaskStore(db: ctx.db)
         let held = makeDailyTask(title: "Held", nextRunAt: Date().addingTimeInterval(-3600))
         try store.save(held)
-        scheduler.lowPower = { LowPowerMode(isEnabled: true, isMacSavingEnergy: true, isOnBattery: true) }
+        scheduler.lowPower = { LowPowerMode(isMacSavingEnergy: true, isOnBattery: true) }
         scheduler.tick(now: Date())
         await scheduler.tickTaskForTesting?.value
         XCTAssertTrue(try store.listRuns(taskID: held.id).isEmpty)

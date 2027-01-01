@@ -48,12 +48,12 @@ public func mapPowerSourceStates(_ states: [String]) -> ExternalPowerState {
     return .unknown
 }
 
-/// The Mac runs on battery or in Low Power Mode, and the user did not turn the low power mode off: the pet holds still
-/// and periodic queries wait longer.
+/// The low power mode is on, or the Mac runs on battery and the user did not turn that mode off: the pet holds still and
+/// periodic queries wait longer.
 public enum PowerSaving {
     public static var isOn: Bool {
         let mode = LowPowerMode.current()
-        return mode.isEnabled && (mode.isMacSavingEnergy || mode.isOnBattery)
+        return mode.isActive || (mode.isOnBattery && !mode.isTurnedOff)
     }
 }
 
