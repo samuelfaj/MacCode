@@ -75,6 +75,10 @@ public struct LowPowerMode: Equatable, Sendable {
     }
 
     static func read(environment: [String: String]) -> LowPowerMode {
+        let home = DistillProvisioner.homeURL(environment: environment)
+        // Read before the Mac's state. The other way round, a choice made right after the Mac changed would be compared
+        // with the state before and dropped.
+        let choice = Self.choice(at: choiceFile(home: home))
         var mode: LowPowerMode
         if let path = environment[hostPowerFileEnvironmentKey] {
             let power = (try? Data(contentsOf: URL(fileURLWithPath: path)))
@@ -95,14 +99,19 @@ public struct LowPowerMode: Equatable, Sendable {
                 isDisplayAsleep: display == 0 || CGDisplayIsAsleep(display) != 0
             )
         }
-        let home = DistillProvisioner.homeURL(environment: environment)
         mode.isAutomatic = isAutomatic(home: home)
-        mode.byHand = standingChoice(at: choiceFile(home: home), in: mode)
+        guard let choice else { return mode }
+        if mode.isAutomatic, choice.low_power_mode != mode.isMacSavingEnergy {
+            // Left in place, it would come back the next time the Mac is as it was then.
+            drop(choice, at: choiceFile(home: home))
+        } else {
+            mode.byHand = choice.on
+        }
         return mode
     }
 
     /// What the user chose by hand. Distill reads, writes and removes this file too.
-    private struct Choice: Codable {
+    struct Choice: Codable, Equatable {
         var on: Bool
         /// Whether the Mac was in its Low Power Mode then. The choice ends when that changes.
         var low_power_mode: Bool
@@ -110,16 +119,18 @@ public struct LowPowerMode: Equatable, Sendable {
 
     static func choiceFile(home: URL) -> URL { home.appendingPathComponent("low-power.json") }
 
-    /// The user's choice, if it still holds. One that is over is removed: left in place, it would come back the next time
-    /// the Mac is as it was then.
-    private static func standingChoice(at file: URL, in mode: LowPowerMode) -> Bool? {
-        guard let data = try? Data(contentsOf: file),
-              let choice = try? JSONDecoder().decode(Choice.self, from: data) else { return nil }
-        if mode.isAutomatic, choice.low_power_mode != mode.isMacSavingEnergy {
-            try? FileManager.default.removeItem(at: file)
-            return nil
-        }
-        return choice.on
+    /// A broken file counts as no choice.
+    static func choice(at file: URL) -> Choice? {
+        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Choice.self, from: $0) }
+    }
+
+    /// Removes a choice that is over, but not a new one that another process saved since it was read.
+    static func drop(_ over: Choice, at file: URL) {
+        let taken = file.appendingPathExtension("\(getpid())")
+        guard rename(file.path, taken.path) == 0 else { return }
+        // `link` fails when there is an even newer one by now, which then counts.
+        if choice(at: taken) != over { _ = link(taken.path, file.path) }
+        unlink(taken.path)
     }
 
     /// Turns the mode on or off by hand, in MacCode and in every running Distill process.

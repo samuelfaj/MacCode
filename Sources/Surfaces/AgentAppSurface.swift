@@ -129,6 +129,7 @@ public final class AgentTranscriptPaintTick: ObservableObject {
 @MainActor
 public final class AgentTranscriptState: ObservableObject {
     @Published public var messages: [AgentMessage] = [] {
+        willSet { takeHeldDrawAlong() }
         didSet {
             if oldValue != messages {
                 contentGeneration &+= 1
@@ -142,7 +143,9 @@ public final class AgentTranscriptState: ObservableObject {
     }
     /// Assistant rows whose loaded `content` is shorter than the persisted
     /// body. Expander must fetch the whole body instead of revealing a cap.
-    @Published public internal(set) var truncatedMessageIDs: Set<AgentMessageID> = []
+    @Published public internal(set) var truncatedMessageIDs: Set<AgentMessageID> = [] {
+        willSet { takeHeldDrawAlong() }
+    }
     /// AA-16: chrome busy must not walk `messages` on every tab poll.
     var waitingBotPeerActivity = false
     var selectedThreadIdForPeerFlag: AgentThreadID?
@@ -174,10 +177,15 @@ public final class AgentTranscriptState: ObservableObject {
     private var lastStreamDraw: ContinuousClock.Instant?
 
     private func draw() {
+        objectWillChange.send()
+        takeHeldDrawAlong()
+    }
+
+    /// The chat is drawn for another reason, which shows what was held back too.
+    private func takeHeldDrawAlong() {
         let held = heldDraw
         heldDraw = nil
         held?.timer.cancel()
-        objectWillChange.send()
         held?.onDraw()
     }
 

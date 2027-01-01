@@ -51,6 +51,13 @@ final class StreamDrawPaceTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(400))
         XCTAssertEqual(draws, 2, "nothing is left to draw")
         XCTAssertEqual(text, "the user stopped the run")
+
+        state.stream(answer("2"), pace: .milliseconds(200)) { ticks += 1 }
+        state.stream(answer("3"), pace: .milliseconds(200)) { ticks += 1 }
+        state.messages = []
+        XCTAssertEqual([draws, ticks], [4, 4], "a new message shows the held words too")
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual([draws, ticks], [4, 4])
     }
 
     func test_aChatThatCanBeSeenAgainShowsWhatWasHeldBack() {

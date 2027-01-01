@@ -124,6 +124,24 @@ final class LowPowerModeTests: XCTestCase {
         XCTAssertFalse(try mac.isOn(savingEnergy: true))
     }
 
+    /// Many processes find the same choice over at the same time. One that is late must not take away what the user chose
+    /// meanwhile.
+    func test_droppingAChoiceThatIsOverLeavesANewOneAlone() throws {
+        let mac = try Mac()
+        try mac.turn(false, savingEnergy: true)
+        let over = try XCTUnwrap(LowPowerMode.choice(at: mac.choice))
+        try mac.turn(true, savingEnergy: false)
+        LowPowerMode.drop(over, at: mac.choice)
+        XCTAssertTrue(try mac.isOn(savingEnergy: false), "the user just turned it on")
+        LowPowerMode.drop(.init(on: true, low_power_mode: false), at: mac.choice)
+        LowPowerMode.drop(over, at: mac.choice)
+        XCTAssertFalse(try mac.isOn(savingEnergy: false))
+        XCTAssertEqual(
+            try FileManager.default.contentsOfDirectory(atPath: mac.choice.deletingLastPathComponent().path).filter { $0.hasPrefix("low-power") },
+            [], "nothing stays behind"
+        )
+    }
+
     /// Distill reads this file with a parser of its own, and writes it for MacCode.
     func test_theChoiceIsWrittenAsDistillReadsIt() throws {
         let mac = try Mac()
